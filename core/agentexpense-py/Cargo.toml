@@ -1,0 +1,13 @@
+[package]
+name = "agentexpense-py"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "agentexpense_core"
+crate-type = ["cdylib"]
+test = false
+
+[dependencies]
+agentexpense-core = { path = "../agentexpense-core" }
+pyo3 = { version = "=0.25.1", features = ["abi3-py314"] }

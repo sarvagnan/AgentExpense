@@ -72,6 +72,37 @@ jobs:
           test_test_run.BrowserProbeAvailabilityTests test_test_run.SignalGroupTests
           test_test_run.TestLedgerSelectionTests
 
+  rust-core:
+    name: Rust core (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, macos-15]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          version: "0.13.10"
+      - name: Provision toolchains and locked dependencies
+        run: |
+          pin=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$pin" --profile minimal --component clippy --component rustfmt
+          cargo fetch --locked --manifest-path core/Cargo.toml
+          UV_PYTHON_DOWNLOADS=automatic uv sync --locked --project review-dashboard/server
+          uv tool install --python "$PWD/review-dashboard/server/.venv/bin/python" maturin==1.16.0
+          uv tool dir --bin >> "$GITHUB_PATH"
+      - name: Check and test the core offline
+        env:
+          AGENTEXPENSE_REQUIRE_CORE: "1"
+          PYO3_USE_ABI3_FORWARD_COMPATIBILITY: "1"
+        run: |
+          cargo fmt --manifest-path core/Cargo.toml --all --check
+          PYO3_PYTHON="$PWD/review-dashboard/server/.venv/bin/python" cargo clippy --locked --offline --manifest-path core/Cargo.toml --workspace -- -D warnings
+          make core
+          make test-core
+
   offline:
     name: Offline suites and build (${{ matrix.persona }})
     runs-on: ubuntu-24.04

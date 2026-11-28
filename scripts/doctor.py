@@ -141,6 +141,28 @@ def check_tools(environ):
     return rows
 
 
+def check_rust(application, environ):
+    try:
+        toolchain = (application / 'rust-toolchain.toml').read_text()
+    except FileNotFoundError:
+        return []
+    except (OSError, UnicodeError):
+        return [Row('Rust', WARN, 'rust-toolchain.toml is unreadable', 'See docs/CORE.md.')]
+    pin = re.search(r'(?m)^channel\s*=\s*"(\d+\.\d+\.\d+)"', toolchain)
+    if not pin:
+        return [Row('Rust', WARN, 'rust-toolchain.toml is missing an exact stable version', 'See docs/CORE.md.')]
+    version = pin[1]
+    rustc = shutil.which('rustc', path=environ.get('PATH'))
+    cargo = shutil.which('cargo', path=environ.get('PATH'))
+    rust_env = {**environ, 'RUSTUP_AUTO_INSTALL': '0', 'RUSTUP_TOOLCHAIN': version}
+    if not (rustc and cargo):
+        return [Row('Rust', INFO, f'not installed; only core development needs Rust {version}')]
+    installed = run([rustc, '--version'], rust_env, cwd=application)
+    if (installed or '').split()[:2] == ['rustc', version]:
+        return [Row('Rust', INFO, f'{version} available for core development')]
+    return [Row('Rust', WARN, f'{version} unavailable (optional for core development)', 'See docs/CORE.md.')]
+
+
 def selected_ledger(application, environ):
     return Path(environ.get('LEDGER_DIR') or application / 'ledger').expanduser().resolve()
 
@@ -290,7 +312,7 @@ def diagnose(application=APPLICATION, environ=None, python_version=None):
     environ = dict(os.environ if environ is None else environ)
     python_version = tuple(sys.version_info[:3] if python_version is None else python_version)
     return [check_app(application), check_python(python_version), *check_node(application, environ),
-            *check_tools(environ), *check_python_download(application, environ),
+            *check_tools(environ), *check_rust(application, environ), *check_python_download(application, environ),
             check_ledger(application, environ), *check_entry_rules(selected_ledger(application, environ)),
             check_npm_packages(application),
             check_python_packages(application, environ), check_adapter(application, environ)]

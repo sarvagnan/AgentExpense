@@ -137,6 +137,16 @@ class DoctorTests(DoctorFixture):
         self.assertEqual(rows['Agent adapter'].status, 'warn')
         self.assertIn('2 blocking', doctor.render(list(rows.values())))
 
+    def test_rust_pin_is_optional_and_probed_without_auto_install(self):
+        (self.app / 'rust-toolchain.toml').write_text('[toolchain]\nchannel = "1.99.0"\n')
+        self.assertEqual(self.rows()['Rust'].status, 'info')
+        executable(self.tools / 'cargo', 'exit 0\n')
+        executable(self.tools / 'rustc', 'test "$RUSTUP_AUTO_INSTALL:$RUSTUP_TOOLCHAIN" = "0:1.99.0" || exit 1\n'
+                   'echo "rustc ${RUSTC_STUB_VERSION-1.99.0}"\n')
+        self.assertEqual(self.rows()['Rust'].status, 'info')
+        self.assertEqual(self.rows(RUSTC_STUB_VERSION='1.100.0')['Rust'].status, 'warn')
+        self.assertEqual(self.rows(RUSTC_STUB_VERSION='1.99.0-nightly')['Rust'].status, 'warn')
+
     def test_wrong_or_broken_server_python_requires_install(self):
         for version in ('3.13.9', '3.15.2'):
             with self.subTest(version=version):

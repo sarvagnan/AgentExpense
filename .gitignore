@@ -1,6 +1,7 @@
 # Personal ledger, secrets, scratch work and generated artifacts
 /ledger/
 /tmp/
+/core/target/
 /review-dashboard/prototypes/
 node_modules/
 dist/
