@@ -92,8 +92,8 @@ function ResultRow({type,value,live,onOpen}:{onOpen:(id:string)=>void;type:Visit
  {status==='Failed'&&<p className="result-note">Your words and files are kept.{d.error&&<> <button className="text-button" aria-expanded={more} onClick={()=>setMore(!more)}>{more?'Less':'More'}</button></>}</p>}
  {status==='Working'&&<p className="result-meta">The agent is working on it. You can keep adding.</p>}
  {d.receipt_reading&&<ReceiptReading draft={d} onAction={live.refresh} compact/>}
- {entryLink&&<div>{entryLink}</div>}
  {d.receipt_reading?.state!=='question'&&<RuleSaved draft={d} online={live.online} compact/>}
+ {entryLink&&<div>{entryLink}</div>}
  {status!=='Failed'&&status!=='Not an expense'&&r?.explanation&&<><button className="text-button" aria-expanded={more} onClick={()=>setMore(!more)}>{more?'Less':'More'}</button></>}
  {more&&<p className="result-detail">{status==='Failed'?d.error:r?.explanation}</p>}{error&&<p className="live-error">{error}</p>}
  {!entryLink&&followupLink}
