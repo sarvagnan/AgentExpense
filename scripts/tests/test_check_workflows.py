@@ -65,7 +65,7 @@ class WorkflowCheckTests(unittest.TestCase):
             ('workflows/browsers.yml', '  push:\n    tags:\n      - "v*"\n', '  push:\n    tags:\n      - "v*"\n  pull_request:\n', 'browsers.yml: must run on v* tags, workflow_dispatch and a schedule only'),
             ('workflows/browsers.yml', '  workflow_dispatch:\n', '', 'browsers.yml: must run on v* tags, workflow_dispatch and a schedule only'),
             ('workflows/browsers.yml', '    - cron: "41 3 * * 0"\n', '    - cron: "weekly"\n', 'browsers.yml: schedule needs a five-field cron'),
-            ('workflows/browsers.yml', 'run: ENGINES=${{ matrix.engine }} THEMES=light CAPTURE=0 make browser-tests', 'run: ENGINES=${{ matrix.engine }} CAPTURE=0 make browser-tests', 'CI browser runs use THEMES=light'),
+            ('workflows/browsers.yml', 'run: ENGINES=${{ matrix.engine }} PERSONA=${{ matrix.persona }} THEMES=light CAPTURE=0 make browser-tests', 'run: ENGINES=${{ matrix.engine }} PERSONA=${{ matrix.persona }} CAPTURE=0 make browser-tests', 'CI browser runs use THEMES=light'),
             ('workflows/browsers.yml', '        engine: [chromium, firefox, webkit]', '        engine: [chromium, firefox]', 'browser engine webkit is missing'),
             ('workflows/browsers.yml', '        run: make test-update\n', '        run: echo skipped\n', 'browsers.yml: make test-update is missing'),
             ('workflows/browsers.yml', 'run: BROWSER_PROBE_REQUIRED=1 SCANNER_TESTS', 'run: SCANNER_TESTS', 'the browser cleanup probe must run'),
