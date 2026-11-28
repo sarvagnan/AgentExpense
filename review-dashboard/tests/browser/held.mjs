@@ -60,7 +60,7 @@ export async function hold(page, pattern, {method = 'GET', count = 1, transform 
       let body = await response.body();
       // WebKit cannot fulfill a 304 (Playwright treats 3xx as a redirect): let the browser
       // repeat the conditional request instead, which the unchanged server answers the same way.
-      const unchanged = response.status() === 304;
+      const unchanged = typeof response.status === 'function' && response.status() === 304;
       if (accept && !accept(body,response)) {seen--;fetched=true;await (unchanged ? route.continue() : route.fulfill({response,body}));return;}
       if (transform) body = await transform(body, response);
       fetched = true; if (++completed === count) resolveReady();

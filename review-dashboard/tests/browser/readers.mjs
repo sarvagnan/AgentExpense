@@ -77,7 +77,7 @@ export async function runReaderWorkflows({page,base,persona,engine,theme,width,s
  // must leave Needs you even while focus holds the surrounding workspace.
  let releaseList;const listGate=new Promise(resolve=>releaseList=resolve),listReads=[];
  const listPattern=base+'api/statements';
- const holdList=route=>{if(route.request().method()!=='GET')return route.fallback();const pending=guard(route,async()=>{const response=await fetchRoute(route);await listGate;await (response.status()===304?route.continue():route.fulfill({response}));});listReads.push(pending);return pending;};
+ const holdList=route=>{if(route.request().method()!=='GET')return route.fallback();const pending=guard(route,async()=>{const response=await fetchRoute(route);await listGate;await (typeof response.status==='function'&&response.status()===304?route.continue():route.fulfill({response}));});listReads.push(pending);return pending;};
  await page.route(listPattern,holdList);
  try{
  await page.getByRole('button',{name:'Apply statement',exact:true}).click();
