@@ -41,22 +41,27 @@ def event(kind, **fields):
     return dict(version=1, id=secrets.token_hex(16), kind=kind, time=stamp(), **fields)
 
 
-def reject_invisible(value, field='answer', *, error=ValueError):
-    if isinstance(value, str) and any(unicodedata.category(c) in ('Cc', 'Cf') for c in value):
+# Free text (notes, messages, reports) may hold paragraphs; names and identifiers may not.
+TEXT = '\n'
+
+
+def reject_invisible(value, field='answer', *, error=ValueError, allow=''):
+    """Refuse hidden characters (zero-width, direction overrides, escapes) that make text read differently."""
+    if isinstance(value, str) and any(unicodedata.category(c) in ('Cc', 'Cf') and c not in allow for c in value):
         raise error(f'{field}: invisible or control character')
     if isinstance(value, dict):
         for key, item in value.items():
-            reject_invisible(item, f'{field}.{key}', error=error)
+            reject_invisible(item, f'{field}.{key}', error=error, allow=allow)
     elif isinstance(value, list):
         for item in value:
-            reject_invisible(item, field, error=error)
+            reject_invisible(item, field, error=error, allow=allow)
 
 
 def validate_event(validator, record):
     validator.validate(record)
     validate_consent(record)
     if record['kind'] in ('review-carry-over', 'weekly-review-summary'):
-        reject_invisible(record, record['kind'])
+        reject_invisible(record, record['kind'], allow=TEXT)
 
 
 class UnknownAuditField(ValueError):

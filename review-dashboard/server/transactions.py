@@ -82,9 +82,9 @@ def command_failure(exc):
     return f'{name} exited {exc.returncode}: {last}'
 
 
-def reject_invisible(value, field='answer'):
+def reject_invisible(value, field='answer', *, allow=''):
     from audit import reject_invisible as check_text
-    check_text(value, field, error=ProposalError)
+    check_text(value, field, error=ProposalError, allow=allow)
 
 
 def to_store(answer, root, file_count, *, documents=None):

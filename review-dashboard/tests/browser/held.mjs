@@ -58,10 +58,13 @@ export async function hold(page, pattern, {method = 'GET', count = 1, transform 
       const response = await fetchRoute(route, transform && method === 'GET'
         ? {headers: withoutValidator(route.request().headers())} : undefined);
       let body = await response.body();
-      if (accept && !accept(body,response)) {seen--;fetched=true;await route.fulfill({response,body});return;}
+      // WebKit cannot fulfill a 304 (Playwright treats 3xx as a redirect): let the browser
+      // repeat the conditional request instead, which the unchanged server answers the same way.
+      const unchanged = response.status() === 304;
+      if (accept && !accept(body,response)) {seen--;fetched=true;await (unchanged ? route.continue() : route.fulfill({response,body}));return;}
       if (transform) body = await transform(body, response);
       fetched = true; if (++completed === count) resolveReady();
-      await gate; await route.fulfill({response, body, ...(transform ? {headers:withoutValidator(response.headers())} : {})});
+      await gate; await (unchanged ? route.continue() : route.fulfill({response, body, ...(transform ? {headers:withoutValidator(response.headers())} : {})}));
     }).then(error => {
       if (!error) return;
       if (!fetched) { failures.push(error); rejectReady(new Error(`Held ${method} ${pattern} could not be fetched: ${error.message}`, {cause:error})); }

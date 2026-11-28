@@ -184,7 +184,8 @@ class CoverageError(ValueError):
 def validate(raw, batch, review, needed, receipt_path, overflow):
     from jsonschema import Draft202012Validator
     answer = review_json(encode(raw) if isinstance(raw, dict) else raw)
-    audit.reject_invisible(answer, error=lambda _: ValueError('Review text contains an invisible or control character'))
+    audit.reject_invisible(answer, error=lambda _: ValueError('Review text contains an invisible or control character'),
+                           allow=audit.TEXT)
     carry = carry_answers(answer, batch.get('carry', []))
     if not Draft202012Validator(SCHEMA).is_valid(answer):
         raise ValueError('Use only the fields and verdicts in the review schema')

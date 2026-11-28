@@ -171,7 +171,7 @@ def summarize(weekly, revision, counts, verdicts, decisions):
             raw = get_adapter(reviewer).run(task).answer
             task.remaining()
         report = review_json(encode(raw) if isinstance(raw, dict) else raw)
-        audit.reject_invisible(report)
+        audit.reject_invisible(report, allow=audit.TEXT)
         if not Draft202012Validator(schema).is_valid(report):
             raise ValueError('Invalid report fields')
         expected = sorted(row['line_id'] for row in verdicts if row.get('verdict') == 'ok')

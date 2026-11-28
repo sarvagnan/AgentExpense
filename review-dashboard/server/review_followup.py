@@ -18,9 +18,9 @@ from rules_service import digest
 from transactions import LedgerBusy, reject_invisible
 
 
-def one_line(text):
-    """Audit text holds no control characters: line breaks and tabs become single spaces."""
-    return re.sub(r'[ \t]*[\r\n\t]+[ \t]*', ' ', text)
+def paragraphs(text):
+    """Messages keep their line breaks; carriage returns become line breaks and tabs spaces."""
+    return text.replace('\r\n', '\n').replace('\r', '\n').replace('\t', ' ')
 
 
 def messages(rows, issue_id, *, include_carry=False):
@@ -31,8 +31,8 @@ def messages(rows, issue_id, *, include_carry=False):
 def owner_message(settings, drafts, issue_id, operation, action, text, draft_id):
     if not re.fullmatch('[0-9a-f]{32}', operation) or len(text) > 2000:
         raise ValueError('Supply an operation ID and at most 2,000 characters')
-    text = one_line(text)
-    reject_invisible(text)
+    text = paragraphs(text)
+    reject_invisible(text, allow=audit.TEXT)
     request = digest([issue_id, action, text, draft_id])
     text = text.strip() or ('Explain the concern and relevant precedent.' if action == 'explain' else '')
     tx = owner_transaction(settings)
@@ -177,8 +177,9 @@ def prepare(weekly, revision, issue, exchange, deadline):
         if isinstance(answer, dict):
             answer.setdefault('suggestion', None)
             if isinstance(answer.get('text'), str):
-                answer['text'] = one_line(answer['text'])
-        reject_invisible(answer)
+                answer['text'] = paragraphs(answer['text'])
+            reject_invisible(answer.get('text'), 'answer.text', allow=audit.TEXT)
+        reject_invisible({k: v for k, v in answer.items() if k != 'text'} if isinstance(answer, dict) else answer)
         if not Draft202012Validator(schema).is_valid(answer) or not answer['text'].strip():
             raise ValueError('Invalid follow-up reply')
         if answer['suggestion'] is not None:

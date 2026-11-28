@@ -289,7 +289,7 @@ def owner_records(tx):
 def keep(settings, issue_id, operation_id, note):
     if not re.fullmatch('[0-9a-f]{32}', operation_id) or len(note) > 2000:
         raise ValueError('Supply an operation ID and a note of up to 2,000 characters')
-    reject_invisible(note)
+    reject_invisible(note, allow='\n')
     note = note.strip()
     tx = owner_transaction(settings)
     with ledger_lock(settings.ledger) as fd:
