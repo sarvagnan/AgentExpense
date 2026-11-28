@@ -12,6 +12,8 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+## [0.2.4] - 2026-11-29
+
 ### Added
 
 - An optional Rust workspace (`core/`) with a Python wheel that reproduces the store's canonical JSON layout byte for byte on every fixture: the first step of the Rust core. The server does not use it yet.
@@ -23,7 +25,7 @@ that fails and keep its output.
 
 ### Upgrade notes
 
-1. None for installations. For core development, install the pinned Rust toolchain and maturin as described in [docs/CORE.md](docs/CORE.md).
+1. None. `make update` installs it. For core development, install the pinned Rust toolchain and maturin as described in [docs/CORE.md](docs/CORE.md).
 
 ## [0.2.3] - 2026-11-28
 
