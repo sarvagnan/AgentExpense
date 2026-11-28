@@ -3,7 +3,7 @@ export PYTHONDONTWRITEBYTECODE = 1
 export npm_config_update_notifier = false
 # Resolve the installed project Node once; helpers never install or download it.
 # These targets leave Node resolution to the commands they call.
-ifneq ($(MAKECMDGOALS),$(filter doctor check-version update update-checks core test-core bench-core,$(MAKECMDGOALS)))
+ifneq ($(MAKECMDGOALS),$(filter doctor check-version update update-checks core test-core bench-core bench-reads,$(MAKECMDGOALS)))
 NODE_BIN := $(shell python3 "$(dir $(abspath $(firstword $(MAKEFILE_LIST))))scripts/node_toolchain.py")
 ifeq ($(strip $(NODE_BIN)),)
 $(error Cannot resolve .node-version; install its version with fnm install $$(cat .node-version))
@@ -47,7 +47,7 @@ doctor:
 check-version:
 	@python3 scripts/check_version.py
 
-.PHONY: core test-core bench-core
+.PHONY: core test-core bench-core bench-reads
 # Keep the development wheel separate from the packages managed by uv sync.
 core:
 	@set -eu; \
@@ -71,6 +71,9 @@ test-core:
 # Compare validated format 2 store and indexed read projections, offline.
 bench-core:
 	uv run --locked --offline --project review-dashboard/server python scripts/bench/bench_core.py $(ARGS)
+
+bench-reads:
+	uv run --locked --offline --project review-dashboard/server python scripts/bench/bench_reads.py $(ARGS)
 
 test-add-policy:
 	@python3 -m unittest discover -s scripts/tests -p test_add_policy.py -v

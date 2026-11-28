@@ -1,17 +1,22 @@
 use std::path::PathBuf;
 
+use agentexpense_core::ledger::{ACCOUNTS, STATEMENTS};
 use agentexpense_core::money::{self, BalanceLine, CostPer, Decimal};
 use agentexpense_core::projections;
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyFileNotFoundError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::PyTuple;
+use pyo3::types::{PyBytes, PyTuple};
 use serde::Deserialize;
+use serde_json::{Map, Value, json};
 
-use crate::{encode_python, to_python, value_error};
+use crate::{encode_python, response, to_python, value_error};
+
+pyo3::create_exception!(agentexpense_core, SnapshotChanged, PyValueError);
 
 #[pyclass(frozen, module = "agentexpense_core")]
 pub struct Snapshot {
     inner: projections::Snapshot,
+    wire: Map<String, Value>,
     signature: Py<PyAny>,
 }
 
@@ -23,18 +28,32 @@ pub fn load_snapshot(py: Python<'_>, root: PathBuf) -> PyResult<Snapshot> {
     let application: PathBuf = store.getattr("APPLICATION_ROOT")?.extract()?;
     let signature = store.getattr("store_signature")?;
     let before = signature.call1((&root,));
-    let inner = py
-        .allow_threads(|| agentexpense_store::load(&root, &application))
-        .map_err(value_error)?;
-    let before = before?;
-    let after = signature.call1((root,))?;
+    let loaded = py
+        .allow_threads(|| agentexpense_store::load_with_documents(&root, &application))
+        .map_err(value_error);
+    let before = match before {
+        Ok(stamp) => stamp,
+        // Preserve the native diagnostic when the store was already invalid.
+        Err(error) => return Err(loaded.err().unwrap_or(error)),
+    };
+    let after = signature.call1((root,)).map_err(|error| {
+        if error.is_instance_of::<PyFileNotFoundError>(py)
+            || error.is_instance_of::<PyValueError>(py)
+        {
+            SnapshotChanged::new_err("The ledger changed while loading the snapshot")
+        } else {
+            error
+        }
+    })?;
     if !before.eq(&after)? {
-        return Err(PyValueError::new_err(
+        return Err(SnapshotChanged::new_err(
             "The ledger changed while loading the snapshot",
         ));
     }
+    let (inner, wire) = loaded?;
     Ok(Snapshot {
         inner,
+        wire,
         signature: after.unbind(),
     })
 }
@@ -66,8 +85,144 @@ impl Snapshot {
         to_python(py, &self.inner.entry(id))
     }
 
+    fn contains_id(&self, id: &str) -> bool {
+        self.inner.contains_id(id)
+    }
+
     fn account_metadata<'py>(&self, py: Python<'py>, account: &str) -> PyResult<Bound<'py, PyAny>> {
         to_python(py, &self.inner.account_metadata(account))
+    }
+
+    fn account_details_json<'py>(
+        &self,
+        py: Python<'py>,
+        account: &str,
+    ) -> PyResult<Option<Bound<'py, PyBytes>>> {
+        let Some(metadata) = self.wire[ACCOUNTS]["accounts"].get(account) else {
+            return Ok(None);
+        };
+        let Some(currency) = metadata["currency"].as_str() else {
+            return Ok(None);
+        };
+        response::exact(metadata)?;
+        let reason = self.inner.currency_reason(account, currency);
+        let balance = reason
+            .is_none()
+            .then(|| self.inner.account_balance(account, currency));
+        let mut body = Map::new();
+        body.insert("account".into(), json!(account));
+        body.extend(metadata.as_object().expect("validated metadata").clone());
+        body.insert("currencyEditable".into(), json!(reason.is_none()));
+        body.insert("reason".into(), json!(reason));
+        body.insert("openingBalance".into(), json!(balance));
+        response::bytes(py, &body).map(Some)
+    }
+
+    fn rule_from_entry_json<'py>(
+        &self,
+        py: Python<'py>,
+        id: &str,
+        new_id: &str,
+        today: &str,
+    ) -> PyResult<Option<Bound<'py, PyBytes>>> {
+        let Some((money, anchor, due)) = self.inner.rule_preview(id) else {
+            return Ok(None);
+        };
+        let raw = self.raw_entry(id).expect("indexed entry");
+        let postings: Vec<_> = money
+            .iter()
+            .map(|&position| {
+                let mut posting = raw["postings"][position].clone();
+                posting["assert"] = Value::Null;
+                posting
+            })
+            .collect();
+        response::bytes(py, &json!({
+            "rule": {
+                "id": new_id, "date": due, "status": raw["status"], "description": raw["description"],
+                "schedule": {"every": "month", "from": due, "interval": 1, "anchor-day": anchor},
+                "amount": "fixed", "lifecycle": "active",
+                "origin": {"kind": "owner", "words": null, "entry-ids": [id], "came-back": false},
+                "created": today, "removal": null, "bill": null, "evidence": [],
+                "references": null, "classification": null, "original-amount": null, "reimbursement": null,
+                "excluded-from-estimate": null, "notes": raw["notes"], "postings": postings,
+            },
+            "entry_id": id
+        })).map(Some)
+    }
+
+    fn entry_text(&self, id: &str) -> PyResult<Option<String>> {
+        self.raw_entry(id)
+            .map(|entry| {
+                response::exact(entry)?;
+                serde_json::to_string(entry).map_err(value_error)
+            })
+            .transpose()
+    }
+
+    fn review_entry_text(&self, id: &str, changes: &str, evidence: &str) -> PyResult<String> {
+        let item = self.inner.entry(id);
+        let mut accounts = Map::new();
+        if let Some(entry) = item {
+            for posting in &entry.postings.0 {
+                let account = &*posting.account;
+                accounts.insert(
+                    account.to_owned(),
+                    self.wire[ACCOUNTS]["accounts"][account].clone(),
+                );
+            }
+        }
+        let statements: Vec<_> = self.wire[STATEMENTS]
+            .as_array()
+            .expect("validated statements")
+            .iter()
+            .filter(|statement| {
+                let card = item.is_some_and(|entry| {
+                    entry
+                        .statement
+                        .as_ref()
+                        .and_then(|row| row.end.as_ref())
+                        .is_some_and(|end| {
+                            statement["end"] == **end
+                                && entry
+                                    .postings
+                                    .0
+                                    .iter()
+                                    .any(|posting| statement["account"] == *posting.account)
+                        })
+                });
+                card || statement["members"]
+                    .as_array()
+                    .is_some_and(|members| members.iter().any(|member| member["entry-id"] == id))
+            })
+            .collect();
+        for value in accounts.values().chain(statements.iter().copied()) {
+            response::exact(value)?;
+        }
+        // Python supplies already-encoded audit and evidence overlays. Retain
+        // their spelling as well as the original order of the stored entry.
+        let item = self.entry_text(id)?.unwrap_or_else(|| "null".into());
+        let statements = serde_json::to_string(&statements).map_err(value_error)?;
+        let accounts = serde_json::to_string(&accounts).map_err(value_error)?;
+        Ok(format!(
+            r#"{{"entry":{item},"changes":{changes},"statements":{statements},"evidence":{evidence},"accounts":{accounts}}}"#
+        ))
+    }
+
+    #[pyo3(signature = (id_json, data, next))]
+    fn review_reply<'py>(
+        &self,
+        py: Python<'py>,
+        id_json: &str,
+        data: Option<&str>,
+        next: Option<&str>,
+    ) -> PyResult<Bound<'py, PyBytes>> {
+        let page = match data {
+            Some(data) => json!({"status": "available", "data": data, "next": next}),
+            None => json!({"status": "invalid_cursor"}),
+        };
+        let text = String::from_utf8(response::tool_json(&page, false)?).map_err(value_error)?;
+        response::mcp(py, id_json, &text)
     }
 
     #[pyo3(signature = (contains="", limit=150, *, cutoff="9999-12-31", exclude=None))]
@@ -130,6 +285,14 @@ impl Snapshot {
                 to_python(py, manifest)?,
             ],
         )
+    }
+}
+
+impl Snapshot {
+    fn raw_entry(&self, id: &str) -> Option<&Value> {
+        self.inner
+            .entry_location(id)
+            .map(|(path, row)| &self.wire[path][row])
     }
 }
 

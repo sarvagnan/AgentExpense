@@ -57,6 +57,7 @@ def check_review_transport(settings, work, *, stop=None):
         ('tools/list', {}),
         ('tools/call', {'name': 'review_pending'}),
         ('tools/call', {'name': 'review_evidence', 'arguments': {'evidence_id': '../ledger.json'}}),
+        ('tools/call', {'name': 'review_entry', 'arguments': {'entry_id': 'f' * 16}}),
         ('tools/call', {'name': 'review_precedent', 'arguments': {'entry_id': 'f' * 16}}),
         ('tools/call', {'name': 'review_period_checks'}),
         ('tools/call', {'name': 'review_run_facts'}),

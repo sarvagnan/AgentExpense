@@ -19,6 +19,7 @@ sys.path.insert(0, str(APPLICATION / 'scripts/ledger'))
 from audit import records, reject_invisible
 from audit_changes import IDENTITY, bounded_read, read_jj, require_repository
 from store import entries, load
+from core_reads import PinnedCore
 
 PAGE, HISTORY_BYTES, PIXELS = 24 * 1024, 16 * 1024 * 1024, 4_000_000
 SOURCE = UPLOAD_FILE_BYTES
@@ -211,6 +212,10 @@ class ReviewLookup:
         self.version = None
 
     @cached_property
+    def core(self):
+        return PinnedCore(self.ledger)
+
+    @cached_property
     def lines(self):
         if not self.grant.lines:
             return {}
@@ -338,8 +343,8 @@ class ReviewLookup:
     def check(self):
         return {'status': 'expired_grant'} if time.time() >= self.grant.expires else None
 
-    def continuation(self, tool, args, value, cursor):
-        digest = hashlib.sha256(encode(value).encode()).hexdigest()
+    def continuation(self, tool, args, raw, cursor):
+        digest = hashlib.sha256(raw.encode()).hexdigest()
         binding = encode([tool, args, digest])
         def token(offset):
             mac = hmac.digest(bytes.fromhex(self.grant.key), (str(offset) + binding).encode(), 'sha256').hex()
@@ -353,20 +358,26 @@ class ReviewLookup:
         raise ValueError('invalid_cursor')
 
     def page(self, tool, args, value, cursor=None):
+        result = self.page_slice(tool, args, encode(value), cursor)
+        if result is None:
+            return {'status': 'invalid_cursor'}
+        data, following = result
+        return {'status': 'available', 'data': data, 'next': following}
+
+    def page_slice(self, tool, args, raw, cursor=None):
         # Chunk serialized JSON so even an oversized individual field can be read.
-        raw = encode(value)
         self.version = hashlib.sha256(raw.encode()).hexdigest()
         try:
-            offset, token = self.continuation(tool, args, value, cursor)
+            offset, token = self.continuation(tool, args, raw, cursor)
         except ValueError:
-            return {'status': 'invalid_cursor'}
+            return None
         end = min(len(raw), offset + PAGE // 2)
         while len(json.dumps(raw[offset:end]).encode()) > PAGE - 256:
             end = offset + (end - offset) * 3 // 4
         if self.receipts and end == len(raw):
             with self.receipts.open('a') as output:
                 output.write(encode([tool, args]) + '\n')
-        return {'status': 'available', 'data': raw[offset:end], 'next': token(end) if end < len(raw) else None}
+        return raw[offset:end], token(end) if end < len(raw) else None
 
     def pending(self, cursor=None, limit=3):
         if error := self.check():
@@ -384,7 +395,7 @@ class ReviewLookup:
                 item['statement_id'] = next((s['id'] for s in self.documents[self.ledger/'data/card-statements.json']
                                              if statement_matches(source, s)), None)
         try:
-            offset, token = self.continuation('pending', [limit], rows, cursor)
+            offset, token = self.continuation('pending', [limit], encode(rows), cursor)
         except ValueError:
             return {'status': 'invalid_cursor'}
         end = offset + limit
@@ -407,11 +418,14 @@ class ReviewLookup:
         return self.page('run_facts', [], self.grant.report, cursor)
 
     def evidence_handles(self, value):
-        return {identity: dict(label=source.get('label') or Path(source['path']).name, pages=source.get('pages'),
-                               **({'too_many_pages': self.omitted[identity]} if identity in self.omitted else {}))
-                for identity, source in self.grant.evidence.items()
-                if source.get('line') == value.get('id') and 'line' in source
-                or encode(source['path']) in encode(value)}
+        return self.evidence_handles_text(value.get('id'), encode(value))
+
+    def evidence_handles_text(self, identity, raw):
+        return {handle: dict(label=source.get('label') or Path(source['path']).name, pages=source.get('pages'),
+                             **({'too_many_pages': self.omitted[handle]} if handle in self.omitted else {}))
+                for handle, source in self.grant.evidence.items()
+                if source.get('line') == identity and 'line' in source
+                or encode(source['path']) in raw}
 
     def audit_line(self, line_id, cursor=None):
         if line_id not in self.lines:
@@ -421,11 +435,30 @@ class ReviewLookup:
             value['required'] = lookup_calls(self.grant.required[line_id])
         return self.page('audit_line', [line_id], value, cursor)
 
-    def entry(self, entry_id, cursor=None):
+    def entry_changes(self, entry_id):
         if entry_id not in self.source_entries | self.discovered:
-            return {'status': 'outside_grant'}
+            return None
         changes = [change for line in self.lines.values()
                    for change in [line, *line.get('entries', [])] if change.get('entry_id', change.get('id')) == entry_id]
+        return changes
+
+    def entry_reply(self, wire_id, entry_id, cursor=None):
+        changes = self.entry_changes(entry_id)
+        if changes is None:
+            return None
+        def query(snapshot):
+            raw = snapshot.entry_text(entry_id)
+            handles = self.evidence_handles_text(entry_id if raw is not None else None, raw or '{}')
+            body = snapshot.review_entry_text(entry_id, encode(changes), encode(handles))
+            page = self.page_slice('entry', [entry_id], body, cursor)
+            return snapshot.review_reply(wire_id, *(page or (None, None)))
+
+        return self.core.read(query, lambda: None)
+
+    def entry(self, entry_id, cursor=None):
+        changes = self.entry_changes(entry_id)
+        if changes is None:
+            return {'status': 'outside_grant'}
         item = next((e for e in entries(self.documents) if e['id'] == entry_id), None)
         accounts = self.documents[self.ledger/'data/accounts.json']['accounts']
         memberships = [s for s in self.documents[self.ledger/'data/card-statements.json']

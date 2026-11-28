@@ -24,6 +24,7 @@ class RunnerTests(unittest.TestCase):
     def module(self, source):
         name = 'fictional_runner_' + uuid.uuid4().hex
         (self.root / (name + '.py')).write_text(source)
+        importlib.invalidate_caches()
         module = importlib.import_module(name)
         self.addCleanup(sys.modules.pop, name, None)
         return module

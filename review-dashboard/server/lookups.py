@@ -138,7 +138,7 @@ class LookupStore:
                  'annotations': {'readOnlyHint': True, 'destructiveHint': False, 'openWorldHint': False}}
                 for name, (_, desc, props, req) in self.tools.items()]
 
-    def call(self, name, arguments):
+    def call(self, name, arguments, *, wire_id=None):
         if name not in self.tools:
             raise ValueError('Tool outside lookup allow-list')
         method, _, properties, required = self.tools[name]
@@ -153,6 +153,9 @@ class LookupStore:
         if error := self.review.check():
             return error
         try:
+            if wire_id is not None and name == 'review_entry':
+                if wire := self.review.entry_reply(wire_id, **arguments):
+                    return wire
             result = method(self, **arguments) if name in ('review_precedent', 'review_period_checks') else method(**arguments)
             if isinstance(result, list):
                 bounded = []

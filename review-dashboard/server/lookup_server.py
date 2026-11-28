@@ -53,8 +53,14 @@ for line in sys.stdin:
         reply(msg_id, {'tools': store.definitions()})
     elif method == 'tools/call':
         try:
-            result = store.call(msg['params']['name'], msg['params'].get('arguments', {}))
-            reply(msg_id, {'content': [{'type': 'text', 'text': json.dumps(result, ensure_ascii=False)}], 'isError': False})
+            name = msg['params']['name']
+            wire_id = json.dumps(msg_id) if review and name == 'review_entry' else None
+            result = store.call(name, msg['params'].get('arguments', {}), wire_id=wire_id)
+            if isinstance(result, bytes):
+                sys.stdout.buffer.write(result)
+                sys.stdout.buffer.flush()
+            else:
+                reply(msg_id, {'content': [{'type': 'text', 'text': json.dumps(result, ensure_ascii=False)}], 'isError': False})
         except Exception as exc:  # report tool errors to the agent
             reply(msg_id, {'content': [{'type': 'text', 'text': 'invalid_lookup' if review else f'error: {exc}'}], 'isError': True})
     else:

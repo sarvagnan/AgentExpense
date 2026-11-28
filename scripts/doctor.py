@@ -252,6 +252,16 @@ def check_python_packages(application, environ):
     return Row('Python packages', OK, f'match uv.lock (server Python {installed})')
 
 
+def check_core(application, environ):
+    if environ.get('EXPENSES_CORE') == '0':
+        return Row('Rust reads', INFO, 'disabled by EXPENSES_CORE=0')
+    server = application / 'review-dashboard/server'
+    probe = 'from core_reads import core_loader; print(bool(core_loader()))'
+    if run([str(server / '.venv/bin/python'), '-c', probe], environ, cwd=server) == 'True':
+        return Row('Rust reads', OK, 'enabled in the server interpreter')
+    return Row('Rust reads', INFO, 'optional wheel unavailable; using Python')
+
+
 def adapter_packages(application):
     """The pinned CLI adapters, read from the server source without importing it."""
     tree = ast.parse((application / 'review-dashboard/server/adapters/__init__.py').read_text())
@@ -315,7 +325,7 @@ def diagnose(application=APPLICATION, environ=None, python_version=None):
             *check_tools(environ), *check_rust(application, environ), *check_python_download(application, environ),
             check_ledger(application, environ), *check_entry_rules(selected_ledger(application, environ)),
             check_npm_packages(application),
-            check_python_packages(application, environ), check_adapter(application, environ)]
+            check_python_packages(application, environ), check_core(application, environ), check_adapter(application, environ)]
 
 
 def render(rows):

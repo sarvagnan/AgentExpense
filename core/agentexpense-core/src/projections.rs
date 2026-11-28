@@ -5,9 +5,11 @@ use std::collections::{HashMap, HashSet};
 use indexmap::IndexMap;
 use serde::{Serialize, Serializer, ser::SerializeMap};
 
-use crate::documents::{Account, Alias, Day, Entry, Posting, Rule};
+use crate::documents::{
+    Account, Alias, BalanceKind, Day, Entry, Posting, Rule, day_parts, month_len,
+};
 use crate::ledger::{ACCOUNTS, FORECAST, Ledger, SETTINGS, STATEMENTS, TRASH};
-use crate::money::{DEFAULT_PRECISION, Decimal};
+use crate::money::{CostPer, DEFAULT_PRECISION, Decimal};
 
 type Position = (usize, usize);
 type History<'a> = IndexMap<&'a str, Vec<PostingRow<'a>>>;
@@ -124,6 +126,171 @@ impl Snapshot {
 
     pub fn entry(&self, id: &str) -> Option<&Entry> {
         self.entries.get(id).map(|&position| self.get(position))
+    }
+
+    pub fn entry_location(&self, id: &str) -> Option<(&str, usize)> {
+        self.entries
+            .get(id)
+            .map(|&(year, row)| self.location((year, row)))
+    }
+
+    fn location(&self, (year, row): Position) -> (&str, usize) {
+        (
+            self.ledger.years.get_index(year).expect("indexed year").0,
+            row,
+        )
+    }
+
+    pub fn contains_id(&self, id: &str) -> bool {
+        self.entries.contains_key(id)
+            || self.ledger.forecast.0.iter().any(|rule| &*rule.id == id)
+            || self
+                .ledger
+                .statements
+                .iter()
+                .any(|row| &**row.boundaries().0 == id)
+            || self
+                .ledger
+                .trash
+                .as_ref()
+                .is_some_and(|items| items.iter().any(|row| &*row.id == id))
+    }
+
+    /// Predict the result of asking to relabel a currency in the account editor.
+    pub fn currency_reason(&self, account: &str, currency: &str) -> Option<String> {
+        if matches!(self.account_metadata(account), Some(Account::Points(_))) {
+            return Some("The programme code is fixed for a points account.".into());
+        }
+        if currency.len() != 3 || !currency.bytes().all(|c| c.is_ascii_uppercase()) {
+            return Some("Currency must be a three-letter uppercase code".into());
+        }
+        let fixed_by = |id: &str, date: &str| {
+            format!("{account}: currency is fixed by transaction {id} on {date}")
+        };
+        let is_equity = |p: &Posting| &*p.account == "Equity:Opening Balances";
+        if let Some(history) = self.accounts.get(account) {
+            let mut previous = None;
+            for position in history.postings.iter().map(|row| row.entry) {
+                if previous == Some(position) {
+                    continue;
+                }
+                previous = Some(position);
+                let entry = self.get(position);
+                let postings = &entry.postings.0;
+                let opening = postings.iter().any(is_equity)
+                    || self.ledger.manifest.start_date.as_ref() == Some(&entry.date)
+                        && postings
+                            .iter()
+                            .all(|p| p.assertion.is_some() && p.amount.value.is_zero());
+                if !opening {
+                    return Some(fixed_by(&entry.id, &entry.date));
+                }
+                if postings
+                    .iter()
+                    .any(|p| is_equity(p) && &*p.commodity == currency && p.cost.is_none())
+                {
+                    continue;
+                }
+                let mut delta = Decimal::default();
+                for posting in postings.iter().filter(|p| &*p.account == account) {
+                    if &*posting.commodity == currency {
+                        delta = delta.add(&posting.amount.value).rounded(DEFAULT_PRECISION);
+                    } else if let Some(cost) =
+                        posting.cost.as_ref().filter(|c| &*c.commodity == currency)
+                    {
+                        let mut value = cost.amount.value.clone().rounded(DEFAULT_PRECISION);
+                        if matches!(cost.per, CostPer::Unit) {
+                            value = value
+                                .multiply(&posting.amount.value.clone().rounded(DEFAULT_PRECISION))
+                                .rounded(DEFAULT_PRECISION);
+                        } else if posting.amount.value.is_negative() {
+                            value = value.negate();
+                        }
+                        delta = delta.add(&value).rounded(DEFAULT_PRECISION);
+                    }
+                }
+                if !delta.is_zero() {
+                    return Some(format!(
+                        "{account}: opening balance has no matching equity currency {currency}"
+                    ));
+                }
+            }
+        }
+        if let Some(rule) = self
+            .ledger
+            .forecast
+            .0
+            .iter()
+            .find(|rule| rule.postings.0.iter().any(|p| &*p.account == account))
+        {
+            return Some(fixed_by(&rule.id, &rule.date));
+        }
+        self.ledger
+            .statements
+            .iter()
+            .any(|statement| {
+                use crate::documents::Statement;
+                match statement {
+                    Statement::Card(row) => &*row.account == account,
+                    Statement::Bank(row) => &*row.account == account,
+                }
+            })
+            .then(|| format!("{account}: currency is fixed by a filed statement"))
+    }
+
+    pub fn rule_preview(&self, id: &str) -> Option<(Vec<usize>, u32, String)> {
+        let entry = self.entry(id)?;
+        let points = self
+            .accounts()
+            .values()
+            .filter_map(|metadata| match metadata {
+                Account::Points(meta) => Some(&*meta.currency),
+                _ => None,
+            })
+            .collect::<HashSet<_>>();
+        let money = entry
+            .postings
+            .0
+            .iter()
+            .enumerate()
+            .filter(|(_, posting)| !points.contains(&*posting.commodity))
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>();
+        if money.len() != entry.postings.0.len() {
+            let mut paid = 0;
+            for posting in &entry.postings.0 {
+                match self.account_metadata(&posting.account) {
+                    Some(Account::Points(_)) if posting.cost.is_some() => return None,
+                    Some(Account::Balance(meta))
+                        if matches!(
+                            meta.kind,
+                            BalanceKind::Bank
+                                | BalanceKind::Card
+                                | BalanceKind::Cash
+                                | BalanceKind::Wallet
+                        ) && posting.amount.value.is_negative() =>
+                    {
+                        paid += 1
+                    }
+                    _ => (),
+                }
+            }
+            if money.is_empty() || paid != 1 {
+                return None;
+            }
+        }
+        let (year, month, anchor) = day_parts(&entry.date)?;
+        let next_year = year + u32::from(month == 12);
+        if next_year > 9999 {
+            return None;
+        }
+        let next_month = month % 12 + 1;
+        let day = anchor.min(month_len(next_year, next_month));
+        Some((
+            money,
+            anchor,
+            format!("{next_year:04}-{next_month:02}-{day:02}"),
+        ))
     }
 
     pub fn entries(&self) -> Vec<&Entry> {

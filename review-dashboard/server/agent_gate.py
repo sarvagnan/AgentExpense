@@ -5,6 +5,7 @@ from functools import lru_cache
 import hashlib
 import json
 from pathlib import Path
+import sys
 import tempfile
 import threading
 import time
@@ -56,10 +57,17 @@ def fingerprint(settings, version):
     if settings.role == 'review':
         from adapters.base import LookupTools
         from bookkeeping_policy import GENERAL, REVIEW
-        inventory = list(LookupTools.for_settings(settings, probe=True).definitions)
+        from core_reads import core_loader
+        lookup = LookupTools.for_settings(settings, probe=True)
         sources = [settings.application / path for path in (GENERAL, REVIEW)]
-        sources.extend(Path(__file__).with_name(name) for name in ('review_lookup.py', 'lookups.py', 'lookup_server.py'))
-        values.update(role='review', review_inventory=inventory,
+        sources.extend(Path(__file__).with_name(name) for name in
+                       ('review_lookup.py', 'lookups.py', 'lookup_server.py', 'core_reads.py'))
+        core_digest = None
+        if loader := core_loader():
+            with open(sys.modules[loader.__module__].__file__, 'rb') as binary:
+                core_digest = hashlib.file_digest(binary, 'sha256').hexdigest()
+        values.update(role='review', review_inventory=list(lookup.definitions),
+                      review_python=lookup.command[0], review_core=core_digest,
                       review_policy=hashlib.sha256(b''.join(path.read_bytes() for path in sources)).hexdigest())
     return values
 

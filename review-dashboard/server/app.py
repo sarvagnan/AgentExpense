@@ -216,6 +216,7 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
     ledger_check.on_finished = lambda: worker.wake.set()
     from save_service import SaveService
     from data_refresh import DataRefresh
+    from core_reads import read_live
     from read_cache import ReadCache, audit_signature, ledger_signature
     saves, data_refresh = SaveService(settings), DataRefresh(settings)
     rules_cache = ReadCache(settings.ledger, signature=ledger_signature)
@@ -223,6 +224,7 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
     receipt_audit_cache = ReadCache(settings.ledger, signature=audit_signature)
     rule_match_cache = ReadCache(settings.ledger)
     account_details_cache = ReadCache(settings.ledger)
+    core_cache = ReadCache(settings.ledger)
     setup_cache = ReadCache(settings.ledger)
     statement_metadata_cache = ReadCache(settings.ledger)
 
@@ -396,11 +398,17 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
 
     @app.get('/api/rules/from-entry/{identity}')
     def rule_from_entry(identity: str):
-        from rules_service import from_entry
-        from ledger_lock import ledger_lock
+        from rules_service import from_entry, today, new_id
+
+        def query(snapshot):
+            allocated = new_id(set())
+            while snapshot.contains_id(allocated):
+                allocated = new_id(set())
+            return snapshot.rule_from_entry_json(identity, allocated, today())
+
         try:
-            with ledger_lock(settings.ledger):
-                return from_entry(settings, identity)
+            result = read_live(core_cache, query, lambda: from_entry(settings, identity))
+            return Response(result, media_type='application/json') if isinstance(result, bytes) else result
         except ValueError as exc: raise HTTPException(404, str(exc)) from exc
 
     @app.post('/api/rules/operations/{identity}')
@@ -572,8 +580,14 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
     @app.get('/api/accounts/details')
     def account_details_read(account: str):
         from currency_settings import account_details
+
+        def build():
+            return read_live(core_cache, lambda snapshot: snapshot.account_details_json(account),
+                             lambda: account_details(settings, account), locked=True)
+
         try:
-            return account_details_cache.get(lambda: account_details(settings, account), key=account)
+            result = account_details_cache.get(build, key=account)
+            return Response(result, media_type='application/json') if isinstance(result, bytes) else result
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
 

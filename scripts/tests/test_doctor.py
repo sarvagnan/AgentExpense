@@ -106,7 +106,7 @@ class DoctorTests(DoctorFixture):
         self.assertEqual({name: row.status for name, row in rows.items()}, {
             'AgentExpense': 'ok', 'Python': 'ok', 'fnm': 'ok', 'Node': 'ok', 'Node pin': 'ok', 'npm': 'ok', 'uv': 'ok',
             'hledger': 'ok', 'jpegtran': 'ok', 'oxipng': 'ok', 'jj / git': 'ok', 'Ledger': 'info',
-            'npm packages': 'ok', 'Python packages': 'ok', 'Agent adapter': 'ok'})
+            'npm packages': 'ok', 'Python packages': 'ok', 'Rust reads': 'info', 'Agent adapter': 'ok'})
         self.assertEqual(rows['Ledger'].detail, 'no ledger selected (tests use fixtures/ledgers/asha)')
         self.assertIn('3.11.1', rows['Python'].detail)
         self.assertIn('3.14.7', rows['Python packages'].detail)

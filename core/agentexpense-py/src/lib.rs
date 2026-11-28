@@ -1,5 +1,6 @@
 //! Python bindings for the shared ledger logic.
 
+mod response;
 mod snapshot;
 
 use pyo3::exceptions::PyValueError;
@@ -43,5 +44,9 @@ fn agentexpense_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(snapshot::load_snapshot, module)?)?;
     module.add_function(wrap_pyfunction!(snapshot::balance, module)?)?;
     module.add_function(wrap_pyfunction!(snapshot::unbalanced, module)?)?;
+    module.add(
+        "SnapshotChanged",
+        module.py().get_type::<snapshot::SnapshotChanged>(),
+    )?;
     module.add_class::<snapshot::Snapshot>()
 }

@@ -41,7 +41,7 @@ With the application's `scripts/ledger` on the Python import path,
 `agentexpense_core.load_snapshot(root)` returns an immutable snapshot. Its
 `signature` is the key from `store.store_signature(root)`, including the
 composed Python model and file identities. The binding checks the key before
-and after reading, and refuses to publish a snapshot across a revision change.
+and after reading, and raises `SnapshotChanged` across a revision change.
 A caller still coordinates with writers when building a committed view.
 `documents()`, `manifest()` and `extension_definitions()` expose plain
 document values. Projection results are fresh Python values on each call.
@@ -54,9 +54,16 @@ document values. Projection results are fresh Python values on each call.
 | `posting_history(name)`, `histories()`, `balances_on(name, day)` | Posting order and running sums from `confirmed_balances.failures` and the account selection in `confirmed_balances.correction_locks`. Date queries return the last balance through that day |
 | `rule_list()`, `match_inputs()` | Forecast order and `next_due` from `rules_service._snapshot`, plus the exact input tuple from `rules_service.match_inputs` |
 
-Agent grant and cutoff enforcement, audit overlays, editability and rule
-ranking stay with the existing Python callers. The production server and
-ledger commands still use Python.
+The server uses the wheel when it imports and `EXPENSES_CORE` is unset or
+different from `0`. Account details and rule previews share a native snapshot
+per store signature. Review entry lookup over MCP uses the grant's pinned
+store revision. These endpoints return the JSON bytes produced by Rust.
+Python handles Add and Review account alias searches, grants, Review audit
+overlays and cursor and receipt rules. The direct adapters retain their
+Python object caches for tool callers. A store revision change during a native
+load falls back to Python silently. Other native read errors log their
+exception class before falling back.
+`make doctor` reports whether the optional wheel is enabled.
 
 ## Build and test
 
@@ -83,9 +90,15 @@ setting for the server's CPython 3.15 interpreter.
 `make test-core` runs workspace tests and Python parity tests for all checked-in
 ledgers, a generated large ledger and validator mutations. The Python tests
 skip if the wheel is missing. CI sets `AGENTEXPENSE_REQUIRE_CORE=1` to require
-it. Keep these checks separate from `make test` while the server uses Python.
+it. The ordinary server suite exercises both backends when the wheel is installed.
 
 ## Benchmark
+
+`make bench-reads ARGS="--fixture both --entries 4500 --repeats 20"` compares
+the HTTP requests and in-process lookup tool calls. It reports cold, warm and
+writer-lock timings in milliseconds. The writer holds the real ledger lock
+for a controlled interval before atomically replacing an unchanged document.
+The account alias rows use Python in both modes.
 
 ```sh
 make core

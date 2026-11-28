@@ -16,6 +16,26 @@ use serde_json::Value;
 /// Read and validate the selected directory. Callers coordinate with writers
 /// before publishing the resulting immutable snapshot under a revision key.
 pub fn load(root: &Path, application: &Path) -> Result<Snapshot, DocumentError> {
+    load_inner(root, application, |_, _| {})
+}
+
+/// Keep original object order for Python read responses and cursor digests.
+pub fn load_with_documents(
+    root: &Path,
+    application: &Path,
+) -> Result<(Snapshot, serde_json::Map<String, Value>), DocumentError> {
+    let mut documents = serde_json::Map::new();
+    let snapshot = load_inner(root, application, |path, value| {
+        documents.insert(path.to_owned(), value.clone());
+    })?;
+    Ok((snapshot, documents))
+}
+
+fn load_inner(
+    root: &Path,
+    application: &Path,
+    mut keep: impl FnMut(&str, &Value),
+) -> Result<Snapshot, DocumentError> {
     if !root.join(MANIFEST).exists() {
         return Err(DocumentError::new(
             MANIFEST,
@@ -37,6 +57,12 @@ pub fn load(root: &Path, application: &Path) -> Result<Snapshot, DocumentError> 
     let trash = optional(root, TRASH)?;
 
     extension_names(&years, trash.as_ref(), &extensions)?;
+    keep(ACCOUNTS, &accounts);
+    for (path, value) in &years {
+        keep(path, value);
+    }
+    keep(FORECAST, &forecast);
+    keep(STATEMENTS, &statements);
     let accounts = typed(ACCOUNTS, accounts, &extensions)?;
     let years = years
         .into_iter()

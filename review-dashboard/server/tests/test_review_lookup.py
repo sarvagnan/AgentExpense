@@ -4,11 +4,13 @@ import io
 import json
 import os
 import subprocess
+import sys
 import time
 from unittest.mock import patch
 
 from agent_gate import fingerprint, get_gate
 from agent_pause import AgentPause
+from core_reads import core_loader
 from support import Fixture, entry, posting
 from settings import Settings
 
@@ -118,6 +120,10 @@ class ReviewLookupTests(Fixture):
         self.assertEqual(fingerprint(inherited, 'fixture'), fingerprint(distinct, 'fixture'))
         review_fingerprint = fingerprint(review, 'fixture')
         self.assertEqual(review_fingerprint['role'], 'review')
+        self.assertEqual(review_fingerprint['review_python'], sys.executable)
+        self.assertEqual(bool(review_fingerprint['review_core']), core_loader() is not None)
+        with patch.dict(os.environ, EXPENSES_CORE='0'):
+            self.assertIsNone(fingerprint(review, 'fixture')['review_core'])
         self.assertIn('review_evidence', {tool['name'] for tool in review_fingerprint['review_inventory']})
         add_gate, review_gate = get_gate(distinct), get_gate(review)
         add_gate.save_cache({'state': 'ready'})
