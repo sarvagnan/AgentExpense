@@ -166,6 +166,7 @@ class CommittedReviewTests(Fixture):
         path = audit_path(self.ledger, record)
         path.parent.mkdir(exist_ok=True)
         path.write_text(json.dumps(record) + '\n' + json.dumps(hand) + '\n')
+        Image.new('RGB', (10, 10), 'black').save(proof)
         self.checkpoint('Fictional committed review fixture')
         revision = self.jj('log', '-r', 'main', '--no-graph', '-T', 'commit_id')
         dump(expenses, [{**original, 'description': 'Uncommitted edit'}])
@@ -174,7 +175,8 @@ class CommittedReviewTests(Fixture):
         snapshot = committed_snapshot(self.ledger, self.base, revision)
         review, required, _ = scope(self.ledger, self.base, revision, snapshot, dict(lines=[record['id'], hand['id']], rules={}))
         grant = replace(review.grant, required=required)
-        self.assertEqual(len(grant.evidence), 2)
+        self.assertEqual([source['revision'] for source in grant.evidence.values()],
+                         [revision, original_revision, revision])
         evidence = next(iter(grant.evidence))
         task = review_task(self.settings, self.base, grant, 'Review the committed batch.', {}, time.monotonic() + 30)
         tools = task.lookups
@@ -182,7 +184,10 @@ class CommittedReviewTests(Fixture):
         self.assertIn('Weekly review policy', task.prompt)
         calls = [('review_pending', {}), ('review_entry', {'entry_id': identity}),
                  ('review_evidence', {'evidence_id': evidence})]
-        self.assertEqual(len(tools.images), 2)
+        self.assertEqual(len(tools.images), 3)
+        for image, color in zip(tools.images, [(0, 0, 0), (255, 255, 255), (0, 0, 0)]):
+            with Image.open(image) as prepared:
+                self.assertEqual(prepared.getpixel((0, 0)), color)
         history = json.loads(tools.call('review_revision', {'line_id': hand['id']})['data'])
         self.assertEqual(history['commit'], original_revision)
         self.assertIn('Bills/folder/receipt.png', history['diff'])

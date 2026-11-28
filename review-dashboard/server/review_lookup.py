@@ -97,7 +97,7 @@ class ReviewGrant:
     rule_sources: dict = field(default_factory=dict)
 
 
-def issue_grant(root, work, revision, lines, evidence=None, *, rules=(), timeout=180, snapshot=None):
+def issue_grant(root, work, revision, lines, evidence=None, *, rules=(), timeout=180, snapshot=None, documents=None):
     if not re.fullmatch(COMMIT, revision):
         raise ValueError('invalid_revision')
     if max(len(lines), len(rules)) > 3:
@@ -108,8 +108,15 @@ def issue_grant(root, work, revision, lines, evidence=None, *, rules=(), timeout
     scoped = {row['id']: row for row in records(snapshot) if row['id'] in lines}
     if len(scoped) != len(lines):
         raise ValueError('invalid_batch_lines')
-    for row in scoped.values():
-        paths = evidence_paths(row)
+    linked = {identity: line_entry_ids(row) for identity, row in scoped.items()}
+    entry_ids = set().union(*linked.values())
+    cited, alternate = {}, []
+    if entry_ids:
+        documents = load(snapshot) if documents is None else documents
+        cited = {entry['id']: entry['evidence'] for entry in entries(documents) if entry['id'] in entry_ids}
+    for identity, row in scoped.items():
+        current_paths = {path for entry_id in linked[identity] for path in cited.get(entry_id, ()) if path.startswith('Bills/')}
+        paths = evidence_paths(row) | current_paths
         sources = {path: revision for path in sorted(paths)}
         if row['kind'] == 'change' and (info := recorded_revision(root, revision, row)):
             for change in row['paths']:
@@ -117,10 +124,28 @@ def issue_grant(root, work, revision, lines, evidence=None, *, rules=(), timeout
                     sources[change['path']] = info['parents'][0] if change['status'] == 'removed' else info['commit']
                 if change.get('source', '').startswith('Bills/'):
                     sources[change['source']] = info['parents'][0]
-        for path, commit in sources.items():
-            handle = hashlib.sha256(encode([row['id'], path]).encode()).hexdigest()[:32]
-            evidence.setdefault(handle, {'path': path, 'line': row['id'], 'revision': commit})
+        # A hand change can have a historical version of the same file.
+        current = [(path, revision) for path in sorted(current_paths) if sources[path] != revision]
+        for path, commit in [*sources.items(), *current]:
+            key = [identity, path]
+            handle = hashlib.sha256(encode(key).encode()).hexdigest()[:32]
+            if handle in evidence and evidence[handle].get('revision', revision) != commit:
+                previous = handle
+                handle = hashlib.sha256(encode([*key, commit]).encode()).hexdigest()[:32]
+                if handle not in evidence:
+                    alternate.append((previous, handle))
+            evidence.setdefault(handle, {'path': path, 'line': identity, 'revision': commit})
     validate_evidence(root, revision, evidence.values())
+    for previous, handle in alternate:
+        source = evidence[previous]
+        original = source.get('revision', revision)
+        current = evidence[handle]['revision']
+        if original and (blob := git(root, 'ls-tree', '-z', original, '--', source['path'])) and blob == git(
+                root, 'ls-tree', '-z', current, '--', source['path']):
+            # Preserve the existing handle and visual order when the file is identical.
+            if current == revision:
+                source['revision'] = current
+            del evidence[handle]
     return ReviewGrant(str(snapshot), revision, tuple(lines), tuple(rules), evidence, expires, secrets.token_hex(32))
 
 
@@ -154,6 +179,11 @@ def evidence_paths(row):
     value = source_records(row)
     return {path for key, many in [('filed_path', False), ('source', False), ('evidence', True), ('sources', True)]
             for path in identifiers(value, key, many=many) if path.startswith('Bills/')}
+
+
+def line_entry_ids(row):
+    from review_decisions import targets
+    return targets(row)[0] | set(identifiers(source_records(row), 'entry-id'))
 
 
 def identifiers(value, key, *, many=False):
@@ -193,8 +223,7 @@ class ReviewLookup:
 
     @cached_property
     def source_entries(self):
-        from review_decisions import targets
-        return set().union(*(targets(line)[0] for line in self.lines.values()))
+        return set().union(*(line_entry_ids(line) for line in self.lines.values()))
 
     def registry(self):
         tools = {}
@@ -393,11 +422,10 @@ class ReviewLookup:
         return self.page('audit_line', [line_id], value, cursor)
 
     def entry(self, entry_id, cursor=None):
+        if entry_id not in self.source_entries | self.discovered:
+            return {'status': 'outside_grant'}
         changes = [change for line in self.lines.values()
                    for change in [line, *line.get('entries', [])] if change.get('entry_id', change.get('id')) == entry_id]
-        if entry_id not in self.discovered and not changes and not any(
-                entry_id in identifiers(source_records(line), 'entry-id') or entry_id in (line.get('entry_ids') or []) for line in self.lines.values()):
-            return {'status': 'outside_grant'}
         item = next((e for e in entries(self.documents) if e['id'] == entry_id), None)
         accounts = self.documents[self.ledger/'data/accounts.json']['accounts']
         memberships = [s for s in self.documents[self.ledger/'data/card-statements.json']
@@ -452,8 +480,11 @@ class ReviewLookup:
             return {'status': 'revision_unavailable'}
         if not 0 <= parent_index < len(info['parents']):
             return {'status': 'invalid_parent'}
+        files = 'glob:data/** ~ glob:data/additions/** ~ glob:data/prices/** | glob:Bills/**'
+        if any(change['path'] == 'ledger.json' for change in line.get('paths', [])):
+            files += ' | ledger.json'
         patch = read_jj(self.root, 'diff', '--from', info['parents'][parent_index], '--to', info['commit'],
-                        '--git', 'glob:data/** ~ glob:data/additions/** ~ glob:data/prices/** | glob:Bills/**', limit=HISTORY_BYTES)
+                        '--git', files, limit=HISTORY_BYTES)
         return self.page('revision', [line_id, parent_index], dict(info, diff=patch, paths=line.get('paths'),
                          entries=line.get('entries'), rules=line.get('rules'), moved=bool(line.get('commit') and line['commit'] != info['commit'])), cursor)
 

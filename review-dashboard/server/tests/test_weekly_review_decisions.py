@@ -1,10 +1,12 @@
 """Weekly review decisions through the fake batch adapter and normal save routes."""
 from copy import deepcopy
+import json
 from secrets import token_hex
 
 from support import Fixture, posting, rule
 
 import audit
+from adapters.base import Result
 from corrections import wire_entry
 from store import dump
 import test_review
@@ -19,11 +21,21 @@ class WeeklyReviewDecisionTests(Fixture):
 
     def review_suggestions(self, *items, rules=()):
         from weekly_review_batch import freeze_run
-        answer = dict(lines=[dict(line=line, verdict='issue', note='Check the saved details',
-                                  decide='Should the saved details change?', evidence=[],
-                                  suggestion=suggestion) for line, suggestion in items], rules=list(rules))
+
+        def review(task):
+            evidence = {}
+            for item in task.lookups.call('review_pending', {})['items']:
+                line = item['id']
+                source = json.loads(task.lookups.call('review_audit_line', {'line_id': line})['data'])
+                evidence[line] = list(source['evidence'])
+            return Result(dict(lines=[dict(line=line, verdict='issue', note='Check the saved details',
+                                           decide='Should the saved details change?', evidence=evidence[line],
+                                           suggestion=suggestion) for line, suggestion in items], rules=list(rules)))
+
         self.checkpoint('Fictional sources for checked suggestions')
-        result = self.run_batch(freeze_run(self.settings), self.reviewer(answer))
+        adapter = self.reviewer(None)
+        adapter.run.side_effect = review
+        result = self.run_batch(freeze_run(self.settings), adapter)
         self.assertEqual(result['status'], 'committed', result)
         return {row['line_id']: row for row in audit.records(self.ledger) if row['kind'] == 'review'}
 

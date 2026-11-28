@@ -16,6 +16,7 @@ that fails and keep its output.
 
 - Keep paragraphs in hand-entered, agent-proposed and receipt notes, with every journal line safely commented.
 - Read weekly-review evidence files up to the 25 MiB upload limit.
+- Let the weekly reviewer open evidence attached to an entry after its original save and check the old and new names for ledger renames.
 - Allow ten weekly reviewer replies per issue and show what the owner can do when that limit is reached.
 - Time out a hung dashboard data load, retry once automatically, and offer manual Retry if it still cannot load.
 - Ask for explicit confirmation before shorter time limits immediately remove items or move saved work to Trash.

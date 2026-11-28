@@ -112,10 +112,12 @@ def remaining(batch, records, rules, plan):
     return selected
 
 
-def scope(root, work, revision, snapshot, batch):
+def scope(root, work, revision, snapshot, batch, *, documents=None):
     lines = list(dict.fromkeys([*batch['lines'], *(s for sources in batch['rules'].values() for s in sources)]))
-    grant = issue_grant(root, work, revision, lines, rules=batch['rules'], snapshot=snapshot)
+    documents = load(snapshot) if documents is None else documents
+    grant = issue_grant(root, work, revision, lines, rules=batch['rules'], snapshot=snapshot, documents=documents)
     review = ReviewLookup(root, grant)
+    review.documents = documents
     required = {line: [('audit_line', [line])] for line in lines}
     for item in review.lines.values():
         line = item['id']
@@ -279,13 +281,14 @@ def _run_batch(settings, plan_path, batch_number, batch, one_turn, cancel, deadl
                 return dict(status='busy')
             if marker:
                 return dict(status='committed', marker=marker)
-        selected = remaining(batch, records, load(snapshot)[snapshot / 'data/forecast.json'], plan)
+        documents = load(snapshot)
+        selected = remaining(batch, records, documents[snapshot / 'data/forecast.json'], plan)
         if not any(selected.values()):
             if state.get('answer'):
                 save(path, {})
                 return dict(status='stale', remaining=0)
             return dict(status='empty')
-        review, required, versions = scope(root, work, revision, snapshot, selected)
+        review, required, versions = scope(root, work, revision, snapshot, selected, documents=documents)
         signature = dict(selected=selected, versions=versions, profile=[reviewer.adapter, reviewer.model, reviewer.effort])
         if state.get('answer') and (state['signature'] != signature or
                                     state.get('revision') != revision and not suggestions_current(settings, review, state['answer'])):
@@ -390,8 +393,9 @@ def _run_batch(settings, plan_path, batch_number, batch, one_turn, cancel, deadl
                     with TemporaryDirectory(dir=work) as latest:
                         latest = Path(latest)
                         snap = committed_snapshot(root, latest, current)
-                        updated = remaining(batch, audit.records(snap), load(snap)[snap/'data/forecast.json'], plan)
-                        latest_review, _, latest_versions = (scope(root, latest, current, snap, updated)
+                        latest_documents = load(snap)
+                        updated = remaining(batch, audit.records(snap), latest_documents[snap/'data/forecast.json'], plan)
+                        latest_review, _, latest_versions = (scope(root, latest, current, snap, updated, documents=latest_documents)
                                                               if updated == selected else (None, None, None))
                         if latest_versions != versions or not suggestions_current(settings, latest_review, state['answer']):
                             save(path, {})

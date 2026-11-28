@@ -4,7 +4,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock, patch
 
-from support import Fixture, png, posting, rule
+from support import Fixture, entry, png, posting, rule
 
 import audit
 from adapters.base import Result
@@ -15,8 +15,8 @@ from transactions import Transaction
 class WeeklyReviewBatchTests(Fixture):
     clock = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
-    def add(self, *, files=(), entry_id=None, **fields):
-        row = audit.event('draft', draft_id='f' * 32, outcome='failed', text='Fictional expense',
+    def add(self, *, files=(), entry_id=None, outcome='failed', **fields):
+        row = audit.event('draft', draft_id='f' * 32, outcome=outcome, text='Fictional expense',
                           saved_at=None, pieces=None, files=list(files), questions=[], runs=[], proposal=None,
                           doubts=[], check_errors=[], error=None, **fields)
         self.clock += timedelta(seconds=1)
@@ -41,6 +41,90 @@ class WeeklyReviewBatchTests(Fixture):
         from weekly_review_batch import run_batch
         with patch('adapters.get_adapter', return_value=adapter):
             return run_batch(replace(self.settings, timeout=15), path, batch, **options)
+
+    def file_later_receipt(self):
+        from PIL import Image
+
+        original, added = 'Bills/first.png', 'Bills/later.png'
+        identity = '0000000000000001'
+        receipt = entry(identity, '2026-01-02', 'Fictional expense',
+                        [posting('Assets:Cash', '-10.00'), posting('Expenses:Food', '10.00')], evidence=[original])
+        expenses = self.ledger / 'data/expenses/2026.json'
+        (self.ledger / original).write_bytes(png())
+        dump(expenses, [receipt])
+        line = self.add(entry_id=identity, outcome='added', files=[dict(original_name='first.png', filed_path=original)])
+        self.checkpoint('Add fictional expense')
+        receipt['evidence'].append(added)
+        dump(expenses, [receipt])
+        Image.new('RGB', (16, 16), 'green').save(self.ledger / added)
+        (self.ledger / 'Bills/unrelated.png').write_bytes(png())
+        self.checkpoint('File a second fictional receipt')
+        return line, identity, (self.ledger / added).read_bytes()
+
+    def test_review_opens_later_filed_entry_receipt_from_the_pinned_revision(self):
+        from weekly_review_batch import freeze_run
+
+        line, identity, pinned_receipt = self.file_later_receipt()
+        path = freeze_run(self.settings)
+        (self.ledger / 'Bills/later.png').write_bytes(b'Uncommitted receipt')
+
+        def inspect(task):
+            call = task.lookups.call
+            pending, = call('review_pending', {})['items']
+            record = json.loads(call('review_audit_line', {'line_id': line})['data'])
+            actual = json.loads(call('review_entry', {'entry_id': identity})['data'])
+            self.assertEqual(actual['evidence'], record['evidence'])
+            self.assertEqual(pending['evidence_ids'], list(actual['evidence']))
+            self.assertEqual([source['label'] for source in actual['evidence'].values()], ['first.png', 'later.png'])
+            self.assertEqual([image.read_bytes() for image in task.images], [png(), pinned_receipt])
+            for index, handle in enumerate(actual['evidence'], 1):
+                result = json.loads(call('review_evidence', {'evidence_id': handle})['data'])
+                self.assertEqual(result['visuals'], [dict(page=1, image=index)])
+            self.assertEqual(call('review_evidence', {'evidence_id': 'Bills/unrelated.png'}), {'status': 'outside_grant'})
+            return Result(self.answer(line))
+
+        adapter = self.reviewer(None)
+        adapter.run.side_effect = inspect
+        self.assertEqual(self.run_batch(path, adapter, one_turn=True)['status'], 'prepared')
+        (self.ledger / 'Bills/later.png').write_bytes(pinned_receipt)
+        self.assertEqual(self.run_batch(path, adapter, one_turn=True)['status'], 'committed')
+
+    def test_later_filed_entry_receipt_uses_batch_visual_limits(self):
+        from review_lookup import ReviewLookup, issue_grant
+
+        line, _, _ = self.file_later_receipt()
+        revision = self.jj('log', '-r', 'main', '--no-graph', '-T', 'commit_id')
+        grant = issue_grant(self.ledger, self.base, revision, [line])
+        self.assertEqual([source['path'] for source in grant.evidence.values()], ['Bills/first.png', 'Bills/later.png'])
+        for limit, value in [('VISUAL_LIMIT', 1), ('VISUAL_BYTES', len(png()))]:
+            with self.subTest(limit=limit), patch('review_lookup.' + limit, value):
+                lookup = ReviewLookup(self.ledger, grant)
+                self.assertEqual(len(lookup.images(self.base)), 1)
+                _, later = grant.evidence
+                self.assertEqual(lookup.evidence(later)['status'], 'too_many_pages')
+
+    def test_review_compares_ledger_names_at_the_setting_change(self):
+        from currency_settings import update_name
+        from store import read_json
+        from weekly_review_batch import freeze_run
+
+        old = read_json(self.ledger / 'ledger.json')['name']
+        renamed = update_name(self.settings, 'River Ledger')['commit_id']
+        line = audit.records(self.ledger)[-1]['id']
+        update_name(self.settings, 'Hill Ledger')
+
+        def inspect(task):
+            call = task.lookups.call
+            call('review_audit_line', {'line_id': line})
+            change = json.loads(call('review_revision', {'line_id': line})['data'])
+            self.assertEqual(change['commit'], renamed)
+            self.assertIn(f'-  "name": "{old}",', change['diff'])
+            self.assertIn('+  "name": "River Ledger",', change['diff'])
+            return Result(self.answer(line))
+
+        adapter = self.reviewer(None)
+        adapter.run.side_effect = inspect
+        self.assertEqual(self.run_batch(freeze_run(self.settings), adapter)['status'], 'committed')
 
     def test_review_retry_names_missing_evidence_page_for_both_profiles(self):
         from review_lookup import encode

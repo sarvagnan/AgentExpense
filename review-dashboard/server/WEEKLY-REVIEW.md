@@ -26,9 +26,10 @@ the reviewer is asking you to decide.
 
 A reviewer can send ten replies per finding in the server's local week. Ten
 rounds should be enough to clarify an expense. At that point, choose **Keep as
-is**, edit the entry, or wait until next week to continue. The reviewer can read
-each uploaded source up to 25 MiB. Up to 20 prepared visuals totalling 16 MiB
-keep each batch's model request bounded.
+is**, edit the entry, or wait until next week to continue. The reviewer can open
+evidence linked to an entry in the reviewed revision, including files attached
+after the original save. Each source can be up to 25 MiB. Up to 20 prepared
+visuals totalling 16 MiB keep each batch's model request bounded.
 
 For a proposed rule removal, open **Rules** from the item and choose **Remove**
 or **Keep**. A review verdict by itself makes no financial change.

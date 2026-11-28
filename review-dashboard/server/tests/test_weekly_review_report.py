@@ -114,11 +114,11 @@ class WeeklyReviewReportTests(Fixture):
                 self.assertIn(question, task.prompt)
                 item, = task.lookups.call('review_pending', {})['items']
                 self.assertEqual(item['id'], linked)
-                task.lookups.call('review_audit_line', {'line_id': linked})
-                task.lookups.call('review_entry', {'entry_id': entry_id})
+                for call in item['required']:
+                    self.assertEqual(task.lookups.call(call['tool'], call['arguments'])['status'], 'available')
                 matched.append(item)
                 if len(matched) == 1:
-                    verdict = dict(line=linked, verdict='issue', note=issue['note'], decide=question, evidence=[],
+                    verdict = dict(line=linked, verdict='issue', note=issue['note'], decide=question, evidence=item['evidence_ids'],
                                    suggestion={'kind': 'question-only'})
                 else:
                     verdict = dict(line=linked, verdict='ok', note='Checked the linked line')

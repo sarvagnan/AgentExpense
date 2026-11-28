@@ -161,10 +161,8 @@ def prepare(weekly, revision, issue, exchange, deadline):
                             timeout=deadline - time.monotonic())
         review = ReviewLookup(weekly.root, grant)
         from review_decisions import targets
-        from store import entries
-        entry_ids, rule_ids = targets(review.lines[issue['line_id']])
-        linked = [e for e in entries(review.documents) if e['id'] in entry_ids]
-        linked += [r for r in review.documents[review.ledger / 'data/forecast.json'] if r['id'] in rule_ids]
+        _, rule_ids = targets(review.lines[issue['line_id']])
+        linked = [r for r in review.documents[review.ledger / 'data/forecast.json'] if r['id'] in rule_ids]
         for item in linked:
             for path in [*item['evidence'], *(item.get('bill') or {}).get('evidence', [])]:
                 if path.startswith('Bills/') and not any(f['path'] == path for f in grant.evidence.values()):
