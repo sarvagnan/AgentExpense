@@ -29,15 +29,26 @@ export async function runAdd({page,base,persona,engine,theme,width,height,stage,
  record('6e stable input top, late completion preserves words/focus/caret, polite announcements, examples, real result states and three-row visit recovery');
  for(const [state,name] of [['reading','statement-reading'],['found','statement-decisions'],['applied','statement-applied']]){const item=await control('add-statement-state',{state});await visit([item]);await expect(list).toContainText(state==='reading'?'Reading':state==='found'?'Needs decisions':'Applied');await shots(name);}
  await quiesce();await control('reset-workflows',{});await resetDrafts({persona,empty:true});await control('gate',{state:'ready'});const seed=await control('rules',{});await go('add/');const usual=page.getByRole('complementary',{name:'Usual payment'});
- await words.fill('Birch rent 100 '+seed.currency);await usual.getByRole('button',{name:'Add as usual'}).click();await expect(words).toHaveValue('');await expect(words).toBeFocused();
+ const paymentDate=usual.getByLabel('Payment date'),addUsual=usual.getByRole('button',{name:'Add as usual',exact:true});
+ // Exercise the late-payment choice on a known date regardless of the day the suite runs.
+ await words.fill('Birch rent 100 '+seed.currency);
+ await paymentDate.fill('2026-11-12');
+ await expect(usual.getByRole('group',{name:/Date from/})).toBeVisible();
+ await expect(addUsual).toBeDisabled();
+ await usual.getByLabel('This payment only',{exact:true}).check();
+ await expect(addUsual).toBeEnabled();
+ await addUsual.click();await expect(words).toHaveValue('');await expect(words).toBeFocused();
  let added;await expect.poll(async()=>{added=(await get('drafts?include_added=true')).find(d=>d.text.startsWith('Birch rent'));return added?.state;},{timeout:180000}).toBe('added');await refresh();const open=list.getByRole('link',{name:'Open entry',exact:true});await visibleAboveBar(open);await shots('rule');
  await list.getByRole('button',{name:'More',exact:true}).click();await visibleAboveBar(open);await expect(list.getByRole('button',{name:'Undo',exact:true})).toHaveCount(0);await shots('rule-more');
  await words.fill('Lunch 14 cash');await visibleAboveBar(open);await words.fill('');assert.equal(await position(),top);
+ record('Add as usual waits for a late payment date choice, then saves with This payment only');
  // Both choices use the production correction transaction, with the filed receipt kept.
  for(const answer of ['keep','use']){
-  await quiesce();await control('reset-workflows',{});await resetDrafts({persona,empty:true});await control('gate',{state:'ready'});await control('rules',{});await control('receipt-answer',{amount:'120.00'});await go('add/');await words.fill('Birch rent today');
-  const receipt=Buffer.from(await(await fetch(base+'__test/receipt',{method:'POST'})).arrayBuffer());await page.getByLabel('Upload files',{exact:true}).setInputFiles({name:'Fictional-receipt.png',mimeType:'image/png',buffer:receipt});await expect(page.locator('.pending-upload')).toHaveCount(0);await usual.getByRole('button',{name:'Add as usual'}).click();
-  await expect.poll(async()=>{added=(await get('drafts?include_added=true')).find(d=>d.text==='Birch rent today');return added?.receipt_reading?.state;},{timeout:180000}).toBe('question');await refresh();const receiptRow=list.locator('.receipt-inline');
+  await quiesce();await control('reset-workflows',{});await resetDrafts({persona,empty:true});await control('gate',{state:'ready'});const {rules}=await control('rules',{});await control('receipt-answer',{amount:'120.00'});await go('add/');await words.fill('Birch rent');
+  const receipt=Buffer.from(await(await fetch(base+'__test/receipt',{method:'POST'})).arrayBuffer());await page.getByLabel('Upload files',{exact:true}).setInputFiles({name:'Fictional-receipt.png',mimeType:'image/png',buffer:receipt});await expect(page.locator('.pending-upload')).toHaveCount(0);
+  await paymentDate.fill(rules.find(rule=>rule.description==='Birch rent').date);
+  await addUsual.click();
+  await expect.poll(async()=>{added=(await get('drafts?include_added=true')).find(d=>d.text==='Birch rent');return added?.receipt_reading?.state;},{timeout:180000}).toBe('question');await refresh();const receiptRow=list.locator('.receipt-inline');
   await visibleAboveBar(receiptRow.getByRole('button',{name:'Use the receipt'}));await visibleAboveBar(receiptRow.getByRole('button',{name:'Keep the entry'}));await shots('receipt-question');
   await words.fill('Lunch 14 cash');await expect(understood).toBeVisible();await visibleAboveBar(receiptRow.getByRole('button',{name:'Use the receipt'}));await visibleAboveBar(receiptRow.getByRole('button',{name:'Keep the entry'}));
   await receiptRow.getByRole('button',{name:'More'}).click();await visibleAboveBar(receiptRow.getByRole('button',{name:'Use the receipt'}));await visibleAboveBar(receiptRow.getByRole('button',{name:'Keep the entry'}));await expect(button).toBeEnabled();await page.mouse.move(1,1);await shots('receipt-more');
