@@ -31,7 +31,29 @@ function EntryIdentity({entry,detail}:{entry:Entry;detail?:string}){return <><di
 const reviewDone=(text:string)=>/^(Marked as separate|Separation undone|Same expense settled|Marked for follow-up|Saved decisions moved|Review saved to the ledger)/.test(text);
 export default function Review({live,agent,foreground,section,setSection}:{live:ReturnType<typeof useReview>;agent:LiveDrafts['agent'];foreground:boolean;section:string;setSection:(section:string)=>void}){
  const active=section==='weekly'||section==='history'?section:'entries';
- return <section className="page server-review">
+ const page=useRef<HTMLElement>(null);
+ useEffect(()=>{
+  const node=page.current,scroller=document.scrollingElement;
+  if(active!=='entries'||!node||!scroller)return;
+  // A removed card can shorten the document past the current scroll position.
+  // Keep just enough room below the entries for that position to stay reachable.
+  const keepScrollReachable=()=>{
+   const {scrollTop,scrollHeight,clientHeight}=scroller;
+   if(scrollTop<=0){node.style.removeProperty('min-block-size');return;}
+   const remainingScroll=Math.max(0,scrollHeight-clientHeight-scrollTop);
+   const minimum=Math.max(0,node.getBoundingClientRect().height-remainingScroll);
+   node.style.minBlockSize=`${minimum}px`;
+  };
+  keepScrollReachable();
+  window.addEventListener('scroll',keepScrollReachable,{passive:true});
+  window.addEventListener('resize',keepScrollReachable);
+  return()=>{
+   window.removeEventListener('scroll',keepScrollReachable);
+   window.removeEventListener('resize',keepScrollReachable);
+   node.style.removeProperty('min-block-size');
+  };
+ },[active]);
+ return <section className="page server-review" ref={page}>
    <PageHeader title="Review"/>
    <nav className="review-sections" aria-label="Review sections">
      <button type="button" className="button" aria-current={active==='entries'?'page':undefined} onClick={()=>setSection('entries')}>Entries for review</button>
