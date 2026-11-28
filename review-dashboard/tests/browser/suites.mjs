@@ -34,7 +34,7 @@ import {runReaderWorkflows} from './readers.mjs';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
-import {runReview} from './review.mjs';
+import {runReview,runReviewPoll} from './review.mjs';
 import {runQueueProgress,runWorkflows} from './workflows.mjs';
 import {execFileSync} from 'node:child_process';
 import {gzipSync} from 'node:zlib';
@@ -123,6 +123,12 @@ export async function runSuite({browser,engine,stage,expect,results,capture,chec
     const openSettings=async()=>{await identity().click();await expect(page.getByRole('dialog',{name:'Settings',exact:true})).toBeVisible();await expect(page.getByLabel('Name',{exact:true})).toBeFocused();};
     const closeDialog=async()=>{await page.keyboard.press('Escape');await expect(page.getByRole('dialog')).toHaveCount(0);};
     try {
+      if(process.env.BROWSER_FOCUS==='review-poll') {
+        await directObserver.close();
+        await runReviewPoll({page,base,width,expect,control,quiesce,record});
+        assert.deepEqual(errors,[]);
+        await context.tracing.stop();await context.close();await checkpoint();continue;
+      }
       if(process.env.BROWSER_FOCUS==='capture-interference') {
         await runCaptureInterference({page,expect,snap,record,quiesce});
         await directObserver.close();assert.deepEqual(errors,[]);await context.tracing.stop({path:join(stage.root,`${engine}-${theme}-${width}.zip`)});await context.close();await checkpoint();continue;
@@ -784,6 +790,7 @@ export async function runSuite({browser,engine,stage,expect,results,capture,chec
       console.log('ACTION_COVERAGE_COMPLETE '+JSON.stringify(assertActionCoverage(page)));record('every declared action has held failure, exact committed Retry, named usable control, geometry and focus evidence');
       }
       await directObserver.close();
+      if(!process.env.BROWSER_FOCUS)await runReviewPoll({page,base,width,expect,control,quiesce,record});
       assert.deepEqual(errors,[],'No browser console errors or uncaught page errors');
       record('console and page errors');
       await context.tracing.stop({path:join(stage.root,`${engine}-${theme}-${width}.zip`)});

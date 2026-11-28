@@ -82,13 +82,34 @@ test('pattern statistics use the selected store and are deterministic for fixtur
 test('API URLs, action errors, timeouts and atomic concurrent data reload',async()=>{
  const server=await createServer({optimizeDeps:{noDiscovery:true,include:[]},server:{middlewareMode:true,hmr:false,ws:false},appType:'custom'});const original=globalThis.fetch;
  try{
-  const {apiUrl,request,errorMessage}=await server.ssrLoadModule('/app/live/api.ts');
+  const {apiUrl,request,errorMessage,conditionalList}=await server.ssrLoadModule('/app/live/api.ts');
   assert.equal(apiUrl('drafts','/'),'/api/drafts');assert.equal(apiUrl('/health','/expenses/'),'/expenses/api/health');assert.equal(apiUrl('health','/expenses'),'/expenses/api/health');
   assert.equal(errorMessage(413,{detail:'Too large'}),'Too large');assert.match(errorMessage(500,null),/HTTP 500/);
   globalThis.fetch=async(url,init)=>{assert.equal(Object.keys(init.headers||{}).some(x=>/tailscale|identity/i.test(x)),false);return new Response(JSON.stringify({detail:'Cannot discard a working draft'}),{status:409});};
   await assert.rejects(request('drafts'),e=>e.status===409 && /Cannot discard/.test(e.message));
   globalThis.fetch=async()=>new Response('not JSON',{status:502});await assert.rejects(request('health'),/HTTP 502/);
   globalThis.fetch=async()=>{throw new TypeError('offline');};await assert.rejects(request('health'),/Could not reach/);
+  const list=conditionalList('statements');
+  globalThis.fetch=async()=>Response.json({sessions:[]},{headers:{ETag:'W/"one"'}});
+  const firstList=await list();
+  let releaseList;
+  globalThis.fetch=async(_url,init)=>{
+   assert.equal(init.headers['If-None-Match'],'W/"one"');
+   return new Promise(resolve=>{releaseList=resolve;});
+  };
+  const heldList=list();
+  const oldList=releaseList;
+  const newList=list();
+  releaseList(Response.json({sessions:[{id:'willow'}]},{headers:{ETag:'W/"two"'}}));
+  const currentList=await newList;
+  oldList(new Response(null,{status:304}));
+  assert.equal(await heldList,currentList,'A delayed 304 cannot replace a newer list');
+  globalThis.fetch=async(_url,init)=>{
+   assert.equal(init.headers['If-None-Match'],'W/"two"');
+   return new Response(null,{status:304});
+  };
+  assert.equal(await list(),currentList,'304 reuses the parsed object');
+  assert.notEqual(currentList,firstList);
   globalThis.fetch=async(_url,init)=>new Promise((_,reject)=>init.signal.addEventListener('abort',()=>reject(new DOMException('aborted','AbortError'))));await assert.rejects(request('health',{},1),/took too long/);
   let finishRead,readSignal;
   globalThis.fetch=async(_url,init)=>{assert.equal(init.keepalive,true);readSignal=init.signal;return new Promise(resolve=>{finishRead=()=>resolve(new Response('{}'));});};

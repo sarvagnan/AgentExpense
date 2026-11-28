@@ -439,6 +439,11 @@ migration. The fixture host injects 2026-11-01 for review age calculations and r
 only its disposable ledger between cases. Group-5 captures are review-asha,
 review-jordan, review-empty, review-separate, review-confirm and review-merged.
 
+`BROWSER_FOCUS=review-poll` checks the 30-second badge and two-second Review
+cadences with a controlled clock. The browser holds an unchanged response
+while an Explorer save updates the badge, then checks that a held Review 304
+keeps the open form, focus and geometry and skips a detail read.
+
 Step 6a adds `finish.mjs`: the complete matrix includes the durable pause notice,
 claim-protected hand form, retained edits after release, arbitrary posting controls,
 receipt upload, strict checks, human commit/audit and the exact new-root account

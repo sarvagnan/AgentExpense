@@ -500,8 +500,12 @@ evidence, refresh, rollback and purge assertion.
 
 ### Server Review
 
-`GET /api/review` returns the authoritative queue, plain waiting count, important
-count, entry versions, saved decisions and change history. Pending entries, pairs
+`GET /api/review` returns the authoritative items, plain waiting count and
+important count. `GET /api/review?summary=true` returns only the counts.
+`GET /api/review/details` adds the complete entry snapshots, export identities,
+saved decisions, accounts and change history. All three responses, the drafts
+list and the statements list send an ETag. Send it as `If-None-Match` on the
+same URL to receive a bodyless 304 while that response is current. Pending entries, pairs
 linked in the store, and unreviewed doubtful Add outcomes from the last seven days
 are included; an entry represented by a pair/doubt is not counted again as pending.
 Only duplicate pairs and recent doubts are important. The clock is injectable by

@@ -110,7 +110,35 @@ function completeWrite(path:string,options:RequestInit,result:unknown){
  }
  if(queue&&(method==='DELETE'||method==='POST'&&queue[3])||path.startsWith('retention/operations/'))window.dispatchEvent(new Event('drafts-changed'));
 }
-async function transport<T>(path:string,options:RequestInit,timeout:number):Promise<T>{
+async function readJson<T>(response:Response):Promise<T>{
+  if (!response.ok) {
+    const body=await response.json().catch(()=>null);
+    throw new ApiError(response.status,errorMessage(response.status,body),body);
+  }
+  return response.status===204 ? undefined as T : await response.json() as T;
+}
+
+export type SnapshotRead<T> = {etag:string|null;value:T};
+export function readSnapshot<T>(path:string,previous?:SnapshotRead<T>,signal?:AbortSignal,timeout=12000){
+  const headers=previous?.etag ? {'If-None-Match':previous.etag} : undefined;
+  return transport<SnapshotRead<T>>(path,{signal,headers},timeout,async response=>{
+    if(response.status===304&&previous)return previous;
+    return {etag:response.headers.get('etag'),value:await readJson<T>(response)};
+  });
+}
+
+export function conditionalList<T>(path:string){
+  let cached:SnapshotRead<T>|undefined,issued=0,shown=0;
+  return async (signal?:AbortSignal) => {
+    const ticket=++issued;
+    const next=await readSnapshot(path,cached,signal);
+    if(ticket<shown)return cached!.value;
+    if(!signal?.aborted){cached=next;shown=ticket;}
+    return next.value;
+  };
+}
+
+async function transport<T>(path:string,options:RequestInit,timeout:number,decode=readJson<T>):Promise<T>{
   if(departing)throw new DOMException('Request cancelled','AbortError');
   const item=path.match(/^drafts\/([^/]+)/)?.[1],method=(options.method||'GET').toUpperCase();
   if(item&&(isRemoved(item)||isRemovalPending(item))&&!['GET','HEAD','DELETE'].includes(method)&&!path.endsWith('/restore'))throw new DOMException('Item moved to Trash','AbortError');
@@ -137,8 +165,7 @@ async function transport<T>(path:string,options:RequestInit,timeout:number):Prom
     const operation=(async()=>{
       try {
         const response = await fetch(apiUrl(path), { ...options, keepalive, signal:controller.signal, cache:'no-store' });
-        if (!response.ok) {const body=await response.json().catch(()=>null);throw new ApiError(response.status,errorMessage(response.status,body),body);}
-        return response.status===204 ? undefined as T : await response.json() as T;
+        return await decode(response);
       } finally {clearTimeout(timer);}
     })();
     return await (cancellation ? Promise.race([operation,cancellation]) : operation);
@@ -168,6 +195,7 @@ export const isRemoved = (id:string) => removed.has(id);
 export const removedItem = <T,>(id:string) => removed.get(id) as T|undefined;
 export function rememberRemoved<T extends {id:string;trashed_at?:string|null}>(item:T) { removed.set(item.id,{...item,trashed_at:item.trashed_at||new Date().toISOString()}); }
 const json = (method: string, body?: unknown): RequestInit => ({ method, ...(body === undefined ? {} : {headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)}) });
+const readQueue=conditionalList<{drafts:Draft[];review:ReviewQueue}>('drafts?include_added=true&include_review=true');
 export const api = {
   correctionForm:(id:string,review?:ReviewLink)=>request<Draft>(`entries/${id}/correction-form`,json('POST',review)),
   correct:(id:string,op:string,body:object,options:WriteOptions={})=>request<CorrectionResult>(`entries/${id}/corrections/${op}`,{...json('POST',body),...options},120000),
@@ -176,7 +204,7 @@ export const api = {
   health: (signal?: AbortSignal) => request<{ok: boolean;data?:import('../data').DataStatus}>('health', {signal, keepalive:true}, 5000),
   list: async(signal?:AbortSignal)=>keepPendingItems('drafts',await request<Draft[]>('drafts?include_added=true',{signal})),
   queue: async(signal?:AbortSignal)=>{
-    const value=await request<{drafts:Draft[];review:ReviewQueue}>('drafts?include_added=true&include_review=true',{signal});
+    const value=await readQueue(signal);
     return {...value,drafts:keepPendingItems('drafts',value.drafts)};
   },
   get: async (id: string) => {

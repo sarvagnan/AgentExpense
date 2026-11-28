@@ -2,10 +2,83 @@ import {benignConsole} from './console-filter.mjs';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
-import {forward} from './held.mjs';
+import {forward,hold,settleTasks} from './held.mjs';
+
+export async function runReviewPoll({page,base,width,expect,control,quiesce,record}){
+ const countsUrl=base+'api/review?summary=true',pollUrl=base+'api/review',detailsUrl=base+'api/review/details';
+ const requests=[];
+ page.on('request',request=>{if([countsUrl,pollUrl,detailsUrl].includes(request.url()))requests.push(request);});
+ const forUrl=url=>requests.filter(request=>request.url()===url);
+ const badge=page.locator(width>760?'.sidebar nav':'.phone-live-nav').locator('a[href$="review/"] .nav-count');
+ const expectCount=async count=>count?expect(badge).toContainText(new RegExp(`\\b${count}\\b`)):expect(badge).toHaveCount(0);
+ await quiesce();await control('reset-review',{});
+ const initial=await (await fetch(pollUrl)).json();
+ await control('review-action-scenario',{});
+ const seeded=await (await fetch(pollUrl)).json();
+ const pending=seeded.items.find(item=>item.entries.some(entry=>entry.description==='Willow review decision')).entries[0];
+ const retention=await (await fetch(base+'api/entries/'+pending.id+'/retention')).json();
+ assert.equal(retention.offered,true,retention.reason);
+ const time=new Date('2026-11-01T12:00:00Z');
+ await page.clock.install({time});await page.clock.pauseAt(new Date(+time+5000));
+ await page.goto(base+'explorer/?month=2026-10&entry='+pending.id);
+ await expectCount(seeded.count);await settleTasks(page);
+ assert.equal(forUrl(detailsUrl).length,0);
+ assert.equal(forUrl(pollUrl).length,0);
+ assert.equal(forUrl(countsUrl).length,1);
+ await page.clock.runFor(29999);await settleTasks(page);
+ assert.equal(forUrl(countsUrl).length,1,'The badge stays idle before 30 seconds');
+ const heldBadge=await hold(page,countsUrl,{accept:(_body,response)=>response.status()===304,limit:15000});
+ try{
+  await page.clock.runFor(1);await heldBadge.ready;
+  assert.ok((await forUrl(countsUrl)[1].allHeaders())['if-none-match']);
+  const details=page.locator('#transaction-inspector');
+  await details.getByRole('button',{name:'Delete',exact:true}).click();
+  const dialog=page.getByRole('dialog',{name:'Move this entry to Trash?',exact:true});
+  await dialog.getByRole('button',{name:'Move to Trash',exact:true}).click();
+  await expectCount(seeded.count-1);
+  await heldBadge.release();
+  await settleTasks(page);await expectCount(seeded.count-1);
+  assert.equal(forUrl(detailsUrl).length,0);
+ }finally{await heldBadge.release();}
+ record('Review badge uses a count-only 30-second poll and updates on a local save while an older reply is held');
+
+ await quiesce();await control('reset-review',{});await control('review-action-scenario',{});
+ assert.ok((await fetch(base+'api/entries/'+pending.id+'/retention')).ok);
+ requests.length=0;
+ await page.goto(base+'review/');
+ const row=page.locator('.review-rest-row').filter({hasText:'Willow review decision'});
+ await expect(page.locator('.server-review-content')).toBeVisible();
+ if(!await row.count())await page.getByRole('button',{name:/Show .* more/}).click();
+ await expect(row).toBeVisible();await settleTasks(page);
+ assert.equal(forUrl(pollUrl).length,1);
+ assert.equal(forUrl(detailsUrl).length,1);
+ await page.clock.runFor(1999);await settleTasks(page);
+ assert.equal(forUrl(pollUrl).length,1,'Review waits two seconds between completed polls');
+ const heldPoll=await hold(page,pollUrl,{accept:(_body,response)=>response.status()===304,limit:15000});
+ try{
+  await page.clock.runFor(1);await heldPoll.ready;
+  assert.ok((await forUrl(pollUrl)[1].allHeaders())['if-none-match']);
+  await page.clock.runFor(5000);await settleTasks(page);
+  assert.equal(forUrl(pollUrl).length,2,'A held poll schedules no overlapping poll');
+  await row.getByRole('button',{name:'Review',exact:true}).click();
+  const dialog=page.getByRole('dialog',{name:'Review Willow review decision'});
+  const notes=dialog.getByLabel('Notes (optional)',{exact:true});
+  await notes.fill('Checked the fictional entry');
+  const before=await notes.boundingBox();
+  await heldPoll.release();await settleTasks(page);
+  assert.equal(forUrl(detailsUrl).length,1,'A 304 does not reload Review entries');
+  await expect(notes).toHaveValue('Checked the fictional entry');
+  await expect(notes).toBeFocused();
+  const after=await notes.boundingBox();
+  for(const key of ['x','y'])assert.ok(Math.abs(before[key]-after[key])<=2);
+ }finally{await heldPoll.release();}
+ record('Review renders entries, polls at two seconds, and keeps the open form still on an unchanged response');
+ await quiesce();await control('reset-review',{});
+ assert.equal((await (await fetch(pollUrl)).json()).count,initial.count);
+}
 
 export async function runReview({browser,context,page,base,persona,engine,theme,width,height,stage,expect,control,go,overflow,snap,record,quiesce}){
- const get=async()=>{const r=await fetch(base+'api/review');assert.ok(r.ok,await r.clone().text());return r.json();};
+ const get=async()=>{const r=await fetch(base+'api/review/details');assert.ok(r.ok,await r.clone().text());return r.json();};
  const reset=async()=>{await quiesce();await control('reset-review',{});await go('review/');await expect(page.locator('.server-review-content')).toBeVisible();};
  const waitCount=async count=>{await expect.poll(async()=>(await get()).count,{timeout:180000}).toBe(count);await expect(page.locator('.server-review .page-header')).toContainText(`${count} waiting`);};
  const act=async button=>{const [response]=await Promise.all([page.waitForResponse(r=>r.url()===base+'api/review/actions'&&r.request().method()==='POST',{timeout:180000}),button.click()]);assert.ok(response.ok(),await response.text());};

@@ -17,6 +17,13 @@ export async function fetchRoute(route, options) {
   }
 }
 
+export function withoutValidator(headers) {
+  const copy = {...headers};
+  delete copy['if-none-match'];
+  delete copy.etag;
+  return copy;
+}
+
 /** True when an error only says the page, its context or the request is gone. */
 export const gone = (page, error) => page.isClosed() || GONE.test(String(error?.message));
 
@@ -46,11 +53,15 @@ export async function hold(page, pattern, {method = 'GET', count = 1, transform 
     seen++;
     let fetched = false;
     const task = guard(route, async () => {
-      const response = await fetchRoute(route); let body = await response.body();
+      // A test that changes the body needs the current representation even
+      // when the real browser would receive 304. Keep its synthetic body untagged.
+      const response = await fetchRoute(route, transform && method === 'GET'
+        ? {headers: withoutValidator(route.request().headers())} : undefined);
+      let body = await response.body();
       if (accept && !accept(body,response)) {seen--;fetched=true;await route.fulfill({response,body});return;}
       if (transform) body = await transform(body, response);
       fetched = true; if (++completed === count) resolveReady();
-      await gate; await route.fulfill({response, body});
+      await gate; await route.fulfill({response, body, ...(transform ? {headers:withoutValidator(response.headers())} : {})});
     }).then(error => {
       if (!error) return;
       if (!fetched) { failures.push(error); rejectReady(new Error(`Held ${method} ${pattern} could not be fetched: ${error.message}`, {cause:error})); }
@@ -79,7 +90,8 @@ export async function hold(page, pattern, {method = 'GET', count = 1, transform 
  */
 export function forward(page, respond, {failures = [], fetch} = {}) {
   return async route => {
-    const error = await guard(route, async () => respond(await fetchRoute(route, fetch), route));
+    const options = typeof fetch === 'function' ? fetch(route.request()) : fetch;
+    const error = await guard(route, async () => respond(await fetchRoute(route, options), route));
     if (error && !gone(page, error)) failures.push(error);
   };
 }

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {gunzipSync,gzipSync} from 'node:zlib';
-import {forward,hold} from './held.mjs';
+import {forward,hold,withoutValidator} from './held.mjs';
 
 // Step 6g: one-line account rows, group headings that open a group view, the transfers
 // switch, mixed currencies, the phone picker, history and a data reload held open.
@@ -163,7 +163,7 @@ export async function runAccountGroups({page,base,persona,width,stage,expect,con
   const drafts=base+'api/drafts?include_added=true&include_review=true',failures=[];
   const reload=await hold(page,'**/dashboard.json.gz',{transform:body=>{const next=JSON.parse(gunzipSync(body));next.transactions.find(t=>t.description==='Rowan Card payment').description='Rowan Card payment, reloaded';return gzipSync(JSON.stringify(next));}});
   let added=false;
-  const forwarded=forward(page,async(response,route)=>{const value=await response.json();return route.fulfill({response,json:{...value,drafts:[{id:'6'.repeat(32),state:'added',text:'Rowan timing',pieces:null,created_at:new Date().toISOString(),saved_at:null,queued_at:null,files:[],runs:[],questions:[],error:null,waiting:null,result:{outcome:'added',entry_id:'6'.repeat(16)}},...value.drafts]}});},{failures});
+  const forwarded=forward(page,async(response,route)=>{const value=await response.json();return route.fulfill({response,headers:withoutValidator(response.headers()),json:{...value,drafts:[{id:'6'.repeat(32),state:'added',text:'Rowan timing',pieces:null,created_at:new Date().toISOString(),saved_at:null,queued_at:null,files:[],runs:[],questions:[],error:null,waiting:null,result:{outcome:'added',entry_id:'6'.repeat(16)}},...value.drafts]}});},{failures,fetch:request=>({headers:withoutValidator(request.headers())})});
   const addition=route=>{if(added)return route.fallback();added=true;return forwarded(route);};
   await page.route(drafts,addition);
   try{

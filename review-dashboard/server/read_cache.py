@@ -31,17 +31,20 @@ class ReadCache:
         return None
 
     def get(self, build, *, key=None, usable=lambda value: True, blocking=True):
+        return self.snapshot(build, key=key, usable=usable, blocking=blocking)[2]
+
+    def snapshot(self, build, *, key=None, usable=lambda value: True, blocking=True):
         if latest := self.hit(key, usable):
-            return latest[2]
+            return latest
         if not self.rebuild.acquire(blocking=blocking):
             raise BlockingIOError('A ledger read is already rebuilding')
         try:
             if latest := self.hit(key, usable):
-                return latest[2]
+                return latest
             with ledger_lock.ledger_lock(self.root, blocking=blocking):
                 stamp = self.signature(self.root)
                 result = build()
-                self.latest = key, stamp, result
-                return result
+                latest = self.latest = key, stamp, result
+                return latest
         finally:
             self.rebuild.release()

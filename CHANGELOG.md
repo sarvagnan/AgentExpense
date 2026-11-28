@@ -16,6 +16,10 @@ that fails and keep its output.
 
 - An optional Rust workspace (`core/`) with a Python wheel that reproduces the store's canonical JSON layout byte for byte on every fixture: the first step of the Rust core. The server does not use it yet.
 
+### Fixed
+
+- Refresh the Review badge after saves and poll it less often elsewhere. Review, Queue drafts and statement list polls skip unchanged response bodies, and only Review loads the complete entry snapshots.
+
 ### Upgrade notes
 
 1. None for installations. For core development, install the pinned Rust toolchain and maturin as described in [docs/CORE.md](docs/CORE.md).

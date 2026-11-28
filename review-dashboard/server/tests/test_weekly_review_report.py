@@ -225,7 +225,7 @@ class WeeklyReviewReportTests(Fixture):
             self.assertEqual((resolved['number'], resolved['href'], resolved['status']),
                              (decision['number'], decision['href'], 'resolved'))
             self.assertEqual(resolved['resolution_id'], response.json()['audit_id'])
-            change, = client.get('/api/review').json()['weekly_history']
+            change, = client.get('/api/review/details').json()['weekly_history']
             self.assertEqual(change['source_href'], resolved['resolution_href'])
             self.assertEqual(unchanged_proposal, proposal)
             self.assertFalse(audit.unreviewed(audit.records(self.ledger)))

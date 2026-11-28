@@ -4,7 +4,7 @@ import {ActionFeedback,PendingLabel} from '../live/pending-actions';
 import {useEffect,useRef,useState} from 'react';
 import {dashboard,reloadData} from '../data';
 import {reviewKeys} from '../../scripts/account-metadata.mjs';
-import {Dialog,Icon,PageHeader,dayLabel,evidenceHref,EvidenceName,useQueryState} from '../ui';
+import {Dialog,Icon,PageHeader,dayLabel,evidenceHref,EvidenceName} from '../ui';
 import {commodityAmount} from '../../scripts/formatting.mjs';
 import {formatTimestamp} from '../date-time';
 import {postReview,requestId,type Decision,type Entry,type Item,type History,type Preview,type ReviewChange,type Snapshot,type useReview} from './api';
@@ -29,8 +29,7 @@ const entryMoney=(entry:Entry)=>Object.entries(entry.amounts||{[entry.currency]:
 function EntryIdentity({entry,detail}:{entry:Entry;detail?:string}){return <><div className="review-entry-heading"><strong>{entry.description}</strong><span className="money">{entryMoney(entry)}</span></div><p className="review-entry-meta">{dayLabel(entry.date)} · {entry.accountLabel} · {detail||(entry.statement?'Statement':entry.sources.length?'Receipt':'Ledger entry')}</p></>;}
 /** The saved outcome of a Review action, shown as a success notice rather than a plain line. */
 const reviewDone=(text:string)=>/^(Marked as separate|Separation undone|Same expense settled|Marked for follow-up|Saved decisions moved|Review saved to the ledger)/.test(text);
-export default function Review({live,agent,foreground}:{live:ReturnType<typeof useReview>;agent:LiveDrafts['agent'];foreground:boolean}){
- const [section,setSection]=useQueryState('section','entries');
+export default function Review({live,agent,foreground,section,setSection}:{live:ReturnType<typeof useReview>;agent:LiveDrafts['agent'];foreground:boolean;section:string;setSection:(section:string)=>void}){
  if(section==='weekly')return <WeeklyReview agent={agent} foreground={foreground} onEntries={()=>setSection('entries')} onHistory={()=>setSection('history')}/>;
  if(section==='history')return <section className="page server-review"><PageHeader title="Review"/>
    <ReviewSections weekly={false} history select={weekly=>setSection(weekly?'weekly':'entries')}/>

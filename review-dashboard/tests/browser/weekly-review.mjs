@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {forward,hold,settleTasks} from './held.mjs';
+import {forward,hold,settleTasks,withoutValidator} from './held.mjs';
 import {fixtureContext} from './suites.mjs';
 
 const runId = 'a'.repeat(32);
@@ -127,8 +127,8 @@ export async function runWeeklyReviewIssue({page,base,expect,go,control,refresh,
     const payload=await response.json();
     const item=payload.review.items.find(row=>row.id===seed.id);
     if(item)item.decide='Review the cited record.';
-    await route.fulfill({response,json:payload});
-  });
+    await route.fulfill({response,headers:withoutValidator(response.headers()),json:payload});
+  },{fetch:request=>({headers:withoutValidator(request.headers())})});
   try {
     await page.route(queue,legacyQueue);
     try{

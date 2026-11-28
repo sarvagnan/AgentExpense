@@ -334,7 +334,7 @@ class Bench:
 
     def review(self, entry_id):
         since = len(self.lines)
-        state = self.ok(self.client.get('/api/review'))
+        state = self.ok(self.client.get('/api/review/details'))
         version = state['entries'][entry_id]['version']
         body = dict(action='resolve', request_id=secrets.token_hex(16), entry_id=entry_id, versions={entry_id: version},
                     decision=dict(status='resolved', account='Expenses:Household', label='', notes='Checked in the timing run', updatedAt='2026-11-07T10:00:00+05:30'))

@@ -156,22 +156,68 @@ class ReviewTests(Fixture):
         at = AT
         app = create_app(self.settings, start_worker=False, review_clock=lambda: at)
         with TestClient(app) as client, patch('review.snapshot', wraps=snapshot) as build:
-            first = client.get('/api/review').json()
+            response = client.get('/api/review')
+            first = response.json()
+            revision = response.headers['etag']
+            self.assertEqual(set(first), {'count', 'important', 'items'})
             self.assertEqual(first['important'], 1)
             with patch('ledger_lock.ledger_lock', side_effect=AssertionError('Cache hit acquired the ledger lock')):
-                self.assertEqual(client.get('/api/review').json(), first)
+                unchanged = client.get('/api/review', headers={'If-None-Match': revision})
+                self.assertEqual((unchanged.status_code, unchanged.content), (304, b''))
+                self.assertEqual(unchanged.headers['etag'], revision)
+                badge = client.get('/api/review?summary=true', headers={'If-None-Match': revision})
+                self.assertEqual(badge.json(), {'count': first['count'], 'important': first['important']})
+                self.assertNotEqual(badge.headers['etag'], revision)
+                details = client.get('/api/review/details')
+                self.assertEqual(details.json()['items'], first['items'])
+                self.assertIn(row['id'], details.json()['export_entries'])
             self.assertEqual(build.call_count, 1)
 
             at += timedelta.resolution
-            expired = client.get('/api/review').json()
+            response = client.get('/api/review', headers={'If-None-Match': revision})
+            expired = response.json()
+            self.assertNotEqual(response.headers['etag'], revision)
             self.assertEqual(expired['important'], 0)
             self.assertEqual(expired['count'], first['count'])
             self.assertEqual(build.call_count, 2)
 
             apply(self.settings, self.body('resolve', row['id'], decision=self.decide()), clock=lambda: at)
             before = build.call_count
-            self.assertEqual(client.get('/api/review').json()['count'], expired['count'] - 1)
+            updated = client.get('/api/review', headers={'If-None-Match': response.headers['etag']})
+            self.assertEqual(updated.status_code, 200)
+            self.assertNotEqual(updated.headers['etag'], response.headers['etag'])
+            self.assertEqual(updated.json()['count'], expired['count'] - 1)
             self.assertEqual(build.call_count, before + 1)
+            saved = client.get('/api/review/details', headers={'If-None-Match': details.headers['etag']})
+            self.assertEqual(saved.json()['entries'][row['id']]['status'], 'confirmed')
+
+    def test_draft_and_statement_list_revisions_include_live_items(self):
+        app = create_app(self.settings, start_worker=False)
+        with TestClient(app) as client:
+            def assert_unchanged(path):
+                response = client.get(path)
+                self.assertEqual(response.status_code, 200)
+                headers = {'If-None-Match': response.headers['etag']}
+                unchanged = client.get(path, headers=headers)
+                self.assertEqual((unchanged.status_code, unchanged.content), (304, b''))
+                return headers
+
+            draft_path = '/api/drafts?include_added=true&include_review=true'
+            draft_revision = assert_unchanged(draft_path)
+            created = client.post('/api/drafts', json={'text': 'Willow workshop'}).json()
+            changed = client.get(draft_path, headers=draft_revision)
+            self.assertEqual(changed.json()['drafts'][0]['id'], created['id'])
+            self.assertNotEqual(changed.headers['etag'], draft_revision['If-None-Match'])
+
+            statement_path = '/api/statements'
+            statement_revision = assert_unchanged(statement_path)
+            from statements import Statements
+            session = dict(id='a'*32, state='locked', original_name='willow.pdf', created_at=AT.isoformat(),
+                           error=None, waiting=None)
+            Statements(self.settings).put(session)
+            changed = client.get(statement_path, headers=statement_revision)
+            self.assertEqual(changed.json()['sessions'][0]['id'], session['id'])
+            self.assertNotEqual(changed.headers['etag'], statement_revision['If-None-Match'])
 
 
     def test_import_preview_old_ids_changed_unknown_one_commit_and_replay(self):

@@ -7,11 +7,17 @@ import test from 'node:test';
 import {fetchRoute, forward, hold} from './browser/held.mjs';
 
 const reset = () => Object.assign(new Error('route.fetch: read ECONNRESET'), {code:'ECONNRESET'});
-function fakeRoute(method, fetches) {
+function fakeRoute(method, fetches, {requestHeaders = {}, responseHeaders = {}} = {}) {
   const calls = [];
-  return {calls, request:() => ({method:() => method}),
-    async fetch() { calls.push('fetch'); const next = fetches.shift(); if (next instanceof Error) throw next; return {body:async () => Buffer.from(next ?? '{}')}; },
-    async fulfill({body}) { calls.push('fulfill:' + body); },
+  return {calls, request:() => ({method:() => method, headers:() => requestHeaders}),
+    async fetch(options) {
+      calls.push('fetch');
+      this.forwardedHeaders = options?.headers;
+      const next = fetches.shift();
+      if (next instanceof Error) throw next;
+      return {body:async () => Buffer.from(next ?? '{}'), headers:() => responseHeaders};
+    },
+    async fulfill({body, headers}) { this.fulfilledHeaders = headers; calls.push('fulfill:' + body); },
     async abort() { calls.push('abort'); },
     async fallback() { calls.push('fallback'); }};
 }
@@ -52,10 +58,16 @@ test('a held fetch that fails rejects ready, aborts the request and fails releas
 test('a held response lands after release, and a page that closed while held ends quietly', async () => {
   await noUnhandledRejection(async () => {
     const page = fakePage(), held = await hold(page, '**/data', {transform:body => Buffer.from(body.toString().toUpperCase())});
-    const route = fakeRoute('GET', ['data']); const handled = page.handlers[0](route);
+    const route = fakeRoute('GET', ['data'], {
+      requestHeaders: {'if-none-match': 'W/"fixture"', accept: 'application/json'},
+      responseHeaders: {etag: 'W/"fixture"', 'content-type': 'application/json'},
+    });
+    const handled = page.handlers[0](route);
     await held.ready; assert.deepEqual(route.calls, ['fetch']);
+    assert.deepEqual(route.forwardedHeaders, {accept: 'application/json'});
     await held.release(); await handled;
     assert.deepEqual(route.calls, ['fetch', 'fulfill:DATA']);
+    assert.deepEqual(route.fulfilledHeaders, {'content-type': 'application/json'});
     const closing = fakePage(), late = await hold(closing, '**/data');
     const gone = fakeRoute('GET', ['data']); gone.fulfill = async () => { throw new Error('Target page, context or browser has been closed'); };
     const lateHandled = closing.handlers[0](gone); await late.ready; closing.closed = true;

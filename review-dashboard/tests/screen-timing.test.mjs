@@ -5,49 +5,81 @@ import {deferred,hookHarness} from './hook-harness.mjs';
 
 // Review, rules, receipt and statement screens: each test holds the real hook's I/O open,
 // acts, releases it late and checks that the newer state survives.
-function reviewHarness(){
+function reviewHarness(detailed=true){
  const requests=[];
- const h=hookHarness('../app/review/api.ts',{'../live/api':{request:(path,options,timeout)=>{const hold=deferred();requests.push({path,options,timeout,...hold});return hold.promise;}}});
- h.render(m=>m.useReview());
- return {h,requests};
+ const h=hookHarness('../app/review/api.ts',{
+  '../data':{subscribeData:()=>()=>{}},
+  '../live/api':{readSnapshot:(path,previous,signal,timeout)=>{
+   const hold=deferred();requests.push({path,previous,signal,timeout,...hold});return hold.promise;
+  }},
+ });
+ h.render(m=>m.useReview(detailed));
+ const answer=async(index,data)=>{
+  requests[index].resolve({etag:'poll-'+index,value:data});await h.settle();
+  if(detailed){assert.equal(requests.at(-1).path,'review/details');requests.at(-1).resolve({etag:'details-'+index,value:data});await h.settle();}
+ };
+ return {h,requests,answer};
 }
 const snapshot=(count,ids)=>({count,important:0,items:ids.map(id=>({id,kind:'doubt',important:false,reason:'',entries:[]})),entries:{},export_entries:{},decisions:{},accounts:[],history:[]});
 
-test('Review polls two seconds after each completed read, never while one is held',async()=>{
- const {h,requests}=reviewHarness();try{
+test('Review polls after two seconds, skips details after 304 and stops on departure',async()=>{
+ const {h,requests,answer}=reviewHarness();try{
   assert.equal(requests.length,1);assert.equal(requests[0].path,'review');assert.equal(requests[0].timeout,120000);
   await h.advance(5000);assert.equal(requests.length,1,'A held read schedules no second poll');
-  requests[0].resolve(snapshot(2,['a','b']));await h.settle();assert.equal(h.current.data.count,2);
-  await h.advance(1999);assert.equal(requests.length,1);await h.advance(1);assert.equal(requests.length,2);
-  h.close();await h.advance(4000);assert.equal(requests.length,2,'Leaving stops the poll');assert.equal(requests[1].options.signal.aborted,true);
+  await answer(0,snapshot(2,['a','b']));const displayed=h.current.data;assert.equal(displayed.count,2);
+  await h.advance(1999);assert.equal(requests.length,2);await h.advance(1);assert.equal(requests.length,3);
+  requests[2].resolve(requests[2].previous);await h.settle();
+  assert.equal(requests.length,3);assert.equal(h.current.data,displayed);
+  await h.advance(2000);assert.equal(requests.length,4);
+  h.close();await h.advance(4000);assert.equal(requests.length,4,'Leaving stops the poll');assert.equal(requests[3].signal.aborted,true);
  }finally{h.close();}
 });
 
-test('A held Review poll cannot bring back a decided item or the old badge count after the action’s refresh',async()=>{
- const {h,requests}=reviewHarness();try{
-  requests[0].resolve(snapshot(2,['a','b']));await h.settle();await h.advance(2000);assert.equal(requests.length,2);
-  // The poll read the ledger before the decision committed; its answer arrives last.
-  const after=h.current.refresh();requests[2].resolve(snapshot(1,['b']));assert.equal((await after).count,1);await h.settle();
-  requests[1].resolve(snapshot(2,['a','b']));await h.settle();
-  assert.equal(h.current.data.count,1,'The badge keeps the newer count');assert.deepEqual(h.current.data.items.map(i=>i.id),['b'],'The decided item stays gone');
-  await h.advance(2000);assert.equal(requests.length,4,'Polling continues after the stale answer');
+test('The badge polls counts only at 30 seconds, refreshes after a save and pauses while hidden',async()=>{
+ const {h,requests,answer}=reviewHarness(false);try{
+  assert.equal(requests[0].path,'review?summary=true');
+  await answer(0,{count:2,important:1});
+  await h.advance(29999);assert.equal(requests.length,1);
+  await h.advance(1);assert.equal(requests.length,2);
+  h.events.dispatchEvent(new CustomEvent('direct-write-saved',{detail:{path:'review/actions'}}));
+  assert.equal(requests.length,3,'A save requests counts immediately');
+  await answer(2,{count:1,important:0});
+  requests[1].resolve(requests[1].previous);await h.settle();
+  assert.equal(h.current.counts.count,1);assert.equal(h.current.data,null);
+  h.document.hidden=true;h.document.dispatchEvent(new Event('visibilitychange'));
+  await h.advance(60000);assert.equal(requests.length,3);
+  h.document.hidden=false;h.document.dispatchEvent(new Event('visibilitychange'));
+  assert.equal(requests.length,4,'Returning to the page refreshes the badge');
+ }finally{h.close();}
+});
+
+test('A held Review detail read cannot bring back a decided item or the old badge count',async()=>{
+ const {h,requests,answer}=reviewHarness();try{
+  await answer(0,snapshot(2,['a','b']));await h.advance(2000);
+  requests[2].resolve({etag:'old-poll',value:snapshot(2,['a','b'])});await h.settle();
+  assert.equal(requests[3].path,'review/details');
+  const after=h.current.refresh();await answer(4,snapshot(1,['b']));assert.equal((await after).count,1);
+  requests[3].resolve({etag:'old-details',value:snapshot(2,['a','b'])});await h.settle();
+  assert.equal(h.current.counts.count,1,'The badge keeps the newer count');
+  assert.deepEqual(h.current.data.items.map(i=>i.id),['b'],'The decided item stays gone');
+  await h.advance(2000);assert.equal(requests.length,7,'Polling continues after the stale answer');
  }finally{h.close();}
 });
 
 test('A held Review poll that fails after a newer refresh shows no error',async()=>{
- const {h,requests}=reviewHarness();try{
-  requests[0].resolve(snapshot(1,['a']));await h.settle();await h.advance(2000);
-  const after=h.current.refresh();requests[2].resolve(snapshot(0,[]));await after;await h.settle();
-  requests[1].reject(Error('The server took too long. Try again.'));await h.settle();
+ const {h,requests,answer}=reviewHarness();try{
+  await answer(0,snapshot(1,['a']));await h.advance(2000);
+  const after=h.current.refresh();await answer(3,snapshot(0,[]));await after;
+  requests[2].reject(Error('The server took too long. Try again.'));await h.settle();
   assert.equal(h.current.error,'');assert.equal(h.current.data.count,0);
  }finally{h.close();}
 });
 
 test('An explicit Review refresh superseded by a newer poll returns the newest snapshot',async()=>{
- const {h,requests}=reviewHarness();try{
-  requests[0].resolve(snapshot(2,['a','b']));await h.settle();
-  const older=h.current.refresh();const newer=h.current.refresh();requests[2].resolve(snapshot(0,[]));await newer;
-  requests[1].resolve(snapshot(2,['a','b']));assert.equal((await older).count,0);await h.settle();assert.equal(h.current.data.count,0);
+ const {h,requests,answer}=reviewHarness();try{
+  await answer(0,snapshot(2,['a','b']));
+  const older=h.current.refresh();const newer=h.current.refresh();await answer(3,snapshot(0,[]));await newer;
+  requests[2].resolve(requests[2].previous);assert.equal((await older).count,0);await h.settle();assert.equal(h.current.data.count,0);
  }finally{h.close();}
 });
 

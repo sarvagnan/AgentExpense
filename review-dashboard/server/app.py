@@ -2,6 +2,7 @@
 from contextlib import asynccontextmanager
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 import re
 import io
 import json
@@ -14,7 +15,7 @@ from typing import Literal
 from urllib.parse import unquote, urlsplit
 
 from fastapi import FastAPI, HTTPException, Request, Response, UploadFile, File, Form, Body, Query
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from starlette.concurrency import run_in_threadpool
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -36,6 +37,24 @@ from statements import Statements
 
 def error_detail(exc):
     return getattr(exc, 'refusal', None) or str(exc)
+
+
+def conditional_json(request, value, *, revision=None):
+    # Live lists have independent changes outside their cached ledger data.
+    # Fingerprint their final representation, including worker status and expiry.
+    response = None
+    if revision is None:
+        response = JSONResponse(value)
+        revision = sha256(response.body).hexdigest()
+    tag = f'"{revision}"'
+    headers = {'ETag': f'W/{tag}', 'Cache-Control': 'private, no-store'}
+    candidates = request.headers.get('if-none-match', '').split(',')
+    if any(candidate.strip().removeprefix('W/') in (tag, '*') for candidate in candidates):
+        return Response(status_code=304, headers=headers)
+    if response is None:
+        return JSONResponse(value, headers=headers)
+    response.headers.update(headers)
+    return response
 
 
 MAX_BYTES = 25 * 1024 * 1024
@@ -649,16 +668,29 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
         worker.wake.set()
         return dict(sessions=queued)
 
-    @app.get('/api/review')
-    def review_queue():
+    def review_snapshot(request, fields=None):
         from review import timed_snapshot
         at = review_clock() if review_clock else datetime.now(timezone.utc)
         def usable(value):
             _, start, end = value
             return (start is None or start <= at) and (end is None or at < end)
-        result, _, _ = review_cache.get(lambda: timed_snapshot(settings.ledger, at, base=settings.base_path),
-                                        key=(at.astimezone().date(), settings.base_path), usable=usable)
-        return result
+        key, stamp, (result, start, end) = review_cache.snapshot(
+            lambda: timed_snapshot(settings.ledger, at, base=settings.base_path),
+            key=(at.astimezone().date(), settings.base_path), usable=usable)
+        # The validity window changes when a doubt becomes due or ages out, even
+        # when the files stay unchanged. No per-request/build time enters the tag.
+        revision = sha256(repr((key, stamp, start, end, fields)).encode()).hexdigest()
+        value = result if fields is None else {field: result[field] for field in fields}
+        return conditional_json(request, value, revision=revision)
+
+    @app.get('/api/review')
+    def review_queue(request: Request, summary: bool = False):
+        fields = ('count', 'important') if summary else ('count', 'important', 'items')
+        return review_snapshot(request, fields)
+
+    @app.get('/api/review/details')
+    def review_details(request: Request):
+        return review_snapshot(request)
 
     @app.get('/api/review/weekly')
     def weekly_status(offset: int = Query(0, ge=0), limit: int = Query(20, ge=1, le=100)):
@@ -769,7 +801,7 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
         return public(draft)
 
     @app.get('/api/drafts')
-    def list_drafts(include_added: bool = False, include_review: bool = False, review_issue_id: str | None = None,
+    def list_drafts(request: Request, include_added: bool = False, include_review: bool = False, review_issue_id: str | None = None,
                     review_offset: int = Query(0, ge=0), review_limit: int = Query(20, ge=1, le=50)):
         drafts.purge()
         listed = sorted(public_many(d for d in drafts.all() if include_added or d['state'] != 'added' or d.get('receipt_reading',{}).get('state') in ('queued','reading','ready','question','failed')), key=lambda d: d['created_at'])
@@ -778,8 +810,8 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
             from review_decisions import queue as review_queue_snapshot
             from review_followup import queue
             committed = review_queue_snapshot(settings, identity(settings.ledger, 'main')['commit'])
-            return dict(drafts=listed, review=queue(worker.weekly, committed, review_issue_id, review_offset, review_limit))
-        return listed
+            return conditional_json(request, dict(drafts=listed, review=queue(worker.weekly, committed, review_issue_id, review_offset, review_limit)))
+        return conditional_json(request, listed)
 
     @app.get('/api/drafts/{identity}')
     def read(identity: str):
@@ -1376,7 +1408,7 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
             raise HTTPException(404, 'Unknown statement session')
 
     @app.get('/api/statements')
-    def statement_list():
+    def statement_list(request: Request):
         from store import load
         statements.purge()
         def ledger_metadata():
@@ -1385,10 +1417,10 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
                         accounts=list(documents[settings.ledger/'data/accounts.json']['accounts']))
         metadata = statement_metadata_cache.get(ledger_metadata)
         sessions = statements.all()
-        return dict(**metadata,
+        return conditional_json(request, dict(**metadata,
                     sessions=[s for s in sessions if not s.get('discarded_until') and s['state'] not in ('applied','already_filed')],
                     recoverable=[s for s in sessions if s.get('discarded_until') and not s.get('trashed_at') and not s.get('handover_undone')],
-                    readers=__import__('statement_readers').Registry(settings.ledger).describe())
+                    readers=__import__('statement_readers').Registry(settings.ledger).describe()))
 
     @app.get('/api/statements/filed/{end}')
     def filed_statement(end: str, account: str | None = None):
