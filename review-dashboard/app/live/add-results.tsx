@@ -79,10 +79,10 @@ function ResultRow({type,value,live,onOpen}:{onOpen:(id:string)=>void;type:Visit
  const planned=r?.usual_payment?.estimated&&expenses.length===1&&expenses[0].cost&&expenses[0].cost.commodity!==expenses[0].commodity?expenses[0]:null;
  const total=planned&&facts.total?`${money(Number(planned.amount),planned.commodity)} (${facts.total} planned)`:facts.total;
  const title=(r?.description||d.text||'Expense with an attachment')+(total?` · ${total}`:'');
- // Added items and saved bills have left the Queue: link the entry or the rule's bill instead.
+ // Keep the saved entry link ahead of expandable payment notes.
  const entryReady=!!r?.entry_id&&dashboard.transactions.some(entry=>entry.id===r.entry_id||entry.storeId===r.entry_id);
- const link=r?.entry_id?<a className="result-link" aria-disabled={!entryReady||undefined} href={`?entry=${r.entry_id}`} onClick={e=>{e.preventDefault();if(entryReady)onOpen(r.entry_id!);}}>Open entry<Icon name="chevron-right"/></a>
-  :status==='Bill saved'?(r?.rule_id?<a className="result-link" href={ruleHref(r.rule_id)}>Open the rule’s bill<Icon name="chevron-right"/></a>:null)
+ const entryLink=r?.entry_id&&<a className="result-link" aria-disabled={!entryReady||undefined} href={`?entry=${r.entry_id}`} onClick={e=>{e.preventDefault();if(entryReady)onOpen(r.entry_id!);}}>Open entry<Icon name="chevron-right"/></a>;
+ const followupLink=status==='Bill saved'?(r?.rule_id?<a className="result-link" href={ruleHref(r.rule_id)}>Open the rule’s bill<Icon name="chevron-right"/></a>:null)
   :status==='Needs an answer'&&!d.receipt_reading?<a className="result-link" href={queueHref(d.id)}>{d.questions.at(-1)?.question||'Answer in Queue'}<Icon name="chevron-right"/></a>
   :status==='Failed'?<a className="result-link" href={queueHref(d.id)}>Retry in Queue<Icon name="chevron-right"/></a>
   :status==='Working'?<a className="result-link" href={queueHref(d.id)}>Open in Queue<Icon name="chevron-right"/></a>:null;
@@ -92,10 +92,11 @@ function ResultRow({type,value,live,onOpen}:{onOpen:(id:string)=>void;type:Visit
  {status==='Failed'&&<p className="result-note">Your words and files are kept.{d.error&&<> <button className="text-button" aria-expanded={more} onClick={()=>setMore(!more)}>{more?'Less':'More'}</button></>}</p>}
  {status==='Working'&&<p className="result-meta">The agent is working on it. You can keep adding.</p>}
  {d.receipt_reading&&<ReceiptReading draft={d} onAction={live.refresh} compact/>}
+ {entryLink&&<div>{entryLink}</div>}
  {d.receipt_reading?.state!=='question'&&<RuleSaved draft={d} online={live.online} compact/>}
  {status!=='Failed'&&status!=='Not an expense'&&r?.explanation&&<><button className="text-button" aria-expanded={more} onClick={()=>setMore(!more)}>{more?'Less':'More'}</button></>}
  {more&&<p className="result-detail">{status==='Failed'?d.error:r?.explanation}</p>}{error&&<p className="live-error">{error}</p>}
- {link}
+ {!entryLink&&followupLink}
  {d.statement_file&&!d.handover_session&&<button className="button" onClick={()=>void statementsApi.handover(d.id).then(()=>live.refresh(),e=>setError((e as Error).message))}>Continue as statement</button>}
  </article>;
 }

@@ -28,6 +28,7 @@ that fails and keep its output.
 - Ask the owner to decide weak same-amount statement matches for both bank and card statements.
 - Download fund prices without blocking other ledger writes.
 - Keep all three Review tabs aligned and in place, remove the blank space above waiting entries, and align Add’s controls with room above the phone navigation.
+- Keep Open entry above the phone save bar when payment details are expanded and you start typing the next expense.
 - Weekly review text may hold paragraphs: reviewer replies, owner answers, Keep notes, batch verdicts and the run report keep their line breaks and show them, while other hidden characters (zero-width, direction overrides, escapes) are still refused. A reply in paragraphs used to fail three times with "could not produce a checked reply". The reason a reply is rejected is now logged without its text.
 - Refresh the Review badge after saves and poll it less often elsewhere. Review, Queue drafts and statement list polls skip unchanged response bodies, and only Review loads the complete entry snapshots.
 
