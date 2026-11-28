@@ -47,7 +47,7 @@ class WorkflowCheckTests(unittest.TestCase):
             ('workflows/ci.yml', '      - uses: ./.github/actions/setup\n', '      - uses: ./.github/actions/missing\n', 'local action ./.github/actions/missing has no action.yml'),
             ('workflows/ci.yml', ': > "$list"', 'cp "$HOME/private.tsv" "$list"', 'must use an empty list made in the job'),
             ('workflows/browsers.yml', 'PLAYWRIGHT_VERSION: "1.64.1"', 'PLAYWRIGHT_VERSION: "1.50.0"', 'Playwright must be pinned to 1.64.1'),
-            ('workflows/browsers.yml', '    timeout-minutes: 180\n', '    timeout-minutes: 600\n', 'timeout-minutes must be a whole number of minutes from 1 to 360'),
+            ('workflows/browsers.yml', '    timeout-minutes: 90\n', '    timeout-minutes: 600\n', 'timeout-minutes must be a whole number of minutes from 1 to 360'),
             ('workflows/ci.yml', 'npm --prefix review-dashboard test', 'npm audit && npm --prefix review-dashboard test', 'runs npm audit'),
             ('actions/setup/action.yml', '      shell: bash\n      env:', '      env:', 'composite run steps need a shell'),
             ('workflows/agent-upgrade.yml', '    runs-on: ubuntu-24.04\n', '    runs-on: ubuntu-24.04\n    needs: [nothing]\n', 'needs unknown job nothing'),

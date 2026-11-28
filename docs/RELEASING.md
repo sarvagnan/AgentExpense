@@ -27,8 +27,9 @@ agree. Installations update between release tags with `make update`.
    - migrates the fixture ledgers in `fixtures/ledgers/`.
    `make test-update` builds exactly such a release (the current format plus one) in a temporary
    repository, so it shows the steps a real one needs.
-6. Run `make personas`, `make test-update` and `make doctor`, then commit
-   "Release X.Y.Z" on `main`.
+6. Run `make personas`, `make test-update` and `make doctor`, and run **Browsers and update**
+   by hand on the release branch (`gh workflow run browsers.yml --ref <branch>`); it must pass
+   before tagging. Then commit "Release X.Y.Z" on `main`.
 7. Tag and push: `git tag -a vX.Y.Z -m "AgentExpense X.Y.Z"` (an annotated tag; in a jj
    repository run it with git, which is colocated), then push `main` and the tag.
 8. The **Release** workflow checks that the tag matches `VERSION`, that the versions agree
@@ -131,11 +132,12 @@ up the release's commit SHA or archive digest and change both together.
   `make dashboard`, the server tests, the dashboard tests and `make test-scanner`.
   These install no browser, so the browser cleanup probe in `make test-scanner` is
   skipped with its reason.
-- **Browsers and update** (`browsers.yml`), on `v*` tags, by hand (`workflow_dispatch`)
-  and weekly: one `make test-update` job, and the headless browser suites with
+- **Browsers and update** (`browsers.yml`), on `v*` tags, by hand (`workflow_dispatch`,
+  before each release) and weekly: one `make test-update` job, and the headless browser suites with
   Playwright 1.64.1 in Chromium, Firefox and WebKit, every persona and size, in Light
-  only (`THEMES=light`; Dark is for the grading round). The Chromium job also runs the
-  browser cleanup probe, which must not be skipped there. To check a change before a
+  only (`THEMES=light`; Dark is for the grading round). Each engine and persona is its own
+  job (12 in parallel, about 35 minutes). The Chromium Asha job
+  also runs the browser cleanup probe, which must not be skipped there. To check a change before a
   release, run it by hand from the Actions tab.
 - **Agent CLI upgrades** (`agent-upgrade.yml`), weekly: for each pinned CLI adapter,
   `make agent-upgrade ADAPTER=<adapter> DRY_RUN=1` installs the newest release in a

@@ -1,6 +1,7 @@
-# On version tags, by hand and weekly: the headless browser suites in Light (Dark is for the
-# grading round) and the make update test. Pushes and pull requests run ci.yml. Nothing here
-# reads a private list, signs in to an agent or runs a model.
+# On version tags, by hand (on a release branch before tagging) and weekly: the headless
+# browser suites in Light (Dark is for the grading round), one job per engine and persona so
+# they run side by side, and the make update test. Pushes and pull requests run ci.yml. Nothing here reads a private list,
+# signs in to an agent or runs a model.
 name: Browsers and update
 
 on:
@@ -41,13 +42,14 @@ jobs:
         run: make test-update
 
   browser:
-    name: Headless browsers (${{ matrix.engine }})
+    name: Headless browsers (${{ matrix.engine }}, ${{ matrix.persona }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         engine: [chromium, firefox, webkit]
+        persona: [asha, empty, jordan, sam]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: ./.github/actions/setup
@@ -61,14 +63,14 @@ jobs:
           npx playwright install --with-deps ${{ matrix.engine == 'chromium' && 'chromium-headless-shell' || matrix.engine }}
       - name: Browser run cleanup probe
         # The offline jobs install no browser and skip this probe; here it must run.
-        if: matrix.engine == 'chromium'
+        if: matrix.engine == 'chromium' && matrix.persona == 'asha'
         run: BROWSER_PROBE_REQUIRED=1 SCANNER_TESTS=test_browser_failure_and_signal_remove_owned_roots make test-scanner
-      - name: Browser suites, every persona and size, in Light
-        run: ENGINES=${{ matrix.engine }} THEMES=light CAPTURE=0 make browser-tests
+      - name: Browser suites, every size, in Light
+        run: ENGINES=${{ matrix.engine }} PERSONA=${{ matrix.persona }} THEMES=light CAPTURE=0 make browser-tests
       - name: Keep failing-case traces
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: browser-traces-${{ matrix.engine }}
+          name: browser-traces-${{ matrix.engine }}-${{ matrix.persona }}
           path: /tmp/agentexpense-run-*/**/failure-*.zip
           if-no-files-found: ignore
