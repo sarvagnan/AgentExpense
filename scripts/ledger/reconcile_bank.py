@@ -6,7 +6,7 @@ from datetime import date
 import re
 from statement_readers import signed, money_text, card_debt
 from store import entries, posting
-from reconcile_statement import activity, card_amount
+from reconcile_statement import AUTO_DESCRIPTION_SIMILARITY, activity, card_amount
 
 
 def same_row(one, two):
@@ -108,7 +108,8 @@ def bank_plan(documents, statement, root, start_date=None):
             candidates = [c for c in candidates if c['entryId'] in overlaps]
         else:
             references = [c for c in candidates if c['reference']]
-            safe = references or [c for c in candidates if c['dayDistance'] <= 3 and c['descriptionSimilarity'] >= .2]
+            safe = references or [c for c in candidates if c['dayDistance'] <= 3
+                                  and c['descriptionSimilarity'] >= AUTO_DESCRIPTION_SIMILARITY]
             competing = not references and any(other is not row and signed(other) == signed(row) and other['date'] == row['date'] for other in rows)
             if len(safe) == 1 and not competing:
                 candidate = safe[0]

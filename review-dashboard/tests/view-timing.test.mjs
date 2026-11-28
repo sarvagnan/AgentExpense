@@ -12,7 +12,7 @@ const compile=file=>ts.transpileModule(readFileSync(new URL(file,import.meta.url
 const snapshot=name=>new Response(JSON.stringify({meta:{ledger:{name}},transactions:[]}));
 function dataModule(){
  const reads=[],exports={};
- vm.runInNewContext(compile('../app/data.ts'),{exports,Response,ReadableStream,Uint8Array,DecompressionStream,
+ vm.runInNewContext(compile('../app/data.ts'),{exports,Response,ReadableStream,Uint8Array,DecompressionStream,AbortController,setTimeout,clearTimeout,
   fetch:url=>{if(!url.includes('dashboard'))return Promise.resolve(new Response('{}'));const hold=deferred();reads.push(hold);return hold.promise;},
   require:name=>name.includes('ledger-modules')?{moduleSettings:()=>({}),hasExtension:()=>false}:name.includes('account-metadata')?{setCurrentAccounts(){}}:name.includes('formatting')?{setMoneySettings(){}}:{setDateLocale(){}}});
  const published=[];exports.subscribeData(()=>published.push(exports.dashboard.meta.ledger.name));

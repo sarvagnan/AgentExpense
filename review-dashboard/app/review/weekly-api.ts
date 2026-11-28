@@ -28,7 +28,7 @@ export type ReviewItem = {
   time?:string; first_raised?:string; decide?:string; choices?:string[]; evidence?:Evidence[];
   links?:{kind:string; id:string; href:string}[]; href?:string; source_href?:string; rule_id?:string;
   suggestion?:{kind:'question-only';reason?:string}|{kind:'entry';id:string;target:string;form:Proposal}|{kind:'rule';id:string;target:string;form:Rule};
-  followup?:'waiting'|'failed'; reply_id?:string; reason?:string;
+  followup?:'waiting'|'failed'|'capped'; reply_id?:string; reason?:string;
 };
 export type ReviewQueue = {revision:string; items:ReviewItem[]; needs_you:number; history?:HistoryPage};
 export const suggestionPath = ({review_issue_id,review_suggestion_id}:ReviewLink) =>

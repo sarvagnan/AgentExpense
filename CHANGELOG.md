@@ -20,6 +20,14 @@ that fails and keep its output.
 
 ### Fixed
 
+- Keep paragraphs in hand-entered, agent-proposed and receipt notes, with every journal line safely commented.
+- Read weekly-review evidence files up to the 25 MiB upload limit.
+- Allow ten weekly reviewer replies per issue and show what the owner can do when that limit is reached.
+- Time out a hung dashboard data load, retry once automatically, and offer manual Retry if it still cannot load.
+- Ask for explicit confirmation before shorter time limits immediately remove items or move saved work to Trash.
+- Ask the owner to decide weak same-amount statement matches for both bank and card statements.
+- Download fund prices without blocking other ledger writes.
+- Keep all three Review tabs aligned and in place, remove the blank space above waiting entries, and align Add’s controls with room above the phone navigation.
 - Weekly review text may hold paragraphs: reviewer replies, owner answers, Keep notes, batch verdicts and the run report keep their line breaks and show them, while other hidden characters (zero-width, direction overrides, escapes) are still refused. A reply in paragraphs used to fail three times with "could not produce a checked reply". The reason a reply is rejected is now logged without its text.
 - Refresh the Review badge after saves and poll it less often elsewhere. Review, Queue drafts and statement list polls skip unchanged response bodies, and only Review loads the complete entry snapshots.
 

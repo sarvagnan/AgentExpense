@@ -42,9 +42,14 @@ export function SettingsDialog({onClose, agent}: {onClose:()=>void;agent:AgentSt
     return()=>{active=false;};
   },[]);
   const limitRetry=useRef<{signature:string;id:string}|null>(null);
-  const [limits,setLimits,initializeLimits]=useRetainedState<Limits>('settings-limits',{delete_days:7,trash_days:7,saved_hours:24}),[original,setOriginal]=useState<Limits|null>(null),[effects,setEffects]=useState<Effects|null>(null),[previewError,setPreviewError]=useState('');
+  // A week to act and recover, and one day to resume unfinished work.
+  const [limits,setLimits,initializeLimits]=useRetainedState<Limits>('settings-limits',{delete_days:7,trash_days:7,saved_hours:24}),[original,setOriginal]=useState<Limits|null>(null),[previewResult,setEffects]=useState<Effects|null>(null),[previewError,setPreviewError]=useState('');
   useEffect(()=>{let alive=true;void request<Limits>('settings/retention').then(value=>{if(alive){if(!dirty.limits)initializeLimits(value);setOriginal(value);}},e=>{if(alive)setPreviewError(e.message);});return()=>{alive=false;};},[]);
   const changed=!!original&&JSON.stringify(limits)!==JSON.stringify(original);
+  const effects=previewResult&&LIMITS.every(([key])=>previewResult.after[key]===limits[key])?previewResult:null;
+  const [confirmation,setConfirmation]=useState<string|null>(null), [previewRevision,recheckPreview]=useState(0);
+  const token=effects?.confirmation_token;
+  const confirming=!!token&&confirmation===token;
   // Which limit's affected items are listed; a new preview closes the list.
   const [shown,setShown]=useState('');
   useEffect(()=>setShown(''),[effects]);
@@ -52,7 +57,7 @@ export function SettingsDialog({onClose, agent}: {onClose:()=>void;agent:AgentSt
   // scrolled dialog and move the controls above them.
   const [kept,setKept]=useState<{keys:string[];effects:Effects}|null>(null),preview=useRef({original,effects});preview.current={original,effects};
   const savedLimits=(value:Limits)=>{const {original:before,effects:shownEffects}=preview.current;if(before&&shownEffects)setKept({keys:LIMITS.map(([key])=>key).filter(key=>value[key]!==before[key]),effects:shownEffects});setOriginal(value);};
-  useEffect(()=>{if(!changed){setEffects(null);return;}let alive=true;setEffects(null);setPreviewError('');void request<Effects>('settings/retention-preview',post(limits)).then(value=>{if(alive)setEffects(value);},e=>{if(alive)setPreviewError(e.message);});return()=>{alive=false;};},[limits,changed]);
+  useEffect(()=>{if(!changed){setEffects(null);return;}let alive=true;setEffects(null);setPreviewError('');void request<Effects>('settings/retention-preview',post(limits)).then(value=>{if(alive)setEffects(value);},e=>{if(alive)setPreviewError(e.message);});return()=>{alive=false;};},[limits,changed,previewRevision]);
   const [appearance,setAppearance]=useAppearance();
   // The notice uses the status known when Settings opened; a later reply waits for the next opening.
   const [update]=useState(knownUpdateStatus);
@@ -65,14 +70,28 @@ export function SettingsDialog({onClose, agent}: {onClose:()=>void;agent:AgentSt
   const latest=useRef({name,currency,limits,schedule});latest.current={name,currency,limits,schedule};
   const mounted=useRef(true);useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;};},[]);
   useEffect(()=>{const saved=(event:Event)=>{const detail=(event as CustomEvent<{path:string;body:string;previousReason:string}>).detail;if(!detail)return;const body=JSON.parse(detail.body||'{}');if(detail.path==='settings/name'&&latest.current.name.trim()===body.name)setDirty(value=>({...value,name:false}));if(detail.path==='settings/default-currency'&&latest.current.currency===body.currency)setDirty(value=>({...value,currency:false}));if(detail.path.startsWith('retention/operations/')&&body.action==='settings'&&JSON.stringify(latest.current.limits)===JSON.stringify(body.limits)){savedLimits(body.limits);setDirty(value=>({...value,limits:false}));}};window.addEventListener('direct-write-saved',saved);return()=>window.removeEventListener('direct-write-saved',saved);},[]);
-  async function save() {
-    if (busy || !name.trim()) return;
+  async function save(confirmed?:string) {
+    if (busy || !name.trim() || changed&&!effects) return;
+    if (token&&confirmed!==token){setConfirmation(token);return;}
+    setConfirmation(null);
     const ticket=guard.begin(),submitted=JSON.stringify({name,currency,limits,schedule});setBusy(true);setError('');
     try {
       const writes:Promise<void>[]=[];
       if(dirty.name)writes.push(saveSetting('settings/name',{name:name.trim()},owner).then(()=>{if(mounted.current&&latest.current.name===name)setDirty(value=>({...value,name:false}));}));
       if(dirty.currency)writes.push(saveSetting('settings/default-currency',{currency},owner).then(()=>{if(mounted.current&&latest.current.currency===currency)setDirty(value=>({...value,currency:false}));}));
-      if(changed||dirty.limits){const signature=JSON.stringify(limits);if(limitRetry.current?.signature!==signature){const kept=writeSnapshot().filter(item=>item.path.startsWith('retention/operations/')&&item.state!=='saved').findLast(item=>{try{const body=JSON.parse(item.body);return body.action==='settings'&&JSON.stringify(body.limits)===signature;}catch{return false;}});limitRetry.current={signature,id:kept?.path.split('/').at(-1)||crypto.randomUUID().replaceAll('-','')};}writes.push(retentionOperation({action:'settings',limits},limitRetry.current.id,owner).then(()=>{savedLimits(limits);if(mounted.current&&JSON.stringify(latest.current.limits)===signature)setDirty(value=>({...value,limits:false}));if(limitRetry.current?.signature===signature)limitRetry.current=null;}));}
+      if(changed||dirty.limits){
+        const limitsKey=JSON.stringify(limits), signature=JSON.stringify([limits,confirmed]);
+        if(limitRetry.current?.signature!==signature){
+          const kept=writeSnapshot().filter(item=>item.path.startsWith('retention/operations/')&&item.state!=='saved').findLast(item=>{
+            try{const body=JSON.parse(item.body);return body.action==='settings'&&JSON.stringify([body.limits,body.confirmation_token])===signature;}catch{return false;}
+          });
+          limitRetry.current={signature,id:kept?.path.split('/').at(-1)||crypto.randomUUID().replaceAll('-','')};
+        }
+        writes.push(retentionOperation({action:'settings',limits,confirmation_token:confirmed},limitRetry.current.id,owner).then(()=>{
+          savedLimits(limits);if(mounted.current&&JSON.stringify(latest.current.limits)===limitsKey)setDirty(value=>({...value,limits:false}));
+          if(limitRetry.current?.signature===signature)limitRetry.current=null;
+        }));
+      }
       if(scheduleDirty.current){
         const signature=JSON.stringify(schedule);
         if(scheduleRetry.current.signature!==signature)scheduleRetry.current={signature,id:crypto.randomUUID().replaceAll('-','')};
@@ -81,13 +100,14 @@ export function SettingsDialog({onClose, agent}: {onClose:()=>void;agent:AgentSt
       await Promise.all(writes);
       await reloadData();announce('Settings saved.');if(guard.unchanged(ticket)&&JSON.stringify(latest.current)===submitted){clearRetained(['settings-name','settings-currency','settings-dirty','settings-limits']);onClose();}
     } catch(e) {
+      if((e as Error).message.startsWith('Confirm the items'))recheckPreview(value=>value+1);
       // One field may already have committed; reload the actual ledger before retrying.
       await reloadData().catch(()=>undefined);
       setError(`Could not finish saving settings. ${(e as Error).message}`);
     } finally {setBusy(false);}
   }
   const close=()=>{clearRetained(['settings-name','settings-currency','settings-dirty','settings-limits']);onClose();};
-  return <Dialog title="Settings" labelId="settings-title" onClose={close} initialFocus="#settings-name"><form className="settings-form" {...guard.interaction} onSubmit={e=>{e.preventDefault();void save();}} aria-busy={busy}>
+  return <Dialog title="Settings" labelId="settings-title" onClose={close} initialFocus="#settings-name"><form className="settings-form" {...guard.interaction} onSubmit={e=>{e.preventDefault();if(!confirming)void save();}} aria-busy={busy}>
     <div className="settings-body"><section className="settings-section">
       <label><span className="field-label">Name</span><input id="settings-name" className="field" value={name} maxLength={200} required onChange={e=>{guard.touch();setDirty(value=>({...value,name:true}));setName(e.target.value);}}/></label>
       <label><span className="field-label" id="settings-currency-label">Main currency</span><select aria-labelledby="settings-currency-label" className="field" value={currency} onChange={e=>{guard.touch();setDirty(value=>({...value,currency:true}));setCurrency(e.target.value);}} aria-describedby="main-currency-help"><CurrencyOptions current={currency}/></select></label>
@@ -108,10 +128,17 @@ export function SettingsDialog({onClose, agent}: {onClose:()=>void;agent:AgentSt
     <section className="settings-section retention-settings"><h3>Time limits</h3>{LIMITS.map(([key,label,values])=>timeLimit({key,label,values,unit:key==='saved_hours'?'hours':'days',value:limits[key],disabled:!original,onChange:value=>{guard.touch();setKept(null);setDirty(value=>({...value,limits:true}));setLimits({...limits,[key]:value});},effect:original&&limits[key]!==original[key]?(effects?limitEffect(key,effects):null):kept?.keys.includes(key)?limitEffect(key,kept.effects):undefined,open:shown===key,onToggle:()=>setShown(shown===key?'':key)}))}{previewError&&<p className="live-error" role="alert">{previewError}</p>}<p className="live-hint">Time limits are shared by every device using this ledger.</p></section>
     <section className="settings-section"><button type="button" className="appearance" onClick={()=>setAppearance(appearance==='light'?'dark':'light')}><Icon name={appearance==='light'?'moon':'sun'}/>{appearance==='light'?'Dark':'Light'} appearance</button></section>
     <div className="action-error-slot">{error && <p className="live-error" role="alert">{error}</p>}</div></div>
-    <ActionFeedback owner={owner} scope={['settings','retention']} match={item=>item.path.startsWith('settings/')||item.path.startsWith('retention/operations/')&&JSON.parse(item.body).action==='settings'} onRetry={item=>void retryWrite(item.id)}/><footer className="dialog-footer"><button type="button" className="button" onClick={close}>Cancel</button><button type="submit" className="button primary" disabled={busy || !name.trim() || changed&&!effects}>{busy?'Saving…':'Save changes'}</button></footer>
+    <ActionFeedback owner={owner} scope={['settings','retention']} match={item=>item.path.startsWith('settings/')||item.path.startsWith('retention/operations/')&&JSON.parse(item.body).action==='settings'} onRetry={item=>void retryWrite(item.id)}/>
+    <footer className="dialog-footer">
+      {confirming&&effects&&<p className="settings-inset" role="status">Remove {plural(effects.remove_now.length+effects.move_to_trash.length,'item')} now?</p>}
+      <button type="button" className="button" onClick={confirming?()=>setConfirmation(null):close}>{confirming?'Back':'Cancel'}</button>
+      {confirming?<button type="button" className="button destructive-filled" disabled={busy||!name.trim()} onClick={()=>void save(token)}>Confirm changes</button>
+        :<button type="submit" className="button primary" disabled={busy || !name.trim() || changed&&!effects}>{busy?'Saving…':'Save changes'}</button>}
+    </footer>
   </form></Dialog>;
 }
-type Effects={remove_now:{description:string}[];move_to_trash:{description:string}[];deletable_again:{description:string}[]};
+type Effects={after:Limits;confirmation_token:string|null;remove_now:{description:string}[];move_to_trash:{description:string}[];deletable_again:{description:string}[]};
+// Offer shorter cleanup and longer recovery windows as ledger settings.
 const LIMITS=[['delete_days','Delete an entry',[1,3,7,14,30]],['trash_days','Keep in Trash',[1,3,7,14,30]],['saved_hours','Keep saved for later',[12,24,72,168]]] as const;
 const limitLabel=(value:number,unit:'days'|'hours')=>unit==='hours'&&value<24?plural(value,'hour'):plural(unit==='hours'?value/24:value,'day');
 /** What a changed limit would do now: one sentence, and the affected items on request. */

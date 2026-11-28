@@ -125,15 +125,18 @@ class Retention:
     def preview(self, values):
         self.validate_limits(values)
         root=self.settings.ledger; before=limits(read_manifest(root)); now=utc(self.clock); docs=load(root); lines=records(root)
-        trash=[item for item in self.listing()['items'] if datetime.fromisoformat(item['removed_at'])+timedelta(days=values['trash_days'])<=now]
-        saved=self.expired_saved(values['saved_hours'],now)
+        trash=[item for item in self.listing()['items']
+               if datetime.fromisoformat(item['removed_at'])+timedelta(days=values['trash_days'])<=now] if values['trash_days']<before['trash_days'] else []
+        saved=self.expired_saved(values['saved_hours'],now) if values['saved_hours']<before['saved_hours'] else []
         reopened=[]
         if values['delete_days']>before['delete_days']:
             self.history.refresh()
             for e in entries(docs):
                 added=self.history.get(e['id'],lines)
                 if added and not coverage(docs,root,e) and datetime.fromisoformat(added)+timedelta(days=before['delete_days'])<=now<datetime.fromisoformat(added)+timedelta(days=values['delete_days']): reopened.append(dict(id=e['id'],description=e['description']))
-        return dict(before=before,after=values,remove_now=trash,move_to_trash=saved,deletable_again=reopened)
+        # Confirm the exact affected items, so an expiry between preview and save needs a new preview.
+        token = digest([before, values, sorted(i['id'] for i in trash), sorted(i['id'] for i in saved)]) if trash or saved else None
+        return dict(before=before,after=values,remove_now=trash,move_to_trash=saved,deletable_again=reopened,confirmation_token=token)
 
     def expired_saved(self, hours, now):
         saved=[(d,d['text']) for d in self.drafts.all() if d['state']=='editing' and (d['text'].strip() or d['files'])]
@@ -143,6 +146,7 @@ class Retention:
 
     @staticmethod
     def validate_limits(values):
+        # Settings choices let the owner trade a shorter cleanup window for more time to recover.
         if not isinstance(values,dict) or set(values)!={'delete_days','trash_days','saved_hours'} or any(type(v) is not int or v not in ([12,24,72,168] if k=='saved_hours' else [1,3,7,14,30]) for k,v in values.items()):
             raise ValueError('Choose one of the offered time limits')
 
@@ -177,7 +181,7 @@ class Retention:
 
     def operate(self, op_id, body):
         if not re.fullmatch('[a-f0-9]{32}',op_id): raise ValueError('Use a unique operation id')
-        if not isinstance(body,dict) or set(body)-{'action','entry_id','version','item_id','items','reason','limits','client_time','client_zone'}: raise ValueError('Unknown retention field')
+        if not isinstance(body,dict) or set(body)-{'action','entry_id','version','item_id','items','reason','limits','confirmation_token','client_time','client_zone'}: raise ValueError('Unknown retention field')
         if not isinstance(body.get('reason',''),str) or len(body.get('reason',''))>10000: raise ValueError('Enter a short reason')
         root=self.settings.ledger; store=RetentionRecords(root); hashed=digest(body); action=body.get('action')
         context=client_context(body.get('client_time'),body.get('client_zone')); now=utc(self.clock); reason=body.get('reason',''); runtime=[]; moves=[]; removals=[]
@@ -313,7 +317,11 @@ class Retention:
                     if (root/source).is_file() and not any(cited(value,source) for value in docs.values()): removals.append(safe_evidence(root,source))
                 runtime=[dict(id=i,kind=listed[i]['kind'],remove=True) for i in selected if listed[i]['kind']!='entry'];event_action='removed-for-good';title=f'Remove {len(selected)} entries for good via dashboard';result=dict(removed=selected)
             elif action=='settings':
-                self.validate_limits(body.get('limits'));preview=self.preview(body['limits']);manifest=__import__('store').read_json(root/'ledger.json');manifest['retention']=body['limits'];docs[root/'ledger.json']=manifest
+                preview=self.preview(body.get('limits'))
+                token=preview.pop('confirmation_token')
+                if token and body.get('confirmation_token')!=token:
+                    raise ValueError('Confirm the items affected by these time limits before saving.')
+                manifest=__import__('store').read_json(root/'ledger.json');manifest['retention']=body['limits'];docs[root/'ledger.json']=manifest
                 selected=[];details=preview;event_action='settings-changed';title='Change time limits via dashboard';result=dict(limits=body['limits'])
             else: raise ValueError('Unknown retention action')
             details.setdefault('reason',reason)
@@ -333,7 +341,8 @@ class Retention:
             result=tx.publish(docs,record,result,fd,'\n'.join(msg),moves=moves,removals=removals)
             self.runtime(runtime);operation.pop('runtime_pending',None);store.put(operation)
         result=refresh(self.settings,result)
-        if action=='settings': self.sweep(force=True)
+        if action=='settings' and (preview['move_to_trash'] or preview['remove_now']):
+            self.sweep(force=True, approved=preview)
         return result
 
     def safe_target(self, target):
@@ -354,7 +363,7 @@ class Retention:
         ignored=ignored_entries(lines)
         recompute_estimate(rule,[e for e in entries(docs) if e['id'] not in ignored],docs[self.settings.ledger/'data/accounts.json']['accounts'])
 
-    def sweep(self, force=False):
+    def sweep(self, force=False, *, approved=None):
         if not force and time.monotonic()<self.next_sweep: return
         self.next_sweep=time.monotonic()+30
         root=self.settings.ledger
@@ -363,8 +372,13 @@ class Retention:
                 self.recover(RetentionRecords(root))
                 if not clean(root): return
             settings=limits(read_manifest(root));now=utc(self.clock)
+            approved_saved = {i['id'] for i in approved['move_to_trash']} if approved is not None else None
+            approved_trash = {i['id'] for i in approved['remove_now']} if approved is not None else None
             for item in self.expired_saved(settings['saved_hours'],now):
+                if approved_saved is not None and item['id'] not in approved_saved:
+                    continue
                 self.operate(secrets.token_hex(16),dict(action='queue-discard',item_id=item['id'],reason='Saved for later expired'))
-            expired=[i['id'] for i in self.listing()['items'] if datetime.fromisoformat(i['expires_at'])<=now]
+            expired=[i['id'] for i in self.listing()['items'] if datetime.fromisoformat(i['expires_at'])<=now
+                     and (approved_trash is None or i['id'] in approved_trash)]
             if expired: self.operate(secrets.token_hex(16),dict(action='remove',items=expired,reason='Trash limit expired'))
         except (BlockingIOError,LedgerBusy): return

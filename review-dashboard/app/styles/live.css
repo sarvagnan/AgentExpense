@@ -71,6 +71,7 @@
 .draft-detail-body .agent-next { margin-top: 0; }
 .draft-detail-body .live-notice { margin: 0; }
 .draft-question { display: grid; gap: 12px; }
+.draft-question label > strong, .earlier-answer p, .just-added-row .result-note { white-space: pre-line; overflow-wrap: anywhere; }
 .draft-question .button { justify-self: start; }
 .draft-words p { white-space: pre-wrap; }
 .added-result { display: grid; gap: 16px; }
@@ -411,7 +412,8 @@ html { scroll-padding-bottom: var(--live-bottom-space, 24px); }
 .add-page .composer-panel{display:flex;flex-direction:column}
 .add-page .composer-panel>.panel-body{display:flex;flex:1;flex-direction:column;padding:18px;min-height:260px}
 .add-page .expense-words{flex:1;min-height:180px;resize:vertical}
-.add-page .composer-tools{flex-wrap:wrap;margin-top:12px;gap:12px}
+.add-page .composer-tools{flex-wrap:wrap;align-items:baseline;margin-top:12px;gap:12px}
+.add-page .composer-tools .button > span{align-self:baseline}
 .add-page .composer-tools .live-hint{margin:0;font-size:12px}
 .quiet-actions{display:flex;flex-wrap:wrap;gap:4px 20px;margin-top:4px}
 .text-button{border:0;background:transparent;padding:5px 0;color:var(--accent);font:inherit;text-decoration:underline;text-underline-offset:3px;cursor:pointer}
@@ -429,7 +431,7 @@ html { scroll-padding-bottom: var(--live-bottom-space, 24px); }
 .interpretation-details dt{color:var(--text-secondary)}
 .interpretation-details dd{margin:0}
 .statement-password{display:grid;gap:6px;margin-top:12px}
-.add-page .add-savebar{position:static;min-height:76px;margin:0;padding:12px 0;background:var(--bg);border-top:0;border-bottom:1px solid var(--separator)}
+.add-page .add-savebar{position:static;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:baseline;align-content:center;min-height:76px;margin:0;padding:12px 0;background:var(--bg);border-top:0;border-bottom:1px solid var(--separator)}
 .add-savebar p{margin:4px 0 0}
 .just-added{margin-top:20px}
 .just-added>h2{font-size:16px;margin:0 0 10px}
@@ -457,6 +459,7 @@ html { scroll-padding-bottom: var(--live-bottom-space, 24px); }
 .receipt-inline .detail-footer>.button{flex:0 1 auto}
 .add-examples{padding:18px;margin:0}
 @media(max-width:760px){
+ :root:has(.add-page){--add-savebar-gap:var(--space-2)}
  .add-page .add-layout{display:flex;flex-direction:column;min-height:0;gap:12px}
  .add-page .composer-panel>.panel-body{padding:12px;min-height:0}
  .add-page .expense-words{min-height:100px;height:100px;font-size:16px}
@@ -468,7 +471,8 @@ html { scroll-padding-bottom: var(--live-bottom-space, 24px); }
  .add-page .understood-panel>.panel-header{padding:10px 12px}
  .add-page .understood-body{padding:10px 12px}
  .add-page .expense-interpretation>.live-hint{display:none}
- .add-page .add-savebar{position:fixed;z-index:21;margin:0;border:1px solid var(--separator);border-radius:var(--radius-control);min-height:80px;padding:10px 12px;top:auto;bottom:var(--live-nav-height,68px);left:16px;right:16px;width:auto;max-width:none}
+ .add-page .add-savebar{position:fixed;z-index:21;margin:0;border:1px solid var(--separator);border-radius:var(--radius-control);min-height:80px;padding:10px 12px;top:calc(var(--live-visible-top,0px) + var(--live-visible-height,100dvh) - var(--live-nav-height,65px) - var(--live-save-height,80px) - var(--add-savebar-gap));left:16px;right:16px;width:auto;max-width:none}
+ .add-savebar .button{min-height:44px}
  .add-savebar .live-hint{max-width:26ch}
  .just-added{margin-top:16px}
  .just-added-row{padding:12px}
@@ -573,7 +577,7 @@ html:has(.add-page){overflow-anchor:none}
 .statement-apply-note > p { margin: 8px 0 0; }
 @media (max-width: 760px) {
   /* Above the phone navigation and any fixed save bar (their heights come from live/focus.ts). */
-  .ledger-check-banner { left: 12px; right: 12px; bottom: calc(var(--live-nav-height,64px) + var(--live-save-height,0px) + 8px); flex-wrap: wrap; }
+  .ledger-check-banner { left: 12px; right: 12px; bottom: calc(var(--live-nav-height,64px) + var(--live-save-height,0px) + var(--add-savebar-gap,0px) + 8px); flex-wrap: wrap; }
   .ledger-check-banner > .button { min-height: 44px; margin-left: 32px; }
   .app.has-ledger-banner { padding-bottom: calc(76px + 156px); }
   .app.has-ledger-banner > .content { padding-bottom: 0; }

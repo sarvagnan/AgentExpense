@@ -82,22 +82,23 @@ def command_failure(exc):
     return f'{name} exited {exc.returncode}: {last}'
 
 
-def reject_invisible(value, field='answer', *, allow=''):
+def reject_invisible(value, field='answer', *, allow='', text_fields=(), strict_lines=False):
     from audit import reject_invisible as check_text
-    check_text(value, field, error=ProposalError, allow=allow)
+    check_text(value, field, error=ProposalError, allow=allow, text_fields=text_fields, strict_lines=strict_lines)
 
 
 def to_store(answer, root, file_count, *, documents=None):
     """The format 2 entry an answer or form describes, with the declarations it needs and its new accounts."""
-    from answers import entry_extensions
+    from answers import check_text, entry_extensions
     answer = deepcopy(answer)
-    reject_invisible(answer)
+    check_text(answer, error=ProposalError)
     if len(answer['attachment-names']) != file_count:
         raise ProposalError('attachment-names must have one name per attachment')
     a = answer['entry']
     entry = empty_entry(root, date=a['date'], status=a['status'], description=a['description'], references=a['references'],
                         classification=a['classification'], **{'original-amount': a['original-amount']},
-                        extensions=entry_extensions(root, a.get('extensions')), notes=list(a['notes']),
+                        extensions=entry_extensions(root, a.get('extensions')),
+                        notes=[line for note in a['notes'] for line in note.split('\n')],
                         postings=[posting(p['account'], p['amount'], p['commodity'],
                                           cost={**p['cost'], 'per': 'total'} if p['cost'] else None) for p in a['postings']])
     declared = (load(root) if documents is None else documents)[root / 'data/accounts.json']

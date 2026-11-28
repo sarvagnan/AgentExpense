@@ -392,6 +392,15 @@ is the posting inside it. Every name is kebab-case; the status value
 | `attachment-names` | One descriptive base name per attachment, without folder or extension. | `[]` |
 | `explanation` | One short reason when the status is `not_expense`. | `null` |
 
+Notes in the Add form, an agent proposal or a receipt reading may contain LF line
+breaks so related details can stay in paragraphs. The store keeps each line as
+its own note, including empty lines. The journal prefixes every line as a comment.
+Agent questions, explanations and doubts, and correction reasons, also allow
+paragraphs. Commit messages quote questions and reasons and escape line breaks
+in doubts to keep each metadata field on one line. Names, accounts, references
+and other single-line fields remain single-line. Other invisible controls are
+refused because they can change how text appears.
+
 `entry.extensions` holds only the extensions `ledger.json` lists with
 `"ask": true`, each with only its `agent` fields, each group or `null`. The
 answer leaves `extensions` out when the ledger asks for none.

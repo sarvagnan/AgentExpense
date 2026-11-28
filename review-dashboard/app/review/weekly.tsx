@@ -1,6 +1,6 @@
 import {useEffect, useRef, useState} from 'react';
 import {formatTimestamp} from '../date-time';
-import {dayLabel, PageHeader, plural, useQueryState} from '../ui';
+import {dayLabel, plural, useQueryState} from '../ui';
 import type {AgentStatus} from '../live/agent-status';
 import {request} from '../live/api';
 import {requestId} from './api';
@@ -11,15 +11,7 @@ const reviewer = (run:Run) => [run.adapter,run.model,run.effort].join(' · ');
 const period = (run:Run) => run.period.filter((day,index,days)=>day && (index===0 || day!==days[0])).map(day=>dayLabel(day!.slice(0,10))).join(' – ') || '—';
 const counts = (run:Run) => `${plural(run.checked,'line')} checked · ${plural(run.issues,'issue')}${run.carried?' · '+run.carried+' raised before':''}${run.rule_proposals?' · '+plural(run.rule_proposals,'rule proposal'):''}`;
 
-export function ReviewSections({weekly,select,onHistory,history=false}:{weekly:boolean;select:(weekly:boolean)=>void;onHistory?:()=>void;history?:boolean}) {
-  return <nav className="forecast-sections" aria-label="Review sections">
-    <button className="button" aria-current={!weekly&&!history?'page':undefined} onClick={()=>select(false)}>Entries for review</button>
-    <button className="button" aria-current={weekly?'page':undefined} onClick={()=>select(true)}>Weekly review</button>
-    {(onHistory||history)&&<button className="button" aria-current={history?'page':undefined} onClick={onHistory}>Change history</button>}
-  </nav>;
-}
-
-export function WeeklyReview({agent,onEntries,onHistory,foreground}:{agent:AgentStatus;onEntries:()=>void;onHistory:()=>void;foreground:boolean}) {
+export function WeeklyReview({agent,foreground}:{agent:AgentStatus;foreground:boolean}) {
   const [value,setValue]=useState<WeeklyStatus|null>(null),[pages,setPages]=useState<FinishedRun[]>([]);
   const [next,setNext]=useState<number|null>(null),[report,setReport]=useQueryState('report','');
   const [error,setError]=useState(''),[busy,setBusy]=useState(false),[paging,setPaging]=useState(false);
@@ -66,9 +58,7 @@ export function WeeklyReview({agent,onEntries,onHistory,foreground}:{agent:Agent
     active?.state==='waiting'?'Review waiting':active?'Review running':last?.status==='empty'&&!last.history_errors?.length?'Nothing to review':'Weekly review';
   const action=!active?'start':active.state==='failed'?active.retry_action||'retry':null;
   const diagnostics=active||history[0];
-  return <section className="page server-review weekly-review">
-    <PageHeader title="Review"/><ReviewSections weekly onHistory={onHistory} select={weekly=>{if(!weekly)onEntries();}}/>
-    <div className="server-review-content">
+  return <div className="server-review-content weekly-review">
       {error&&<p className="live-error" role="alert">{error} <button className="button" onClick={()=>{setError('');void refresh(generation.current?.signal);}}>Refresh</button></p>}
       {selected?.report?<><button className="button" onClick={()=>setReport('')}>All runs</button><RunReport run={selected}/></>:<>
         <section className="panel panel-body weekly-status" aria-label="Review status"><div role="status">
@@ -98,8 +88,7 @@ export function WeeklyReview({agent,onEntries,onHistory,foreground}:{agent:Agent
           {(pages.length?next:value?.next_offset)!=null&&<button className="button" disabled={paging} onClick={()=>void more((pages.length?next:value?.next_offset)!)}>Show older runs</button>}
         </div></section>
       </>}
-    </div>
-  </section>;
+  </div>;
 }
 
 function RunReport({run}:{run:FinishedRun}) {

@@ -887,6 +887,8 @@ def _answer_extensions(extensions: tuple[LedgerExtension, ...], *, agent_only: b
 
 def _with_extensions(entry: type[Strict], extensions_model: type[Strict] | None, name: str) -> type[Strict]:
     fields = {key: (info.annotation, FieldInfo.merge_field_infos(info)) for key, info in entry.model_fields.items()}
+    # Forms and agent answers may supply paragraphs. The store keeps one journal comment per line.
+    fields['notes'] = (list[str], field('notes', 'Comments in order. A comment may contain line breaks.'))
     if extensions_model is not None:
         ordered = {}
         for key, value in fields.items():

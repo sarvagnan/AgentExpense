@@ -81,7 +81,7 @@ export function ReviewIssue({id,item,revision,onChange,onClose}:{id:string;item?
 
   const finding=current?.kind==='review-issue',suggestion=current?.suggestion;
   const proposed=suggestion?.kind==='entry'?suggestion.form.entry:suggestion?.kind==='rule'?suggestion.form:null;
-  const open=!!item&&!done, waiting=current?.followup==='waiting';
+  const open=!!item&&!done, waiting=current?.followup==='waiting', capped=current?.followup==='capped';
   const decide=current?.decide?.trim();
   const question=decide==='Review the cited record.'?undefined:decide;
   return <article className="panel draft-detail weekly-issue" aria-label="Review item">
@@ -89,6 +89,7 @@ export function ReviewIssue({id,item,revision,onChange,onClose}:{id:string;item?
       <h2 tabIndex={-1}>{current?reviewItemTitle(current):revision?'Weekly review issue':'Loading review item…'}</h2></div></div>
     <div className="panel-body weekly-activity">
       {waiting&&<p className="live-hint" role="status">Waiting for the reviewer{current?.reason&&` · ${current.reason}`}</p>}
+      {capped&&<p className="live-hint" role="status">After ten replies this week, this conversation is going round in circles. Choose Keep as is, edit the entry, or wait for next week to continue.</p>}
       {current?.followup==='failed'&&<div role="status"><p>Reviewer follow-up failed. {current.reason}</p><button className="button" disabled={busy} onClick={()=>void act('retry')}>Retry</button></div>}
       {current&&<section><h3>{current.kind==='missing-actor'?'Change awaiting attribution':'Concern'}</h3><p>{current.note}</p></section>}
       {current?.source_href&&<section><h3>Evidence</h3><ReviewEvidence files={current.evidence}/>
@@ -115,8 +116,8 @@ export function ReviewIssue({id,item,revision,onChange,onClose}:{id:string;item?
       <div className="review-action-row">
         {suggestion&&suggestion.kind!=='question-only'&&<button className="button primary" disabled={busy||stale===suggestion.id} onClick={()=>void apply()}>Apply suggestion</button>}
         <button className="button" disabled={busy} onClick={()=>{setError('');setText('');setForm('keep');}}>Keep as is</button>
-        <button className="button" ref={answerButton} disabled={busy||waiting} onClick={()=>{setError('');setText('');setForm('answer');}}>Answer</button>
-        <button className="button" disabled={busy||waiting} onClick={()=>void act('explain')}>Explain more</button>
+        <button className="button" ref={answerButton} disabled={busy||waiting||capped} onClick={()=>{setError('');setText('');setForm('answer');}}>Answer</button>
+        <button className="button" disabled={busy||waiting||capped} onClick={()=>void act('explain')}>Explain more</button>
       </div>
       <p className="live-hint">Keep as is closes the issue without changing the entry and records your decision and any note.</p>
     </footer>}

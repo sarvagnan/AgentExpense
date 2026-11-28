@@ -11,7 +11,7 @@ from corrections import apply, wire_entry
 from replacements import entry_hash, safe_evidence
 from store import load, entries
 from ledger_lock import ledger_lock
-from transactions import payment_value
+from transactions import payment_value, reject_invisible
 
 
 def date_order(locale):
@@ -46,6 +46,8 @@ def printed_payment_time(raw):
 def validate_reading(answer, locale=None, client_zone=None):
     """Normalize uncertain printed facts independently; one bad fact never loses a receipt."""
     from decimal import InvalidOperation
+    # Only notes are free text. Check names and printed identifiers before normalizing facts.
+    reject_invisible(answer, text_fields=('answer.notes',), strict_lines=True)
     notes = answer.get('notes') or []
     def unknown(field, label):
         raw = answer.get(field)
@@ -87,8 +89,6 @@ def validate_reading(answer, locale=None, client_zone=None):
         except (ValueError, ZoneInfoNotFoundError, OverflowError):
             unknown('payment_datetime', 'payment time')
     answer['notes'] = notes if notes else (None if answer.get('notes') is None else [])
-    from transactions import reject_invisible
-    reject_invisible(answer)
 
 
 def payment_rows(entry, accounts):
@@ -275,7 +275,9 @@ def correction_body(settings, reading, choice, accounts):
     before=reading['entry'];answer=reading['answer'];proposal=wire_entry(settings,before);entry=proposal['entry']
     notes=list(entry['notes'])
     for note in [*(answer['notes'] or []), *(['Receipt payee: '+answer['payee']] if answer['payee'] else []), *(['Receipt payment time: '+answer['payment_datetime']] if answer['payment_datetime'] else [])]:
-        if note not in notes: notes.append(note)
+        lines = note.split('\n')
+        if not any(notes[i:i+len(lines)] == lines for i in range(len(notes))):
+            notes.extend(lines)
     references=answer['references'] or []
     if references:
         group=entry['references'] or {'reference':None,'order-id':[]}

@@ -34,7 +34,7 @@ import {runReaderWorkflows} from './readers.mjs';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
-import {runReview,runReviewPoll} from './review.mjs';
+import {runReview,runReviewLayout,runReviewPoll} from './review.mjs';
 import {runQueueProgress,runWorkflows} from './workflows.mjs';
 import {execFileSync} from 'node:child_process';
 import {gzipSync} from 'node:zlib';
@@ -123,6 +123,10 @@ export async function runSuite({browser,engine,stage,expect,results,capture,chec
     const openSettings=async()=>{await identity().click();await expect(page.getByRole('dialog',{name:'Settings',exact:true})).toBeVisible();await expect(page.getByLabel('Name',{exact:true})).toBeFocused();};
     const closeDialog=async()=>{await page.keyboard.press('Escape');await expect(page.getByRole('dialog')).toHaveCount(0);};
     try {
+      if(process.env.BROWSER_FOCUS==='review-layout') {
+        await runReviewLayout({page,width,expect,go,overflow,snap,record});
+        await directObserver.close();assert.deepEqual(errors,[]);await context.tracing.stop();await context.close();await checkpoint();continue;
+      }
       if(process.env.BROWSER_FOCUS==='review-poll') {
         await directObserver.close();
         await runReviewPoll({page,base,width,expect,control,quiesce,record});
@@ -158,7 +162,7 @@ export async function runSuite({browser,engine,stage,expect,results,capture,chec
         if(['post-add','post-ledger-check'].includes(process.env.BROWSER_FOCUS)){
           if(process.env.BROWSER_FOCUS==='post-add'){await runCorrections({page,base,persona,expect,control,go,refresh,overflow,snap,record,quiesce,resetDrafts});await runConfirmedBalances({page,base,persona,expect,control,go,refresh,overflow,snap,record,quiesce,resetDrafts});await runLedgerCheck({page,base,persona,engine,theme,width,expect,control,go,refresh,overflow,snap,record,quiesce});}await runAccountCreate({page,base,persona,expect,control,go,quiesce,snap,record});await runDirectStates({page,base,persona,stage,expect,control,go,quiesce,snap,record,errors});
         }
-        await runDataDeparture({page,base,expect,control,go,record,snap});await runImmediateActions({page,base,persona,expect,control,go,quiesce,snap,record,errors});await runLightSave({page,base,persona,expect,control,go,refresh,record,quiesce,snap});await runRetention({page,base,persona,width,expect,control,go,refresh,overflow,snap,record,quiesce,resetDrafts});await runRetentionTiming({page,base,persona,expect,control,go,refresh,snap,record,quiesce,resetDrafts});await runViewTiming({page,base,persona,expect,control,go,refresh,record,quiesce,resetDrafts});await runAccountGroups({page,base,persona,width,stage,expect,control,go,refresh,overflow,snap,record,quiesce,money});await runVarying({page,base,persona,expect,control,go,refresh,overflow,snap,record,quiesce,resetDrafts});await runFirstRun({page,base,persona,width,expect,control,overflow,snap,record,quiesce,consoleErrors:errors});if(['post-add','post-ledger-check'].includes(process.env.BROWSER_FOCUS)){console.log('ACTION_COVERAGE_COMPLETE '+JSON.stringify(assertActionCoverage(page)));record('resumed post-Add suites have complete action-table evidence');}await directObserver.close();assert.deepEqual(errors,[]);await context.tracing.stop({path:join(stage.root,`${engine}-${theme}-${width}.zip`)});await context.close();await checkpoint();continue;
+        await runDataDeparture({page,base,expect,control,go,record,snap});await runImmediateActions({page,base,persona,expect,control,go,quiesce,snap,record,errors});await runLightSave({page,base,persona,expect,control,go,refresh,record,quiesce,snap});await runRetention({page,base,persona,width,expect,control,go,refresh,overflow,snap,record,quiesce,resetDrafts});await runRetentionTiming({page,base,persona,expect,control,go,refresh,snap,record,quiesce,resetDrafts});await runViewTiming({page,base,persona,expect,control,go,refresh,record,quiesce,resetDrafts,snap});await runAccountGroups({page,base,persona,width,stage,expect,control,go,refresh,overflow,snap,record,quiesce,money});await runVarying({page,base,persona,expect,control,go,refresh,overflow,snap,record,quiesce,resetDrafts});await runFirstRun({page,base,persona,width,expect,control,overflow,snap,record,quiesce,consoleErrors:errors});if(['post-add','post-ledger-check'].includes(process.env.BROWSER_FOCUS)){console.log('ACTION_COVERAGE_COMPLETE '+JSON.stringify(assertActionCoverage(page)));record('resumed post-Add suites have complete action-table evidence');}await directObserver.close();assert.deepEqual(errors,[]);await context.tracing.stop({path:join(stage.root,`${engine}-${theme}-${width}.zip`)});await context.close();await checkpoint();continue;
       }
       if(process.env.BROWSER_FOCUS==='weekly-review') {
         await runWeeklyReview({page,base,persona,theme,expect,record,snap});
@@ -271,7 +275,7 @@ export async function runSuite({browser,engine,stage,expect,results,capture,chec
         record('console and page errors');await context.tracing.stop({path:join(stage.root,`${engine}-${theme}-${width}.zip`)});await context.close();await checkpoint();continue;
       }
       if(process.env.BROWSER_FOCUS==='view-timing') {
-        await runViewTiming({page,base,persona,expect,control,go,refresh,record,quiesce,resetDrafts});
+        await runViewTiming({page,base,persona,expect,control,go,refresh,record,quiesce,resetDrafts,snap});
         await directObserver.close();
       assert.deepEqual(errors,[],'No browser console errors or uncaught page errors');
         await context.tracing.stop({path:join(stage.root,`${engine}-${theme}-${width}.zip`)});await context.close();await checkpoint();continue;
@@ -760,6 +764,7 @@ export async function runSuite({browser,engine,stage,expect,results,capture,chec
         await timed('runAttachmentsQueue',()=>runAttachments({page,base,persona,expect,control,go,record,quiesce,resetDrafts,snap,queueOnly:true}));
       }
       } else if(process.env.BROWSER_FOCUS!=='shell') {
+      await timed('runReviewLayout',()=>runReviewLayout({page,width,expect,go,overflow,snap,record}));
       await timed('runViewCaptures',()=>runViewCaptures({page,persona,width,height,expect,go,snap,overflow,record}));
       await timed('runReview',()=>runReview({browser,context,page,base,persona,engine,theme,width,height,stage,expect,control,go,overflow,snap,record,quiesce}));
       await timed('runWeeklyReview',async()=>{await runWeeklyReview({page,base,persona,theme,expect,record,snap});await runWeeklyReviewIssue({page,base,expect,go,control,refresh,record,snap,quiesce});});
@@ -781,7 +786,7 @@ export async function runSuite({browser,engine,stage,expect,results,capture,chec
       await timed('runLightSave',()=>runLightSave({page,base,persona,expect,control,go,refresh,record,quiesce,snap}));
       await timed('runRetention',()=>runRetention({page,base,persona,width,expect,control,go,refresh,overflow,snap,record,quiesce,resetDrafts}));
       await timed('runRetentionTiming',()=>runRetentionTiming({page,base,persona,expect,control,go,refresh,snap,record,quiesce,resetDrafts}));
-      await timed('runViewTiming',()=>runViewTiming({page,base,persona,expect,control,go,refresh,record,quiesce,resetDrafts}));
+      await timed('runViewTiming',()=>runViewTiming({page,base,persona,expect,control,go,refresh,record,quiesce,resetDrafts,snap}));
       await timed('runAccountGroups',()=>runAccountGroups({page,base,persona,width,stage,expect,control,go,refresh,overflow,snap,record,quiesce,money}));
       await timed('runVarying',()=>runVarying({page,base,persona,expect,control,go,refresh,overflow,snap,record,quiesce,resetDrafts}));
       await timed('runFirstRun',()=>runFirstRun({page,base,persona,width,expect,control,overflow,snap,record,quiesce,consoleErrors:errors}));

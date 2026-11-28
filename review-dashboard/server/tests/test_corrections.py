@@ -600,6 +600,21 @@ class ReceiptTests(Fixture):
         self.assertIn('(receipt details for '+e['id']+')',self.jj('log','-r','@-','--no-graph','-T','description'))
         self.assertTrue(self.calls());self.assertFalse((drafts.folder(d['id'])/'files').exists() and list((drafts.folder(d['id'])/'files').iterdir()))
 
+    def test_receipt_note_paragraphs_are_filed_as_journal_comments(self):
+        e = self.seed()
+        _, draft, _ = self.receipt(e, notes=['First receipt detail.\n\nSecond receipt detail.'])
+        self.assertEqual(draft['receipt_reading']['state'], 'done')
+        after = entries(load(self.ledger))[0]
+        self.assertIn('First receipt detail.\n\nSecond receipt detail.', '\n'.join(after['notes']))
+        journal = (self.ledger / 'expense_ledger.ledger').read_text()
+        self.assertIn('    ; First receipt detail.\n    ; \n    ; Second receipt detail.', journal)
+        _, repeated, _ = self.receipt(after, notes=['First receipt detail.\n\nSecond receipt detail.'])
+        self.assertEqual(repeated['receipt_reading']['state'], 'done')
+        self.assertEqual(entries(load(self.ledger))[0]['notes'], after['notes'])
+        for field, value in [('notes', ['Hidden\u200b detail']), ('payee', 'Fictional\nrecipient')]:
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, 'invisible or control'):
+                validate_reading({field: value})
+
     def test_disagreement_use_or_keep_audits_choice_and_keeps_pending_after_expiry(self):
         for choice in ('keep','use'):
             with self.subTest(choice=choice):

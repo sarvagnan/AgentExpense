@@ -5,7 +5,7 @@ from datetime import date
 from difflib import SequenceMatcher
 from decimal import ROUND_FLOOR, Decimal
 import re
-from reconcile_statement import activity, card_amount, reconcile, select_account
+from reconcile_statement import AUTO_DESCRIPTION_SIMILARITY, activity, card_amount, reconcile, select_account
 from store import entries, posting
 
 
@@ -98,12 +98,12 @@ def plan(documents, statement, root):
                                descriptionSimilarity=SequenceMatcher(None, normal(e['description']), normal(row['description'])).ratio())
                           for e in available if e['id'] not in used and card_amount(e, account) == signed]
         # A weak merchant match needs confirmation even on the same day.
-        if len(candidates) == 1 and candidates[0]['dayDistance'] <= 3 and candidates[0]['descriptionSimilarity'] >= .2:
+        if len(candidates) == 1 and candidates[0]['dayDistance'] <= 3 and candidates[0]['descriptionSimilarity'] >= AUTO_DESCRIPTION_SIMILARITY:
             candidate = candidates[0]
             competing = [r for r in rows if r['serial'] not in decisions and r['serial'] != row['serial'] and any(c['entryId'] == candidate['entryId'] for c in buckets[r['serial']].get('candidates', []))]
             if not competing:
                 payment = row['direction'] == 'Credit' and 'payment received' in row['description'].casefold()
-                settle(row, 'payment' if payment else 'exact', 'Existing bank-to-card payment: same amount within three days.' if payment else 'Unique signed amount and printed date within three days.', by_id[candidate['entryId']])
+                settle(row, 'payment' if payment else 'exact', 'Existing bank-to-card payment: same amount within three days.' if payment else 'Unique signed amount, similar description and date within three days.', by_id[candidate['entryId']])
                 continue
         if candidates or bucket.get('warnings'):
             decisions[row['serial']] = dict(row=row, rule='needs_you', why='The amount is close, but the date or merchant needs your confirmation.' if len(candidates)==1 else 'Several entries could match this row. Choose the charge or leave it pending.', entry_id=None, entry_description=None, postings=None, needs_user=True, decision=None, candidates=candidates)

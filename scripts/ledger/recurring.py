@@ -130,6 +130,7 @@ def amounts(entry, accounts=None):
 
 def within_ten(one, two, accounts=None):
     a, b = amounts(one, accounts), amounts(two, accounts)
+    # Small price changes are usual, while large changes are weaker evidence of a repeat.
     return bool(a and a.keys() == b.keys() and all(abs(a[c]-b[c]) <= abs(b[c])*Decimal('.1') for c in a))
 
 
@@ -195,6 +196,7 @@ def varying_details(rule, actual, accounts):
 
 def amount_check(rule, value, actual, accounts):
     if rule['amount'] != 'varies': return None
+    # Six payments reflect recent variation. The wide range asks only about outliers.
     recent = [Decimal(main_postings(e, accounts)[0]['amount']) for e in payment_history(rule, actual, accounts)[:6]]
     value = Decimal(value)
     if recent and (value > 2 * max(recent) or value < min(recent) / 2):
@@ -411,6 +413,7 @@ def candidate(entry, actual, rules, accounts, settings, today, text='', *, billi
     if not subscription and not previous: return None
     days = (date.fromisoformat(entry['date'])-date.fromisoformat(previous['date'])).days if previous else 0
     consecutive = previous and ((date.fromisoformat(entry['date']).year-date.fromisoformat(previous['date']).year)*12+int(entry['date'][5:7])-int(previous['date'][5:7]) == 1)
+    # A plausible monthly gap allows billing shifts. Recent history keeps old patterns from reactivating.
     recent = 0 <= (date.fromisoformat(today)-date.fromisoformat(entry['date'])).days <= 40
     automatic = subscription or recent and consecutive and 25 <= days <= 35
     if removal: automatic = bool(recent and consecutive and 25 <= days <= 35)

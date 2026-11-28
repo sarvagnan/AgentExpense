@@ -15,6 +15,42 @@ LEARNING = {'course': 'Fictional pottery class', 'hours': '2.50', 'level': 'begi
 
 
 class AnswerTests(Fixture):
+    def test_hand_form_keeps_paragraphs_and_refuses_other_controls(self):
+        from answers import to_form
+        from generate_ledger import render_entry
+
+        drafts = Drafts(self.ledger)
+        draft = drafts.create('Fictional lunch')
+        answer = ready(new=False)
+        answer['attachment-names'] = []
+        answer['entry']['notes'] = ['First detail.\n\nSecond detail.']
+        form = to_form(answer, self.ledger)
+        self.assertTrue(preview(self.settings, drafts, draft, form)['ok'])
+        entry = Transaction(self.settings, drafts, draft).prepare(form, person=True)['entry']
+        self.assertEqual(entry['notes'], ['First detail.', '', 'Second detail.'])
+        self.assertEqual(render_entry(entry)[2:5], ['    ; First detail.', '    ; ', '    ; Second detail.'])
+        for field, value in [('notes', ['Hidden\u200b text']), ('description', 'Fictional\nname'),
+                             ('description', 'Fictional\u2028name')]:
+            with self.subTest(field=field):
+                self.assertFalse(preview(self.settings, drafts, draft, {**form, 'entry': {**form['entry'], field: value}})['ok'])
+
+    def test_fake_agent_saves_paragraphs_without_extra_commit_metadata(self):
+        answer = ready(new=False)
+        answer['attachment-names'] = []
+        answer['entry']['notes'] = ['Fictional detail.\n\n2026-10-28 * Text only']
+        answer['doubts'] = ['Check the amount.\nDraft: fictional detail']
+        self.set_answers(answer)
+        with self.client() as client:
+            identity = self.create(client, 'Fictional lunch', upload=False)
+            self.save(client, identity)
+            self.wait(client, identity, 'added')
+        self.assertEqual(len(self.calls()), 1)
+        stored = read_json(self.ledger / 'data/expenses/2026.json')[0]
+        self.assertEqual(stored['notes'], ['Fictional detail.', '', '2026-10-28 * Text only'])
+        self.assertIn('\n    ; 2026-10-28 * Text only\n', (self.ledger / 'expense_ledger.ledger').read_text())
+        message = self.jj('log','-r','@-','--no-graph','-T','description')
+        self.assertEqual([line for line in message.splitlines() if line.startswith('Draft:')], [f'Draft: {identity}'])
+
     def test_payment_totals_exclude_unpriced_points(self):
         account = 'Assets:Points:Fern Rewards'
         accounts = {account: {'kind': 'points'}, 'Assets:Cash': {'kind': 'cash'}}

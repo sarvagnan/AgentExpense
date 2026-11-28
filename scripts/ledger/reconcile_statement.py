@@ -12,6 +12,8 @@ import re
 from store import ROOT, empty_entry, entries, load, posting, read_json
 
 READER = 'example-card-pdf'
+# Reserve automatic amount/date matches for descriptions with substantial overlap.
+AUTO_DESCRIPTION_SIMILARITY = 0.65
 
 
 def statement_accounts(documents, root, reader=READER):

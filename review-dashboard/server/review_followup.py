@@ -1,4 +1,5 @@
 """Owner messages on findings and their durable reviewer turns."""
+from collections import Counter
 from datetime import date, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -16,6 +17,9 @@ from ledger_lock import ledger_lock
 from review_decisions import check_suggestion, issue_history, open_issues, owner_records, owner_transaction, published
 from rules_service import digest
 from transactions import LedgerBusy, reject_invisible
+
+# Ten rounds are enough to clarify an expense before the owner decides or waits.
+WEEKLY_REPLIES = 10
 
 
 def paragraphs(text):
@@ -114,13 +118,15 @@ def retry(weekly, issue, operation):
 def queue(weekly, snapshot, issue, offset, limit):
     rows = published(weekly.root, snapshot['revision'])
     waiting, state = pending(rows), weekly.state()
+    counts = weekly_reply_counts(rows, weekly.today())
     items = []
     for item in snapshot['items']:
-        if owner := waiting.get(item['id']):
+        if counts[item['id']] >= WEEKLY_REPLIES:
+            item = dict(item, followup='capped')
+        elif owner := waiting.get(item['id']):
             job = job_for(state, owner)
-            cap = capped(rows, item['id'], weekly.today())
             item = dict(item, reply_id=job['id'], followup='failed' if job.get('error') else 'waiting',
-                        reason=job.get('error') or ('Six reviewer replies this week' if cap else weekly.waiting))
+                        reason=job.get('error') or weekly.waiting)
         items.append(item)
     result = dict(snapshot, items=items, needs_you=sum(item.get('followup') != 'waiting' for item in items))
     if issue:
@@ -128,11 +134,14 @@ def queue(weekly, snapshot, issue, offset, limit):
     return result
 
 
-def capped(rows, issue, day):
+def weekly_reply_counts(rows, day):
     week = date.fromisoformat(day).isocalendar()[:2]
-    return sum(row['actor'] == 'reviewer' and
-        datetime.fromisoformat(row['time']).astimezone().date().isocalendar()[:2] == week
-        for row in messages(rows, issue)) >= 6
+    return Counter(row['review_issue_id'] for row in rows if row['kind'] == 'review-message' and row['actor'] == 'reviewer'
+                   and datetime.fromisoformat(row['time']).astimezone().date().isocalendar()[:2] == week)
+
+
+def capped(rows, issue, day):
+    return weekly_reply_counts(rows, day)[issue] >= WEEKLY_REPLIES
 
 
 def prepare(weekly, revision, issue, exchange, deadline):

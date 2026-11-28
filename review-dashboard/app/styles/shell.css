@@ -366,6 +366,7 @@ input.field:disabled, textarea.field:disabled, select.field:disabled {
 .account-details-facts dd:last-of-type { margin-bottom:0; }
 .account-kind { text-transform:capitalize; }
 .settings-inset { padding:12px; border:1px solid var(--separator); border-radius:6px; background:var(--surface-sunken); }
+.settings-form .dialog-footer > .settings-inset { flex-basis:100%; margin:0; }
 .agent-notice { display:flex; align-items:flex-start; gap:10px; margin-bottom:16px; padding:12px 16px; max-width:1130px; border:1px solid var(--control-border); border-radius:10px; background:var(--surface); overflow-wrap:anywhere; }
 .agent-notice > .icon { color:var(--warning); margin-top:2px; }
 .agent-notice p,.agent-ready p { margin-top:4px; color:var(--text-secondary); line-height:1.5; }

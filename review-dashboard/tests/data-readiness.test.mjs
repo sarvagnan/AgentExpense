@@ -10,17 +10,18 @@ let timerId=0,status={version:1,epoch:'fixture',generation:'old',data_stale:fals
 const fileUrls=[];
 const value=name=>name==='dashboard'?{meta:{ledger:{name:'New fixture',extensions:{}},accounts:{}} ,transactions:[]}:{transactions:[]};
 const exports={};
-vm.runInNewContext(source,{exports,window,document,Event,Response,ReadableStream,Uint8Array,DecompressionStream,
+vm.runInNewContext(source,{exports,window,document,Event,Response,ReadableStream,Uint8Array,DecompressionStream,AbortController,
  setTimeout:(fn,delay)=>{const id=++timerId;timers.set(id,{fn,delay});return id;},clearTimeout:id=>timers.delete(id),
  require:name=>name.includes('ledger-modules')?{hasExtension:()=>false}:name.includes('account-metadata')?{setCurrentAccounts(){}}:name.includes('formatting')?{setMoneySettings(){}}:{setDateLocale(){}},
  fetch:async url=>{if(url.endsWith('data-status')){if(failStatus)throw new TypeError('fixture connection failure');const captured=status;if(statusHold)await statusHold;return Response.json(captured);}reads++;fileUrls.push(url);if(hold)await hold;return Response.json(value(url.includes('dashboard.json')?'dashboard':'review'));}});
 const settle=async()=>{for(let n=0;n<12;n++)await new Promise(r=>setImmediate(r));};
-const fire=()=>{const [id,t]=[...timers][0];timers.delete(id);t.fn();};
+const pollTimers=()=>[...timers.values()].filter(timer=>timer.delay!==12000);
+const fire=(delay)=>{const [id,t]=[...timers].find(([,timer])=>delay===undefined?timer.delay!==12000:timer.delay===delay);timers.delete(id);t.fn();};
 status={...status,version:0,data_stale:true,updating:true};let booted=false;
 const boot=exports.loadData().then(()=>{booted=true;});await settle();
 assert.equal(booted,false,'Initial navigation waits for the active rebuild before making setup/entry decisions');assert.equal(reads,0);
-assert.equal([...timers.values()][0].delay,250);
-window.dispatchEvent(new Event('pagehide'));assert.equal(timers.size,0);
+assert.equal(pollTimers()[0].delay,250);
+window.dispatchEvent(new Event('pagehide'));assert.equal(pollTimers().length,0);
 status={...status,version:1,data_stale:false,updating:false};await settle();assert.equal(booted,false);
 window.dispatchEvent(new Event('pageshow'));await boot;assert.equal(exports.dashboard.meta.ledger.name,'New fixture');
 exports.setData({dashboard:{meta:{ledger:{name:'Previous fixture'},accounts:{}},transactions:[]},review:{},fuel:{}});
@@ -45,8 +46,8 @@ failStatus=true;fire();await settle();assert.equal([...timers.values()][0].delay
 failStatus=false;
 status={...status,version:7,data_stale:true,updating:true};exports.observeDataStatus(status);
 let releaseStatus;statusHold=new Promise(resolve=>releaseStatus=resolve);fire();await settle();
-assert.equal(timers.size,0,'A held readiness read never overlaps another poll');
-exports.observeDataStatus({...status,version:8});assert.equal(timers.size,0);
+assert.equal(pollTimers().length,0,'A held readiness read never overlaps another poll');
+exports.observeDataStatus({...status,version:8});assert.equal(pollTimers().length,0);
 releaseStatus();statusHold=null;await settle();assert.equal(exports.dataStatus.version,8);assert.equal(timers.size,1,'A superseded read still schedules the next readiness check');
 // An old server's ready reply must not relabel the previous totals as current
 // while a restarted server's replacement files are still held open.
@@ -60,6 +61,12 @@ assert.equal(exports.dataStatus.epoch,'restarted','A retired server response can
 assert.equal(exports.dataStatus.data_stale,true,'Old totals stay labelled stale until the new generation loads');
 release();hold=null;await settle();assert.equal(exports.dataStatus.data_stale,false);assert.equal(exports.dataStatus.generation,'restart-views');
 status={...status,version:2,data_stale:true,updating:true};exports.observeDataStatus(status);
+status={...status,version:3,data_stale:false,updating:false};statusHold=new Promise(resolve=>releaseStatus=resolve);
+fire();await settle();assert.equal(pollTimers().length,0);
+fire(12000);await settle();assert.equal(pollTimers()[0].delay,2000,'A hung readiness check retries two seconds after timing out');
+releaseStatus();statusHold=null;await settle();assert.equal(exports.dataStatus.data_stale,true,'Late status cannot publish after its deadline');
+fire();await settle();assert.equal(exports.dataStatus.data_stale,false);
+status={...status,version:4,data_stale:true,updating:true};exports.observeDataStatus(status);
 document.hidden=true;document.dispatchEvent(new Event('visibilitychange'));assert.equal(timers.size,0);
 const retained=exports.dashboard;
 hold=new Promise(resolve=>release=resolve);status={...status,version:9,generation:'after-leaving',data_stale:false,updating:false};

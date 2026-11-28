@@ -80,9 +80,8 @@
           "description": "The amount in another currency, as printed, when the payment was converted."
         },
         "notes": {
-          "description": "Comment lines, in order.",
+          "description": "Comments in order. A comment may contain line breaks.",
           "items": {
-            "pattern": "^[^\\r\\n]*$",
             "type": "string"
           },
           "type": "array"

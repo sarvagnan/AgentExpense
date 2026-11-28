@@ -53,10 +53,13 @@ if(typeof window!=='undefined') {
   window.addEventListener('pagehide',()=>{departing=true;});
   window.addEventListener('pageshow',()=>{departing=false;});
 }
-export async function request<T>(path: string, options: WriteOptions = {}, timeout = 12000): Promise<T> {
+// Ordinary requests have time for a slow connection while keeping failures actionable.
+const REQUEST_TIMEOUT_MS = 12000;
+export async function request<T>(path: string, options: WriteOptions = {}, timeout = REQUEST_TIMEOUT_MS): Promise<T> {
   if(departing)throw new DOMException('Request cancelled','AbortError');
   return enqueueWrite(path,options,(retry=false,accepted,waiting)=>resumeWrite<T>(path,options,timeout,retry,accepted,waiting));
 }
+// Large writes may send more data and need verified saves to finish.
 export async function resumeWrite<T>(path:string,options:RequestInit,timeout=120000,recover=false,accepted?:()=>void,waiting?:()=>void):Promise<T>{
   if(recover&&['accounts','setup/accounts'].includes(path)){
     const body=JSON.parse(String(options.body||'{}')) as {kind:string;name?:string;label?:string;currency:string};
@@ -119,7 +122,7 @@ async function readJson<T>(response:Response):Promise<T>{
 }
 
 export type SnapshotRead<T> = {etag:string|null;value:T};
-export function readSnapshot<T>(path:string,previous?:SnapshotRead<T>,signal?:AbortSignal,timeout=12000){
+export function readSnapshot<T>(path:string,previous?:SnapshotRead<T>,signal?:AbortSignal,timeout=REQUEST_TIMEOUT_MS){
   const headers=previous?.etag ? {'If-None-Match':previous.etag} : undefined;
   return transport<SnapshotRead<T>>(path,{signal,headers},timeout,async response=>{
     if(response.status===304&&previous)return previous;
@@ -201,6 +204,7 @@ export const api = {
   correct:(id:string,op:string,body:object,options:WriteOptions={})=>request<CorrectionResult>(`entries/${id}/corrections/${op}`,{...json('POST',body),...options},120000),
   receiptDismiss:(id:string)=>request<Draft>(`drafts/${id}/receipt-dismiss`,json('POST',{})),
   receiptChoice:(id:string,choice:'use'|'keep',version:string|undefined,options:WriteOptions={})=>request<Draft>(`drafts/${id}/receipt-choice`,{...json('POST',{choice,version}),...options},120000),
+  // A small health request gets a short deadline so a lost connection shows promptly.
   health: (signal?: AbortSignal) => request<{ok: boolean;data?:import('../data').DataStatus}>('health', {signal, keepalive:true}, 5000),
   list: async(signal?:AbortSignal)=>keepPendingItems('drafts',await request<Draft[]>('drafts?include_added=true',{signal})),
   queue: async(signal?:AbortSignal)=>{
@@ -239,6 +243,7 @@ export const fileUrl = (id: string, file: string) => apiUrl(`drafts/${encodeURIC
 /** XHR exposes upload progress; the browser supplies the multipart boundary. */
 export function upload(id: string, file: File, progress: (value: number) => void, signal?: AbortSignal, token?: string, claimToken?:string): Promise<Draft> {
   return new Promise((resolve, reject) => {
+    // Receipts can be large and take longer to transfer over a slow connection.
     const xhr = new XMLHttpRequest(); xhr.open('POST', apiUrl(`drafts/${id}/files`)); xhr.timeout = 120000;
     xhr.upload.onprogress = e => { if (e.lengthComputable) progress(Math.round(e.loaded / e.total * 100)); };
     const abort=()=>{xhr.abort();reject(new DOMException('Upload cancelled','AbortError'));};

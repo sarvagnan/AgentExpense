@@ -18,13 +18,30 @@ export let dataStatus:DataStatus|null = null;
 let backendStatus:DataStatus|null=null, publishedGeneration:string|null|undefined;
 const retiredEpochs=new Set<DataStatus['epoch']>();
 let departure=0;
-function fence(visit:number){if(leaving||visit!==departure)throw Object.assign(new Error('The page left before the read completed.'),{name:'AbortError'});}
+function fence(visit:number, signal:AbortSignal){signal.throwIfAborted();if(leaving||visit!==departure)throw Object.assign(new Error('The page left before the read completed.'),{name:'AbortError'});}
+// Bound a whole viewing-data attempt so a hung server can never keep the loading screen open.
+const DATA_DEADLINE_MS = 12000;
+class DataTimeout extends Error {}
+async function withDataDeadline<T>(read:(signal:AbortSignal)=>Promise<T>, caller?:AbortSignal):Promise<T> {
+  const controller=new AbortController();
+  const signal=caller ? AbortSignal.any([caller,controller.signal]) : controller.signal;
+  signal.throwIfAborted();
+  let reject!: (reason:unknown)=>void;
+  const cancelled=new Promise<never>((_,fail)=>{reject=fail;});
+  const abort=()=>reject(signal.reason);
+  signal.addEventListener('abort',abort,{once:true});
+  const timer=setTimeout(()=>controller.abort(new DataTimeout('Ledger data took too long to load.')),DATA_DEADLINE_MS);
+  try {return await Promise.race([read(signal),cancelled]);}
+  finally {clearTimeout(timer);signal.removeEventListener('abort',abort);controller.abort();}
+}
 export async function retryDataRefresh() {
   const visit=departure;
   try {
-    const response=await fetch(`${import.meta.env.BASE_URL}api/data-refresh`,{method:'POST',keepalive:true});fence(visit);
-    if(!response.ok)throw new Error('The saved views could not refresh.');
-    const status:unknown=await response.json();fence(visit);
+    const status=await withDataDeadline(async signal=>{
+      const response=await fetch(`${import.meta.env.BASE_URL}api/data-refresh`,{method:'POST',keepalive:true,signal});fence(visit,signal);
+      if(!response.ok)throw new Error('The saved views could not refresh.');
+      const value:unknown=await response.json();fence(visit,signal);return value;
+    });
     if(!validStatus(status))throw new Error('The saved views could not refresh.');
     observeDataStatus(status);
   } catch(error) {
@@ -58,7 +75,15 @@ export function observeDataStatus(status?:DataStatus, refresh=true) {
 async function checkDataReady() {
   if(statusReading||leaving)return;statusReading=true;
   let failed=false;const visit=departure;
-  try {const response=await fetch(`${import.meta.env.BASE_URL}api/data-status`,{cache:'no-store',keepalive:true});fence(visit);if(!response.ok)throw new Error('Data status unavailable');const next:unknown=await response.json();fence(visit);if(!validStatus(next))throw new Error('Invalid data status');observeDataStatus(next);}
+  try {
+    const next=await withDataDeadline(async signal=>{
+      const response=await fetch(`${import.meta.env.BASE_URL}api/data-status`,{cache:'no-store',keepalive:true,signal});fence(visit,signal);
+      if(!response.ok)throw new Error('Data status unavailable');
+      const value:unknown=await response.json();fence(visit,signal);return value;
+    });
+    if(!validStatus(next))throw new Error('Invalid data status');
+    observeDataStatus(next);
+  }
   catch {failed=true;}
   finally {statusReading=false;pollReadiness(failed?2000:250);}
 }
@@ -77,68 +102,82 @@ export function setData(next: { dashboard: DashboardData; review: ReviewData; fu
   listeners.forEach(listener => listener());
 }
 
-export async function fetchGzipJson<T>(name: string, generation:string|null|undefined=publishedGeneration): Promise<T> {
-  const visit=departure;fence(visit);
-  const response = await fetch(`${import.meta.env.BASE_URL}${generation?`api/data/${generation}/`:'data/'}${name}.json.gz`, { cache: 'no-store', keepalive:true });fence(visit);
+export async function fetchGzipJson<T>(name: string, generation:string|null|undefined=publishedGeneration, signal?:AbortSignal): Promise<T> {
+  if(!signal)return withDataDeadline(readSignal=>fetchGzipJson<T>(name,generation,readSignal));
+  const visit=departure;fence(visit,signal);
+  const response = await fetch(`${import.meta.env.BASE_URL}${generation?`api/data/${generation}/`:'data/'}${name}.json.gz`, { cache: 'no-store', keepalive:true, signal });fence(visit,signal);
   if (!response.ok) throw new Error(`${name}: HTTP ${response.status}`);
-  const buffer=await response.arrayBuffer();fence(visit);
+  const buffer=await response.arrayBuffer();fence(visit,signal);
   const bytes = new Uint8Array(buffer);
   // Static servers send .gz as application/gzip; if one decoded it already, the gzip magic bytes are gone.
   const gzipped = bytes[0] === 0x1f && bytes[1] === 0x8b;
   // WebKit may back Blob.stream() with a document-bound blob URL. A refresh
   // finishing during navigation must decode bytes without that retired origin.
   const body = new ReadableStream<BufferSource>({start(controller) { controller.enqueue(bytes); controller.close(); }});
-  const text = await new Response(gzipped ? body.pipeThrough(new DecompressionStream('gzip')) : body).text();fence(visit);
+  const text = await new Response(gzipped ? body.pipeThrough(new DecompressionStream('gzip')) : body).text();fence(visit,signal);
   return JSON.parse(text) as T;
 }
 
-function waitForInitialReady() {
-  return new Promise<void>(resolve=>{
-    let unsubscribe=()=>{};
+function waitForInitialReady(signal:AbortSignal) {
+  signal.throwIfAborted();
+  return new Promise<void>((resolve,reject)=>{
+    const clean=()=>{unsubscribe();window.removeEventListener('pageshow',check);signal.removeEventListener('abort',abort);};
+    const abort=()=>{clean();reject(signal.reason);};
     const check=()=>{
       if(leaving||backendStatus?.data_stale&&backendStatus.updating&&!backendStatus.refresh_error)return;
-      unsubscribe();window.removeEventListener('pageshow',check);resolve();
+      clean();resolve();
     };
-    unsubscribe=subscribeData(check);window.addEventListener('pageshow',check);check();
+    const unsubscribe=subscribeData(check);
+    window.addEventListener('pageshow',check);signal.addEventListener('abort',abort,{once:true});check();
   });
 }
 
-export async function loadData() {
+export async function loadData({signal,onRetry}:{signal?:AbortSignal;onRetry?:()=>void} = {}) {
+  try {await withDataDeadline(readData,signal);}
+  catch(error){
+    if(!(error instanceof DataTimeout))throw error;
+    signal?.throwIfAborted();
+    onRetry?.();
+    await withDataDeadline(readData,signal);
+  }
+}
+
+async function readData(signal:AbortSignal) {
  for(;;) {
-  if(leaving){if(dashboard)return;await waitForInitialReady();continue;}
+  if(leaving){if(dashboard)return;await waitForInitialReady(signal);continue;}
   const visit=departure;
   try{
   let status:DataStatus|null=null;
-  const response=await fetch(`${import.meta.env.BASE_URL}api/data-status`,{cache:'no-store',keepalive:true});fence(visit);
+  const response=await fetch(`${import.meta.env.BASE_URL}api/data-status`,{cache:'no-store',keepalive:true,signal});fence(visit,signal);
   if(!response.ok&&response.status!==404)throw new Error(`data-status: HTTP ${response.status}`);
-  const value:unknown=response.ok?await response.json().catch(()=>null):null;fence(visit);
-  if(leaving){if(dashboard)return;await waitForInitialReady();continue;}
+  const value:unknown=response.ok?await response.json().catch(()=>null):null;fence(visit,signal);
+  if(leaving){if(dashboard)return;await waitForInitialReady(signal);continue;}
   if(validStatus(value))status=value;
   else if(backendStatus)throw new Error('The saved views are temporarily unavailable.');
   if(status)observeDataStatus(status,false);
   if(status?.data_stale&&dashboard)return;
-  if(status?.data_stale&&status.updating&&!status.refresh_error){await waitForInitialReady();continue;}
+  if(status?.data_stale&&status.updating&&!status.refresh_error){await waitForInitialReady(signal);continue;}
   const generation=status?.generation;
   const [loadedDashboard, review] = await Promise.all([
-    fetchGzipJson<DashboardData>('dashboard',generation),
-    fetchGzipJson<ReviewData>('pending-transactions',generation),
+    fetchGzipJson<DashboardData>('dashboard',generation,signal),
+    fetchGzipJson<ReviewData>('pending-transactions',generation,signal),
   ]);
-  fence(visit);
-  const fuel = hasExtension(loadedDashboard.meta.ledger, 'fuel') ? await fetchGzipJson<FuelData>('fuel-log',generation) : {meta: {}, entries: []};
-  fence(visit);
+  fence(visit,signal);
+  const fuel = hasExtension(loadedDashboard.meta.ledger, 'fuel') ? await fetchGzipJson<FuelData>('fuel-log',generation,signal) : {meta: {}, entries: []};
+  fence(visit,signal);
   if (hasExtension(loadedDashboard.meta.ledger, 'fuel')) await import('./styles/fuel.css');
-  fence(visit);
-  if(leaving){if(dashboard)return;await waitForInitialReady();continue;}
+  fence(visit,signal);
+  if(leaving){if(dashboard)return;await waitForInitialReady(signal);continue;}
   const pending=backendStatus?.data_stale&&backendStatus.updating&&!backendStatus.refresh_error;
   if(status&&backendStatus&&(backendStatus.generation!==generation||backendStatus.data_stale&&(!!dashboard||pending))){
     if(dashboard)return;
-    await waitForInitialReady();continue;
+    await waitForInitialReady(signal);continue;
   }
   publishedGeneration=generation;
   if(backendStatus)dataStatus={...backendStatus};
   setData({ dashboard:loadedDashboard, review, fuel });
   return;
-  }catch(error){if(!leaving&&visit===departure)throw error;if(dashboard)return;await waitForInitialReady();}
+  }catch(error){if(signal.aborted||!leaving&&visit===departure)throw error;if(dashboard)return;await waitForInitialReady(signal);}
  }
 }
 

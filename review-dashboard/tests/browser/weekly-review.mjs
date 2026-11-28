@@ -123,6 +123,12 @@ export async function runWeeklyReviewIssue({page,base,expect,go,control,refresh,
   const url = 'queue/?review_issue_id='+seed.id, queue = '**/api/drafts?include_added=true&include_review=true';
   const dialog = page.getByRole('dialog',{name:'Keep as is'});
   const issue = page.getByRole('article',{name:'Review item'});
+  const cappedQueue = forward(page,async(response,route)=>{
+    const payload=await response.json();
+    const item=payload.review.items.find(row=>row.id===seed.id);
+    if(item)item.followup='capped';
+    await route.fulfill({response,headers:withoutValidator(response.headers()),json:payload});
+  },{fetch:request=>({headers:withoutValidator(request.headers())})});
   const legacyQueue = forward(page,async(response,route)=>{
     const payload=await response.json();
     const item=payload.review.items.find(row=>row.id===seed.id);
@@ -130,6 +136,16 @@ export async function runWeeklyReviewIssue({page,base,expect,go,control,refresh,
     await route.fulfill({response,headers:withoutValidator(response.headers()),json:payload});
   },{fetch:request=>({headers:withoutValidator(request.headers())})});
   try {
+    await page.route(queue,cappedQueue);
+    try{
+      await go(url);
+      await expect(issue.getByText(/going round in circles/)).toContainText('Choose Keep as is, edit the entry, or wait for next week');
+      await expect(issue.getByRole('button',{name:'Answer',exact:true})).toBeDisabled();
+      await expect(issue.getByRole('button',{name:'Explain more',exact:true})).toBeDisabled();
+      await expect(issue.getByRole('button',{name:'Keep as is',exact:true})).toBeEnabled();
+      await snap('weekly-review-reply-cap');
+      record('weekly reply cap explains the choices and leaves Keep as is available');
+    }finally{await page.unroute(queue,cappedQueue);}
     await page.route(queue,legacyQueue);
     try{
       await go(url);

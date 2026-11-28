@@ -61,6 +61,17 @@ class BankMembershipTests(Fixture):
         self.assertEqual(planned['items'][0]['duplicate_reason'],'imported-after-start')
         self.assertTrue(planned['items'][0]['needs_user'])
 
+    def test_same_day_bank_match_requires_a_strong_printed_description(self):
+        docs = self.documents()
+        docs[self.root/'data/card-statements.json'] = []
+        row = {**self.member, 'reference': None}
+        for printed, needs_user in [('Cable fees', True), ('FABLE SHOP PAYMENT', False)]:
+            with self.subTest(printed=printed):
+                statement = dict(account=BANK, periodEnd='2026-01-28', rows=[{**row, 'description': printed}])
+                item = bank_plan(docs, statement, self.root)['items'][0]
+                self.assertIs(item['needs_user'], needs_user)
+                self.assertEqual(item['candidates'][0]['entryId'], '2'*16)
+
     def test_read_only_bank_reconciliation_uses_general_matching(self):
         from reconcile_statement import reconcile,text_report
         documents=self.documents();documents[self.root/'data/card-statements.json']=[]

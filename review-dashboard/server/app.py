@@ -28,7 +28,7 @@ from draft_time import client_context
 from agent_gate import get_gate
 from drafts import Drafts
 from run_events import read_events
-from settings import Settings
+from settings import Settings, UPLOAD_FILE_BYTES
 from dashboard_data import public_data
 from ledger_manifest import read_manifest
 from worker import Worker
@@ -57,7 +57,6 @@ def conditional_json(request, value, *, revision=None):
     return response
 
 
-MAX_BYTES = 25 * 1024 * 1024
 MAX_FILES = 50
 MAX_FILES_PER_REQUEST = 10
 FORMATS = {'JPEG': ('.jpg', 'image/jpeg'), 'PNG': ('.png', 'image/png'), 'WEBP': ('.webp', 'image/webp')}
@@ -866,8 +865,8 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
                 raise HTTPException(413, f'At most {MAX_FILES} files per item')
             staged = []
             for file in files:
-                data = file.file.read(MAX_BYTES + 1)
-                if len(data) > MAX_BYTES:
+                data = file.file.read(UPLOAD_FILE_BYTES + 1)
+                if len(data) > UPLOAD_FILE_BYTES:
                     raise HTTPException(413, 'At most 25 MB per file')
                 extension, media = sniff(data, None if claim_token else file.filename)
                 info = dict(id=upload_id or secrets.token_hex(16), original_name=file.filename or 'Attachment',
@@ -1442,8 +1441,8 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
             context = client_context(client_time, client_zone)
         except ValueError as exc:
             raise HTTPException(422, str(exc))
-        data=file.file.read(MAX_BYTES+1)
-        if len(data)>MAX_BYTES:
+        data=file.file.read(UPLOAD_FILE_BYTES+1)
+        if len(data)>UPLOAD_FILE_BYTES:
             raise HTTPException(413,'At most 25 MB per statement')
         try:
             session=statements.create(data,file.filename,upload_id or None, **context)

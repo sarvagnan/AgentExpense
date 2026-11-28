@@ -29,15 +29,19 @@ code. Example shape, using fictional identifiers:
 {"DEMOFUND": ["999", "999001", "FICTIONAL0001"]}
 ```
 
-Use `scripts/prices/update_fund_prices.sh` for scheduled updates. It holds the
-shared ledger lock through fetching, dashboard verification/build and the price
-commit, using the existing partial-commit behavior. For an initial dated fetch:
+Use `scripts/prices/update_fund_prices.sh` for scheduled updates. Downloads can
+retry for minutes, so they run outside the ledger lock and other writers can
+continue. The dispatcher takes the lock to recheck the configured source and
+merge into the current price file. Prices changed during the download take
+precedence. It holds the same lock through dashboard verification, build and
+the price commit, using the existing partial-commit behavior. For an initial dated fetch:
 
 ```sh
 LEDGER_DIR=/absolute/path/to/ledger uv run --locked --project review-dashboard/server python scripts/prices/fetch_fund_navs.py --from YYYY-MM-DD --to YYYY-MM-DD
 ```
 
-The direct dispatcher also takes the shared lock. `--ledger-locked` is internal
-and reserved for the lock helper. Tests inject a fake source and feed the NAV
+The direct dispatcher also merges under the shared lock. The shell entry
+point's `--ledger-locked` phase is reserved for the dispatcher to rebuild and
+commit while it holds that lock. Tests inject a fake source and feed the NAV
 parser [fictional response text](fixtures/nav-response.txt);
 no test fetches prices from a network.

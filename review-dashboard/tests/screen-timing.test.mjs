@@ -179,7 +179,7 @@ for(const correction of [false,true])test(`Notes keep Enter and blank lines in $
   assert.equal(notes().props.value,'First line\n','Enter at the end stays visible');
   await type('First line\n\nSecond line\n');
   await g.h.advance(500);
-  assert.deepEqual(saved,[['First line','Second line']]);
+  assert.deepEqual(saved,[['First line','','Second line','']],'Autosave preserves blank and trailing lines');
   assert.equal(notes().props.value,'First line\n\nSecond line\n','Autosave leaves the typed lines in place');
  }finally{g.h.close();}
 });

@@ -99,6 +99,17 @@ def check(value, root, *, form: bool) -> None:
         (models.form if form else models.answer).model_validate(value)
     except ValidationError as error:
         raise AnswerError(refusal_message(error, person=form)) from None
+    check_text(value, error=AnswerError)
+
+
+def check_text(value, *, error=ValueError):
+    from audit import reject_invisible
+    # The audit and Queue retain paragraphs in explanations, questions and doubts.
+    reject_invisible(value, error=error, strict_lines=True, text_fields=(
+        'answer.entry.notes', 'answer.question', 'answer.explanation', 'answer.doubts',
+    ))
+    for name in value.get('account-metadata') or {}:
+        reject_invisible(name, 'answer.account-metadata', error=error, strict_lines=True)
 
 
 def entry_extensions(root, given: dict | None) -> dict:

@@ -1,4 +1,5 @@
 """Consecutive deadlines belong to one task, never the provider outage pause."""
+# Stop after three consecutive deadlines so the task has a fixed end.
 LIMIT = 3
 
 

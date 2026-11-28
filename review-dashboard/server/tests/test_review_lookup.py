@@ -259,6 +259,23 @@ class CommittedReviewTests(Fixture):
         self.assertIn('reconciled by Statements', export['note'])
         self.assertEqual(lookup.evidence('unfiled.xls')['status'], 'unsupported')
 
+    def test_reviewer_reads_sources_through_the_upload_cap(self):
+        from review_lookup import ReviewLookup, probe_grant
+
+        limit = 25 * 1024 * 1024
+        path = 'Bills/fictional-large.txt'
+        with (self.ledger / path).open('wb') as file:
+            file.truncate(limit)
+        self.checkpoint('File fictional evidence at the upload cap')
+        revision = self.jj('log', '-r', '@-', '--no-graph', '-T', 'commit_id')
+        lookup = ReviewLookup(self.ledger, probe_grant(self.ledger))
+        for pinned in (None, revision):
+            with self.subTest(revision=pinned):
+                self.assertEqual(len(lookup.source(path, pinned) or b''), limit)
+        with (self.ledger / path).open('ab') as file:
+            file.write(b'X')
+        self.assertIsNone(lookup.source(path, None))
+
     def test_review_keeps_required_image_when_owner_file_exceeds_byte_budget(self):
         from review_lookup import ReviewLookup, probe_grant
         from support import png
@@ -268,7 +285,7 @@ class CommittedReviewTests(Fixture):
         for source in sources.values():
             (self.ledger / source['path']).write_bytes(proof)
         lookup = ReviewLookup(self.ledger, replace(probe_grant(self.ledger), evidence=sources))
-        with patch('review_lookup.SOURCE', len(proof)):
+        with patch('review_lookup.VISUAL_BYTES', len(proof)):
             self.assertEqual(len(lookup.images(self.base)), 1)
             self.assertEqual(json.loads(lookup.evidence('required')['data'])['visuals'], [dict(page=1, image=1)])
             self.assertEqual(lookup.evidence('owner'), dict(status='too_many_pages', label='a-owner.png', page=1, pages=1))

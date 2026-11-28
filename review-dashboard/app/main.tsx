@@ -39,7 +39,7 @@ function App() {
   if(window.location.pathname.replace(/\/$/,'')===`${basePath}/statements`)window.history.replaceState({},'',`${basePath}/add/`);
   if(window.location.pathname.replace(/\/$/,'')===`${basePath}/drafts`)window.history.replaceState({},'',`${basePath}/queue/${window.location.search}`);
   const [view, setView] = useState(() => routeFor(window.location.pathname));
-  const [load, setLoad] = useState<{ state: 'loading' } | { state: 'ready' } | { state: 'failed'; message: string }>({ state: 'loading' });
+  const [load, setLoad] = useState<{ state: 'loading'; retrying?:boolean } | { state: 'ready' } | { state: 'failed'; message: string }>({ state: 'loading' });
   // A ledger with no accounts opens the first-run screens instead of the dashboard.
   const [setup, setSetup] = useState(false);
   const focusAfterSetup = useRef(false);
@@ -57,7 +57,7 @@ function App() {
     const frame = requestAnimationFrame(() => { focusAfterSetup.current = false; document.querySelector<HTMLElement>('.content h1')?.focus({ preventScroll: true }); });
     return () => cancelAnimationFrame(frame);
   }, [setup]);
-  const attempt = useRef(0);
+  const attempt = useRef<AbortController>(null);
   const previousView = useRef(view);
   const focusAfterRetry = useRef(false);
   useEffect(() => {
@@ -81,13 +81,16 @@ function App() {
 
   const retry = useCallback((explicit = false) => {
     focusAfterRetry.current = explicit;
-    const current = ++attempt.current;
+    attempt.current?.abort();
+    const current = attempt.current = new AbortController();
     setLoad({ state: 'loading' });
-    loadData().then(() => { if (attempt.current === current) { setSetup(needsFirstRun()); setLoad({ state: 'ready' }); } }, (error: unknown) => {
-      if (attempt.current === current) setLoad({ state: 'failed', message: error instanceof Error ? error.message : String(error) });
+    loadData({signal:current.signal,onRetry:()=>setLoad({state:'loading',retrying:true})}).then(() => {
+      if (!current.signal.aborted) { setSetup(needsFirstRun()); setLoad({ state: 'ready' }); }
+    }, (error: unknown) => {
+      if (!current.signal.aborted) setLoad({ state: 'failed', message: error instanceof Error ? error.message : String(error) });
     });
   }, []);
-  useEffect(() => { retry(); return () => { attempt.current++; }; }, [retry]);
+  useEffect(() => { retry(); return () => attempt.current?.abort(); }, [retry]);
 
   useEffect(() => {
     const remember = () => sessionWrite(`ledger-view:${routeFor(window.location.pathname)}`, window.location.search);
@@ -129,7 +132,7 @@ function App() {
 
   if (load.state === 'ready') return <><PendingActions/>{setup ? <FirstRun onDone={finishSetup}/> : <Dashboard view={view} />}</>;
   return <main className="loading-state" aria-busy={load.state === 'loading'}>
-    <div role="status" className={load.state === 'failed' ? 'load-failure' : undefined}><span className="wordmark-badge" aria-hidden="true">A</span>{load.state === 'loading' ? <p>Loading ledger data…</p> : <><h1>Ledger unavailable</h1><p>We couldn’t fetch your ledger data. Check your connection and try again.</p><button type="button" className="button primary" onClick={() => retry(true)}>Retry</button><details><summary>Details</summary><p>{load.message}</p><p>If the data files are missing, run <code>npm run data</code>.</p></details></>}</div>
+    <div role="status" className={load.state === 'failed' ? 'load-failure' : undefined}><span className="wordmark-badge" aria-hidden="true">A</span>{load.state === 'loading' ? <p>{load.retrying ? 'Ledger data took too long to load. Trying again…' : 'Loading ledger data…'}</p> : <><h1>Ledger unavailable</h1><p>We couldn’t fetch your ledger data. Check your connection and try again.</p><button type="button" className="button primary" onClick={() => retry(true)}>Retry</button><details><summary>Details</summary><p>{load.message}</p><p>If the data files are missing, run <code>npm run data</code>.</p></details></>}</div>
   </main>;
 }
 

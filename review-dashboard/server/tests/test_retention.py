@@ -168,7 +168,19 @@ class RetentionTests(Fixture):
     def test_settings_preview_immediate_effects_and_permanent_removal(self):
         e=self.add();out=self.delete(e);self.now+=timedelta(days=2)
         values=dict(delete_days=14,trash_days=1,saved_hours=12);preview=self.service.preview(values);self.assertEqual(preview['remove_now'][0]['id'],out['item_id'])
-        self.op('settings',limits=values);self.assertEqual(self.service.listing()['items'],[]);self.assertEqual(read_manifest(self.ledger)['retention'],values);self.assertTrue(clean(self.ledger))
+        with self.assertRaisesRegex(ValueError, 'Confirm'):
+            self.op('settings', limits=values)
+        self.assertEqual(self.service.listing()['items'][0]['id'], out['item_id'])
+        saved = self.drafts.create('Fictional saved words')
+        self.now += timedelta(hours=13)
+        with self.assertRaisesRegex(ValueError, 'Confirm'):
+            self.op('settings', limits=values, confirmation_token=preview['confirmation_token'])
+        preview = self.service.preview(values)
+        self.assertEqual([item['id'] for item in preview['move_to_trash']], [saved['id']])
+        self.op('settings', limits=values, confirmation_token=preview['confirmation_token'])
+        self.assertEqual([item['id'] for item in self.service.listing()['items']], [saved['id']])
+        self.assertEqual(read_manifest(self.ledger)['retention'], values)
+        self.assertTrue(clean(self.ledger))
 
     def test_sweep_thirty_second_clock_and_saved_then_trash_deadlines(self):
         d=self.drafts.create('Willow saved words')
@@ -222,8 +234,10 @@ class RetentionTests(Fixture):
             self.assertEqual(sessions.get(s['id'])['state'],'saved')
             self.now+=timedelta(hours=12)
             values=dict(delete_days=7,trash_days=1,saved_hours=12)
-            self.assertEqual(self.service.preview(values)['move_to_trash'],[dict(id=s['id'],description=s['original_name'])])
-            self.op('settings',limits=values);self.assertTrue(sessions.get(s['id'],include_discarded=True)['trashed_at'])
+            preview=self.service.preview(values)
+            self.assertEqual(preview['move_to_trash'],[dict(id=s['id'],description=s['original_name'])])
+            self.op('settings',limits=values,confirmation_token=preview['confirmation_token'])
+            self.assertTrue(sessions.get(s['id'],include_discarded=True)['trashed_at'])
             self.now+=timedelta(days=1);self.service.sweep(force=True)
             self.assertEqual(self.service.listing()['items'],[]);self.assertFalse(sessions.folder(s['id']).exists())
         self.assertTrue(clean(self.ledger))

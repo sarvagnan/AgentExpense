@@ -144,6 +144,27 @@ class ModuleTests(Fixture):
             with self.assertRaises(ValueError):
                 prices.load_source(invalid, self.root)
 
+    def test_cli_download_yields_to_ledger_writers_and_merges_the_current_file(self):
+        from ledger_lock import ledger_lock
+
+        self.modules(investments={'prices': 'test-source'})
+        path = self.root / prices.PRICE_PATH
+        path.parent.mkdir(parents=True, exist_ok=True)
+        owner = self
+
+        class Fake:
+            commodities = ('DEMO',)
+
+            def fetch(self, start, end):
+                with ledger_lock(owner.root, blocking=False):
+                    path.write_text('; Concurrent note\nP 2026-10-02 DEMO 7 USD\n')
+                return 'P 2026-10-01 DEMO 5 USD\n'
+
+        with patch.object(prices, 'load_source', return_value=Fake()), patch.object(prices, 'ledger_root', return_value=self.root), \
+                patch.object(sys, 'argv', ['fetch_fund_navs', '--from', '2026-10-01', '--to', '2026-10-02']):
+            self.assertEqual(prices.main(), 0)
+        self.assertEqual(path.read_text(), '; Concurrent note\n\nP 2026-10-01 "DEMO" 5 USD\nP 2026-10-02 "DEMO" 7 USD\n')
+
     def test_nav_source_uses_ledger_mapping_and_offline_response(self):
         dump(self.root / 'data/prices/fund-sources.json', {'DEMOFUND': ['999', '999001', 'FICTIONAL0001']})
         source = prices.load_source('mutual-fund-nav', self.root)

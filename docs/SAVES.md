@@ -139,6 +139,15 @@ its late ready reply cannot relabel old totals as current. Hidden pages pause
 readiness polling. The normal live health
 poll also discovers data changes from another tab or device.
 
+Ordinary browser API requests have 12 seconds to tolerate a slow connection
+while keeping failures actionable. The small connection check gives the server
+five seconds and shows offline only after two consecutive failures, so a brief
+delay or a waking server doesn't interrupt the owner. Uploads and large saves
+get 120 seconds to transfer files or finish a checked write on a busy ledger.
+Loading viewing data has 12 seconds per attempt, including readiness and the
+complete snapshot. A timeout shows “Trying again…” and retries once. Another
+timeout offers manual Retry. Existing views keep the last complete snapshot.
+
 A fresh page waits for an active rebuild before choosing setup or entry routes.
 An existing page keeps its complete prior views. The Settings button retains its displayed name while the pointer uses it, so a name publication cannot shrink its click target mid-gesture. Activation or pointer cancellation releases the held label. Keyboard focus, including focus returned after Settings closes, does not hold an older name; the button adopts the latest publication without requiring a blur. Stale data cannot reopen
 completed setup; the active setup flow retains its acknowledged name/currency

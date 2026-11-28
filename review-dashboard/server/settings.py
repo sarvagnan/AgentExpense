@@ -13,6 +13,11 @@ sys.path.insert(0, str(APPLICATION / 'scripts'))
 from project_paths import ledger_root
 from dashboard_data import dashboard_data_root
 
+# The reviewer reads up to the same cap as receipt and statement uploads.
+UPLOAD_FILE_BYTES = 25 * 1024 * 1024
+# Each task attempt has a fixed end, even if the agent never responds.
+AGENT_TIMEOUT_SECONDS = 600
+
 
 def state_directory():
     if value := os.getenv('EXPENSES_STATE_DIR'):
@@ -37,7 +42,7 @@ class Settings:
     codex_home: Path | None = None
     model: str = 'gpt-6.1-terra'
     effort: str = 'xhigh'
-    timeout: float = 600
+    timeout: float = AGENT_TIMEOUT_SECONDS
     old_ledger: Path | None = None
     adapter: str = 'codex'
     agent_binary: str | None = None  # Explicit offline doubles / maintainer candidates only.
@@ -107,7 +112,7 @@ class Settings:
         updates = update_settings(local)
         review = parse_profile(local['reviewAgent']) if 'reviewAgent' in local else None
         port = int(os.getenv('EXPENSES_PORT', '8701'))
-        timeout = float(os.getenv('EXPENSES_AGENT_TIMEOUT', '600'))
+        timeout = float(os.getenv('EXPENSES_AGENT_TIMEOUT', AGENT_TIMEOUT_SECONDS))
         if not 1 <= port <= 65535 or not math.isfinite(timeout) or timeout <= 0:
             raise ValueError('Invalid server port or agent timeout')
         return cls(port=port, base_path=base, allowed_hosts=items('EXPENSES_ALLOWED_HOSTS'),

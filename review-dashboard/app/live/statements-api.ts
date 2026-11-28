@@ -14,6 +14,7 @@ export const statementsApi={
  assign:(id:string,account:string)=>request<StatementSession>(`statements/${id}/account`,json('POST',{account})),
  list:async(signal?:AbortSignal)=>{const value=await readList(signal);return {...value,sessions:keepPendingItems('statements',value.sessions)};},
  get:async(id:string,signal?:AbortSignal)=>{if(isRemoved(id))return removedItem<StatementSession>(id)!;const pending=pendingRemovalItem<StatementSession>(id);if(pending)return pending;const result=await request<StatementSession>(`statements/${id}`,{signal});if(result.trashed_at&&!isRemovalPending(id))rememberRemoved(result);return removedItem<StatementSession>(id)||keepPendingItems('statements',[result])[0];},
+ // Statement files get the same two-minute transfer window as receipts.
  upload:(file:File,token:string,signal?:AbortSignal)=>{const data=new FormData();data.append('file',file);data.append('upload_id',token);for(const [key,value] of Object.entries(clientTime()))data.append(key,value);return request<StatementSession>('statements',{method:'POST',body:data,signal},120000);},
  cancelUpload:(token:string)=>request<void>(`statements/uploads/${token}`,json('DELETE')),
  cancelApply:(id:string)=>request<StatementSession>(`statements/${id}/cancel`,json('POST')),

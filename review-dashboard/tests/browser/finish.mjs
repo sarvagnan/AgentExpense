@@ -26,7 +26,8 @@ export async function runFinish({page,base,persona,engine,theme,width,stage,expe
  await form.getByLabel('Date',{exact:true}).fill(stage.env.DASHBOARD_TODAY);
  await form.getByLabel('Description',{exact:true}).fill(`Copper Finch hand entry ${engine} ${theme} ${width}`);
  await form.getByRole('button',{name:'Add posting',exact:true}).click();await form.getByRole('button',{name:'Remove posting 3',exact:true}).click();
- await form.getByLabel('Notes',{exact:true}).fill('Finished from a fictional receipt');
+ const notes='Finished from a fictional receipt\n\nSecond paragraph.';
+ await form.getByLabel('Notes',{exact:true}).fill(notes);
  const receipt=Buffer.from(await (await fetch(base+'__test/receipt',{method:'POST'})).arrayBuffer());
  await form.getByLabel('Attachments',{exact:true}).setInputFiles({name:'Fictional-Hand-Receipt.png',mimeType:'image/png',buffer:receipt});
  await expect(form.getByText('1 attachment',{exact:true})).toBeVisible();
@@ -34,10 +35,13 @@ export async function runFinish({page,base,persona,engine,theme,width,stage,expe
  await overflow('finish form');await snap('finish-by-hand');await page.setViewportSize({width:320,height:915});await overflow('finish form 320');await page.setViewportSize({width,height:width>760?1000:915});
  await form.getByRole('button',{name:'Back to Queue',exact:true}).click();
  await page.getByRole('button',{name:'Finish it yourself',exact:true}).click();
- await expect(form.getByLabel('Notes',{exact:true})).toHaveValue('Finished from a fictional receipt');
+ await expect(form.getByLabel('Notes',{exact:true})).toHaveValue(notes);
  await form.getByRole('button',{name:'Check entry',exact:true}).click();await expect(form.getByRole('heading',{name:'Checks passed',exact:true})).toBeVisible();
  await form.getByRole('button',{name:'Save and add',exact:true}).click();
  const added=await wait(seeded.id,'added');assert.equal(added.finished_by.actor,'user');assert.equal(added.result.sources.length,1);
+ const journal=await readFile(join(stage.ledger,'expense_ledger.ledger'),'utf8');
+ assert.ok(journal.includes('    ; Finished from a fictional receipt\n    ; \n    ; Second paragraph.'));
+ record('hand form keeps note paragraphs after reopening and in the saved journal');
  const auditFiles=(await import('node:fs/promises')).readdir;
  const years=await auditFiles(join(stage.ledger,'data/additions'));
  const audit=(await Promise.all(years.map(y=>readFile(join(stage.ledger,'data/additions',y),'utf8')))).join('\n').split('\n').filter(Boolean).map(JSON.parse);

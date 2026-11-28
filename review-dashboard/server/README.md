@@ -35,7 +35,7 @@ process as well to proxy only `/api/` to the local server. See `../README.md`.
 | `EXPENSES_CODEX_HOME` | `<state>/codex-home` |
 | `EXPENSES_AGENT_MODEL` | adapter default; `local.json` model when supplied |
 | `EXPENSES_AGENT_EFFORT` | Codex `xhigh`, other adapters `high`; machine setting when supplied |
-| `EXPENSES_AGENT_TIMEOUT` | `600` seconds |
+| `EXPENSES_AGENT_TIMEOUT` | `600` seconds (ten minutes per attempt so tasks have a fixed end) |
 | `EXPENSES_OLD_LEDGER` | deprecated fallback; use `modules.history.oldLedger` in `ledger.json` |
 
 127.0.0.1, localhost and testserver are always allowed hosts. Writes require an
@@ -184,6 +184,8 @@ removed on success, preparation/adapter failure, timeout and ordinary cancellati
 an uncatchable process/host termination can leave it behind. Statement extraction
 keeps its separate 100-page limit.
 
+Each ordinary agent attempt has a ten-minute default budget. A fixed deadline and
+the three-consecutive-timeout cutoff ensure a task never waits indefinitely.
 Only the application’s own deadline is a timeout. Provider/gateway timeout messages
 are transient outages and use the shared pause. A timeout is a per-task failure: the first two consecutive
 timeouts retry immediately in the same FIFO position; the third stops that task
@@ -595,6 +597,11 @@ deadline or the configured timeout when lower. A deadline splits a multi-line
 batch into single lines, which get up to three consecutive deadline attempts.
 Publication waits for a clean ledger and takes the writer lock nonblocking.
 
+The reviewer reads source files up to 25 MiB, the same cap as receipt and
+statement uploads, so an accepted file is eligible for reading. Each batch
+keeps its independent budget of 20 prepared visuals and 16 MiB total to bound
+the model request.
+
 - `GET /api/review/weekly` accepts `offset` and `limit`. It returns the current
   schedule, gate and pause, the active run with committed progress, and paged
   finish records with history diagnostics and their committed numbered reports.
@@ -626,7 +633,9 @@ Publication waits for a clean ledger and takes the writer lock nonblocking.
 - `POST /api/review/issues/{issue_id}/{answer|explain}/{operation_id}` accepts
   `text` up to 2,000 characters. Answer also accepts an editable upload
   `draft_id`. Retry posts an empty object to `/api/review/issues/{issue_id}/retry/{reply_id}`.
-  A waiting reply counts as in progress. A failed reply returns to Needs you.
+  A waiting reply counts as in progress. A failed reply or a finding with ten
+  reviewer replies in the server's local ISO week returns to Needs you. Ten
+  rounds should be enough to clarify an expense.
 - Add `review_issue_id`, `review_offset` and `review_limit` to the Queue read for
   issue history. `GET /api/entries/{entry_id}/review-history` accepts `offset`
   and `limit` and returns messages, resolutions and linked saves.
@@ -771,10 +780,15 @@ inspector uses the same live poll, so another device can settle a pending receip
 question even without the original Add visit.
 
 Optional `ledger.json.retention` holds `delete_days`, `trash_days` (1, 3, 7, 14,
-30; default 7) and `saved_hours` (12, 24, 72, 168; default 24). Omitted settings use
-defaults, without a migration. The settings preview lists immediate permanent
-removals, saved-item expiry and reopened Delete windows. Saving applies the new
-limits immediately. The worker sweeps every 30 seconds, outside active writes.
+30; default 7) and `saved_hours` (12, 24, 72, 168; default 24). These are shared
+Settings. The defaults give the owner a week to act or recover something and
+keep unfinished work available overnight. The choices let the owner trade a
+shorter cleanup window for more recovery time. Omitted settings use defaults
+without a migration. The settings preview lists immediate permanent removals,
+saved-item expiry and reopened Delete windows. If a shorter limit would remove
+items now, Settings asks the owner to confirm the count. The server checks the
+confirmation token against the affected items under the ledger lock. The worker
+sweeps every 30 seconds, outside active writes.
 
 Deleted entry snapshots live in canonical `data/trash.json`; exclusive evidence
 moves to `data/trash-files/<operation id>/`. Both are committed inside the ledger.
@@ -800,8 +814,8 @@ service and restore/consume the original saved bill.
 | GET `api/entries/{id}/retention` | Hash, eligibility/reason, deadlines, owned/shared files and linked rule |
 | GET `api/trash` | Newest-first items and shared limits |
 | GET `api/settings/retention` | Current limits with defaults |
-| POST `api/settings/retention-preview` | Complete candidate limits; no write |
-| POST `api/retention/operations/{32-hex id}` | `delete` + entry_id/version; `restore` + item_id; `remove` + items; `queue-discard` / `queue-restore` + item_id; `settings` + limits. Optional reason/client_time/client_zone. |
+| POST `api/settings/retention-preview` | Complete candidate limits. Returns a `confirmation_token` when items would expire immediately. |
+| POST `api/retention/operations/{32-hex id}` | `delete` + entry_id/version; `restore` + item_id; `remove` + items; `queue-discard` / `queue-restore` + item_id; `settings` + limits and `confirmation_token` if required by the preview. Optional reason/client_time/client_zone. |
 
 Operations use the FIFO, runtime policy, clean-ledger wait, standard ledger lock,
 rollback journal and `make commit`. Audit lines retain version 1 and kind

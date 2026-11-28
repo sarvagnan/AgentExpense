@@ -11,9 +11,12 @@ its main expense or investment destinations and one paying account with bank/car
 Fees, taxes, discounts and rounding do not supply main expense destinations. Amounts
 can vary. Detection additionally requires shared payee words and same-commodity
 amounts within 10% of the earlier payment. A costed investment compares its money
-cost (unit price times units, or total cost), not its unit count. Two consecutive calendar months, 25–35
-days apart, with the latest payment within 40 days qualify. Older or irregular
-patterns are suggestions. Subscription/membership/renewal words qualify directly;
+cost (unit price times units, or total cost). The 10% tolerance allows small price
+changes while requiring plausible repeat amounts. Two consecutive calendar months,
+25–35 days apart, with the latest payment within 40 days qualify. The gap allows
+for month length, weekends and small billing shifts. The recency limit keeps
+inactive patterns from creating rules. Older or irregular patterns are suggestions.
+Subscription/membership/renewal words qualify directly;
 cancellation words do not. For a subscription, an explicit billing cadence read
 from attached evidence takes precedence over typed words. Yearly, monthly and
 quarterly cadences use the existing calendar schedules. Without a stated cadence,
@@ -245,6 +248,8 @@ median. Fixed rules retain their scaling and rounding path.
 An amount above twice the highest or below half the lowest of the last six
 payments returns structured HTTP 409 `{kind: amount_check, amount, min, max,
 currency}` until `amount_anyway: true`. Equality at either boundary is allowed.
+Six payments reflect recent variation. The wide range accommodates normal
+swings and asks for confirmation only when the new amount is far outside it.
 Acceptance records the doubt in the audit and commit. It does not change the
 matching tolerance or permanently block saving. With no history there is no check.
 

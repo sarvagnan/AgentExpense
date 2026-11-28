@@ -150,14 +150,15 @@ class WeeklyReviewFollowupTests(Fixture):
                 self.assertFalse(any(r['actor'] == 'reviewer' and r['reply_to'] == discarded
                                      for r in rows if r['kind'] == 'review-message'))
                 self.assertTrue(any(r.get('reply_to') == newest for r in rows))
-                for _ in range(4):
+                for _ in range(8):
                     send('A further detail')
                     finish()
+                self.assertEqual(finding()['followup'], 'capped')
                 send('Please explain one more detail')
                 calls = replies.run.call_count
                 weekly.tick()
                 self.assertEqual(replies.run.call_count, calls)
-                self.assertEqual(finding()['reason'], 'Six reviewer replies this week')
+                self.assertEqual(finding()['followup'], 'capped')
                 next_week = date.fromisoformat(weekly.today()) + timedelta(days=7)
                 weekly.today = next_week.isoformat
                 weekly.next_check = 0
@@ -166,7 +167,7 @@ class WeeklyReviewFollowupTests(Fixture):
                 self.assertEqual(client.post(f'/api/review/issues/{issue}/keep/{token_hex(16)}', json={}).status_code, 200)
                 weekly.tick()
                 self.assertEqual(sum(r['kind'] == 'review-message' and r['actor'] == 'reviewer'
-                                     for r in audit.records(self.ledger)), 6)
+                                     for r in audit.records(self.ledger)), 10)
 
     def test_review_attachment_rollback_retains_temporary_upload(self):
         from transactions import Transaction

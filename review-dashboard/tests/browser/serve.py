@@ -861,6 +861,11 @@ def retention_fixture(body: dict):
 @app.post('/__test/retention-queue')
 def retention_queue(body: dict):
     drafts=app.state.drafts;ids={}
+    if body.get('aged'):
+        draft=drafts.create('Fictional saved words near expiry')
+        draft['updated_at']=(datetime.now(timezone.utc)-timedelta(hours=13)).isoformat()
+        drafts.put(draft)
+        return dict(editing=draft['id'])
     if body.get('failed'):
         d=drafts.create('Willow interrupted reading');d.update(state='failed',error='Fictional connection interrupted');drafts.put(d);return dict(failed=d['id'])
     metadata=read_json(settings.ledger/'data/accounts.json')['accounts'];payers={m['currency']:a for a,m in metadata.items() if m.get('kind') in ('bank','card','cash','wallet')};currencies=list(payers)

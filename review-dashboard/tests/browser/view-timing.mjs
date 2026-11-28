@@ -13,9 +13,36 @@ function holdData(page,base,change=()=>{}){
 const addition=id=>rows=>{const real=rows.find(d=>d.state==='added');assert.ok(real,'The fixture has an added row');return [{...real,id:id.repeat(32),created_at:new Date().toISOString(),receipt_reading:null,result:{...real.result,entry_id:id.repeat(16)}},...rows];};
 const renamed=(id,description)=>data=>{const row=data.transactions.find(t=>t.id===id||t.storeId===id);assert.ok(row,'The seeded entry is in the data');row.description=description;};
 
-export async function runViewTiming({page,base,persona,expect,control,go,refresh,record,quiesce,resetDrafts}){
+async function initialLoadDeadline({page,base,expect,record,snap}){
+ const fresh=await page.context().newPage();
+ const time=new Date('2026-11-01T12:00:00Z');
+ await fresh.clock.install({time});await fresh.clock.pauseAt(new Date(+time+1000));
+ const first=await holdData(fresh,base);let second;
+ try{
+  await fresh.goto(base+'explorer/',{waitUntil:'domcontentloaded'});await first.ready;
+  second=await holdData(fresh,base);
+  const loading=fresh.locator('.loading-state');
+  await fresh.clock.runFor(11999);
+  await expect(loading).toContainText('Loading ledger data…');
+  await fresh.clock.runFor(1);
+  await expect(loading).toContainText('Trying again', {timeout:3000});
+  await second.ready;
+  await snap('initial-load-retrying',{target:fresh});
+  await fresh.clock.runFor(12000);
+  await expect(loading).toContainText('Ledger unavailable');
+  await snap('initial-load-failed',{target:fresh});
+  await first.release();await second.release();
+  const retry=loading.getByRole('button',{name:'Retry',exact:true});
+  await expect(retry).toBeEnabled();await fresh.clock.resume();await retry.click();
+  await expect(fresh.locator('.content h1').first()).toBeFocused();
+ }finally{await first.release();await second?.release();await fresh.close();}
+ record('initial load: retry at 12 seconds, fail at 24 seconds, ignore late data and keep manual Retry usable');
+}
+
+export async function runViewTiming({page,base,persona,expect,control,go,refresh,record,quiesce,resetDrafts,snap=async()=>{}}){
  await quiesce();await control('reset-review',{});await resetDrafts({persona,empty:true});await control('gate',{state:'ready'});await control('add-pause',{enabled:false});
  const seed=await control('retention',{});
+ await initialLoadDeadline({page,base,expect,record,snap});
  // App shell: the first data read is unreadable; Retry's read is held, then lands.
  const dataUrl='**/dashboard.json.gz';let unreadable=true;
  const broken=async route=>{if(!unreadable)return route.fallback();unreadable=false;await route.fulfill({status:200,contentType:'application/gzip',body:'not ledger data'});};

@@ -143,6 +143,8 @@ def apply(settings, entry_id, op_id, body, *, drafts=None, actor='user', trailer
     allowed={'version','proposal','sources','reason','approved_accounts','draft_id','receipt','review_issue_id','review_suggestion_id'}
     if not isinstance(body,dict) or set(body)-allowed: raise ValueError('Unknown correction field')
     if not isinstance(body.get('reason',''),str) or len(body.get('reason',''))>10000: raise ValueError('Enter a short correction reason')
+    from audit import TEXT, reject_invisible
+    reject_invisible(body.get('reason', ''), 'reason', allow=TEXT, strict_lines=True)
     root=settings.ledger;store=CorrectionRecords(root)
     with ledger_lock(root) as fd:
         policy(settings)

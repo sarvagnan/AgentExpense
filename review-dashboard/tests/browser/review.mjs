@@ -4,6 +4,72 @@ import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {forward,hold,settleTasks} from './held.mjs';
 
+export async function runReviewLayout({page,width,expect,go,overflow,snap,record}){
+ const box=locator=>locator.evaluate(node=>node.getBoundingClientRect().toJSON());
+ const aligned=(a,b,label)=>assert.ok(Math.abs(a-b)<=1,`${label}: ${a}px versus ${b}px`);
+ await go('review/');
+ const heading=page.getByRole('heading',{name:'Review',exact:true});
+ const tabs=page.getByRole('navigation',{name:'Review sections'});
+ const labels=['Entries for review','Weekly review','Change history'];
+ const entries=page.locator('.server-review-content');
+ const firstCard=page.locator('.server-review .panel').first();
+ await expect(entries).toBeVisible();
+ await expect(firstCard).toBeVisible();
+ await expect(tabs.getByRole('button')).toHaveText(labels);
+ const initial=await box(tabs);
+ // Switch through both destinations and return using the same row.
+ for(const [tabName,panel] of [
+  ['Weekly review',page.getByRole('region',{name:'Review status'})],
+  ['Change history',page.getByRole('heading',{name:'Change history',exact:true})],
+  ['Entries for review',firstCard],
+ ]){
+  const tab=tabs.getByRole('button',{name:tabName,exact:true});
+  await tab.click();
+  await expect(panel).toBeVisible();
+  await expect(tab).toHaveAttribute('aria-current','page');
+  await expect(tabs.getByRole('button')).toHaveText(labels);
+  const current=await box(tabs);
+  for(const key of ['x','y','height'])aligned(current[key],initial[key],`Review tab row ${key} on ${tabName}`);
+  aligned((await box(heading)).left,(await box(firstCard)).left,`Title and first card left edges on ${tabName}`);
+  if(tabName==='Weekly review')await expect(panel.getByText('Loading weekly review…',{exact:true})).toHaveCount(0);
+  await overflow(tabName);
+  await snap('review-layout-'+tabName.toLowerCase().replaceAll(' ','-'));
+ }
+ aligned((await box(heading)).left,(await box(tabs.getByRole('button').first())).left,'Title and first tab left edges');
+ const firstSection=entries.getByRole('heading',{name:/^(Waiting for review|Important)$/});
+ const gap=(await box(await firstSection.count()?firstSection:firstCard)).top-initial.bottom;
+ assert.ok(gap>=0&&gap<=112,`Review list starts ${gap}px below the tabs`);
+ record('Review tabs stay aligned and all three stay available above the list');
+
+ await go('add/');
+ const save=page.getByRole('region',{name:'Save entry'});
+ await expect(save.getByText('Ready when you are',{exact:true})).toBeVisible();
+ const tools=page.locator('.composer-tools');
+ const baseline=locator=>locator.evaluate(node=>{
+  const text=[...node.childNodes].find(child=>child.nodeType===Node.TEXT_NODE&&child.textContent.trim());
+  const marker=document.createElement('span');
+  marker.style.cssText='display:inline-block;width:0;height:0';
+  // Put the marker in the text line, including for buttons with flex layout.
+  const line=document.createElement('span');
+  text.replaceWith(line);
+  line.append(marker,text);
+  const y=marker.getBoundingClientRect().bottom;
+  line.replaceWith(text);
+  return y;
+ });
+ const uploadLabel=tools.getByText('Upload',{exact:true});
+ aligned(await baseline(uploadLabel),await baseline(tools.getByRole('button',{name:'Examples',exact:true})),'Upload and Examples baselines');
+ aligned(await baseline(uploadLabel),await baseline(tools.getByText('Photos, PDF, CSV, Excel',{exact:true})),'Upload and file type hint baselines');
+ aligned(await baseline(save.getByText('Ready when you are',{exact:true})),await baseline(save.getByRole('button',{name:'Continue',exact:true})),'Save status and Continue baselines');
+ if(width<=760){
+  const gap=(await box(page.locator('.phone-live-nav'))).top-(await box(save)).bottom;
+  assert.ok(gap>=7,`Add save bar sits ${gap}px above phone navigation`);
+ }
+ await overflow('Add composer and save bar');
+ await snap('review-layout-add');
+ record('Add tool labels and save bar align with room above phone navigation');
+}
+
 export async function runReviewPoll({page,base,width,expect,control,quiesce,record}){
  const countsUrl=base+'api/review?summary=true',pollUrl=base+'api/review',detailsUrl=base+'api/review/details';
  const requests=[];
@@ -80,7 +146,7 @@ export async function runReviewPoll({page,base,width,expect,control,quiesce,reco
 export async function runReview({browser,context,page,base,persona,engine,theme,width,height,stage,expect,control,go,overflow,snap,record,quiesce}){
  const get=async()=>{const r=await fetch(base+'api/review/details');assert.ok(r.ok,await r.clone().text());return r.json();};
  const reset=async()=>{await quiesce();await control('reset-review',{});await go('review/');await expect(page.locator('.server-review-content')).toBeVisible();};
- const waitCount=async count=>{await expect.poll(async()=>(await get()).count,{timeout:180000}).toBe(count);await expect(page.locator('.server-review .page-header')).toContainText(`${count} waiting`);};
+ const waitCount=async count=>{await expect.poll(async()=>(await get()).count,{timeout:180000}).toBe(count);await expect(page.locator('.review-count')).toContainText(`${count} waiting`);};
  const act=async button=>{const [response]=await Promise.all([page.waitForResponse(r=>r.url()===base+'api/review/actions'&&r.request().method()==='POST',{timeout:180000}),button.click()]);assert.ok(response.ok(),await response.text());};
  await reset();let state=await get();
  assert.equal(state.count,persona==='asha'?24:persona==='jordan'?2:0);
@@ -102,7 +168,7 @@ export async function runReview({browser,context,page,base,persona,engine,theme,
    await second.goto(base+'review/');await expect(second.locator('.server-review-content')).toBeVisible();
    await act(cards.first().getByRole('button',{name:'These are separate',exact:true}));await waitCount(23);
    await expect(page.getByText('Marked as separate.',{exact:true})).toBeVisible();await expect(page.locator('.review-notice.live-success')).toContainText('Marked as separate.');await snap('review-separate');
-   await expect(second.locator('.server-review .page-header')).toContainText('23 waiting');
+   await expect(second.locator('.review-count')).toContainText('23 waiting');
    await expect(page.getByRole('button',{name:'Undo',exact:true})).toHaveCount(0);
    record('5 one-click separation history and count synchronized across two devices');
    await quiesce();await control('reset-review',{});await go('review/');await waitCount(24);
@@ -117,7 +183,7 @@ export async function runReview({browser,context,page,base,persona,engine,theme,
    await dialog.getByRole('button',{name:'Keep statement entry',exact:true}).click();await waitCount(23);
    await expect(page.locator('.review-settled')).toContainText('Pantry restock');await snap('review-merged');
    state=await get();assert.equal(state.entries[removed.id],undefined);assert.deepEqual(state.entries[kept.id].postings,kept.postings);assert.ok(removed.sources.every(s=>state.entries[kept.id].sources.includes(s)));
-   await expect(second.locator('.server-review .page-header')).toContainText('23 waiting');
+   await expect(second.locator('.review-count')).toContainText('23 waiting');
    assert.deepEqual(secondErrors,[]);
    record('5 merge confirmation/cancel names human entries, preserves statement postings and moves receipts/notes');
   }finally{await device.close();}

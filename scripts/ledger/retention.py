@@ -4,6 +4,7 @@ import json
 import subprocess
 from functools import lru_cache
 
+# A week to act and recover; one day keeps unfinished work available overnight.
 DEFAULTS = dict(delete_days=7, trash_days=7, saved_hours=24)
 
 

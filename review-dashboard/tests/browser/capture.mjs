@@ -17,7 +17,7 @@ export async function capture(page, manifest, info) {
   if(tall) {
     full=name+'-full.png';
     // Fixed phone controls belong at the document foot in a full-page companion.
-    const style=await page.addStyleTag({content:'.skip-link{position:absolute!important}@media(max-width:760px){body{position:relative}.phone-live-nav{position:absolute!important;top:auto!important;bottom:0!important}.phone-more-views{position:absolute!important;top:auto!important;bottom:calc(var(--live-nav-height,64px) + 12px)!important}.add-savebar{position:absolute!important;top:auto!important;bottom:var(--live-nav-height,64px)!important}}'});
+    const style=await page.addStyleTag({content:'.skip-link{position:absolute!important}@media(max-width:760px){body{position:relative}.phone-live-nav{position:absolute!important;top:auto!important;bottom:0!important}.phone-more-views{position:absolute!important;top:auto!important;bottom:calc(var(--live-nav-height,64px) + 12px)!important}.add-savebar{position:absolute!important;top:auto!important;bottom:calc(var(--live-nav-height,64px) + var(--add-savebar-gap,0px))!important}}'});
     try {await page.screenshot({path:join(shots,full),fullPage:true,animations:'disabled'});}
     finally {await style.evaluate(node=>node.remove());await page.evaluate(({x,y})=>window.scrollTo(x,y),scroll);}
   }

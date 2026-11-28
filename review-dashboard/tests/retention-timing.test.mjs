@@ -108,7 +108,7 @@ test('Trash thirty-second expiry poll holds rows under the pointer until departu
 });
 test('Delete and Restore wait for a new dashboard snapshot after a held pre-write reload',async()=>{
  const old=deferred(),exports={};let reads=0;
- vm.runInNewContext(compile('../app/data.ts'),{exports,Response,ReadableStream,Uint8Array,DecompressionStream,fetch:async url=>url.includes('dashboard')?(++reads===1?old.promise:new Response(JSON.stringify({meta:{ledger:{}},transactions:[]}))):new Response('{}'),require:name=>name.includes('ledger-modules')?{moduleSettings:()=>({}),hasExtension:()=>false}:name.includes('account-metadata')?{setCurrentAccounts(){}}:name.includes('formatting')?{setMoneySettings(){}}:{setDateLocale(){}}});
+ vm.runInNewContext(compile('../app/data.ts'),{exports,Response,ReadableStream,Uint8Array,DecompressionStream,AbortController,setTimeout,clearTimeout,fetch:async url=>url.includes('dashboard')?(++reads===1?old.promise:new Response(JSON.stringify({meta:{ledger:{}},transactions:[]}))):new Response('{}'),require:name=>name.includes('ledger-modules')?{moduleSettings:()=>({}),hasExtension:()=>false}:name.includes('account-metadata')?{setCurrentAccounts(){}}:name.includes('formatting')?{setMoneySettings(){}}:{setDateLocale(){}}});
  const before=exports.reloadData();let completed=false;const after=exports.reloadData().then(()=>{completed=true;});
  await new Promise(r=>setImmediate(r));assert.equal(reads,1);assert.equal(completed,false,'A write cannot reuse the pending old snapshot');
  old.resolve(new Response(JSON.stringify({meta:{ledger:{}},transactions:[{id:'removed'}]})));await before;await after;
@@ -129,7 +129,7 @@ test('Retention preview ignores older replies while edits and the save remain in
  h.render({onClose:()=>closed++,agent:{state:'ready'}});await h.settle();
  const select=label=>h.all().find(n=>n.type==='select'&&n.props['aria-label']===label);
  select('Delete an entry').props.onChange({target:{value:'14'}});await h.settle();select('Keep in Trash').props.onChange({target:{value:'3'}});await h.settle();
- previews[1].resolve({remove_now:[],move_to_trash:[],deletable_again:[{description:'Current preview'}]});await h.settle();previews[0].resolve({remove_now:[],move_to_trash:[],deletable_again:[{description:'OBSOLETE'}]});await h.settle();
+ previews[1].resolve({after:{...limits,delete_days:14,trash_days:3},confirmation_token:null,remove_now:[],move_to_trash:[],deletable_again:[{description:'Current preview'}]});await h.settle();previews[0].resolve({after:{...limits,delete_days:14},confirmation_token:null,remove_now:[],move_to_trash:[],deletable_again:[{description:'OBSOLETE'}]});await h.settle();
  assert.equal(JSON.stringify(h.all()).includes('OBSOLETE'),false);assert.equal(select('Delete an entry').props.value,14);
  // Each changed limit says what it does directly under its own selector, in the singular for one item.
  const row=label=>h.all().find(n=>n.props?.className==='time-limit'&&walkText(n).includes(label)),effect=label=>row(label).props.children.find(c=>c&&c.props?.className==='limit-effect live-hint');

@@ -13,14 +13,17 @@ import secrets
 import stat
 import time
 
-from settings import APPLICATION  # Install shared script paths.
+from settings import APPLICATION, UPLOAD_FILE_BYTES  # Install shared script paths.
 import sys
 sys.path.insert(0, str(APPLICATION / 'scripts/ledger'))
 from audit import records, reject_invisible
 from audit_changes import IDENTITY, bounded_read, read_jj, require_repository
 from store import entries, load
 
-PAGE, SOURCE, PIXELS = 24 * 1024, 16 * 1024 * 1024, 4_000_000
+PAGE, HISTORY_BYTES, PIXELS = 24 * 1024, 16 * 1024 * 1024, 4_000_000
+SOURCE = UPLOAD_FILE_BYTES
+# Bound each model request by both prepared bytes and image count.
+VISUAL_BYTES = 16 * 1024 * 1024
 VISUAL_LIMIT = 20
 TEXT_EXTENSIONS = {'.md', '.txt'}
 WORKBOOK_EXTENSIONS = {'.xls', '.xlsx'}
@@ -48,7 +51,7 @@ def lookup_calls(calls):
     return [dict(tool='review_' + name, arguments=dict(zip(TOOLS[name][1:], args))) for name, args in calls]
 
 
-def git(root, *args, limit=SOURCE):
+def git(root, *args, limit=HISTORY_BYTES):
     require_repository(root)
     return bounded_read(['git', '--git-dir=' + str(root / '.git'), '--literal-pathspecs', *args], root, limit)
 
@@ -450,7 +453,7 @@ class ReviewLookup:
         if not 0 <= parent_index < len(info['parents']):
             return {'status': 'invalid_parent'}
         patch = read_jj(self.root, 'diff', '--from', info['parents'][parent_index], '--to', info['commit'],
-                        '--git', 'glob:data/** ~ glob:data/additions/** ~ glob:data/prices/** | glob:Bills/**', limit=SOURCE)
+                        '--git', 'glob:data/** ~ glob:data/additions/** ~ glob:data/prices/** | glob:Bills/**', limit=HISTORY_BYTES)
         return self.page('revision', [line_id, parent_index], dict(info, diff=patch, paths=line.get('paths'),
                          entries=line.get('entries'), rules=line.get('rules'), moved=bool(line.get('commit') and line['commit'] != info['commit'])), cursor)
 
@@ -477,7 +480,7 @@ class ReviewLookup:
             row = metadata.split()
             if name != path.encode() or len(row) != 4 or row[0] not in (b'100644', b'100755'):
                 raise ValueError('evidence_unavailable')
-            data = git(self.root, 'cat-file', 'blob', row[2].decode()) if int(row[3]) <= SOURCE else None
+            data = git(self.root, 'cat-file', 'blob', row[2].decode(), limit=SOURCE) if int(row[3]) <= SOURCE else None
         return data if data is not None and len(data) <= SOURCE else None
 
     def statement_export(self, path):
@@ -583,7 +586,7 @@ class ReviewLookup:
             if len(images) >= VISUAL_LIMIT:
                 return False
             content, suffix = prepare(*args)
-            if total + len(content) > SOURCE:
+            if total + len(content) > VISUAL_BYTES:
                 return False
             target = work / f'review-image-{len(images)+1}.{suffix}'
             target.write_bytes(content)
@@ -653,7 +656,7 @@ class ReviewLookup:
 def recorded_revision(root, pinned, line):
     for candidate, pattern in ((line.get('commit'), COMMIT), (line.get('change_id'), '[k-z]{32}')):
         if candidate and re.fullmatch(pattern, candidate):
-            result = read_jj(root, 'log', '-r', f'{candidate} & ::{pinned}', '--no-graph', '-T', IDENTITY, limit=SOURCE)
+            result = read_jj(root, 'log', '-r', f'{candidate} & ::{pinned}', '--no-graph', '-T', IDENTITY, limit=HISTORY_BYTES)
             if result:
                 return json.loads(result)
     return None

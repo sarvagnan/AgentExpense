@@ -45,16 +45,19 @@ def event(kind, **fields):
 TEXT = '\n'
 
 
-def reject_invisible(value, field='answer', *, error=ValueError, allow=''):
+def reject_invisible(value, field='answer', *, error=ValueError, allow='', text_fields=(), strict_lines=False):
     """Refuse hidden characters (zero-width, direction overrides, escapes) that make text read differently."""
-    if isinstance(value, str) and any(unicodedata.category(c) in ('Cc', 'Cf') and c not in allow for c in value):
+    allowed = TEXT if field in text_fields else allow
+    # New form and agent inputs also refuse Unicode line separators. Historic audit checks keep their original scope.
+    controls = ('Cc', 'Cf', 'Zl', 'Zp') if strict_lines else ('Cc', 'Cf')
+    if isinstance(value, str) and any(unicodedata.category(c) in controls and c not in allowed for c in value):
         raise error(f'{field}: invisible or control character')
     if isinstance(value, dict):
         for key, item in value.items():
-            reject_invisible(item, f'{field}.{key}', error=error, allow=allow)
+            reject_invisible(item, f'{field}.{key}', error=error, allow=allow, text_fields=text_fields, strict_lines=strict_lines)
     elif isinstance(value, list):
         for item in value:
-            reject_invisible(item, field, error=error, allow=allow)
+            reject_invisible(item, field, error=error, allow=allow, text_fields=text_fields, strict_lines=strict_lines)
 
 
 def validate_event(validator, record):
