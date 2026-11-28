@@ -18,6 +18,11 @@ from rules_service import digest
 from transactions import LedgerBusy, reject_invisible
 
 
+def one_line(text):
+    """Audit text holds no control characters: line breaks and tabs become single spaces."""
+    return re.sub(r'[ \t]*[\r\n\t]+[ \t]*', ' ', text)
+
+
 def messages(rows, issue_id, *, include_carry=False):
     kinds = ('review-message', 'review-carry-over') if include_carry else ('review-message',)
     return [row for row in rows if row['kind'] in kinds and row['review_issue_id'] == issue_id]
@@ -26,6 +31,7 @@ def messages(rows, issue_id, *, include_carry=False):
 def owner_message(settings, drafts, issue_id, operation, action, text, draft_id):
     if not re.fullmatch('[0-9a-f]{32}', operation) or len(text) > 2000:
         raise ValueError('Supply an operation ID and at most 2,000 characters')
+    text = one_line(text)
     reject_invisible(text)
     request = digest([issue_id, action, text, draft_id])
     text = text.strip() or ('Explain the concern and relevant precedent.' if action == 'explain' else '')
@@ -170,6 +176,8 @@ def prepare(weekly, revision, issue, exchange, deadline):
         answer = review_json(encode(answer) if isinstance(answer, dict) else answer)
         if isinstance(answer, dict):
             answer.setdefault('suggestion', None)
+            if isinstance(answer.get('text'), str):
+                answer['text'] = one_line(answer['text'])
         reject_invisible(answer)
         if not Draft202012Validator(schema).is_valid(answer) or not answer['text'].strip():
             raise ValueError('Invalid follow-up reply')
@@ -226,7 +234,9 @@ def turn(weekly, state, revision, rows, owner):
             elif kind != 'timeout':
                 weekly.pause.fail(kind, exc.reset_at)
                 weekly.ready = False
-        except (ValueError, TypeError, RecursionError):
+        except (ValueError, TypeError, RecursionError) as exc:
+            # The reason names the failed check, never the reply's text.
+            logging.warning('Review follow-up reply rejected (%s): %s', type(exc).__name__, str(exc)[:120])
             agent_timeouts.reset(job)
             job['invalid'] = job.get('invalid', 0) + 1
         except Exception:

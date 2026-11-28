@@ -33,7 +33,8 @@ class WeeklyReviewFollowupTests(Fixture):
         line = self.add(entry_id=first)
         issue = self.review_suggestions((line, {'kind': 'question-only'}))[line]['id']
         with self.client(worker=False, timeout=15) as client:
-            body = dict(text='The earlier booking covered one session.')
+            # Enter in the Answer box is saved as a space: audit text holds no control characters.
+            body = dict(text='The earlier booking\ncovered one session.')
             url = f'/api/review/issues/{issue}'
             self.assertEqual(client.post(f'{url}/answer/{token_hex(16)}', json=body).status_code, 200)
             self.assertEqual(client.post(f'{url}/keep/{token_hex(16)}', json={'note': 'Leave it'}).status_code, 200)
@@ -53,7 +54,7 @@ class WeeklyReviewFollowupTests(Fixture):
             return json.loads(lookups.call(name, arguments)['data'])
         payee = lookup('review_precedent', entry_id=second, payee='Willow workshop')
         self.assertEqual([r['entry']['id'] for r in payee['matches']], [first])
-        self.assertEqual(payee['matches'][0]['history'][0]['text'], body['text'])
+        self.assertEqual(payee['matches'][0]['history'][0]['text'], 'The earlier booking covered one session.')
         account = lookup('review_precedent', entry_id=second, account='Assets:Cash')
         self.assertEqual({r['entry']['id'] for r in account['matches']}, {first, earlier})
         report = lookup('review_period_checks')
@@ -224,8 +225,10 @@ class WeeklyReviewFollowupTests(Fixture):
                 retry = f'/api/review/issues/{issue}/retry/{reply_id}'
                 for _ in range(2):
                     self.assertEqual(client.post(retry, json={}).json()['reply_id'], reply_id)
-                adapter.run.return_value = Result(dict(text='Please check the filed reference.'))
+                # A reply in paragraphs is saved on one line; other control characters still fail.
+                adapter.run.return_value = Result(dict(text='Please check the filed reference.\n\nThen\tcompare it.'))
                 weekly.tick()
                 weekly.tick()
                 self.assertNotIn('followup', finding())
                 self.assertEqual(audit.records(self.ledger)[-1]['id'], reply_id)
+                self.assertEqual(audit.records(self.ledger)[-1]['text'], 'Please check the filed reference. Then compare it.')

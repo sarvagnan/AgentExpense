@@ -18,6 +18,7 @@ that fails and keep its output.
 
 ### Fixed
 
+- A weekly reviewer reply written in paragraphs, or an answer typed with Enter, no longer fails as an "invisible or control character": line breaks and tabs are saved as spaces (the reviewer follow-up failed three times and showed "could not produce a checked reply"). The reason a reply is rejected is now logged without its text.
 - Refresh the Review badge after saves and poll it less often elsewhere. Review, Queue drafts and statement list polls skip unchanged response bodies, and only Review loads the complete entry snapshots.
 
 ### Upgrade notes
