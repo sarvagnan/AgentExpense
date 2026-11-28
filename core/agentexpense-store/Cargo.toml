@@ -1,0 +1,9 @@
+[package]
+name = "agentexpense-store"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+agentexpense-core = { path = "../agentexpense-core" }
+indexmap.workspace = true
+serde_json.workspace = true

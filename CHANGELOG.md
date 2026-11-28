@@ -12,6 +12,8 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+- The development Rust wheel can load format 2 snapshots, validate postings with exact decimal arithmetic, and project account, entry and rule data. Run `make bench-core` to compare the Python and Rust readers on fictional ledgers.
+
 ## [0.2.5] - 2026-11-29
 
 ### Fixed

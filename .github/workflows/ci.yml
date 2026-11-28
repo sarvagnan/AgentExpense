@@ -101,7 +101,8 @@ jobs:
           cargo fmt --manifest-path core/Cargo.toml --all --check
           PYO3_PYTHON="$PWD/review-dashboard/server/.venv/bin/python" cargo clippy --locked --offline --manifest-path core/Cargo.toml --workspace -- -D warnings
           make core
-          make test-core
+          # The parity suite generates a large fictional ledger without a repository.
+          AGENTEXPENSE_CORE_LARGE_ENTRIES=4500 make test-core
 
   offline:
     name: Offline suites and build (${{ matrix.persona }})

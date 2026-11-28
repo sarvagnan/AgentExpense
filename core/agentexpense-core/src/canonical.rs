@@ -48,15 +48,15 @@ impl Value<'_> {
     }
 }
 
-struct Input<'a>(&'a str);
+pub(crate) struct Input<'a>(pub(crate) &'a str);
 
 impl<'a> Input<'a> {
-    fn next(&mut self) -> Option<u8> {
+    pub(crate) fn next(&mut self) -> Option<u8> {
         self.0 = self.0.trim_start_matches([' ', '\t', '\n', '\r']);
         self.0.as_bytes().first().copied()
     }
 
-    fn take(&mut self, byte: u8) -> bool {
+    pub(crate) fn take(&mut self, byte: u8) -> bool {
         if self.next() != Some(byte) {
             return false;
         }
@@ -64,7 +64,7 @@ impl<'a> Input<'a> {
         true
     }
 
-    fn string(&mut self) -> Result<&'a str, InvalidJson> {
+    pub(crate) fn string(&mut self) -> Result<&'a str, InvalidJson> {
         if self.next() != Some(b'"') {
             return Err(InvalidJson);
         }
@@ -109,6 +109,16 @@ impl<'a> Input<'a> {
         Ok((key, self.value()?))
     }
 
+    pub(crate) fn scalar(&mut self) -> &'a str {
+        let end = self
+            .0
+            .find([',', ']', '}', ' ', '\t', '\n', '\r'])
+            .unwrap_or(self.0.len());
+        let (scalar, remaining) = self.0.split_at(end);
+        self.0 = remaining;
+        scalar
+    }
+
     fn value(&mut self) -> Result<Value<'a>, InvalidJson> {
         match self.next() {
             Some(b'{') => {
@@ -120,15 +130,7 @@ impl<'a> Input<'a> {
                 self.items(b']', Self::value).map(Value::Array)
             }
             Some(b'"') => self.string().map(Value::Scalar),
-            Some(b'-' | b'0'..=b'9' | b't' | b'f' | b'n') => {
-                let end = self
-                    .0
-                    .find([',', ']', '}', ' ', '\t', '\n', '\r'])
-                    .unwrap_or(self.0.len());
-                let (scalar, remaining) = self.0.split_at(end);
-                self.0 = remaining;
-                Ok(Value::Scalar(scalar))
-            }
+            Some(b'-' | b'0'..=b'9' | b't' | b'f' | b'n') => Ok(Value::Scalar(self.scalar())),
             _ => Err(InvalidJson),
         }
     }

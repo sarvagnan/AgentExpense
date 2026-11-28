@@ -1,20 +1,62 @@
 # Rust core
 
-`core/agentexpense-core` holds shared ledger logic. It takes its inputs from
-the caller and has no filesystem access, global state, or Python types.
-`core/agentexpense-py` builds the Python extension with PyO3 and maturin.
-CI builds and tests the wheel on macOS arm64 and Linux x86_64.
+- `core/agentexpense-core` owns the pure format 2 types, validation, decimal
+  arithmetic and read indexes. It takes its inputs from the caller and has no
+  filesystem access, global state or Python types.
+- `core/agentexpense-store` reads a format 2 directory and the application's
+  built-in definitions and currency catalog. It builds a snapshot after the
+  document and cross-document checks pass.
+- `core/agentexpense-py` builds the development wheel with PyO3 and maturin.
+  CI exercises it on macOS arm64 and Linux x86_64.
 
-The first port is `store.canonical_text`. CPython encodes the input's JSON
-scalars, including the spelling of numbers and escape sequences. Rust owns
-the layout, preserves key order, and emits the final newline. Fixture tests
-compare UTF-8 bytes with the Python formatter in both layout modes, including
-all audit records. Keep Python and Rust byte-identical for existing data.
+## Format 2 parity
 
-Format 2 stores money as decimal strings, which the formatter preserves
-exactly. When porting arithmetic, use integer minor units with an explicit
-decimal scale. Commodity display precision can differ from the precision of
-stored prices and estimates.
+The first port, `canonical_text`, lets CPython encode JSON scalars and uses
+Rust to lay out their exact spellings in key order with a final newline.
+Fixture tests compare bytes in both layout modes, including the audit records.
+
+The loader mirrors `store.load`, the models in `store_models.py` and
+`ledger_manifest.read_manifest`. The model types use serde for wire values,
+with strict decoding that tracks the document, array indexes and field names
+through aliases, discriminated statements and ledger-specific extensions.
+Compare accepted values to the Python values and compare rejections at the
+same field, or containing record for model-level checks. Historical quirks,
+including manifest normalization and extension definition parsing, follow
+Python. The native JSON reader rejects lone surrogate escapes and non-finite
+constants that Python accepts in some settings. Journal and assertion
+verification remain with the existing verifiers.
+
+Monetary values use a signed integer coefficient and explicit decimal scale.
+The coefficient grows with the input. Stored text is preserved, including
+trailing zeros and negative zero. Posting balance counts total costs in the
+cost commodity with the posting's sign, and unit costs as price times
+quantity. The compatibility reducers use Python's half-even contexts, at 200
+significant digits for posting balance and 28 for account balance reads.
+Balance residues use Python's decimal string spelling. Account and running
+balances use fixed decimal strings.
+
+## Snapshot and projections
+
+With the application's `scripts/ledger` on the Python import path,
+`agentexpense_core.load_snapshot(root)` returns an immutable snapshot. Its
+`signature` is the key from `store.store_signature(root)`, including the
+composed Python model and file identities. The binding checks the key before
+and after reading, and refuses to publish a snapshot across a revision change.
+A caller still coordinates with writers when building a committed view.
+`documents()`, `manifest()` and `extension_definitions()` expose plain
+document values. Projection results are fresh Python values on each call.
+
+| Rust snapshot method | Python behavior it reproduces |
+|---|---|
+| `entries()`, `entry(id)` | `store.entries` in stable date order and the ID selection in `rules_service.from_entry` and `review_lookup.ReviewLookup.entry` |
+| `account_metadata(name)`, `list_accounts(…)` | Account declarations selected by `currency_settings.account_details` and the scoped alias list from `lookups.LookupStore.list_accounts` |
+| `account_balance(name, code)`, `balances()`, `commodity_balances()` | The raw posting sum used for `currency_settings.account_details` and `confirmed_balances.failures`, grouped by account and commodity or by commodity alone |
+| `posting_history(name)`, `histories()`, `balances_on(name, day)` | Posting order and running sums from `confirmed_balances.failures` and the account selection in `confirmed_balances.correction_locks`. Date queries return the last balance through that day |
+| `rule_list()`, `match_inputs()` | Forecast order and `next_due` from `rules_service._snapshot`, plus the exact input tuple from `rules_service.match_inputs` |
+
+Agent grant and cutoff enforcement, audit overlays, editability and rule
+ranking stay with the existing Python callers. The production server and
+ledger commands still use Python.
 
 ## Build and test
 
@@ -25,29 +67,55 @@ before working offline.
 
 ```sh
 make core
-make test-core
+AGENTEXPENSE_REQUIRE_CORE=1 make test-core
 cargo fmt --manifest-path core/Cargo.toml --all --check
 PYO3_USE_ABI3_FORWARD_COMPATIBILITY=1 \
   PYO3_PYTHON="$PWD/review-dashboard/server/.venv/bin/python" \
   cargo clippy --locked --offline --manifest-path core/Cargo.toml --workspace -- -D warnings
 ```
 
-`make core` puts the wheel in `core/target/wheels/` and installs it in the
-server project's uv environment for development. A `.pth` file adds the
-wheel's own directory to the interpreter's import path. This keeps the exact
-uv sync check passing and leaves `uv.lock` intact. The wheel uses the CPython
-3.14 stable ABI. PyO3 0.25.1 uses its stable-ABI forward compatibility setting
-when building with the server's CPython 3.15 interpreter.
+`make core` builds an optimized wheel in `core/target/wheels/` and installs it
+for development in the server's uv environment. A `.pth` file adds the
+wheel's directory to the interpreter's import path, leaving `uv.lock` intact.
+The wheel uses the CPython 3.14 stable ABI, with PyO3's forward compatibility
+setting for the server's CPython 3.15 interpreter.
 
-`make test-core` runs the Rust unit tests and the Python parity tests. The
-parity tests skip if the wheel is missing. `AGENTEXPENSE_REQUIRE_CORE=1` makes
-that a failure and is set in CI. Keep the core checks separate from `make test`
-while the server has no Rust dependency.
+`make test-core` runs workspace tests and Python parity tests for all checked-in
+ledgers, a generated large ledger and validator mutations. The Python tests
+skip if the wheel is missing. CI sets `AGENTEXPENSE_REQUIRE_CORE=1` to require
+it. Keep these checks separate from `make test` while the server uses Python.
+
+## Benchmark
+
+```sh
+make core
+make bench-core
+make bench-core ARGS="--fixture asha --repeats 20"
+make bench-core ARGS="--fixture large --entries 700 --repeats 7"
+```
+
+The full command runs Asha and the default 4,500-entry generator target, with
+20 repetitions per operation. Cold timings include a fresh validated load
+with a warm filesystem cache. Warm timings reuse a loaded snapshot, including
+conversion to Python values. Peak RSS includes the Python interpreter and
+imports and is measured in separate processes for each language and phase.
+
+| Local workload | Python p50 / p95 | Rust p50 / p95 |
+|---|---:|---:|
+| Asha, cold load | 7.061 / 45.337 ms | 3.559 / 41.828 ms |
+| Asha, warm account aliases | 0.124 / 0.127 ms | 0.021 / 0.023 ms |
+| Generated, 2,002 entries, cold load | 111.575 / 226.890 ms | 149.375 / 257.267 ms |
+| Generated, 2,002 entries, warm account aliases | 2.148 / 4.427 ms | 0.044 / 1.087 ms |
+| Generated, 2,002 entries, warm full entry list | 0.581 / 0.845 ms | 20.172 / 57.546 ms |
+
+The generated sample used seven repetitions. These timings came from a
+shared Mac under load. Large warm return values can spend more time
+materializing Python objects than the Python reference takes to reuse
+existing objects.
 
 ## Release distribution decision
 
-When the server starts using the core, should installation download a prebuilt
-wheel from the release or build from source? Prefer CI-built stable-ABI wheels
-attached to the release for macOS arm64 and Linux x86_64. The release can test
-and publish the exact artifacts that owners install, keeping build tools off
-servers. Release packaging is deferred.
+When the server starts using the core, prefer CI-built stable-ABI wheels
+attached to the release for macOS arm64 and Linux x86_64. CI can test the exact
+artifacts that owners install, keeping build tools off servers. Release
+packaging is deferred.
