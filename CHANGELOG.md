@@ -12,6 +12,8 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+## [0.2.5] - 2026-11-29
+
 ### Fixed
 
 - Keep paragraphs in hand-entered, agent-proposed and receipt notes, with every journal line safely commented.
@@ -25,6 +27,10 @@ that fails and keep its output.
 - Keep all three Review tabs aligned and in place, remove the blank space above waiting entries, and align Add’s controls with room above the phone navigation.
 - Keep the Review heading and tabs in place when marking entries as separate shortens the page.
 - Keep Open entry above the phone save bar when payment details are expanded and you start typing the next expense.
+
+### Upgrade notes
+
+1. None. `make update` installs it. Statement matches whose descriptions are weakly similar now ask you instead of being applied automatically, and lowering a time limit that would remove items asks for confirmation first.
 
 ## [0.2.4] - 2026-11-29
 
