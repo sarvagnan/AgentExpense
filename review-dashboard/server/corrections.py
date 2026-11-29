@@ -5,6 +5,7 @@ import logging
 import re
 
 from transactions import Transaction, LedgerBusy, refresh, evidence_paths
+from add_edit_commands import copy_facts, evidence_for, plan_save, relative_documents
 from replacements import (entry_hash, require_version, replace_entry, statement_locked,
                           correction_locks, check_documents, move_evidence, safe_evidence, correction_rules)
 from currency_settings import SettingsRecords
@@ -189,29 +190,77 @@ def apply(settings, entry_id, op_id, body, *, drafts=None, actor='user', trailer
             draft['files']=deepcopy(uploaded['files'])
         draft['finished_by']=dict(actor='user',reason='correction')
         prepared=tx.prepare(body['proposal'],person=True,documents=documents)
-        if set(body.get('approved_accounts',[]))!=set(prepared['new_accounts']): raise ValueError('Tick every new account before correcting')
+        new_accounts = prepared['new_accounts']
+        approved_accounts = body.get('approved_accounts', [])
+        receipt = body.get('receipt') or None
+        command = {'apply_receipt' if receipt else 'edit': dict(
+            entry_id=entry_id, request_hash=request_hash, proposal_hash=prepared['proposal_hash'],
+            new_accounts=new_accounts, approved_accounts=approved_accounts, reason=body.get('reason',''),
+            actor=actor, trailer=trailer, receipt=receipt, review=link)}
+        if set(approved_accounts) != set(new_accounts):
+            from write_plan import WriteRefusal
+            try:
+                plan_save(tx, command, lambda: dict(time='', audit_id='', operation_id=op_id, actor='user'))
+            except WriteRefusal as refusal:
+                raise ValueError(str(refusal)) from None
+            raise ValueError('Tick every new account before correcting')
         docs,before,after,rule_result=prepared['replacement']
         targets=evidence_paths(body['proposal'],draft,root)
         after['evidence'].extend(str(t.relative_to(root)) for t in targets)
         moves=move_evidence(docs,root,before,after)
-        changed=[key for key in sorted(before.keys()|after.keys()) if before.get(key)!=after.get(key)]
-        # Receipt answers may audit a no-change choice; ordinary untouched forms stay neutral.
-        if not changed and (link or not body.get('receipt')): raise ValueError('No changes yet')
-        before_rules=documents[root/'data/forecast.json']
-        result=dict(entry_id=entry_id,description=after['description'],sources=after['evidence'],rule=rule_result,changed=changed)
-        record=event('correction',entry_id=entry_id,operation_id=op_id,request_hash=request_hash,before=before,after=after,changed_fields=changed,reason=body.get('reason',''),actor=actor,result=deepcopy(result),rule_changes=rule_changes(before_rules,docs[root/'data/forecast.json']),**({'receipt':body['receipt']} if body.get('receipt') else {}),**link)
-        if prepared['new_accounts']:
-            record['proposal']=deepcopy(body['proposal'])
-            record['account_consent']=dict(proposal_hash=prepared['proposal_hash'],accounts=prepared['new_accounts'],method='hand-ticks')
-        result['audit_id']=record['id']
-        def one(value): return json.dumps(value,ensure_ascii=False,separators=(',',':'))
-        rule_text='none' if rule_result['status']=='none' else f"{rule_result['status']}: {rule_result['description']}; next due {rule_result['next_due']}"
-        evidence=[str(t.relative_to(root)) for t in targets]+[str(b.relative_to(root)) for a,b in moves]
-        message='\n'.join([f"Edit {after['description']} via dashboard",'',f'Entry: {entry_id}','Changed: '+'; '.join(f'{key}: {one(before.get(key))} → {one(after.get(key))}' for key in changed),'Reason: '+one(body.get('reason','')),'Rule: '+rule_text,'Evidence: '+(', '.join(evidence) or 'none'),f'Draft: {op_id}',trailer or 'Added-by: user (correction)'])
-        store.put(draft)
         copies=[(drafts.folder(body['draft_id'])/'files'/file['name'],target) for file,target in zip(draft['files'],targets)]
-        writes={path: value for path,value in docs.items() if value != documents.get(path)}
-        result=tx.publish(docs,record,result,fd,message,copies=copies,moves=moves,checked_changes=writes,audit_lines=lines)
+        before_rules=documents[root/'data/forecast.json']
+        audit = None
+
+        def context():
+            nonlocal audit
+            # An untouched form needs no audit identity. A no-change receipt can still be saved.
+            if before != after or (receipt and not link):
+                audit = event('correction')
+            return dict(time=audit['time'] if audit else '', audit_id=audit['id'] if audit else '',
+                        operation_id=op_id, actor='user' if actor == 'user' else 'agent')
+
+        def state():
+            return {'correction': dict(
+                before=before, after=after, proposal=body['proposal'], copies=copy_facts(root, copies),
+                moves=[dict(source=str(source.relative_to(root)), target=str(target.relative_to(root)))
+                       for source, target in moves],
+                original_documents=relative_documents(root, {path: documents[path] for path in affected if path in documents}),
+                rule_result=rule_result, rule_changes=rule_changes(before_rules, docs[root/'data/forecast.json']))}
+
+        affected = {root/'data/accounts.json', root/'data/forecast.json',
+                    *(root/'data/expenses'/f"{entry['date'][:4]}.json" for entry in (before, after))}
+        planned = plan_save(tx, command, context, state=state,
+                            documents=lambda: {path: value if path.parent.name != 'expenses' else None
+                                               for path, value in docs.items() if path in affected},
+                            uploads=[source for source, _ in copies])
+        if planned:
+            def publish(plan):
+                planned_copies, planned_moves = evidence_for(root, plan)
+                store.put(draft)
+                return tx.publish(docs, plan['audit'][0], plan['receipt']['result'], fd, plan['message'],
+                                  copies=planned_copies, moves=planned_moves, audit_lines=lines,
+                                  checked_changes={root/path: value for path, value in plan['documents'].items()})
+
+            result = planned(publish)
+        else:
+            changed=[key for key in sorted(before.keys()|after.keys()) if before.get(key)!=after.get(key)]
+            # Receipt answers may audit a no-change choice; ordinary untouched forms stay neutral.
+            if not changed and (link or not receipt): raise ValueError('No changes yet')
+            result=dict(entry_id=entry_id,description=after['description'],sources=after['evidence'],rule=rule_result,changed=changed)
+            record=audit if audit is not None else event('correction')
+            record.update(entry_id=entry_id,operation_id=op_id,request_hash=request_hash,before=before,after=after,changed_fields=changed,reason=body.get('reason',''),actor=actor,result=deepcopy(result),rule_changes=rule_changes(before_rules,docs[root/'data/forecast.json']),**({'receipt':receipt} if receipt else {}),**link)
+            if new_accounts:
+                record['proposal']=deepcopy(body['proposal'])
+                record['account_consent']=dict(proposal_hash=prepared['proposal_hash'],accounts=new_accounts,method='hand-ticks')
+            result['audit_id']=record['id']
+            def one(value): return json.dumps(value,ensure_ascii=False,separators=(',',':'))
+            rule_text='none' if rule_result['status']=='none' else f"{rule_result['status']}: {rule_result['description']}; next due {rule_result['next_due']}"
+            evidence=[str(t.relative_to(root)) for t in targets]+[str(b.relative_to(root)) for a,b in moves]
+            message='\n'.join([f"Edit {after['description']} via dashboard",'',f'Entry: {entry_id}','Changed: '+'; '.join(f'{key}: {one(before.get(key))} → {one(after.get(key))}' for key in changed),'Reason: '+one(body.get('reason','')),'Rule: '+rule_text,'Evidence: '+(', '.join(evidence) or 'none'),f'Draft: {op_id}',trailer or 'Added-by: user (correction)'])
+            store.put(draft)
+            writes={path: value for path,value in docs.items() if value != documents.get(path)}
+            result=tx.publish(docs,record,result,fd,message,copies=copies,moves=moves,checked_changes=writes,audit_lines=lines)
         if body.get('draft_id') and drafts:
             uploaded=drafts.get(body['draft_id']);drafts.completed(uploaded,dict(outcome='ready',**result))
     if drafts:

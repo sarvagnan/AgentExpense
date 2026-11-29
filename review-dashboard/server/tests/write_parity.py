@@ -37,16 +37,16 @@ class WriteParity(Fixture):
             raise unittest.SkipTest('Rust wheel is missing. Run make core.') from error
         cls.core = agentexpense_core
 
-    def compare_write(self, run, *, refusals=None, plans=1, recover=None, expect_clean=True):
+    def compare_write(self, run, *, refusals=None, plans=1, recover=None, expect_clean=True, first_id=1):
         """Run a deterministic caller. Map legacy error messages to wire refusal codes."""
         observations = []
         jj_config = self.base / 'parity-jj.toml'
         jj_config.write_text('[user]\nname = "Offline Test"\nemail = "test@example.invalid"\n')
         for enabled in ('0', '1'):
             root = self.base / f'ledger-parity-{enabled}'
-            shutil.copytree(self.ledger, root)
+            shutil.copytree(self.ledger, root, symlinks=True)
             settings = replace(self.settings, ledger=root)
-            request_ids = defaultdict(lambda: count(1))
+            request_ids = defaultdict(lambda: count(first_id))
             before = jj(root, 'log', '-r', 'main', '--no-graph', '-T', 'commit_id')
             with (
                 patch.dict(os.environ, EXPENSES_CORE=enabled, JJ_CONFIG=str(jj_config)),

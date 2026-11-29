@@ -197,6 +197,13 @@ the established preview, which still reads expiry, statement coverage and
 entry origins in Python. The existing follow-up sweep processes the approved
 items after the settings commit. Use `EXPENSES_CORE=0` for the Python reference.
 
+Add, Edit and receipt-detail corrections also use the format 2 writer. Their
+plans use the checked proposal, the locked ledger revision and pinned uploads.
+Python retains input and balance checks, evidence path safety and recurring
+payment effects. The terminal entry helper uses a staged plan for the same-day
+insertion, keeping its full validation and atomic file replacement before a
+separate hand commit. Its dry run writes no entry file.
+
 ### Format 2 write inventory
 
 Paths are ledger-relative. **Audit** appends to `data/additions/<year>.jsonl`.
