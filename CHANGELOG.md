@@ -12,6 +12,7 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+- The optional Rust wheel plans Review Resolve, Follow-up, Import, Separate and Merge through the checked format 2 transaction, preserving review version hashes and audit history.
 - The optional Rust wheel plans review acknowledgements, Keep, review messages, weekly verdicts and completion, audit attribution and terminal draft outcomes through the existing checked format 2 transactions.
 
 - Review related changes to an expense together and show one readable Queue card per expense, with separate actions for existing findings.
