@@ -166,7 +166,7 @@ class StatementTests(Fixture):
             self.assertTrue(data.wait_idle(30))
             self.assertFalse(data.status()['data_stale'])
 
-    def test_card_apply_stages_new_rows_without_invoking_the_add_planner(self):
+    def test_card_apply_plans_new_rows_before_a_checked_apply_fault(self):
         try:
             import agentexpense_core
         except ModuleNotFoundError:
@@ -176,24 +176,100 @@ class StatementTests(Fixture):
 
         self.setup_card()
         sessions = Statements(self.settings)
-        identity, _ = self.queue_card(sessions)
+        identity, pdf = self.queue_card(sessions)
+        folder = sessions.folder(identity)
+        before = self.bytes()
+        main = self.jj('log', '-r', 'main', '--no-graph', '-T', 'commit_id')
         planner = agentexpense_core.plan_write
-        staged = []
+        from statement_commands import check_card_additions
 
-        def fault(command, *args):
-            if command['family'] == 'add_edit':
-                staged.append(command)
-                raise RuntimeError('injected staged-entry planner fault')
+        def capture(command, *args):
+            self.assertEqual(command, dict(family='statements', command='apply'))
+            self.assertEqual(self.bytes(), before)
+            self.assertFalse((folder / 'transaction.json').exists())
             return planner(command, *args)
 
+        def fault(root, old, candidate, result):
+            self.assertEqual(result['added'], 2)
+            self.assertEqual(len(entries(candidate)), len(entries(old)) + 2)
+            self.assertEqual(self.bytes(), before)
+            raise RuntimeError('Injected checked statement plan fault')
+
         with (patch.dict(os.environ, EXPENSES_CORE='1'),
-              patch.object(agentexpense_core, 'plan_write', side_effect=fault),
+              patch.object(agentexpense_core, 'plan_write', side_effect=capture) as planned,
+              patch('statement_commands.check_card_additions', side_effect=fault) as checked,
               patch('transactions._refresh', side_effect=lambda _, result: result)):
             sessions.work(threading.Event())
+            saved = sessions.get(identity)
+            self.assertEqual(saved['state'], 'failed', saved.get('error'))
+            self.assertIn('Injected checked statement plan fault', saved['error'])
+            self.assertEqual(self.bytes(), before)
+            self.assertEqual(self.jj('log', '-r', 'main', '--no-graph', '-T', 'commit_id'), main)
+            self.assertEqual((folder / 'original.pdf').read_bytes(), pdf)
+            self.assertFalse((folder / 'transaction.json').exists())
+            checked.assert_called_once()
+            checked.side_effect = check_card_additions
+            sessions.queue_apply(identity)
+            sessions.work(threading.Event())
+
+        self.assertEqual(planned.call_count, 2)
         saved = sessions.get(identity)
         self.assertEqual(saved['state'], 'applied', saved.get('error'))
         self.assertEqual(len(records(self.ledger)[-1]['entry_ids']), 2)
-        self.assertEqual(staged, [])
+
+    def test_statement_session_and_upload_are_pinned_before_loading(self):
+        self.setup_card()
+        for mode in ('0', '1'):
+            for changed in ('generation', 'source'):
+                with self.subTest(core=mode, changed=changed):
+                    sessions = Statements(self.settings)
+                    identity, _ = self.queue_card(sessions)
+                    session = sessions.get(identity)
+                    tx = StatementTransaction(self.settings, sessions, session)
+                    before = self.bytes()
+
+                    def edit(root):
+                        documents = load(root)
+                        if changed == 'generation':
+                            latest = sessions.get(identity)
+                            latest['generation'] = latest.get('generation', 0) + 1
+                            sessions.put(latest, force=True)
+                        else:
+                            path = sessions.folder(identity) / 'read.pdf'
+                            path.write_bytes(path.read_bytes() + b'Fictional source change')
+                        return documents
+
+                    from ledger_lock import ledger_lock
+                    with (patch.dict(os.environ, EXPENSES_CORE=mode), patch('statements.load', side_effect=edit),
+                          ledger_lock(self.ledger) as fd, self.assertRaisesRegex(ValueError, 'changed')):
+                        tx.apply_statement(fd)
+                    self.assertEqual(self.bytes(), before)
+                    self.assertFalse(tx.journal.exists())
+
+    def test_first_run_does_not_retry_a_changed_upload_with_the_old_checklist(self):
+        self.setup_card()
+        for mode in ('0', '1'):
+            with self.subTest(core=mode):
+                sessions = Statements(self.settings)
+                identity, _ = self.queue_card(sessions)
+                session = sessions.get(identity)
+                session['first_run'] = True
+                sessions.put(session)
+                before = self.bytes()
+
+                def replace_source(root):
+                    documents = load(root)
+                    path = sessions.folder(identity) / 'read.pdf'
+                    path.write_bytes(path.read_bytes() + b'Fictional source change')
+                    return documents
+
+                with patch.dict(os.environ, EXPENSES_CORE=mode), patch('statements.load', side_effect=replace_source):
+                    self.assertTrue(sessions.work(threading.Event()))
+                saved = sessions.get(identity)
+                self.assertEqual(saved['state'], 'failed', saved.get('error'))
+                self.assertEqual(saved['failure_reason'], 'stale_checklist')
+                self.assertFalse(sessions.work(threading.Event()))
+                self.assertEqual(self.bytes(), before)
 
     def test_card_apply_receipt_write_failure_rolls_back_and_can_retry(self):
         self.setup_card()

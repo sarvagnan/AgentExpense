@@ -514,7 +514,7 @@ class ReviewWriteParity(WriteParity):
                                         message='These entries changed since you loaded Review. Reload and check them again.')
 
                 def dirty(settings):
-                    with patch('review.clean', return_value=False):
+                    with patch.object(Transaction, 'clean', return_value=False):
                         return apply(settings, body, clock=lambda: NOW)
 
                 self.compare_case(dirty, plans=0, code='dirty_ledger',

@@ -12,15 +12,13 @@ from write_commands import store_versions
 from write_format2 import WriteInputs, plan_format2
 
 
-def add_entry(entry: dict, *, root: Path = ROOT, dry_run: bool = False, documents=None) -> str:
+def add_entry(entry: dict, *, root: Path = ROOT, dry_run: bool = False) -> str:
     if not isinstance(entry, dict) or entry.get('id') is not None:
         raise ValueError('Supply one format 2 entry with "id": null')
     if 'schedule' in entry:
         raise ValueError('This helper adds actual entries, not forecast rules')
-    # A caller staging rows inside its own transaction already owns the
-    # inputs and backend selection. Only standalone staging plans here.
-    inputs = WriteInputs(lambda: store_versions(root)) if documents is None else None
-    documents = load(root) if documents is None else documents
+    inputs = WriteInputs(lambda: store_versions(root))
+    documents = load(root)
     used = {e['id'] for items in documents.values() if isinstance(items, list) for e in items}
     entry = {**entry, 'id': new_id(used)}
     day = entry.get('date')
@@ -36,15 +34,14 @@ def add_entry(entry: dict, *, root: Path = ROOT, dry_run: bool = False, document
         items.insert(index, candidate)
         return _check_and_stage(candidate, root, documents, path, dry_run, inputs)
 
-    if inputs:
-        planned = plan_format2(
-            'add_edit', {'stage_add': dict(path=relative, entry=entry)},
-            lambda: dict(versions=inputs.expected, documents={relative: documents.get(path, [])}),
-            lambda: dict(time='', actor='user', operation_id=entry['id'], audit_id='',
-                         new_ids={'entry': [entry['id']]}),
-            lambda _: inputs.read())
-        if planned:
-            return planned(stage)
+    planned = plan_format2(
+        'add_edit', {'stage_add': dict(path=relative, entry=entry)},
+        lambda: dict(versions=inputs.expected, documents={relative: documents.get(path, [])}),
+        lambda: dict(time='', actor='user', operation_id=entry['id'], audit_id='',
+                     new_ids={'entry': [entry['id']]}),
+        lambda _: inputs.read())
+    if planned:
+        return planned(stage)
     items = documents.setdefault(path, [])
     index = next((i for i, existing in enumerate(items) if existing['date'] > day), len(items))
     items.insert(index, entry)
@@ -53,8 +50,7 @@ def add_entry(entry: dict, *, root: Path = ROOT, dry_run: bool = False, document
 
 def _check_and_stage(entry, root, documents, path, dry_run, inputs):
     check_entry(entry, root, documents)
-    if inputs:
-        inputs.check()
+    inputs.check()
     if not dry_run:
         dump(path, documents[path])
     return entry['id']

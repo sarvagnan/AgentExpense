@@ -1,4 +1,5 @@
 """Durable statement sessions and one checked, rollback-capable ledger change."""
+from contextlib import suppress
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -20,6 +21,7 @@ from agent import now
 from draft_time import client_context, ensure_context
 from settings import APPLICATION
 from transactions import Transaction, jj, refresh
+from write_format2 import WriteInputs
 from ledger_lock import ledger_lock, LOCK_FD_ENV
 from store import commodities, load, entries, dump, empty_entry, new_id, posting as store_posting, store_paths
 from add_entry import check_entry
@@ -801,6 +803,7 @@ class Statements:
                             latest = self.get(s['id'], include_discarded=True)
                             if latest.get('discarded_until') or latest['state'] != 'applying' or latest.get('generation', 0) != s.get('generation', 0):
                                 return True
+                            s = transaction.draft = latest
                             s.update(apply_started=True)
                             self.put(s)
                         result = transaction.apply_statement(fd)
@@ -824,10 +827,15 @@ class Statements:
                 self.put(s)
                 return True
             if isinstance(exc, StaleChecklist) and s.get('first_run') and s.get('first_run_attempts', 0) < 3:
-                # Another writer changed the ledger between the replan and the lock.
-                s.update(state='applying', waiting=None, apply_started=False, first_run_attempts=s.get('first_run_attempts', 0)+1)
-                self.put(s)
-                return True
+                # The worker will rebuild only a checklist whose ledger fingerprint changed.
+                # A replaced upload or session with the same fingerprint needs a fresh upload.
+                replan = False
+                with suppress(OSError):
+                    replan = fingerprint(self.ledger) != s.get('fingerprint')
+                if replan:
+                    s.update(state='applying', waiting=None, apply_started=False, first_run_attempts=s.get('first_run_attempts', 0)+1)
+                    self.put(s)
+                    return True
             s.update(state='failed' if 'plan' in s else 'couldnt_read', error=str(exc), waiting=None, apply_started=False, failure_reason='stale_checklist' if isinstance(exc, StaleChecklist) else 'apply_failed' if 'plan' in s else 'read_failed')
             self.put(s)
         finally:
@@ -839,6 +847,48 @@ class StatementTransaction(Transaction):
     def __init__(self, settings, sessions, session):
         super().__init__(settings, sessions, session)
         self.marker = 'Statement: ' + session['id']
+        self.session_inputs = self.target_inputs = None
+
+    def apply_versions(self, *, expected=False):
+        return {key: value for pin in (self.inputs, self.session_inputs, self.target_inputs) if pin
+                for key, value in (pin.expected if expected else pin.read()).items()}
+
+    def check_inputs(self):
+        try:
+            super().check_inputs()
+            for pin in (self.session_inputs, self.target_inputs):
+                if pin:
+                    pin.check()
+        except ValueError as error:
+            raise StaleChecklist('The ledger changed. Upload this statement again to rebuild the checklist.') from error
+
+    def pin_targets(self, target, reconciliation):
+        from statement_commands import file_version
+
+        def current():
+            return {str(path): file_version(path) for path in (target, reconciliation)} | {
+                'statement-paths': repr((target.resolve(), reconciliation.resolve()))}
+
+        expected = {str(path): 'missing' for path in (target, reconciliation)}
+        expected['statement-paths'] = repr((target.resolve(), reconciliation.resolve()))
+        self.target_inputs = WriteInputs(current, expected=expected)
+
+    def publish_statement(self, lock_fd, documents, audits, lines, result, message, *, upload, target):
+        journal = self.snapshot([*documents, self.root/'expense_ledger.ledger', target,
+                                 *(audit_path(self.root, row) for row in audits)])
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(upload, target)
+            for path, value in documents.items():
+                dump(path, value)
+            for row in audits:
+                append(self.root, row, lines=lines)
+            self.commit_statement(lock_fd, journal, result, message)
+        except BaseException:
+            self.rollback(journal)
+            raise
+        self.finish_saved()
+        return result
 
     def commit_statement(self, lock_fd, journal, result, message):
         journal['result'] = result
@@ -856,17 +906,37 @@ class StatementTransaction(Transaction):
     def apply_statement(self, lock_fd):
         from statement_commands import apply_plan, file_version
 
-        if self.baseline is None and not self.clean():
+        if self.inputs is None and not self.clean():
             raise ValueError('Waiting for other ledger changes to finish.')
         s = self.draft
+        folder = self.drafts.folder(s['id'])
+        session_file = folder / 'session.json'
+        suffix = s['file_suffix'] if (s.get('statement') or {}).get('kind') == 'bank' else '.pdf'
+        upload = folder / ('read' + suffix)
+
+        def current():
+            with self.drafts.mutex:
+                try:
+                    latest = json.loads((self.drafts.folder(s['id']) / 'session.json').read_text())
+                except FileNotFoundError:
+                    generation = 'missing'
+                else:
+                    generation = str(latest.get('generation', 0))
+                return {'statement-generation': generation, 'statement-session': file_version(session_file),
+                        'statement-uploads': file_version(upload), 'statement-checklist': fingerprint(self.root)}
+
+        with self.drafts.mutex:
+            expected = {'statement-generation': str(s.get('generation', 0)), 'statement-session': file_version(session_file),
+                        'statement-uploads': file_version(upload), 'statement-checklist': s['fingerprint']}
+        self.session_inputs = WriteInputs(current, expected=expected)
+        try:
+            self.session_inputs.check()
+        except ValueError as error:
+            raise StaleChecklist('The ledger changed. Upload this statement again to rebuild the checklist.') from error
+        statement, checklist = s['statement'], s['plan']['items']
         import bookkeeping_policy
         bookkeeping_policy.read(self.settings)
         documents = load(self.root)
-        if fingerprint(self.root) != s['fingerprint']:
-            raise StaleChecklist('The ledger changed. Upload this statement again to rebuild the checklist.')
-        statement, checklist = s['statement'], s['plan']['items']
-        upload = self.drafts.folder(s['id'])/('read'+(s['file_suffix'] if statement.get('kind') == 'bank' else '.pdf'))
-        upload_version = file_version(upload)
         if s.get('agent_verified'):
             import tempfile
             from statement_reading import safe_source, extract, verify
@@ -884,7 +954,7 @@ class StatementTransaction(Transaction):
                 statement['readerConfig'] = deepcopy(s['learning'])
         if statement.get('kind') == 'bank':
             from bank_statements import apply_bank
-            return apply_bank(self, documents, lock_fd, upload=upload, upload_version=upload_version)
+            return apply_bank(self, documents, lock_fd, upload=upload)
         account = select_account(documents, self.root, None if statement.get('accountAssigned') else statement.get('card_last4'), statement['account'])
         metadata = documents[self.root/'data/accounts.json']['accounts'][account]
         currency = metadata['currency']
@@ -901,122 +971,110 @@ class StatementTransaction(Transaction):
         reconciliation = reconciliation_path(self.root, statement['periodEnd'], account, metadata)
         if reconciliation.exists():
             raise ValueError('This reconciliation file already exists')
+        self.pin_targets(target, reconciliation)
         result = apply_plan(self, documents, lock_fd, account=account, label=label, currency=currency,
-                            upload=upload, upload_version=upload_version, target=target, reconciliation=reconciliation)
+                            upload=upload, target=target, reconciliation=reconciliation)
         if result is not None:
             return result
         opening = statement_opening(documents, self.root, statement)
         if opening:
             opening['evidence'] = [source]
         record = event('statement', statement={**statement,'source':source}, counts=s['plan']['counts'], decisions=s['decisions'], entry_ids=[], extraction=s['extraction'], runs=s['runs'])
-        journal = self.snapshot([*store_paths(self.root), self.root/'expense_ledger.ledger', target, reconciliation, audit_path(self.root,record),
-                                 *{self.root / 'data/expenses' / (i['row']['date'][:4]+'.json') for i in checklist},
-                                 self.root/'data/expenses'/f"{statement['periodStart'][:4]}.json"])
-        try:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(upload, target)
-            actuals = {e['id']:e for e in entries(documents)}
-            changed, added, used = [], [], set()
-            new_entries = []
-            uncertain = []
-            for item in checklist:
-                row, decision = item['row'], item['decision']
-                identity = decision.get('entry_id') if decision and decision['action']=='match' else item['entry_id'] if not decision or decision['action']=='conversion' else None
-                if identity:
-                    if identity in used:
-                        raise ValueError('An entry was assigned more than once')
-                    used.add(identity)
-                    entry = actuals[identity]
-                    if item['rule']=='foreign_currency' and (not decision or decision['action']=='conversion'):
-                        convert(entry,row,account)
-                    if entry['date']!=row['date']:
-                        entry['notes'].append(f"statement printed date: {row['date']}; replaces recorded date {entry['date']}")
-                        entry['date']=row['date']
-                    changed.append(identity)
-                else:
-                    if decision:
-                        amount=Decimal(row['amount'])*(1 if row['direction']=='Debit' else -1)
-                        line=store_posting(decision['account'],f'{amount:.2f}',currency)
-                        if row.get('foreignAmount'):
-                            original=Decimal(row['foreignAmount'])*(1 if row['direction']=='Debit' else -1)
-                            line.update(amount=f'{original:.2f}',commodity=row['foreignCurrency'],cost=dict(amount=row['amount'],commodity=currency,per='total'))
-                        postings=[line,store_posting(account,f'{-amount:.2f}',currency)]
-                    else:
-                        postings=deepcopy(item['postings'])
-                    if not postings:
-                        raise ValueError('New row has no approved postings')
-                    entry=empty_entry(self.root,date=row['date'],status='pending' if decision and decision['action']=='pending' else 'confirmed',description=row['description'],postings=postings)
+        actuals = {e['id']:e for e in entries(documents)}
+        changed, added, used = [], [], set()
+        new_entries = []
+        uncertain = []
+        for item in checklist:
+            row, decision = item['row'], item['decision']
+            identity = decision.get('entry_id') if decision and decision['action']=='match' else item['entry_id'] if not decision or decision['action']=='conversion' else None
+            if identity:
+                if identity in used:
+                    raise ValueError('An entry was assigned more than once')
+                used.add(identity)
+                entry = actuals[identity]
+                if item['rule']=='foreign_currency' and (not decision or decision['action']=='conversion'):
+                    convert(entry,row,account)
+                if entry['date']!=row['date']:
+                    entry['notes'].append(f"statement printed date: {row['date']}; replaces recorded date {entry['date']}")
+                    entry['date']=row['date']
+                changed.append(identity)
+            else:
+                if decision:
+                    amount=Decimal(row['amount'])*(1 if row['direction']=='Debit' else -1)
+                    line=store_posting(decision['account'],f'{amount:.2f}',currency)
                     if row.get('foreignAmount'):
-                        entry['original-amount']=dict(amount=f"{Decimal(row['foreignAmount']):.2f}",commodity=row['foreignCurrency'])
-                    new_entries.append(entry)
-                    if decision and decision['action'] == 'pending' and item.get('candidates'):
-                        uncertain.append((entry, item['candidates']))
-                entry['statement']={**(entry['statement'] or {'source-page':None,'source-row':None}),'end':statement['periodEnd'],'serial':row['serial'],'page':row['page']}
-                entry['statement']={key:entry['statement'][key] for key in ('end','serial','page','source-page','source-row')}
-                if source not in entry['evidence']:
-                    entry['evidence'].append(source)
-                entry['notes'].extend(['statement merchant: '+row['description'],f"statement charge: {row['amount']} {currency} ({row['direction']})"])
-            # Re-sort all years after printed-date corrections; preserve IDs and
-            # relocate a cross-year match rather than leaving it in the old file.
-            actual = list(actuals.values())
-            for path, document in documents.items():
-                if path.parent.name=='expenses':
-                    documents[path]=sorted((e for e in actual if e['date'][:4]==path.stem),key=lambda e:e['date'])
-            for year in {e['date'][:4] for e in actual}:
-                path=self.root/f'data/expenses/{year}.json'
-                if path not in documents:
-                    documents[path]=sorted((e for e in actual if e['date'][:4]==year),key=lambda e:e['date'])
-            declared=documents[self.root/'data/accounts.json']
-            if any(p['account']=='Expenses:Uncategorized' for e in new_entries for p in e['postings']):
-                declared['accounts'].setdefault('Expenses:Uncategorized', {'category': None})
-            supported = json.loads((APPLICATION/'schema/currencies.json').read_text())
-            registered = commodities(declared)
-            for entry in new_entries:
-                for posting in entry['postings']:
-                    for code in (posting['commodity'],(posting.get('cost') or {}).get('commodity')):
-                        if code in supported and code not in registered:
-                            declared['commodities'].append(code)
-                            registered.add(code)
-            used_ids={e['id'] for items in documents.values() if isinstance(items,list) for e in items if 'id' in e}
-            advances=statement['cashAdvances'] if Decimal(statement.get('cashAdvances') or '0') else None
-            summary=dict(kind='card',id=new_id(used_ids),account=account,start=statement['periodStart'],end=statement['periodEnd'],source=source,
-                         **{'previous-balance':statement['previousBalance'],'purchases':statement['purchasesCharges'],'cash-advances':advances,'credits':statement['paymentsCredits'],'total-due':statement['totalDue'],'rows':len(statement['rows'])})
-            documents[self.root/'data/card-statements.json'].append(summary)
-            for path, document in documents.items():
-                dump(path,document)
-            for entry in new_entries:
-                identity = entry['id'] = new_id(used_ids)
-                path = self.root/'data/expenses'/f"{entry['date'][:4]}.json"
-                items = documents.setdefault(path, [])
-                index = next((i for i, row in enumerate(items) if row['date'] > entry['date']), len(items))
-                items.insert(index, entry)
-                check_entry(entry, self.root, documents)
-                dump(path, items)
-                added.append(identity)
-            if uncertain:
-                from review import link_pair
-                linked_documents = documents
-                linked = {e['id']: e for e in entries(linked_documents)}
-                for proposed, candidates in uncertain:
-                    identity = added[new_entries.index(proposed)]
-                    reason = 'several-candidates' if len(candidates) > 1 else 'amount-date-gap' if candidates[0]['dayDistance'] > 3 else 'dissimilar-name'
-                    for candidate in candidates:
-                        link_pair(linked, identity, candidate['entryId'], reason)
-                for path, document in linked_documents.items():
-                    if path.parent.name == 'expenses':
-                        dump(path, document)
-            dump(reconciliation,{key:statement[key] for key in ('account','accountLabel','currency','card_last4','periodStart','periodEnd','previousBalance','purchasesCharges','paymentsCredits','totalDue','rows')}|{'source':source})
-            record['entry_ids']=changed+added+([opening['id']] if opening else [])
-            from rules_service import statement_effects
-            audit_lines=records(self.root)
-            changes=statement_effects(self.root,added,s,documents=documents,lines=audit_lines,use_core=False)
-            if changes:record['rule_changes']=changes
-            append(self.root,record,lines=audit_lines)
-            result=dict(entry_ids=record['entry_ids'],changed=len(changed),added=len(added),converted=sum(i['rule']=='foreign_currency' and (not i['decision'] or i['decision']['action']=='conversion') for i in checklist),source=source,end=statement['periodEnd'],audit_id=record['id'])
-            message=(f"Reconcile {label} statement ending {statement['periodEnd']}\n\nMatched {len(changed)} entries; converted {result['converted']}; added {len(added)}.\nSource: {source}\n{self.marker}\nAdded-by: dashboard statements ({s['extraction']})")
-            self.commit_statement(lock_fd, journal, result, message)
-        except BaseException:
-            self.rollback(journal)
-            raise
-        self.finish_saved()
-        return result
+                        original=Decimal(row['foreignAmount'])*(1 if row['direction']=='Debit' else -1)
+                        line.update(amount=f'{original:.2f}',commodity=row['foreignCurrency'],cost=dict(amount=row['amount'],commodity=currency,per='total'))
+                    postings=[line,store_posting(account,f'{-amount:.2f}',currency)]
+                else:
+                    postings=deepcopy(item['postings'])
+                if not postings:
+                    raise ValueError('New row has no approved postings')
+                entry=empty_entry(self.root,date=row['date'],status='pending' if decision and decision['action']=='pending' else 'confirmed',description=row['description'],postings=postings)
+                if row.get('foreignAmount'):
+                    entry['original-amount']=dict(amount=f"{Decimal(row['foreignAmount']):.2f}",commodity=row['foreignCurrency'])
+                new_entries.append(entry)
+                if decision and decision['action'] == 'pending' and item.get('candidates'):
+                    uncertain.append((entry, item['candidates']))
+            entry['statement']={**(entry['statement'] or {'source-page':None,'source-row':None}),'end':statement['periodEnd'],'serial':row['serial'],'page':row['page']}
+            entry['statement']={key:entry['statement'][key] for key in ('end','serial','page','source-page','source-row')}
+            if source not in entry['evidence']:
+                entry['evidence'].append(source)
+            entry['notes'].extend(['statement merchant: '+row['description'],f"statement charge: {row['amount']} {currency} ({row['direction']})"])
+        # Re-sort all years after printed-date corrections; preserve IDs and
+        # relocate a cross-year match rather than leaving it in the old file.
+        actual = list(actuals.values())
+        for path, document in documents.items():
+            if path.parent.name=='expenses':
+                documents[path]=sorted((e for e in actual if e['date'][:4]==path.stem),key=lambda e:e['date'])
+        for year in {e['date'][:4] for e in actual}:
+            path=self.root/f'data/expenses/{year}.json'
+            if path not in documents:
+                documents[path]=sorted((e for e in actual if e['date'][:4]==year),key=lambda e:e['date'])
+        declared=documents[self.root/'data/accounts.json']
+        if any(p['account']=='Expenses:Uncategorized' for e in new_entries for p in e['postings']):
+            declared['accounts'].setdefault('Expenses:Uncategorized', {'category': None})
+        supported = json.loads((APPLICATION/'schema/currencies.json').read_text())
+        registered = commodities(declared)
+        for entry in new_entries:
+            for posting in entry['postings']:
+                for code in (posting['commodity'],(posting.get('cost') or {}).get('commodity')):
+                    if code in supported and code not in registered:
+                        declared['commodities'].append(code)
+                        registered.add(code)
+        used_ids={e['id'] for items in documents.values() if isinstance(items,list) for e in items if 'id' in e}
+        advances=statement['cashAdvances'] if Decimal(statement.get('cashAdvances') or '0') else None
+        summary=dict(kind='card',id=new_id(used_ids),account=account,start=statement['periodStart'],end=statement['periodEnd'],source=source,
+                     **{'previous-balance':statement['previousBalance'],'purchases':statement['purchasesCharges'],'cash-advances':advances,'credits':statement['paymentsCredits'],'total-due':statement['totalDue'],'rows':len(statement['rows'])})
+        documents[self.root/'data/card-statements.json'].append(summary)
+        for entry in new_entries:
+            identity = entry['id'] = new_id(used_ids)
+            path = self.root/'data/expenses'/f"{entry['date'][:4]}.json"
+            items = documents.setdefault(path, [])
+            index = next((i for i, row in enumerate(items) if row['date'] > entry['date']), len(items))
+            items.insert(index, entry)
+            check_entry(entry, self.root, documents, planned_evidence=(source,))
+            added.append(identity)
+        if uncertain:
+            from review import link_pair
+            linked = {e['id']: e for e in entries(documents)}
+            for proposed, candidates in uncertain:
+                identity = added[new_entries.index(proposed)]
+                reason = 'several-candidates' if len(candidates) > 1 else 'amount-date-gap' if candidates[0]['dayDistance'] > 3 else 'dissimilar-name'
+                for candidate in candidates:
+                    link_pair(linked, identity, candidate['entryId'], reason)
+        record['entry_ids']=changed+added+([opening['id']] if opening else [])
+        from rules_service import statement_effects
+        audit_lines=records(self.root)
+        audits = []
+        changes = statement_effects(self.root, added, s, documents=documents, lines=audit_lines,
+                                    use_core=False, prepared_audit=audits)
+        if changes:record['rule_changes']=changes
+        audits.append(record)
+        result=dict(entry_ids=record['entry_ids'],changed=len(changed),added=len(added),converted=sum(i['rule']=='foreign_currency' and (not i['decision'] or i['decision']['action']=='conversion') for i in checklist),source=source,end=statement['periodEnd'],audit_id=record['id'])
+        message=(f"Reconcile {label} statement ending {statement['periodEnd']}\n\nMatched {len(changed)} entries; converted {result['converted']}; added {len(added)}.\nSource: {source}\n{self.marker}\nAdded-by: dashboard statements ({s['extraction']})")
+        documents[reconciliation] = {key: statement[key] for key in (
+            'account', 'accountLabel', 'currency', 'card_last4', 'periodStart', 'periodEnd', 'previousBalance',
+            'purchasesCharges', 'paymentsCredits', 'totalDue', 'rows')} | {'source': source}
+        return self.publish_statement(lock_fd, documents, audits, audit_lines, result, message,
+                                      upload=upload, target=target)

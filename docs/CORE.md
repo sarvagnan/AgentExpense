@@ -207,8 +207,15 @@ Python retains input and balance checks, evidence path safety and recurring
 payment effects. The terminal entry helper uses a staged plan for the same-day
 insertion, keeping its full validation and atomic file replacement before a
 separate hand commit. Its dependency tokens include the selected extension
-definitions. Its dry run writes no entry file. Card Apply passes its own
-in-memory documents and stages entries in Python within the statement transaction.
+definitions. Its dry run writes no entry file. Statement Apply prepares entries,
+rule effects, audit rows and reconciliation before copying evidence or writing
+documents. The checked callback rechecks the initial ledger, session and upload
+tokens, then publishes through the saved-receipt boundary.
+
+The SQLite dual-run harness covers Resolve, legacy Follow-up, Import, Separate
+and Merge. Statement Apply requires reconciliation documents under
+`data/statements/`, which the format 3 writer does not yet persist. Terminal
+statement export and organization remain format 2 staging commands.
 
 ### Format 2 write inventory
 

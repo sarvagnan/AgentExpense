@@ -115,12 +115,13 @@ exact amount, currency and payee; ambiguous payments leave the rule alone withou
 failing Apply. Bill-paid events retain the statement file and doubts. Card and
 bank rollback restore the rule, bill and audit alongside all other store changes.
 
-With the Rust wheel enabled, Apply plans the full change before filing evidence.
-The adapter pins the clean revision when Apply acquires the lock and checks it
-again before the first durable write. The Python payment path builds its
-signature and linked-history indexes once under the lock. Both paths use the
-same locked audit snapshot for bill and statement appends and run the existing
-typed validation, per-entry strict checks and final checked commit.
+Apply prepares the full change before filing evidence or staging any document.
+It pins the clean revision, accepted session generation and source upload
+before projecting the plan, then checks them again before the first durable write.
+The Python payment path builds its signature and linked-history indexes once
+under the lock. Both paths use the same locked audit snapshot for bill and
+statement appends and run typed validation, per-entry strict checks and the
+final checked commit.
 
 ## Dashboard publication
 

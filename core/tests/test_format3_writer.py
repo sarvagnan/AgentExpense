@@ -24,7 +24,7 @@ from format3_candidate import create_candidate, find_hledger, inventory, reports
 from generate_ledger import forecast_templates, period, render
 from retention_service import Retention
 from settings import Settings
-from store import load_parsed, read_json
+from store import dump, empty_entry, load_parsed, posting, read_json
 from datetime import datetime, timezone
 
 NOW = datetime(2026, 11, 25, 12, tzinfo=timezone.utc)
@@ -89,7 +89,7 @@ class DualRun:
             for command in (('git', 'init', '--colocate'), ('commit', '-m', 'Fixture baseline'), ('bookmark', 'set', 'main', '-r', '@-')):
                 subprocess.run(['jj', *command], cwd=self.f2, capture_output=True, check=True)
 
-    def compare(self, run):
+    def compare(self, run, *, unsupported=None):
         captured = []
         planner = self.core.plan_write
 
@@ -102,6 +102,8 @@ class DualRun:
             patch('audit.stamp', return_value=NOW.isoformat()),
             patch('currency_settings.refresh', side_effect=lambda _, result: result),
             patch('retention_service.refresh', side_effect=lambda _, result: result),
+            patch('review.refresh', side_effect=lambda _, result: result),
+            patch('statements.refresh', side_effect=lambda _, result: result),
             patch('retention_service.client_context', side_effect=partial(client_context, at=NOW)),
             patch.object(self.core, 'plan_write', side_effect=capture),
         ):
@@ -118,6 +120,18 @@ class DualRun:
         self.case.assertIsNone(refusal)
         wire = plan.apply_format2(lambda _: snapshot['versions'], lambda plan: plan)
         snapshot['versions'] = {'ledger': versions['ledger']}
+        if unsupported:
+            for intent in wire['evidence']:
+                upload = self.f3 / intent['upload']
+                upload.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(self.f2 / intent['target'], upload)
+            with self.case.assertRaisesRegex(ValueError, 'Unsupported document: ' + unsupported):
+                self.candidate.apply(command, snapshot, context)
+            self.candidate.recover_evidence()
+            self.case.assertEqual(tuple(self.candidate.snapshot()), (versions, documents))
+            for intent in wire['evidence']:
+                self.case.assertFalse((self.f3 / intent['target']).exists())
+            return
         start = perf_counter()
         f3_result = self.candidate.apply(command, snapshot, context)
         f3_elapsed = perf_counter() - start
@@ -156,6 +170,103 @@ class Format3Writer(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.core = rust_module()
+
+    def test_review_actions_dual_run(self):
+        from account_metadata import complete
+        from review import apply, import_preview, link_pair, snapshot
+
+        with TemporaryDirectory(prefix='agentexpense-format3-review-') as tmp:
+            work = Path(tmp).resolve()
+            source = work / 'source'
+            shutil.copytree(FIXTURES / 'empty', source)
+            account, category = 'Assets:Cash:Juniper', 'Expenses:Workshop'
+            declarations = source / 'data/accounts.json'
+            accounts = read_json(declarations)
+            accounts['accounts'].update({account: complete(account, dict(kind='cash', currency='USD')),
+                                         category: {'category': None}})
+            dump(declarations, accounts)
+            one, two = 'a1' * 8, 'a2' * 8
+            rows = {}
+            for identity in (one, two):
+                evidence = 'Bills/Fictional-' + identity[:2] + '.txt'
+                (source / evidence).parent.mkdir(exist_ok=True)
+                (source / evidence).write_text('Fictional workshop evidence\n')
+                rows[identity] = empty_entry(
+                    source, id=identity, date=NOW.date().isoformat(), description='Atelier Érable',
+                    status='pending', evidence=[evidence],
+                    postings=[posting(category, '10.00', 'USD'), posting(account, '-10.00', 'USD')])
+            link_pair(rows, one, two, 'amount-date-gap')
+            dump(source / 'data/expenses/2026.json', list(rows.values()))
+            decision = dict(status='resolved', account=category, label='Fictional workshop',
+                            notes='Checked receipt.', updatedAt=NOW.isoformat())
+
+            for action in ('resolve', 'followup', 'import', 'separate', 'merge'):
+                with self.subTest(action=action):
+                    workspace = work / action
+                    workspace.mkdir()
+                    dual = DualRun(self, self.core, source, workspace)
+
+                    def run(settings):
+                        state = snapshot(settings.ledger, clock=lambda: NOW)
+                        request = dict(action=action, request_id='c' * 32,
+                                       versions={i: state['entries'][i]['version'] for i in rows})
+                        if action in ('resolve', 'followup'):
+                            request.update(entry_id=one, decision=decision)
+                        elif action == 'import':
+                            payload = dict(reviewVersion=2, transactions=[dict(id=i, decision=decision) for i in rows])
+                            preview = import_preview(settings.ledger, payload, clock=lambda: NOW)
+                            request.update(payload=payload, preview_token=preview['token'])
+                        else:
+                            request.update(entry_id=one, other_id=two)
+                        return apply(settings, request, clock=lambda: NOW)
+
+                    dual.compare(run)
+
+    def test_card_apply_still_needs_sqlite_reconciliation_documents(self):
+        from account_metadata import complete
+        from statements import Statements
+        from threading import Event
+
+        sys.path.insert(0, str(APPLICATION / 'review-dashboard/server/tests'))
+        try:
+            from statement_fixtures import statement_pdf
+        finally:
+            sys.path.pop(0)
+
+        with TemporaryDirectory(prefix='agentexpense-format3-statement-') as tmp:
+            work = Path(tmp).resolve()
+            source = work / 'source'
+            shutil.copytree(FIXTURES / 'empty', source)
+            manifest = read_json(source / MANIFEST)
+            manifest.pop('startDate', None)
+            dump(source / MANIFEST, manifest)
+            bank, card, category = 'Assets:Bank:Juniper', 'Liabilities:Cards:Juniper', 'Expenses:Supplies'
+            declarations = source / 'data/accounts.json'
+            accounts = read_json(declarations)
+            accounts['commodities'].append('INR')
+            accounts['accounts'].update({
+                bank: complete(bank, dict(kind='bank', currency='INR')),
+                card: complete(card, dict(kind='card', currency='INR', label='Juniper',
+                                          statement=dict(reader='example-card-pdf', identifier='5678'))),
+                category: {'category': None},
+            })
+            dump(declarations, accounts)
+
+            def run(settings):
+                sessions = Statements(settings)
+                session = sessions.create(statement_pdf(), 'Fictional card statement.pdf')
+                identity = session['id']
+                sessions.read(session)
+                sessions.decide(identity, 'EX-001', dict(action='account', account=category))
+                sessions.decide(identity, 'EX-002', dict(action='account', account=bank))
+                sessions.queue_apply(identity)
+                sessions.work(Event())
+                saved = sessions.get(identity)
+                self.assertEqual(saved['state'], 'applied', saved.get('error'))
+                return saved['result']
+
+            dual = DualRun(self, self.core, source, work)
+            dual.compare(run, unsupported='data/statements/')
 
     def test_settings_on_asha_and_generated(self):
         with TemporaryDirectory(prefix='agentexpense-format3-settings-') as tmp:

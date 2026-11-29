@@ -1,13 +1,12 @@
 """Project checked reader facts and persist one statement plan under the lock."""
 from functools import cache
-import shutil
 
 from add_edit_commands import relative_documents
-from audit import append, audit_path, event, records
+from audit import event, records
 from rules_commands import ledger_facts
 from statement_readers import movement_start
-from store import commodities, commodity_directive, currency_codes, dump, empty_entry, entries, new_id, validate
-from write_commands import plan_format2, versions
+from store import commodities, commodity_directive, currency_codes, empty_entry, entries, new_id, validate
+from write_format2 import plan_format2
 
 
 def file_version(path):
@@ -40,10 +39,10 @@ def conversion_facts(item, entry, account, bank):
     return {**item, 'conversion': {'shares': shares, 'prior_amount': f'{abs(old):.2f}', 'currency': currency}}
 
 
-def apply_plan(tx, documents, lock_fd, *, account, label, currency, upload, upload_version, target, reconciliation):
+def apply_plan(tx, documents, lock_fd, *, account, label, currency, upload, target, reconciliation):
     from ledger_manifest import read_manifest
     from rules_service import ignored_entries
-    from statements import StaleChecklist, fingerprint
+    from statements import StaleChecklist
 
     root, session = tx.root, tx.draft
     statement, checklist = session['statement'], session['plan']['items']
@@ -51,15 +50,6 @@ def apply_plan(tx, documents, lock_fd, *, account, label, currency, upload, uplo
     reconciliation_name = str(reconciliation.relative_to(root))
     upload_name = str(upload.relative_to(root))
     bank = statement.get('kind') == 'bank'
-    expected = {**versions(root, tx.baseline), 'statement-checklist': session['fingerprint'],
-                upload_name: upload_version, source: 'missing', reconciliation_name: 'missing',
-                'statement-paths': repr((target.resolve(), reconciliation.resolve()))}
-
-    def current(_=None):
-        return {**versions(root), 'statement-checklist': fingerprint(root), upload_name: file_version(upload),
-                source: file_version(target), reconciliation_name: file_version(reconciliation),
-                'statement-paths': repr((target.resolve(), reconciliation.resolve()))}
-
     @cache
     def audit_snapshot():
         return records(root)
@@ -93,7 +83,7 @@ def apply_plan(tx, documents, lock_fd, *, account, label, currency, upload, uplo
                      entry_template=empty_entry(root), known_commodities=sorted(commodities(documents[root/'data/accounts.json'])),
                      currencies=sorted(currency_codes()), learn_mapping=bool(session.get('learn_mapping')),
                      ignored=sorted(ignored_entries(audit_snapshot())), payment_words=payment['words'], points=payment['points'])
-        return dict(versions=expected, documents=relative_documents(root, documents), statements=state)
+        return dict(versions=tx.apply_versions(expected=True), documents=relative_documents(root, documents), statements=state)
 
     def persist(plan):
         from rules_service import digest
@@ -119,33 +109,14 @@ def apply_plan(tx, documents, lock_fd, *, account, label, currency, upload, uplo
             check_card_additions(root, documents, planned_documents, result)
         else:
             validate(planned_documents, root)
-        # Validation may be slow. Pin the clean revision from the start of the
-        # operation through the last read-only check before the rollback snapshot.
-        if current() != expected:
-            raise StaleChecklist('The ledger changed. Upload this statement again to rebuild the checklist.')
         intent, = plan['evidence']
-        filed = root/intent['target']
-        journal = tx.snapshot([*planned_documents, root/'expense_ledger.ledger', filed, reconciliation,
-                               *(audit_path(root, row) for row in audits)])
-        try:
-            filed.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(root/intent['upload'], filed)
-            for path, document in planned_documents.items():
-                dump(path, document)
-            dump(reconciliation, planned_reconciliation)
-            for row in audits:
-                append(root, row, lines=audit_lines)
-            tx.commit_statement(lock_fd, journal, result, plan['message'])
-        except BaseException:
-            tx.rollback(journal)
-            raise
-        tx.finish_saved()
-        return result
+        planned_documents[reconciliation] = planned_reconciliation
+        return tx.publish_statement(lock_fd, planned_documents, audits, audit_lines, result, plan['message'],
+                                    upload=root/intent['upload'], target=root/intent['target'])
 
-    planned = plan_format2('statements', 'apply', snapshot, context, current)
+    planned = plan_format2('statements', 'apply', snapshot, context, lambda _: tx.apply_versions())
     if planned is None:
-        if current() != expected:
-            raise StaleChecklist('The ledger changed. Upload this statement again to rebuild the checklist.')
+        tx.check_inputs()
         return None
     from agentexpense_core import WriteConflict
     try:

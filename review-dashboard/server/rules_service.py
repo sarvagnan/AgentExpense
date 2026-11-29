@@ -302,11 +302,12 @@ def addition_effects(root, entry_id, draft, *, documents=None, lines=None, persi
                 **({'paid_bill':paid_bill} if paid_bill else {}))
 
 
-def statement_effects(root, entry_ids, session, *, documents, lines=None, use_core=True):
+def statement_effects(root, entry_ids, session, *, documents, lines=None, use_core=True, prepared_audit=None):
     """Link a statement's unlinked payments in its existing checked transaction.
 
     Reuse the caller's documents and validate/persist the final batch once. The
-    caller holds the lock and snapshots the store and today's audit for rollback.
+    caller holds the lock. With prepared_audit, return the document changes
+    in memory and collect audit rows for the caller's rollback snapshot.
     Existing explicit links and the owner's classification remain unchanged.
     """
     rules = documents[root/'data/forecast.json']
@@ -339,18 +340,23 @@ def statement_effects(root, entry_ids, session, *, documents, lines=None, use_co
     changes = rule_changes(before, rules)
     if changed_years or changes:
         validate(documents, root)
-        for year in sorted(changed_years):
-            path = root/'data/expenses'/f'{year}.json'
-            dump(path, documents[path])
-        if changes:
-            dump(root/'data/forecast.json', rules)
+        if prepared_audit is None:
+            for year in sorted(changed_years):
+                path = root/'data/expenses'/f'{year}.json'
+                dump(path, documents[path])
+            if changes:
+                dump(root/'data/forecast.json', rules)
     for entry_id, result in bills:
-        append(root, event('rule', rule_action='bill-paid', rule_id=result['rule']['id'],
+        row = event('rule', rule_action='bill-paid', rule_id=result['rule']['id'],
             request_id=session['id'], request_hash=digest(dict(statement=session['id'], entry=entry_id, bill=result['paid_bill'])),
             rule_changes=result['rule_changes'], bill=result['paid_bill'], text='', entry_id=entry_id,
             files=[dict(original_name=session['original_name'],
                         filed_path=f"Bills/{session['statement']['periodEnd']}/{session['original_name']}")],
-            doubts=[]), lines=lines)
+            doubts=[])
+        if prepared_audit is None:
+            append(root, row, lines=lines)
+        else:
+            prepared_audit.append(row)
     return changes
 
 
