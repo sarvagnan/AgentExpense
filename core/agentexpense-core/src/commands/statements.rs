@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::rules::payments::{self, Addition, Ledger};
-use super::{Context, EvidenceOperation, Plan, Receipt, Refusal, Snapshot, missing_facts};
+use super::{Context, EvidenceOperation, Plan, Refusal, Snapshot, missing_facts};
 use crate::money::{DEFAULT_PRECISION, Decimal};
 
 const ACCOUNTS: &str = "data/accounts.json";
@@ -901,24 +901,15 @@ fn apply(mut snapshot: Snapshot, context: Context) -> Result<Plan, Refusal> {
         state.source,
         context.operation_id,
     );
-    Ok(Plan {
-        versions: snapshot.versions,
-        documents,
-        text_files: BTreeMap::new(),
-        audit,
-        message: Some(message),
-        evidence: vec![EvidenceOperation::Copy {
-            upload: state.upload,
-            target: state.source,
-        }],
-        receipt: Receipt {
-            operation_id: context.operation_id,
-            request_hash: None,
-            result,
-        },
-        actor: context.actor,
-        time: context.time,
-    })
+    let mut plan = Plan::new(snapshot.versions, &context, result);
+    plan.documents = documents;
+    plan.audit = audit;
+    plan.message = Some(message);
+    plan.evidence.push(EvidenceOperation::Copy {
+        upload: state.upload,
+        target: state.source,
+    });
+    Ok(plan)
 }
 
 fn staged(
@@ -929,21 +920,10 @@ fn staged(
     evidence: Vec<EvidenceOperation>,
     result: Value,
 ) -> Plan {
-    Plan {
-        versions: snapshot.versions,
-        documents: Map::from_iter([(output, data)]),
-        text_files: BTreeMap::new(),
-        audit: vec![],
-        message: None,
-        evidence,
-        receipt: Receipt {
-            operation_id: context.operation_id,
-            request_hash: None,
-            result,
-        },
-        actor: context.actor,
-        time: context.time,
-    }
+    let mut plan = Plan::new(snapshot.versions, &context, result);
+    plan.documents.insert(output, data);
+    plan.evidence = evidence;
+    plan
 }
 
 fn export(

@@ -12,7 +12,7 @@ from project_paths import ledger_root
 from statement_batch import file_version, plan_batch
 from ledger_lock import ledger_lock
 from store import write_text
-from write_plan import WriteRefusal
+from write_format2 import WriteRefusal
 
 ROOT = ledger_root()
 

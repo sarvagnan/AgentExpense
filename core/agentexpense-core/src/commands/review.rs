@@ -1,5 +1,7 @@
 //! W5 audit commands. Format 2 owns the checked append and its recovery journal.
 
+mod actions;
+
 use std::collections::{BTreeMap, HashSet};
 
 use serde::Deserialize;
@@ -27,6 +29,11 @@ impl Key {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "action")]
 pub enum Command {
+    ApplyAction {
+        action_request: actions::Action,
+        request_hash: String,
+        expected: Map<String, Value>,
+    },
     Acknowledge {
         entry_id: Option<String>,
         expected: Option<Value>,
@@ -205,6 +212,7 @@ pub struct RecordedChange {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct State {
+    review_action: Option<actions::Facts>,
     acknowledgement: Option<Acknowledgement>,
     open: bool,
     sources: HashSet<String>,
@@ -216,7 +224,6 @@ struct Acknowledgement {
     document: String,
     original: Value,
     before_version: String,
-    after_version: String,
     waiting: bool,
 }
 
@@ -233,6 +240,21 @@ pub(super) fn plan(
     let mut result = json!({"audit_id": context.audit_id});
     let mut request_hash = None;
     let (audit, message) = match command {
+        Command::ApplyAction {
+            action_request,
+            request_hash,
+            expected,
+        } => {
+            let facts = state.review_action.ok_or_else(missing_facts)?;
+            return actions::plan(
+                action_request,
+                request_hash,
+                expected,
+                snapshot,
+                facts,
+                context,
+            );
+        }
         Command::Acknowledge {
             entry_id,
             expected,
@@ -252,8 +274,8 @@ pub(super) fn plan(
                 facts,
                 &entry_id,
                 &updated_at,
-                statement_id.as_ref(),
-                serial.as_ref(),
+                statement_id.as_ref().map(|id| (id, serial.as_ref())),
+                &context.audit_id,
             )?];
             let mut row = context.audit_row("review-action");
             row.extend([
@@ -433,8 +455,8 @@ fn acknowledge(
     facts: Acknowledgement,
     entry_id: &str,
     updated_at: &str,
-    statement_id: Option<&Value>,
-    serial: Option<&Value>,
+    statement_row: Option<(&Value, Option<&Value>)>,
+    audit_id: &str,
 ) -> Result<Value, Refusal> {
     let mut entries = snapshot
         .documents
@@ -449,9 +471,9 @@ fn acknowledge(
     let mut change = json!({
         "entry_id": entry_id,
         "before_version": facts.before_version,
-        "after_version": facts.after_version,
+        "after_version": null,
     });
-    if let Some(statement_id) = statement_id {
+    if let Some((statement_id, serial)) = statement_row {
         const STATEMENTS: &str = "data/card-statements.json";
         let mut statements = snapshot
             .documents
@@ -496,6 +518,7 @@ fn acknowledge(
         if !evidence.contains(&source) {
             evidence.push(source);
         }
+        change["after_version"] = json!(actions::version(entry, audit_id));
         change["reason"] = json!("overlapping-statements");
         documents.insert(facts.document, entries);
         documents.insert(STATEMENTS.into(), statements);
@@ -512,6 +535,7 @@ fn acknowledge(
                 "This doubt is no longer waiting for review",
             ));
         }
+        change["after_version"] = json!(actions::version(entry, audit_id));
         let account = facts.original["currentAccount"]
             .as_str()
             .filter(|account| !account.is_empty())
