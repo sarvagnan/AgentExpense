@@ -1,11 +1,11 @@
 //! Format 2 Add and correction plans from locked, checked inputs.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use super::{Context, EvidenceOperation, Plan, Receipt, Refusal, Snapshot, missing_facts};
+use super::{Context, EvidenceOperation, Plan, Refusal, Snapshot, missing_facts};
 
 const ACCOUNTS: &str = "data/accounts.json";
 const FORECAST: &str = "data/forecast.json";
@@ -497,21 +497,9 @@ fn replace_expense(
 }
 
 fn base_plan(snapshot: Snapshot, context: Context, result: Value) -> Plan {
-    Plan {
-        versions: snapshot.versions,
-        documents: snapshot.documents,
-        text_files: BTreeMap::new(),
-        audit: vec![],
-        message: None,
-        evidence: vec![],
-        receipt: Receipt {
-            operation_id: context.operation_id,
-            request_hash: None,
-            result,
-        },
-        actor: context.actor,
-        time: context.time,
-    }
+    let mut plan = Plan::new(snapshot.versions, &context, result);
+    plan.documents = snapshot.documents;
+    plan
 }
 
 fn copies(items: Vec<Copy>) -> impl Iterator<Item = EvidenceOperation> {

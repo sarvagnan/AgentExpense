@@ -30,6 +30,7 @@ from account_metadata import infer_kind, is_balance_sheet
 from ledger_lock import ledger_lock, LOCK_FD_ENV
 from node_toolchain import node_environment
 from dashboard_data import check_source
+from write_format2 import WriteInputs
 sys.path.insert(0, str(APPLICATION / 'scripts/receipts'))
 from compress_images import compress
 
@@ -78,14 +79,8 @@ def check_baseline(root, result):
 
 
 def working_copy(root):
-    template = ('json({"working" => current_working_copy, "bookmarks" => local_bookmarks.map(|b| b.name()), '
-                '"commit" => commit_id, "change_id" => change_id, "parents" => parents.map(|p| p.commit_id()), '
-                '"empty" => empty}) ++ "\\n"')
-    rows = [json.loads(line) for line in jj(root, 'log', '-r', '(@ | @- | present(main))',
-                                          '--no-graph', '-T', template).splitlines()]
-    working, = (row for row in rows if row['working'])
-    bookmarks = [row['commit'] for row in rows if 'main' in row['bookmarks']]
-    return {**working, 'main': bookmarks[0] if len(bookmarks) == 1 else None}
+    from write_commands import working_copy as read
+    return read(root, jj)
 
 
 def command_failure(exc):
@@ -283,11 +278,29 @@ class Transaction:
         self.marker = 'Draft: ' + draft['id']
         self.data_candidate = None
         self.baseline = None
+        self.inputs = None
+        self.upload_inputs = None
 
     def clean(self, *, on_main=False):
+        from write_commands import pin_ledger
+
         self.baseline = working_copy(self.root)
-        return check_baseline(self.root, self.baseline['empty'] and
-                              (not on_main or self.baseline['parents'] == [self.baseline['main']]))
+        ready = self.baseline['empty'] and (not on_main or self.baseline['parents'] == [self.baseline['main']])
+        self.upload_inputs = None
+        self.inputs = pin_ledger(self.root, self.baseline) if ready else None
+        return check_baseline(self.root, ready)
+
+    def pin_uploads(self, paths):
+        from setup_writes import file_versions
+
+        if paths and self.upload_inputs is None:
+            self.upload_inputs = WriteInputs(lambda: file_versions(paths))
+
+    def check_inputs(self):
+        if self.inputs:
+            self.inputs.check()
+        if self.upload_inputs:
+            self.upload_inputs.check()
 
     def save_journal(self, journal):
         tmp = self.journal.with_suffix('.tmp')
@@ -297,11 +310,11 @@ class Transaction:
             os.fsync(handle.fileno())
         tmp.replace(self.journal)
 
-    def snapshot(self, targets, *, persist=True):
+    def snapshot(self, targets, *, persist=True, before_write=None):
         with save_timing.step('snapshot'):
-            return self._snapshot(targets, persist=persist)
+            return self._snapshot(targets, persist=persist, before_write=before_write)
 
-    def _snapshot(self, targets, *, persist):
+    def _snapshot(self, targets, *, persist, before_write=None):
         files = {}
         directories = set()
         for path in targets:
@@ -319,6 +332,10 @@ class Transaction:
         journal = {'files': files, 'directories': sorted(directories),
                    'operation': jj(self.root, 'op', 'log', '--limit', '1', '--no-graph', '-T', 'id'),
                    'parent': identity['parents'][0], 'change_id': identity['change_id'], 'result': None}
+        if persist:
+            self.check_inputs()
+        if before_write:
+            before_write()
         from save_service import get
         if service := get(self.root):
             service.rollback_operation = journal['operation']
@@ -428,6 +445,7 @@ class Transaction:
                 any(path.is_symlink() or (path.read_bytes() if path.exists() else None) != data
                     for path, data in before.items())):
             raise RuntimeError('Working copy changed before the audit append')
+        self.check_inputs()
         journal['audit_suffix'] = suffix
         journal['audit_files'] = files
         self.save_journal(journal)
@@ -511,6 +529,8 @@ class Transaction:
     def prepared_add(self, answer, *, person, documents=None, stamp=None, consume=False):
         """Transfer one preview to the worker only if its locked inputs still match."""
         from proposal_consent import proposal_hash
+        if consume:
+            self.pin_add_uploads()
         if stamp is None and documents is None:
             stamp = self.preview_stamp()
         key = (stamp, proposal_hash(answer), person, self.draft['files'])
@@ -526,6 +546,10 @@ class Transaction:
                 while len(self.drafts.prepared_adds) > 8:
                     self.drafts.prepared_adds.popitem(last=False)
         return prepared
+
+    def pin_add_uploads(self):
+        self.pin_uploads([self.drafts.folder(self.draft['id']) / 'files' / file['name']
+                          for file in self.draft['files']])
 
     def prepare(self, answer, *, person=None, check_source=None, documents=None):
         """Pure preview: schema, conversion, declarations, the JSON strict check in scratch.
@@ -571,7 +595,7 @@ class Transaction:
                     declarations_changed=declarations_changed, replacement=replacement)
 
     def publish(self, documents, record, result, lock_fd, message, *, copies=(), moves=(), removals=(), audit_lines=None,
-                checked_changes=None):
+                checked_changes=None, before_write=None):
         """Publish a replacement/merge through the same checked recovery boundary."""
         from audit import append, audit_path
         from replacements import check_documents
@@ -584,7 +608,7 @@ class Transaction:
             paths = list(documents)
         paths += [self.root/'expense_ledger.ledger', audit_path(self.root,record)]
         paths += [p for pair in moves for p in pair] + [target for source,target in copies] + list(removals)
-        journal=self.snapshot(list(dict.fromkeys(paths)))
+        journal=self.snapshot(list(dict.fromkeys(paths)), before_write=before_write)
         try:
             for source,target in copies:
                 file_evidence(source,target)
@@ -605,8 +629,12 @@ class Transaction:
 
     def apply(self, answer, lock_fd, *, person=None, prepared=None):
         if self.draft.get('correction'): raise ValueError('Save this form through the correction service to keep the entry identity')
+        if self.inputs is None and not self.clean():
+            raise LedgerBusy('Waiting for a clean ledger before adding this entry')
         from rules_service import policy
         policy(self.settings)
+        if self.upload_inputs is None:
+            self.pin_add_uploads()
         prepared = prepared if prepared is not None else self.prepare(answer, person=person)
         entry, declarations, new = prepared['entry'], prepared['declarations'], prepared['new_accounts']
         documents = prepared['documents']
@@ -614,7 +642,7 @@ class Transaction:
         consent = self.draft.get('account_consent')
         from add_edit_commands import copy_facts, evidence_for, plan_save
         from proposal_consent import proposal_hash
-        from write_plan import WriteRefusal
+        from write_format2 import WriteRefusal
         command = dict(proposal_hash=proposal_hash(answer), prepared_hash=prepared['proposal_hash'],
                        new_accounts=new, required_accounts=required, consent=consent)
         usual = self.draft.get('usual_payment')
@@ -671,10 +699,9 @@ class Transaction:
                          rule_changes=recurring['rule_changes'], bill=recurring['paid_bill'],
                          text=self.draft['text'], files=files, doubts=audit_record['doubts'], entry_id=identity)
 
+        bill = bill_event(None) if recurring.get('paid_bill') else None
+
         def state():
-            bill = None
-            if recurring.get('paid_bill'):
-                bill = bill_event(None)
             return {'add': dict(
                 entry=entry, audit=audit_record, payment=payment(entry, declarations['accounts']),
                 copies=copy_facts(self.root, copies), declarations_changed=prepared['declarations_changed'],
@@ -688,8 +715,7 @@ class Transaction:
         # A wheel built before the rule planner still supports the W1 saves.
         if not usual or rust_rules:
             try:
-                planned = plan_save(self, {'add': command}, context, state=state, documents=plan_documents,
-                                    uploads=[source for source, _ in copies])
+                planned = plan_save(self, {'add': command}, context, state=state, documents=plan_documents)
             except WriteRefusal as refusal:
                 raise ProposalError(str(refusal)) from None
             if planned:
@@ -698,36 +724,30 @@ class Transaction:
                     return self.publish_add(
                         {self.root / path: value for path, value in plan['documents'].items()},
                         planned_copies, plan['audit'], audit_lines, lock_fd,
-                        lambda: plan['receipt']['result'], lambda: plan['message'])
+                        plan['receipt']['result'], plan['message'])
 
                 return planned(publish)
 
-        def reference_result():
-            result = dict(outcome='ready', entry_id=identity, description=entry['description'],
-                          new_accounts=new, sources=entry['evidence'], **payment(entry,declarations['accounts']))
-            if recurring['rule'] or recurring['resume_rules']:
-                result.update(recurring, weekly_review_note='The weekly review will look at this payment.')
-                result['audit_id'] = audit_record['id']
-            if recurring['rule'] or recurring['resume_rules']:
-                audit_record['rule_changes'] = recurring['rule_changes']
-            if self.draft.get('usual_payment'):
-                audit_record['usual_payment'] = deepcopy(self.draft['usual_payment'])
-                result['usual_payment'] = deepcopy(self.draft['usual_payment'])
-            audit_record['entry_id'] = identity
-            audit_record['files'] = [dict(original_name=f['original_name'], **({'filed_path': result['sources'][i]} if i < len(result['sources']) else {})) for i, f in enumerate(self.draft['files'])]
-            return result
-
-        def reference_rows():
-            yield audit_record
-            if recurring.get('paid_bill'):
-                yield bill_event(audit_record['files'])
-
+        result = dict(outcome='ready', entry_id=identity, description=entry['description'],
+                      new_accounts=new, sources=entry['evidence'], **payment(entry, declarations['accounts']))
+        if recurring['rule'] or recurring['resume_rules']:
+            result.update(recurring, weekly_review_note='The weekly review will look at this payment.')
+            result['audit_id'] = audit_record['id']
+            audit_record['rule_changes'] = recurring['rule_changes']
+        if usual:
+            audit_record['usual_payment'] = deepcopy(usual)
+            result['usual_payment'] = deepcopy(usual)
+        audit_record['entry_id'] = identity
+        audit_record['files'] = [dict(original_name=f['original_name'], **({'filed_path': result['sources'][i]} if i < len(result['sources']) else {})) for i, f in enumerate(self.draft['files'])]
+        rows = [audit_record]
+        if bill:
+            bill['files'] = audit_record['files']
+            rows.append(bill)
         return self.publish_add(
-            changes, copies, [audit_record], audit_lines, lock_fd, reference_result,
-            lambda: message_for(self.settings, self.draft, entry, new, answer, accounts=declarations['accounts']),
-            rows=reference_rows)
+            changes, copies, rows, audit_lines, lock_fd, result,
+            message_for(self.settings, self.draft, entry, new, answer, accounts=declarations['accounts']))
 
-    def publish_add(self, changes, copies, planned_rows, audit_lines, lock_fd, make_result, message, *, rows=None):
+    def publish_add(self, changes, copies, planned_rows, audit_lines, lock_fd, result, message):
         """Use the Add journal and one-way success receipt with either planner."""
         from audit import append, audit_path
         paths = [audit_path(self.root, row) for row in planned_rows]
@@ -738,12 +758,11 @@ class Transaction:
                 file_evidence(source, target)
             for path, value in changes.items():
                 dump(path, value)
-            result = make_result()
-            for row in planned_rows if rows is None else rows():
+            for row in planned_rows:
                 append(self.root, row, lines=audit_lines)
             journal['result'] = result
             self.save_journal(journal)
-            result['commit_id'] = self.verified_commit(lock_fd, message())
+            result['commit_id'] = self.verified_commit(lock_fd, message)
             # Persist the receipt before the journal is removed.
             self.save_result(result)
         except BaseException:

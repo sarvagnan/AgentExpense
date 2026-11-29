@@ -2,6 +2,7 @@
 from datetime import datetime, timedelta
 from dataclasses import replace
 from functools import partial
+from itertools import product
 from io import BytesIO
 import os
 from pathlib import Path
@@ -159,6 +160,84 @@ class RetentionWriteParity(WriteParity):
             refusals={CONFIRM: 'confirmation_required'})
         self.assertEqual(observed['refusal'], ('confirmation_required', CONFIRM, None))
         self.assertEqual(observed['files'], files(self.ledger))
+
+    def test_time_limit_preview_does_not_release_expired_claim(self):
+        service = self.service(self.settings)
+        draft = service.drafts.get(self.saved['id'])
+        draft['claim'] = dict(expires_at=NOW.isoformat())
+        service.drafts.put(draft)
+        path = service.drafts.folder(draft['id']) / 'draft.json'
+        before = path.read_bytes()
+        service.preview(LIMITS)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_time_limit_confirmation_rechecked_after_planning(self):
+        from replacements import check_documents
+
+        for drift, backend in product(('clock', 'draft'), ('0', '1')):
+            with self.subTest(drift=drift, core=backend):
+                current = NOW
+                service = self.service(self.settings)
+                service.clock = lambda: current
+                draft = service.drafts.get(self.saved['id'])
+                draft['updated_at'] = (NOW - timedelta(hours=12) + timedelta(seconds=1)).isoformat() if drift == 'clock' else (
+                    NOW - timedelta(hours=13)).isoformat()
+                service.drafts.put(draft)
+                preview = service.preview(LIMITS)
+                callback = self.core.plan_write if backend == '1' else check_documents
+                target = 'agentexpense_core.plan_write' if backend == '1' else 'replacements.check_documents'
+
+                def change(*args, **kwargs):
+                    nonlocal current
+                    result = callback(*args, **kwargs)
+                    if drift == 'clock':
+                        current += timedelta(seconds=2)
+                    else:
+                        draft['text'] = 'New fictional draft words'
+                        service.drafts.put(draft)
+                    return result
+
+                before = files(self.ledger)
+                with (patch.dict(os.environ, EXPENSES_CORE=backend),
+                      patch(target, side_effect=change) as held,
+                      patch('transactions._refresh', side_effect=lambda _, result: result),
+                      self.assertRaisesRegex(ValueError, CONFIRM)):
+                    self.op(service, 'settings', limits=LIMITS, confirmation_token=preview['confirmation_token'])
+                held.assert_called_once()
+                self.assertEqual(files(self.ledger), before)
+                self.saved['updated_at'] = (NOW - timedelta(days=2)).isoformat()
+                service.drafts.put(self.saved)
+
+    def test_delete_and_restore_refuse_an_edit_after_store_read(self):
+        target = self.seed(shared=True)
+        def run(settings, action):
+            service = self.service(settings)
+            year = settings.ledger / 'data/expenses/2026.json'
+            before = files(settings.ledger)
+            saved = {}
+
+            def edited(root):
+                documents = load(root)
+                changed = load(root)[year]
+                next(row for row in changed if row['id'] == 'f125cccccccccccc')['notes'].append('Fictional concurrent note')
+                dump(year, changed)
+                saved['bytes'] = year.read_bytes()
+                return documents
+
+            with patch('retention_service.load', side_effect=edited):
+                with self.assertRaisesRegex(ValueError, 'changed before the write'):
+                    if action == 'delete':
+                        self.delete(service, target)
+                    else:
+                        self.op(service, 'restore', index=1, item_id=OPERATION)
+            self.assertEqual(files(settings.ledger), {**before, 'data/expenses/2026.json': saved['bytes']})
+
+        self.compare_write(lambda settings: run(settings, 'delete'), expect_clean=False)
+        for path in self.base.glob('ledger-parity-*'):
+            shutil.rmtree(path)
+        with patch('transactions._refresh', side_effect=lambda _, result: result):
+            self.delete(self.service(self.settings), target)
+        self.compare_write(lambda settings: run(settings, 'restore'), expect_clean=False)
 
     def test_apply_failure_does_not_retry_or_sweep(self):
         def run(settings):

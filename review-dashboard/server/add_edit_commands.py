@@ -1,5 +1,5 @@
 """Project locked save inputs onto their Rust write commands."""
-from write_commands import plan_format2, versions
+from write_format2 import plan_format2
 
 
 def relative_documents(root, documents):
@@ -11,26 +11,19 @@ def copy_facts(root, copies):
             for upload, target in copies]
 
 
-def plan_save(transaction, command, context, *, state=None, documents=dict, uploads=(), family='add_edit'):
+def plan_save(transaction, command, context, *, state=None, documents=dict, family='add_edit'):
     root = transaction.root
 
-    def dependencies(revision=None):
-        expected = versions(root, revision)
-        for path in uploads:
-            try:
-                info = path.lstat()
-            except FileNotFoundError:
-                expected[str(path.relative_to(root))] = 'missing'
-            else:
-                expected[str(path.relative_to(root))] = repr(
-                    (info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns))
-        return expected
+    def dependencies(*, expected):
+        pins = (transaction.inputs, transaction.upload_inputs)
+        return {key: value for pin in pins if pin
+                for key, value in (pin.expected if expected else pin.read()).items()}
 
     def snapshot():
-        return dict(versions=dependencies(transaction.baseline), documents=relative_documents(root, documents()),
+        return dict(versions=dependencies(expected=True), documents=relative_documents(root, documents()),
                     **{family: state() if state else None})
 
-    return plan_format2(family, command, snapshot, context, lambda _: dependencies())
+    return plan_format2(family, command, snapshot, context, lambda _: dependencies(expected=False))
 
 
 def evidence_for(root, plan):

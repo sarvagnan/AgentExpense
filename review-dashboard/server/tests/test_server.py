@@ -417,6 +417,36 @@ class SafetyTests(Fixture):
             self.assertEqual(len(json.loads((self.ledger / 'data/expenses/2026.json').read_text())), 1)
             self.assertEqual(len(self.calls()), 1)
 
+    def test_restart_between_add_receipt_and_journal_cleanup(self):
+        from audit import records
+
+        with self.client(worker=False) as client:
+            identity = self.create(client)
+            self.save(client, identity)
+            drafts = client.app.state.drafts
+            draft = drafts.get(identity)
+            draft.update(state='working', proposal=ready(new=False))
+            drafts.put(draft)
+            tx = Transaction(self.settings, drafts, draft)
+            with ledger_lock(self.ledger) as fd:
+                self.assertTrue(tx.clean())
+                with (patch.object(tx, 'finish_saved', side_effect=KeyboardInterrupt),
+                      self.assertRaises(KeyboardInterrupt)):
+                    tx.apply(draft['proposal'], fd)
+            saved = drafts.get(identity)['committed_result']
+            self.assertTrue(tx.journal.is_file())
+            self.assertTrue((drafts.folder(identity) / 'files').is_dir())
+
+        with self.client() as client:
+            recovered = self.wait(client, identity, 'added')['result']
+            self.assertEqual(recovered['entry_id'], saved['entry_id'])
+            self.assertEqual(self.jj('log', '-r', 'main', '--no-graph', '-T', 'commit_id'), saved['commit_id'])
+            self.assertFalse(tx.journal.exists())
+            self.assertFalse((drafts.folder(identity) / 'files').exists())
+            self.assertTrue((self.ledger / saved['sources'][0]).is_file())
+            self.assertEqual([r['entry_id'] for r in records(self.ledger) if r['kind'] == 'draft'], [saved['entry_id']])
+            self.assertEqual(self.calls(), [])
+
 
 class ApiTests(Fixture):
     def test_upload_types_names_remove_and_limits(self):
@@ -544,10 +574,15 @@ class ManifestIntegrationTests(Fixture):
         path.write_bytes(original)
         with self.client(worker=False) as client:
             from ledger_manifest import CURRENT_FORMAT
-            dump(path, {'format': CURRENT_FORMAT + 1})
+            dump(path, {'format': 3})
             response = client.get('/api/statements')
             self.assertEqual(response.status_code, 409)
-            self.assertEqual(response.json()['detail'], f'This app reads format {CURRENT_FORMAT}; this ledger uses format {CURRENT_FORMAT + 1}; a newer AgentExpense is needed.')
+            self.assertEqual(response.json()['detail'], 'The ledger format marker and SQLite database disagree.')
+            future_format = 4
+            dump(path, {'format': future_format})
+            response = client.get('/api/statements')
+            self.assertEqual(response.status_code, 409)
+            self.assertEqual(response.json()['detail'], f'This app reads format {CURRENT_FORMAT}; this ledger uses format {future_format}; a newer AgentExpense is needed.')
         path.write_bytes(original)
 
     def test_proposed_balance_sheet_account_gets_metadata_without_reordering(self):

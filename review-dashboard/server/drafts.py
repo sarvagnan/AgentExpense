@@ -84,9 +84,10 @@ class Drafts:
         context = client_context(client_time, client_zone)
         draft.update(saved_at=now(), **context)
 
-    def all(self, *, include_discarded=False):
+    def all(self, *, include_discarded=False, release_expired_claim=True):
         with self.mutex:
-            records = [self.get(path.parent.name, include_discarded=True) for path in sorted(self.root.glob('*/draft.json'))]
+            records = [self.get(path.parent.name, include_discarded=True, release_expired_claim=release_expired_claim)
+                       for path in sorted(self.root.glob('*/draft.json'))]
             return records if include_discarded else [d for d in records if not d.get('discarded_until') and not d.get('intake_complete')]
 
     def purge(self, at=None):

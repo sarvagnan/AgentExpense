@@ -544,26 +544,26 @@ def posting(account: str, amount: str, commodity: str, *, cost: dict | None = No
 def format_store(root):
     """Stage the canonical representation of the selected format 2 store."""
     from ledger_lock import ledger_lock
-    from setup_writes import documents_at, file_versions, plan_setup
-    from write_format2 import planner
+    from setup_writes import documents_at, plan_setup
+    from write_commands import store_versions
+    from write_format2 import WriteInputs
     read_manifest(root)
     with ledger_lock(root):
-        def versions():
-            return file_versions([*store_paths(root), *settings_paths(root)])
-        expected = versions() if planner() else None
+        inputs = WriteInputs(lambda: store_versions(root))
         documents = {path: read_json(path) for path in store_paths(root)}
         manifest = root / 'ledger.json'
 
         def persist(candidates):
             validate(candidates, root)
+            inputs.check()
             for path, document in candidates.items():
                 dump(path, document, root)
             return len(candidates)
 
-        if expected is not None:
-            native = plan_setup(root, 'format', documents | {manifest: read_json(manifest)}, versions=versions, expected=expected)
-            if native:
-                return native(lambda plan: persist(documents_at(root, plan)))
+        native = plan_setup(root, 'format', documents | {manifest: read_json(manifest)},
+                            versions=inputs.read, expected=inputs.expected)
+        if native:
+            return native(lambda plan: persist(documents_at(root, plan)))
         for path, document in documents.items():
             if path.parent.name == "expenses" and isinstance(document, list):
                 document.sort(key=lambda entry: entry["date"])

@@ -92,6 +92,27 @@ pub struct Plan {
     pub time: String,
 }
 
+impl Plan {
+    pub fn new(versions: Versions, context: &Context, result: Value) -> Self {
+        Self {
+            versions,
+            documents: Map::new(),
+            text_files: BTreeMap::new(),
+            audit: vec![],
+            message: None,
+            evidence: vec![],
+            runtime: vec![],
+            receipt: Receipt {
+                operation_id: context.operation_id.clone(),
+                request_hash: None,
+                result,
+            },
+            actor: context.actor,
+            time: context.time.clone(),
+        }
+    }
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "snake_case", tag = "action")]
 pub enum EvidenceOperation {
@@ -163,16 +184,11 @@ fn settings_plan(
     receipt: Receipt,
     context: Context,
 ) -> Plan {
-    Plan {
-        versions: snapshot.versions,
-        documents: Map::from_iter([(MANIFEST.to_owned(), Value::Object(manifest))]),
-        text_files: BTreeMap::new(),
-        audit: vec![Value::Object(audit)],
-        message: Some(message),
-        evidence: vec![],
-        runtime: vec![],
-        receipt,
-        actor: context.actor,
-        time: context.time,
-    }
+    let mut plan = Plan::new(snapshot.versions, &context, receipt.result);
+    plan.documents
+        .insert(MANIFEST.into(), Value::Object(manifest));
+    plan.audit.push(Value::Object(audit));
+    plan.message = Some(message);
+    plan.receipt.request_hash = receipt.request_hash;
+    plan
 }

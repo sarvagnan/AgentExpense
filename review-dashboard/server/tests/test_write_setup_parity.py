@@ -153,6 +153,32 @@ def stage_extension(root, definition=DEFINITION):
 
 
 class FreshSetupParity(WriteParity):
+    def test_settings_and_first_run_refuse_drift_after_projection(self):
+        from currency_settings import commit_settings
+
+        for operation in (save_schedule, save_first_opening):
+            with self.subTest(operation=operation.__name__):
+                def run(settings):
+                    path = settings.ledger / 'ledger.json'
+                    before = files(settings.ledger)
+                    saved = {}
+
+                    def edited(*args, **kwargs):
+                        manifest = read_json(path)
+                        manifest['name'] = 'Fictional concurrently edited name'
+                        dump(path, manifest)
+                        saved['bytes'] = path.read_bytes()
+                        return commit_settings(*args, **kwargs)
+
+                    with patch('currency_settings.commit_settings', side_effect=edited):
+                        with self.assertRaisesRegex(ValueError, 'changed before the write'):
+                            operation(settings)
+                    self.assertEqual(files(settings.ledger), {**before, 'ledger.json': saved['bytes']})
+
+                self.compare_write(run, expect_clean=False, plans=1 if operation is save_schedule else 3)
+                for path in self.base.glob('ledger-parity-*'):
+                    shutil.rmtree(path)
+
     def test_about_save(self):
         observed = self.compare_write(save_first_about, plans=2)
         self.assertEqual(observed['result']['name'], 'Cedar Ledger')

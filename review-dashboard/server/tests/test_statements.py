@@ -166,6 +166,35 @@ class StatementTests(Fixture):
             self.assertTrue(data.wait_idle(30))
             self.assertFalse(data.status()['data_stale'])
 
+    def test_card_apply_stages_new_rows_without_invoking_the_add_planner(self):
+        try:
+            import agentexpense_core
+        except ModuleNotFoundError:
+            if os.environ.get('AGENTEXPENSE_REQUIRE_CORE') == '1':
+                raise
+            self.skipTest('Rust wheel is missing')
+
+        self.setup_card()
+        sessions = Statements(self.settings)
+        identity, _ = self.queue_card(sessions)
+        planner = agentexpense_core.plan_write
+        staged = []
+
+        def fault(command, *args):
+            if command['family'] == 'add_edit':
+                staged.append(command)
+                raise RuntimeError('injected staged-entry planner fault')
+            return planner(command, *args)
+
+        with (patch.dict(os.environ, EXPENSES_CORE='1'),
+              patch.object(agentexpense_core, 'plan_write', side_effect=fault),
+              patch('transactions._refresh', side_effect=lambda _, result: result)):
+            sessions.work(threading.Event())
+        saved = sessions.get(identity)
+        self.assertEqual(saved['state'], 'applied', saved.get('error'))
+        self.assertEqual(len(records(self.ledger)[-1]['entry_ids']), 2)
+        self.assertEqual(staged, [])
+
     def test_card_apply_receipt_write_failure_rolls_back_and_can_retry(self):
         self.setup_card()
         sessions = Statements(self.settings)

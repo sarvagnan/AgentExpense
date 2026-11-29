@@ -125,13 +125,21 @@ def set_time_limits(settings, retention, operation, body):
         key = versions['ledger'].split('/')
         if reader.settings.ledger.name != f'{key[1]}-{int(key[-1]):020}':
             raise ValueError('The ledger changed before the time limits could be applied.')
-        preview = reader.preview(body.get('limits'))
+        projection = {reader.settings.ledger / path: value for path, value in documents.items()}
+        preview = reader.preview(body.get('limits'), documents=projection)
         if preview['move_to_trash'] or preview['remove_now']:
             raise ValueError('These time limits need format 3 Queue and Trash cleanup.')
+
+        def check_expiry():
+            _, _, token = reader.affected_limits(preview['after'], preview['before'], projection, utc(reader.clock))
+            if token != preview['confirmation_token']:
+                raise ValueError('These time limits need format 3 Queue and Trash cleanup.')
+
         command = dict(action='set_time_limits', limits=body['limits'], reason=reason,
                        confirmation_token=body.get('confirmation_token'), request_hash=request_hash)
         result = store.apply(dict(family='retention', command=command),
                              dict(versions={'ledger': versions['ledger']}, documents=documents, retention=preview),
                              dict(time=when, **local, actor='user', operation_id=operation,
-                                  audit_id=secrets.token_hex(16), saved_local=saved_local(dict(created_at=when, **local))))
+                                  audit_id=secrets.token_hex(16), saved_local=saved_local(dict(created_at=when, **local))),
+                             before_apply=check_expiry)
     return {**result, **committed(settings)}

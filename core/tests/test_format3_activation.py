@@ -315,6 +315,37 @@ class Activation(unittest.TestCase):
             self.assertEqual((row['incarnation'], row['change_number']), sqlite_identity(root)[1:])
             self.assertNotIn('change_id', row)
 
+    def test_time_limit_save_checks_expiry_at_sqlite_apply(self):
+        from datetime import datetime, timedelta, timezone
+        from drafts import Drafts
+        from format3_server import set_time_limits
+        from retention_service import Retention
+        from unittest.mock import Mock
+
+        root = copy_fixture('empty', self.work / 'limits')
+        activate(root)
+        before = revision(root)
+        clock = datetime(2026, 11, 25, 12, tzinfo=timezone.utc)
+        settings = Settings(ledger=root, state_dir=self.work / 'state')
+        drafts = Drafts(root, clock=lambda: clock - timedelta(hours=12, seconds=-1))
+        draft = drafts.create('Fictional saved work')
+        service = Retention(settings, drafts, lambda: clock)
+        store = connect(root)
+        held = Mock(wraps=store)
+
+        def release(*args, **kwargs):
+            nonlocal clock
+            clock += timedelta(seconds=2)
+            return store.apply(*args, **kwargs)
+
+        held.apply.side_effect = release
+        with (patch('format3_server.write_store', return_value=held),
+              self.assertRaisesRegex(ValueError, 'need format 3 Queue and Trash cleanup')):
+            set_time_limits(settings, service, 'a' * 32,
+                            dict(action='settings', limits=dict(delete_days=1, trash_days=7, saved_hours=12)))
+        self.assertEqual(revision(root), before)
+        self.assertEqual(drafts.get(draft['id']), draft)
+
 
 if __name__ == '__main__':
     mode, point, path = sys.argv[1:]

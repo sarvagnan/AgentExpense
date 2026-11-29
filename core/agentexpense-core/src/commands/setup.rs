@@ -316,21 +316,9 @@ fn output(
     documents: Map<String, Value>,
     result: Value,
 ) -> Plan {
-    Plan {
-        versions: snapshot.versions,
-        documents,
-        text_files: BTreeMap::new(),
-        audit: vec![],
-        message: None,
-        evidence: vec![],
-        receipt: Receipt {
-            operation_id: context.operation_id,
-            request_hash: None,
-            result,
-        },
-        actor: context.actor,
-        time: context.time,
-    }
+    let mut plan = Plan::new(snapshot.versions, &context, result);
+    plan.documents = documents;
+    plan
 }
 
 fn take(snapshot: &mut Snapshot, path: &str) -> Result<Value, Refusal> {

@@ -236,17 +236,17 @@ class WeeklyReview:
                        and row['status'] == 'batch' for row in rows)
         status = 'partial' if run.get('closing') or any(diagnostics.values()) else 'completed' if reviewed else 'empty'
         with ledger_lock(self.root, blocking=False) as fd:
-            if not clean(self.root) or identity(self.root, '@-')['commit'] != revision:
+            tx = self.transaction(run, finish=True)
+            if not tx.clean() or tx.baseline['parents'] != [revision]:
                 self.waiting = WAITING
                 return False
-            tx = self.transaction(run, finish=True)
             tx.journal.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             fields = {key: run[key] for key in ('run_id', 'trigger', 'slot', 'started', *self.reviewer)}
             marker = audit.event('weekly-review-run', **fields, **summary, ended=audit.stamp(), status=status)
             events = [] if report is None else [audit.event('weekly-review-summary', run_id=run['run_id'], report=report)]
             command = dict(action='finish', marker=dict(**fields, **summary, ended=marker['ended'], status=status),
                            summary=dict(key=audit_key(events[0]), report=report) if events else None)
-            if planned := plan_review(tx.root, command, key=audit_key(marker), operation=run['run_id']):
+            if planned := plan_review(command, inputs=tx.inputs, key=audit_key(marker), operation=run['run_id']):
                 planned(lambda plan: tx.publish_audit(plan['audit'], plan['message'], fd))
             else:
                 tx.publish_audit([*events, marker], 'Finish weekly review', fd)

@@ -183,26 +183,32 @@ description and the operation receipt. Python's existing writer validates and
 encodes format 2 documents and audit bytes.
 
 The PyO3 `plan_write` entry point returns a single-use plan or a refusal.
-Under the writer lock, `WritePlan.apply_format2` rechecks the plan's versions
-through the format 2 `WriteStore` adapter, then calls the checked Python
-transaction once. The callback owns the before-images, verification, evidence,
-audit append, receipt, commit and recovery as one operation. A dependency
-conflict refuses the application. Python fallback is available during planning
-and stops before the adapter call. The SQLite write adapter is reserved for
-format 3. Both read selections use format 2 for writes.
+Under the writer lock, capture the clean revision and dependency tokens before
+reading any inputs used by the plan. Pass those tokens through
+`WritePlan.apply_format2` and the final checked Python callback. Python-only
+writes check the same initial tokens at the write boundary. The callback owns
+the before-images, verification, evidence, audit append, receipt, commit and
+recovery as one operation. A dependency conflict refuses the application.
+Python fallback is available during planning and stops before the adapter call.
+The SQLite write adapter is reserved for format 3. Both read selections use
+format 2 for writes.
 
 Setup, maintenance and time-limit saves use the planner when the wheel is
 installed and `EXPENSES_CORE` is enabled. The time-limit planner checks approval against
 the established preview, which still reads expiry, statement coverage and
 entry origins in Python. The existing follow-up sweep processes the approved
-items after the settings commit. Use `EXPENSES_CORE=0` for the Python reference.
+items after the settings commit. The preview leaves Queue records untouched.
+The writer checks the affected IDs again at apply time against the current clock
+and Queue. Use `EXPENSES_CORE=0` for the Python reference.
 
 Add, Edit and receipt-detail corrections also use the format 2 writer. Their
 plans use the checked proposal, the locked ledger revision and pinned uploads.
 Python retains input and balance checks, evidence path safety and recurring
 payment effects. The terminal entry helper uses a staged plan for the same-day
 insertion, keeping its full validation and atomic file replacement before a
-separate hand commit. Its dry run writes no entry file.
+separate hand commit. Its dependency tokens include the selected extension
+definitions. Its dry run writes no entry file. Card Apply passes its own
+in-memory documents and stages entries in Python within the statement transaction.
 
 ### Format 2 write inventory
 

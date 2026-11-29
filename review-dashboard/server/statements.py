@@ -18,7 +18,7 @@ import agent_timeouts
 from agent import now
 from draft_time import client_context, ensure_context
 from settings import APPLICATION
-from transactions import Transaction, jj, clean, refresh
+from transactions import Transaction, jj, refresh
 from ledger_lock import ledger_lock, LOCK_FD_ENV
 from store import commodities, load, entries, dump, empty_entry, new_id, posting as store_posting, store_paths
 from add_entry import add_entry
@@ -776,7 +776,7 @@ class Statements:
                     elif pending:
                         s.update(waiting='Waiting for the ledger check of the latest save.', last_check=datetime.now(timezone.utc).timestamp())
                         self.put(s)
-                    elif not clean(self.ledger):
+                    elif not transaction.clean():
                         s.update(waiting='Waiting for other ledger changes to finish.', last_check=datetime.now(timezone.utc).timestamp())
                         self.put(s)
                     else:

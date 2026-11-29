@@ -4,6 +4,8 @@ from pathlib import Path
 from account_currency import currency_changes
 from ledger_lock import ledger_lock
 from store import ROOT, dump, load
+from write_commands import store_versions
+from write_format2 import WriteInputs
 
 
 def main(default_only=False):
@@ -15,8 +17,10 @@ def main(default_only=False):
     args = parser.parse_args()
     root = args.root.resolve()
     with ledger_lock(root):
-        changes = currency_changes(root, args.code, None if default_only else args.account)
+        inputs = WriteInputs(lambda: store_versions(root))
+        changes = currency_changes(root, args.code, None if default_only else args.account, inputs=inputs)
         before = {path: path.read_bytes() for path in changes}
+        inputs.check()
         try:
             for path, value in changes.items():
                 dump(path, value)

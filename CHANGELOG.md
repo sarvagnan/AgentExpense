@@ -12,6 +12,7 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+- Refuse saves when their ledger inputs change during planning, recheck affected Queue items before saving shorter time limits, and roll back both audit rows when saving a paid bill crosses UTC New Year.
 - Preserve applied card and bank statements when journal cleanup fails, and retain their uploads until cleanup succeeds.
 - Review related changes to an expense together and show one readable Queue card per expense, with separate actions for existing findings.
 - The optional Rust wheel plans recurring payments, rule changes and saved bills through the existing checked format 2 transactions.

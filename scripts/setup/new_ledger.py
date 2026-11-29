@@ -20,8 +20,8 @@ import uuid
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from project_paths import APPLICATION_ROOT
 from ledger_manifest import CURRENT_FORMAT, app_version, manifest_schema, ordered_manifest, validate_manifest
-from setup_writes import plan_setup
-from write_format2 import planner
+from setup_writes import file_versions, plan_setup
+from write_format2 import WriteInputs, planner
 
 TEMPLATE = APPLICATION_ROOT / 'templates/ledger'
 # Make passes its own variables through these; nested make runs must not inherit them.
@@ -60,7 +60,9 @@ def checked_manifest(value: dict) -> dict:
 
 
 def write_ledger(target: Path, name: str, currency: str, locale: str | None, today: date, *, publish=None) -> dict:
-    known = json.loads((APPLICATION_ROOT / 'schema/currencies.json').read_text())
+    catalog = APPLICATION_ROOT / 'schema/currencies.json'
+    inputs = WriteInputs(lambda: file_versions([catalog, *sorted(TEMPLATE.rglob('*'))]))
+    known = json.loads(catalog.read_text())
     if currency not in known:
         raise SetupError(f'CURRENCY must be an ISO 4217 code such as USD, EUR or INR; {currency!r} is not one.')
     manifest_path, accounts_path = Path('ledger.json'), Path('data/accounts.json')
@@ -70,6 +72,7 @@ def write_ledger(target: Path, name: str, currency: str, locale: str | None, tod
 
     def write(documents, message):
         settings = checked_manifest(documents[str(manifest_path)])
+        inputs.check()
         shutil.copytree(TEMPLATE, target, dirs_exist_ok=True)
         for relative, value in documents.items():
             path = target / relative
@@ -83,7 +86,7 @@ def write_ledger(target: Path, name: str, currency: str, locale: str | None, tod
     year = f'data/expenses/{today.year}.json'
     if planner():
         native = plan_setup(target, 'new_ledger', {manifest_path: manifest, accounts_path: accounts},
-                            paths=[TEMPLATE / manifest_path, TEMPLATE / accounts_path],
+                            versions=inputs.read, expected=inputs.expected,
                             name=name, currency=currency, locale=locale or None, format=CURRENT_FORMAT,
                             id=identity, year=today.year, version=app_version())
         if native:

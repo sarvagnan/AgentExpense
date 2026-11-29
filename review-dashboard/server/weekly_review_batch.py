@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 import time
 
 from adapters.base import AdapterError, review_json
-from transactions import Transaction, clean
+from transactions import Transaction
 
 import audit
 import audit_changes
@@ -446,7 +446,7 @@ def _run_batch(settings, plan_path, batch_number, batch, one_turn, cancel, deadl
         try:
             with ledger_lock(root, blocking=False) as fd:
                 current = audit_changes.identity(root, 'main')['commit']
-                if not clean(root) or audit_changes.identity(root, '@-')['commit'] != current:
+                if not tx.clean() or tx.baseline['parents'] != [current]:
                     return dict(status='dirty')
                 if current != revision:
                     with TemporaryDirectory(dir=work) as latest:
@@ -467,6 +467,7 @@ def _run_batch(settings, plan_path, batch_number, batch, one_turn, cancel, deadl
                                      checked=len(answer['lines']), issues=sum(r['verdict'] == 'issue' for r in answer['lines']))
                 audit.review(root, answer['lines'] + answer['rules'], f'{reviewer.adapter}/{reviewer.model}', 'Weekly review batch',
                              lock_fd=fd, marker=marker, rule_sources=state['rules'], publish=tx.publish_audit,
+                             inputs=tx.inputs,
                              carry=carry_events(plan['run_id'], selected.get('carry', []), answer.get('carry', [])))
         except BlockingIOError:
             return dict(status='busy')

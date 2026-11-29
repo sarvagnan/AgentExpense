@@ -26,11 +26,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from ledger_lock import ledger_lock
 from strict_check import account_problem
 from project_paths import APPLICATION_ROOT
-from store import ROOT, commodities, commodity_directive, dump, empty_entry, load, new_id, posting, read_json, settings_paths, store_paths, validate
+from store import ROOT, commodities, commodity_directive, dump, empty_entry, load, new_id, posting, read_json, validate
 from store_models import POINTS_CODE_PATTERN
 from account_metadata import empty
-from setup_writes import documents_at, file_versions, plan_setup
-from write_format2 import planner
+from setup_writes import documents_at, plan_setup
+from write_format2 import WriteInputs, planner
+from write_commands import store_versions
 
 KINDS = ('bank', 'card', 'cash', 'wallet', 'loan', 'investment', 'person', 'points')
 PARENTS = {'bank': 'Assets:Bank', 'card': 'Liabilities:Credit Cards', 'cash': 'Assets:Cash', 'wallet': 'Assets:Wallets',
@@ -62,16 +63,15 @@ def check_account_name(name):
 
 
 def account_changes(root, *, kind=None, label=None, currency=None, aliases=(), reader=None, identifier=None,
-                    account=None, readers=None, documents=None, manifest=None, mode="setup"):
+                    account=None, readers=None, documents=None, manifest=None, mode="setup", inputs=None):
     """The changed accounts document for one new account, validated, not yet written.
 
     `documents` and `manifest` let a caller chain several changes in memory before
     one write (the first-run screens); by default both are read from the ledger.
     """
     path = root / 'data/accounts.json'
-    def versions():
-        return file_versions([*settings_paths(root), *store_paths(root)])
-    expected = versions() if planner() else None
+    if inputs is None and planner():
+        inputs = WriteInputs(lambda: store_versions(root))
     documents = load(root) if documents is None else documents
     declared = deepcopy(documents[path])
     manifest = read_json(root / 'ledger.json') if manifest is None else manifest
@@ -111,10 +111,10 @@ def account_changes(root, *, kind=None, label=None, currency=None, aliases=(), r
                 raise ValueError(f'Unknown statement reader {reader!r}; known readers: {", ".join(sorted(known))}.')
             meta['statement'] = {'reader': reader, 'identifier': identifier.strip() if identifier else None, 'options': None}
     check_account_name(name)
-    if expected is not None:
+    if inputs and planner():
         directive = (commodity_directive(meta['currency'])
                      if meta.get('currency') and meta['currency'] not in commodities(declared) else None)
-        native = plan_setup(root, 'declare', {path: declared}, versions=versions, expected=expected,
+        native = plan_setup(root, 'declare', {path: declared}, versions=inputs.read, expected=inputs.expected,
                             account=name, metadata=meta, directive=directive, mode=mode)
         if native:
             def checked(plan):
@@ -166,16 +166,14 @@ def amount_text(value, currency, *, points=False):
     return number, format(number.quantize(Decimal(1).scaleb(-max(places, 2))), 'f')
 
 
-def opening_changes(root, start, balances, *, documents=None, manifest=None):
+def opening_changes(root, start, balances, *, documents=None, manifest=None, inputs=None):
     """Changed documents for opening balances on `start`; validated, not yet written.
 
     Each balance is "ACCOUNT=AMOUNT" or an (account, amount) pair.
     """
     date.fromisoformat(start)
-    def versions():
-        year = root / 'data/expenses' / f'{start[:4]}.json'
-        return file_versions([*settings_paths(root), *store_paths(root), year])
-    expected = versions() if planner() else None
+    if inputs is None and planner():
+        inputs = WriteInputs(lambda: store_versions(root))
     documents = deepcopy(load(root) if documents is None else documents)
     accounts_path = root / 'data/accounts.json'
     declared = documents[accounts_path]
@@ -216,9 +214,9 @@ def opening_changes(root, start, balances, *, documents=None, manifest=None):
         identity = new_id(used)
         used.add(identity)
         prepared.append(dict(id=identity, account=name, currency=currency, held=text, equity=negated))
-    if expected is not None:
+    if inputs and planner():
         native = plan_setup(root, 'opening', {accounts_path: declared, path: entries, root / 'ledger.json': manifest},
-                            versions=versions, expected=expected, start=start, balances=prepared)
+                            versions=inputs.read, expected=inputs.expected, start=start, balances=prepared)
         if native:
             def checked(plan):
                 changes = documents_at(root, plan)
@@ -239,13 +237,15 @@ def opening_changes(root, start, balances, *, documents=None, manifest=None):
     return {accounts_path: declared, path: entries, root / 'ledger.json': ordered_manifest(manifest)}
 
 
-def first_run_changes(root, start, accounts, *, name=None, currency=None):
+def first_run_changes(root, start, accounts, *, name=None, currency=None, inputs=None):
     """Every change for the first-run "Start from today" screen, validated, not yet written.
 
     `accounts` holds dicts with kind, label, currency and balance (as the person
     typed it: owed for cards and loans). Accounts are declared, then opened on
     `start` in one set of documents, so the caller can commit them together.
     """
+    if inputs is None and planner():
+        inputs = WriteInputs(lambda: store_versions(root))
     documents = deepcopy(load(root))
     manifest = deepcopy(read_json(root / 'ledger.json'))
     if name is not None:
@@ -266,20 +266,22 @@ def first_run_changes(root, start, accounts, *, name=None, currency=None):
             account = account_name(kind, label)
         else:
             changed, account = account_changes(root, kind=kind, label=label, currency=row.get('currency'),
-                                               aliases=[label], documents=documents, manifest=manifest)
+                                               aliases=[label], documents=documents, manifest=manifest, inputs=inputs)
             documents.update(changed)
             declared = documents[root / 'data/accounts.json']['accounts']
         balances.append((account, str(row.get('balance', ''))))
-    changes = opening_changes(root, start, balances, documents=documents, manifest=manifest)
+    changes = opening_changes(root, start, balances, documents=documents, manifest=manifest, inputs=inputs)
     return changes
 
 
 def apply(root, compute):
     """Compute and write changes under the ledger lock, restoring every file on failure."""
     with ledger_lock(root):
+        inputs = WriteInputs(lambda: store_versions(root))
         changes = compute()
         changes, result = changes if isinstance(changes, tuple) else (changes, None)
         before = {path: path.read_bytes() if path.exists() else None for path in changes}
+        inputs.check()
         try:
             for path, value in changes.items():
                 dump(path, value)

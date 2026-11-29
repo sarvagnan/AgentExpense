@@ -290,7 +290,7 @@ def make_commit(root, message, lock_fd, *, snapshot=None, audit_before=None, ope
                   audit_before=audit_before, rollback_operation=operation, audit_receipts=take_appends(root))
 
 
-def _append_commit(root, additions, message, fd, callback):
+def _append_commit(root, additions, message, fd, callback, *, inputs=None):
     """Restore this append batch in memory on failure; kills leave a clear refusal."""
     from commit import jj
     from audit_changes import identity
@@ -301,6 +301,8 @@ def _append_commit(root, additions, message, fd, callback):
         snapshot = identity(root, '@')
         operation = jj(root, 'op', 'log', '--limit', '1', '--no-graph', '-T', 'id')
         reset_appends(root, operation)
+    if inputs:
+        inputs.check()
     try:
         for line in additions:
             append(root, line)
@@ -320,19 +322,25 @@ def require_lock(root, fd):
         raise ValueError('This operation requires the held ledger lock')
 
 
-def record(root, changes, *, commit=make_commit, lock_fd=None, publish=None):
+def record(root, changes, *, commit=make_commit, lock_fd=None, publish=None, inputs=None):
     """Backfill one or more ancestors of main as one atomic, record-only commit."""
     from contextlib import nullcontext
     from audit_changes import identity, main_history, change_fields, own_lines, audit_restore_hint
     from review_write import audit_key, plan_review
+    from write_commands import pin_ledger, working_copy
     with (ledger_lock(root) if lock_fd is None else nullcontext(lock_fd)) as fd:
         if lock_fd is not None:
             require_lock(root, fd)
         if not isinstance(changes, list) or not changes:
             raise ValueError('Changes must be a nonempty JSON list of {commit, actor, note?}.')
+        from audit_changes import require_repository
+        require_repository(root)
+        if inputs is None:
+            revision = working_copy(root)
+            if not revision['empty']:
+                raise ValueError('The ledger has uncommitted changes; record requires a clean working copy.' + audit_restore_hint(root))
+            inputs = pin_ledger(root, revision)
         lines = records(root)
-        if not ledger_clean(root):
-            raise ValueError('The ledger has uncommitted changes; record requires a clean working copy.' + audit_restore_hint(root))
         history = main_history(root)
         order = {row['commit']: position for position, row in enumerate(history)}
         known_changes = {r['change_id'] for r in lines if r['kind'] == 'change'}
@@ -360,9 +368,12 @@ def record(root, changes, *, commit=make_commit, lock_fd=None, publish=None):
         ])
 
         def apply(lines, message):
-            return publish(lines, message, fd) if publish else _append_commit(root, lines, message, fd, commit)
+            if publish:
+                inputs.check()
+                return publish(lines, message, fd)
+            return _append_commit(root, lines, message, fd, commit, inputs=inputs)
 
-        if planned := plan_review(root, command, key=candidates[0]['key'], actor=changes[0]['actor']):
+        if planned := plan_review(command, inputs=inputs, key=candidates[0]['key'], actor=changes[0]['actor']):
             return planned(lambda plan: apply(plan['audit'], plan['message']))
         additions = [dict(version=1, id=item['key']['id'], kind='change', time=item['key']['time'], **item['fields'])
                      for item in sorted(candidates, key=lambda item: item['position'])]
@@ -389,7 +400,7 @@ def warn_unrecorded(root, lines):
 
 
 def review(root, verdicts, reviewer, message, *, clean=ledger_clean, commit=make_commit,
-           lock_fd=None, marker=None, rule_sources=None, publish=None, carry=()):
+           lock_fd=None, marker=None, rule_sources=None, publish=None, carry=(), inputs=None):
     """Validate verdicts, using the caller's audit-only transaction for weekly batches."""
     if lock_fd is None:
         with ledger_lock(root) as fd:
@@ -402,6 +413,9 @@ def review(root, verdicts, reviewer, message, *, clean=ledger_clean, commit=make
         raise ValueError('No verdicts given')
     if not reviewer.strip():
         raise ValueError('The reviewer must be named')
+    if inputs is None and (root / '.jj').is_dir():
+        from write_commands import pin_ledger
+        inputs = pin_ledger(root)
     lines = records(root)
     sources = {r['id'] for r in lines if r['kind'] not in REVIEW_INTERNAL}
     def publish_verdicts(additions, description, seen):
@@ -412,11 +426,11 @@ def review(root, verdicts, reviewer, message, *, clean=ledger_clean, commit=make
             raise ValueError('The audit line already has a verdict')
         if marker:
             return publish(additions, description, lock_fd)
-        return _append_commit(root, additions, description, lock_fd, commit)
+        return _append_commit(root, additions, description, lock_fd, commit, inputs=inputs)
 
     from review_write import audit_key, plan_review
     keys = []
-    if os.environ.get('EXPENSES_CORE') != '0' and (root / '.jj').is_dir():
+    if os.environ.get('EXPENSES_CORE') != '0' and inputs:
         # Preserve the original verdict order and reuse allocated IDs if planning fails.
         keys = [audit_key(event('review')) for item in verdicts]
         command = dict(action='verdicts', reviewer=reviewer, message=message, verdicts=[
@@ -439,7 +453,7 @@ def review(root, verdicts, reviewer, message, *, clean=ledger_clean, commit=make
                      if candidates else [])
             return dict(sources=list(sources), rules=rules)
 
-        if planned := plan_review(root, command, key=first_key, state=state):
+        if planned := plan_review(command, inputs=inputs, key=first_key, state=state):
             return planned(lambda plan: publish_verdicts(
                 plan['audit'], plan['message'], {row['line_id'] for row in plan['audit'] if row['kind'] == 'review'}))
 

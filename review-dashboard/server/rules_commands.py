@@ -4,7 +4,7 @@ import secrets
 
 from add_edit_commands import copy_facts, evidence_for, plan_save
 from store import entries, new_id, validate
-from write_plan import WriteRefusal, log
+from write_format2 import WriteRefusal, log
 
 
 def core_enabled():
@@ -166,7 +166,8 @@ def operate(tx, documents, actual, rule, body, action_day, client, review, lock_
     if not stale and action in ('bill-saved', 'bill-removed'):
         value = body.get('bill')
         if action == 'bill-saved' and rule and rule['amount'] == 'varies' and not rule['bill']:
-            value, bill_draft, copies, _ = prepare_bill(settings, documents, rule, actual, body, facts=facts)
+            value, bill_draft, copies, _ = prepare_bill(settings, documents, rule, actual, body,
+                                                      facts=facts, pin_uploads=tx.pin_uploads)
         bill = dict(value=value, text=bill_draft['text'] if bill_draft else body.get('text', ''),
                     files=[dict(original_name=file['original_name'], filed_path=source)
                            for file, source in zip(bill_draft['files'], value['evidence'])] if bill_draft else
@@ -186,7 +187,7 @@ def operate(tx, documents, actual, rule, body, action_day, client, review, lock_
             tx, {'operate': dict(action=action or '', rule_id=rule_id, request_hash=request_hash, day=action_day, stale=stale)},
             context, state=lambda: dict(ledger=facts, form=form, suggestion=suggestion, backfilled=backfilled,
                                        used_ids=sorted(used), context_fields=client, review=review, bill=bill),
-            documents=lambda: documents, uploads=[source for source, _ in copies], family='rules')
+            documents=lambda: documents, family='rules')
     except WriteRefusal as refusal:
         if refusal.code == 'amount_check':
             raise AmountCheck(refusal.details) from None

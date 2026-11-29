@@ -4,9 +4,14 @@ Server and terminal writers share `scripts/ledger/commit.py`. The ledger lock
 covers the audit append, verification, commit and main bookmark; acquire it before
 `drafts.mutex`. Server saves pass sealed receipts from validated audit appends,
 bound to their transaction's rollback operation. Verification and the receipt/path
-check precede publication of the verified commit id. Ordinary saves use three jj
-calls without a separate expense diff or process. Settings use their before-images
-and writes to build a `change` line, including manifest-only changes.
+check precede publication of the verified commit id. The fast commit gate uses
+three jj calls without a separate expense diff or process. Settings use their
+before-images and writes to build a `change` line, including manifest-only changes.
+
+Planned writes pin the clean revision and dependencies under the ledger lock
+before reading candidate inputs. Both planners carry those same dependencies
+through to the checked write. A change during planning refuses the save before
+the writer changes ledger files or appends an audit row.
 
 With the optional Rust core, setup and maintenance planners run under their
 existing ledger lock or, for a new ledger, before copying the template. Python

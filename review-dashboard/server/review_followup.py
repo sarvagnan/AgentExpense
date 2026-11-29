@@ -69,6 +69,7 @@ def owner_message(settings, drafts, issue_id, operation, action, text, draft_id)
             folder = drafts.folder(draft_id) / 'files'
             if draft['state'] != 'editing' or draft.get('claim') or folder.is_symlink() or not draft['files']:
                 raise ValueError('Choose an editable draft with uploaded evidence')
+            tx.pin_uploads([folder / file['name'] for file in draft['files']])
             row.update(draft_id=draft_id, message_evidence=[])
             for file in draft['files']:
                 source = folder / file['name']
@@ -88,7 +89,7 @@ def owner_message(settings, drafts, issue_id, operation, action, text, draft_id)
 
         command = dict(action='owner_message', issue=issue_id, reply_to=row['reply_to'], text=text,
                        request_hash=request, draft=draft_id or None, uploads=input_files)
-        if planned := plan_review(tx.root, command, key=audit_key(row), state=lambda: dict(open=True),
+        if planned := plan_review(command, inputs=tx.inputs, key=audit_key(row), state=lambda: dict(open=True),
                                   operation=operation, actor='user'):
             return planned(lambda plan: publish(
                 plan['audit'], plan['message'], {op['target']: tx.root / op['upload'] for op in plan['evidence']},
@@ -229,7 +230,7 @@ def turn(weekly, state, revision, rows, owner):
                     row['id'] = job['id']
                     command = dict(action='reviewer_reply', issue=issue, reply_to=owner['id'],
                                    text=row['text'], suggestion=answer['suggestion'] or None)
-                    if planned := plan_review(tx.root, command, key=audit_key(row), operation=job['id']):
+                    if planned := plan_review(command, inputs=tx.inputs, key=audit_key(row), operation=job['id']):
                         planned(lambda plan: tx.publish_audit(plan['audit'], plan['message'], fd))
                     else:
                         tx.publish_audit([row], 'Record weekly reviewer reply', fd)

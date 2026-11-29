@@ -18,7 +18,7 @@ from project_paths import ledger_root
 from ledger_manifest import read_manifest, price_source
 from ledger.ledger_lock import LOCK_FD_ENV, ledger_lock
 from setup_writes import file_versions, plan_setup
-from write_format2 import planner
+from write_format2 import WriteInputs, planner
 
 INTERFACE_VERSION = 1
 PRICE_PATH = 'data/prices/mutual-funds.prices'
@@ -95,12 +95,12 @@ def price_rows(prices):
 def merge(root, identity, previous, fetched, *, publish=None):
     path = root / PRICE_PATH
     paths = [root / 'ledger.json', path]
-    expected = file_versions(paths) if planner() else None
+    inputs = WriteInputs(lambda: file_versions(paths))
     configured = price_source(read_manifest(root))
     if configured == identity:
         text = path.read_text() if path.exists() else ''
         prices = parse_directives(text)
-    elif expected is not None:
+    elif planner():
         text = ''
         prices, previous, fetched = {}, {}, {}
     else:
@@ -108,6 +108,7 @@ def merge(root, identity, previous, fetched, *, publish=None):
     header = [line for line in text.splitlines() if line.startswith(';')]
 
     def write(text, message=None):
+        inputs.check()
         path.parent.mkdir(parents=True, exist_ok=True)
         temporary = path.with_suffix('.tmp')
         try:
@@ -119,8 +120,8 @@ def merge(root, identity, previous, fetched, *, publish=None):
             publish(message)
         return True
 
-    if expected is not None:
-        native = plan_setup(root, 'prices', paths=paths, expected=expected, identity=identity,
+    if planner():
+        native = plan_setup(root, 'prices', versions=inputs.read, expected=inputs.expected, identity=identity,
                             configured=configured, header=header, previous=list(price_rows(previous)),
                             current=list(price_rows(prices)), fetched=list(price_rows(fetched)), scheduled=publish is not None)
         if native:

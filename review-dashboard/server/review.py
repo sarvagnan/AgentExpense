@@ -14,7 +14,7 @@ import re
 import secrets
 import subprocess
 
-from transactions import Transaction, clean, jj, refresh, reject_invisible, payment_value
+from transactions import Transaction, jj, refresh, reject_invisible, payment_value
 from currency_settings import SettingsRecords
 from store import load, entries, dump, validate, store_paths, points_codes
 from audit import records, event, append, audit_path
@@ -265,7 +265,7 @@ class ReviewRecords(SettingsRecords):
         self.root.mkdir(parents=True, exist_ok=True)
 
 
-def plan_acknowledgement(root, body, documents, state, actual, expected, identity, request_hash, time, key):
+def plan_acknowledgement(root, body, documents, state, actual, expected, identity, request_hash, time, key, inputs):
     from review_write import plan_review
 
     entry_id = body.get('entry_id')
@@ -289,9 +289,9 @@ def plan_acknowledgement(root, body, documents, state, actual, expected, identit
             waiting=any(item['kind'] == 'doubt' and item['id'] == entry_id for item in state['items']))
     paths = ([entries_path] if entries_path else []) + ([statements_path] if statement_id else [])
     return plan_review(
-        root, dict(action='acknowledge', entry_id=entry_id, expected=expected.get(entry_id),
+        dict(action='acknowledge', entry_id=entry_id, expected=expected.get(entry_id),
                    statement_id=statement_id, serial=body.get('row_serial'), request_hash=request_hash, updated_at=time),
-        key=key, state=lambda: facts, documents={path: documents[root / path] for path in paths},
+        inputs=inputs, key=key, state=lambda: facts, documents={path: documents[root / path] for path in paths},
         operation=identity, actor='user')
 
 
@@ -316,13 +316,17 @@ def _apply(settings, body, clock):
                 transaction = Transaction(settings, store, draft)
                 transaction.marker = 'Review: ' + draft['id']
                 transaction.recover()
+        draft = dict(id=identity)
+        transaction = Transaction(settings, store, draft)
+        transaction.marker = 'Review: ' + identity
+        ready = transaction.clean()
         lines = records(root)
         prior = next((r for r in lines if r.get('request_id') == identity), None)
         if prior:
             if prior['request_hash'] != request_hash:
                 raise ValueError('This request id was already used for a different action')
             return dict(audit_id=prior['id'], replayed=True)
-        if not clean(root):
+        if not ready:
             raise ValueError('The ledger has uncommitted changes; finish them before reviewing')
         documents = load(root)
         state = snapshot(root, clock=clock, documents=documents, lines=lines)
@@ -336,10 +340,8 @@ def _apply(settings, body, clock):
             raise ValueError('Reload Review before applying this decision')
 
         def publish(planned_documents, record, result, message, moves=()):
-            draft = dict(id=identity)
+            transaction.check_inputs()
             store.put(draft)
-            transaction = Transaction(settings, store, draft)
-            transaction.marker = 'Review: ' + identity
             transaction.publish(planned_documents, record, result, fd, message, moves=moves, audit_lines=lines)
 
         acknowledgement_key = None
@@ -349,7 +351,7 @@ def _apply(settings, body, clock):
             acknowledged_at = datetime.now(timezone.utc).isoformat()
             acknowledgement_key = audit_key(event('review-action'))
             planned = plan_acknowledgement(root, body, documents, state, actual, expected,
-                                           identity, request_hash, acknowledged_at, acknowledgement_key)
+                                           identity, request_hash, acknowledged_at, acknowledgement_key, transaction.inputs)
             if planned:
                 def persist(plan):
                     documents.update({root / path: value for path, value in plan['documents'].items()})

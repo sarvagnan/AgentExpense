@@ -156,6 +156,7 @@ def apply(settings, entry_id, op_id, body, *, drafts=None, actor='user', trailer
             if (folder/'transaction.json').exists():
                 record = json.loads((folder/'record.json').read_text())
                 Transaction(settings, store, record).recover()
+        ready = tx.clean()
         lines=records(root)
         prior=next((r for r in lines if r['kind']=='correction' and r['operation_id']==op_id),None)
         if prior:
@@ -166,7 +167,7 @@ def apply(settings, entry_id, op_id, body, *, drafts=None, actor='user', trailer
                 matches = prior.get('request_hash') == digest(dict(entry_id=entry_id,body=body))
             if not matches or 'result' not in prior: raise ValueError('An earlier correction may already be saved. Open the saved entry and compare it before saving newer edits.')
             return {**prior['result'],'audit_id':prior['id'],'replayed':True}
-        if not tx.clean(): raise LedgerBusy('Waiting for a clean ledger before correcting this entry')
+        if not ready: raise LedgerBusy('Waiting for a clean ledger before correcting this entry')
         documents=load(root);before=next((e for e in entries(documents) if e['id']==entry_id),None)
         if prepare_receipt and before is not None:
             # Compare and build the receipt correction under the same lock as the write.
@@ -188,6 +189,7 @@ def apply(settings, entry_id, op_id, body, *, drafts=None, actor='user', trailer
                    for k in ('review_issue_id', 'review_suggestion_id')):
                 raise ValueError(STALE)
             draft['files']=deepcopy(uploaded['files'])
+            tx.pin_uploads([drafts.folder(body['draft_id']) / 'files' / file['name'] for file in draft['files']])
         draft['finished_by']=dict(actor='user',reason='correction')
         prepared=tx.prepare(body['proposal'],person=True,documents=documents)
         new_accounts = prepared['new_accounts']
@@ -198,7 +200,7 @@ def apply(settings, entry_id, op_id, body, *, drafts=None, actor='user', trailer
             new_accounts=new_accounts, approved_accounts=approved_accounts, reason=body.get('reason',''),
             actor=actor, trailer=trailer, receipt=receipt, review=link)}
         if set(approved_accounts) != set(new_accounts):
-            from write_plan import WriteRefusal
+            from write_format2 import WriteRefusal
             try:
                 plan_save(tx, command, lambda: dict(time='', audit_id='', operation_id=op_id, actor='user'))
             except WriteRefusal as refusal:
@@ -232,8 +234,7 @@ def apply(settings, entry_id, op_id, body, *, drafts=None, actor='user', trailer
                     *(root/'data/expenses'/f"{entry['date'][:4]}.json" for entry in (before, after))}
         planned = plan_save(tx, command, context, state=state,
                             documents=lambda: {path: value if path.parent.name != 'expenses' else None
-                                               for path, value in docs.items() if path in affected},
-                            uploads=[source for source, _ in copies])
+                                               for path, value in docs.items() if path in affected})
         if planned:
             def publish(plan):
                 planned_copies, planned_moves = evidence_for(root, plan)
@@ -258,6 +259,7 @@ def apply(settings, entry_id, op_id, body, *, drafts=None, actor='user', trailer
             rule_text='none' if rule_result['status']=='none' else f"{rule_result['status']}: {rule_result['description']}; next due {rule_result['next_due']}"
             evidence=[str(t.relative_to(root)) for t in targets]+[str(b.relative_to(root)) for a,b in moves]
             message='\n'.join([f"Edit {after['description']} via dashboard",'',f'Entry: {entry_id}','Changed: '+'; '.join(f'{key}: {one(before.get(key))} → {one(after.get(key))}' for key in changed),'Reason: '+one(body.get('reason','')),'Rule: '+rule_text,'Evidence: '+(', '.join(evidence) or 'none'),f'Draft: {op_id}',trailer or 'Added-by: user (correction)'])
+            tx.check_inputs()
             store.put(draft)
             writes={path: value for path,value in docs.items() if value != documents.get(path)}
             result=tx.publish(docs,record,result,fd,message,copies=copies,moves=moves,checked_changes=writes,audit_lines=lines)

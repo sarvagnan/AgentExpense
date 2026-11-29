@@ -99,12 +99,14 @@ def commit(root, message, *, lock_fd=None, rollback_operation=None, index=None, 
     additions, expected = None, [] if snapshot is not None else None
     review_files = []
     operation = rollback_operation
+    inputs = None
     if audit_only and (not fast or snapshot is None):
         raise ValueError('Audit-only save lost its checked append receipts')
     if not fast:
-        jj(root, 'status')
+        from write_commands import pin_ledger, working_copy
+        info = working_copy(root, jj)
+        inputs = pin_ledger(root, info)
         operation = operation or jj(root, 'op', 'log', '--limit', '1', '--no-graph', '-T', 'id')
-        info = identity(root, '@')
         snapshot = info
         if len(info['parents']) != 1 or info['parents'][0] == '0' * 40:
             raise ValueError('Use make new-ledger for the baseline; merges and the root commit are not hand changes.')
@@ -122,13 +124,12 @@ def commit(root, message, *, lock_fd=None, rollback_operation=None, index=None, 
                 raise ValueError('A hand commit must not touch the audit log.' + audit_restore_hint(root, names))
             expected = [row for row in changed if not touches(row, audit_path)]
             if any(touches(row, covered) for row in changed):
-                additions = change_line(root, info['commit'], actor, message=message, native=True)
+                additions = change_line(root, info['commit'], actor, message=message, inputs=inputs)
             else:
                 from setup_writes import plan_setup
                 from write_format2 import planner
                 if planner():
-                    native = plan_setup(root, 'commit_staged', expected={'working_copy': info['commit']},
-                                        versions=lambda: {'working_copy': identity(root, '@')['commit']},
+                    native = plan_setup(root, 'commit_staged', expected=inputs.expected, versions=inputs.read,
                                         message=message, paths_changed=expected)
                     if native:
                         message, expected = native(lambda plan: (plan['message'], plan['receipt']['result']))
@@ -150,6 +151,8 @@ def commit(root, message, *, lock_fd=None, rollback_operation=None, index=None, 
     prepared, result, notifying = None, None, False
     journal = root / 'expense_ledger.ledger'
     journal_before = journal.read_bytes() if journal.exists() else None
+    if inputs:
+        inputs.check('Working-copy paths changed during planning; nothing was committed; files were kept')
     try:
         receipts_for_commit = audit_receipts
         if additions:

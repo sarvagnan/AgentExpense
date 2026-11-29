@@ -46,12 +46,15 @@ class OutcomeTransaction(Transaction):
 
     def apply_record(self, lock_fd):
         self.recover_record()
+        if not self.clean():
+            from transactions import LedgerBusy
+            raise LedgerBusy('Waiting for a clean ledger before recording the draft outcome')
         if any(r['id'] == self.record['id'] for r in records(self.root)):
             append(self.root, self.record)  # check equality without rewriting
             return
         outcome = self.record['outcome']
         command = dict(action='outcome', draft=self.draft['id'], outcome=outcome, record=self.record)
-        if planned := plan_review(self.root, command, key=audit_key(self.record),
+        if planned := plan_review(command, inputs=self.inputs, key=audit_key(self.record),
                                   operation=self.draft['id'], actor='agent'):
             return planned(lambda plan: self.commit_record(lock_fd, plan['audit'][0], plan['message']))
         message = f"Record dashboard draft outcome: {outcome}\n\n{self.marker}\nDraft: {self.draft['id']}\nAdded-by: dashboard audit recorder"

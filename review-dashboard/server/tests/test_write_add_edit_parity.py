@@ -1,5 +1,6 @@
 """W1 parity on the four fictional ledgers with real commits and file writes."""
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 import shutil
 from unittest.mock import patch
@@ -412,6 +413,74 @@ class AddEditCases:
 
 
 class AshaWrites(AddEditCases, WriteParity):
+    def test_stage_add_refuses_store_or_extension_changes_after_read(self):
+        from store_models import built_in_extension
+
+        for drift in ('year', 'definition'):
+            with self.subTest(drift=drift):
+                def run(settings):
+                    root = settings.ledger
+                    year = root / YEAR
+                    definition = self.base / 'fuel.json'
+                    definition.write_bytes(built_in_extension('fuel').read_bytes())
+                    candidate = self.entry()
+                    saved = {}
+
+                    def edited(root):
+                        documents = load(root)
+                        if drift == 'year':
+                            rows = load(root)[year]
+                            rows[-1]['notes'].append('Fictional unrelated edit')
+                            dump(year, rows)
+                            saved['bytes'] = year.read_bytes()
+                        else:
+                            definition.write_text(definition.read_text() + '\n')
+                        return documents
+
+                    before = year.read_bytes()
+                    with (patch('store_models.BUILT_IN_EXTENSIONS', definition.parent),
+                          patch('add_entry.load', side_effect=edited),
+                          ledger_lock(root),
+                          self.assertRaisesRegex(ValueError, 'changed before the write')):
+                        add_entry(candidate, root=root)
+                    self.assertEqual(year.read_bytes(), saved.get('bytes', before))
+
+                self.compare_write(run, expect_clean=drift == 'definition')
+                for path in self.base.glob('ledger-parity-*'):
+                    shutil.rmtree(path)
+
+    def test_paid_bill_rolls_back_both_audit_years(self):
+        from audit import append
+
+        root = self.ledger
+        path = root / 'data/forecast.json'
+        recurring = rule('b4' * 8, DAY, 'Étoile stationery', self.entry()['postings'], amount='varies',
+                         bill=dict(amount='10.00', received=DAY, occurrence=DAY,
+                                   evidence=[SOURCE], **{'pay-by': None}))
+        dump(path, [*load(root)[path], recurring])
+        self.checkpoint('Fictional unpaid rule bill')
+        years = [datetime(2026, 12, 31, 23, 59, 59, tzinfo=timezone.utc).isoformat(),
+                 datetime(2027, 1, 1, tzinfo=timezone.utc).isoformat()]
+
+        def run(settings):
+            before = files(settings.ledger)
+            appended = []
+
+            def fail_after_second(root, row, **kwargs):
+                append(root, row, **kwargs)
+                appended.append(row['time'])
+                if len(appended) == 2:
+                    raise RuntimeError('injected after bill-paid append')
+
+            with (patch('audit.stamp', side_effect=years),
+                  patch('audit.append', side_effect=fail_after_second),
+                  self.assertRaisesRegex(RuntimeError, 'after bill-paid append')):
+                self.direct_add(settings)
+            self.assertEqual(appended, years)
+            self.assertEqual(files(settings.ledger), before)
+
+        self.compare_write(run)
+
     persona = 'asha'
 
 

@@ -29,7 +29,8 @@ from ledger_lock import ledger_lock
 from ledger_manifest import read_manifest
 from store import ROOT, dump, read_json, settings_paths, store_paths, validate
 from setup_writes import documents_at, file_versions, plan_setup
-from write_format2 import planner
+from write_commands import store_versions
+from write_format2 import WriteInputs, planner
 import store_models as m
 
 
@@ -121,6 +122,7 @@ def update(root: Path, name: str, *, commit: bool = True, actor=None) -> dict:
             jj(root, 'status')
             if any(touches(row, covered) or touches(row, audit_path) for row in diff_paths(root, '@')):
                 raise ValueError('Finish covered ledger changes before extension-update; it only commits its own changes.' + audit_restore_hint(root))
+        inputs = WriteInputs(lambda: store_versions(root))
         before = {path: path.read_bytes() for path in store_paths(root)
                   if path.parent.name == 'expenses' or path.name == 'trash.json'}
         documents, summary, description = plan(root, name, actor=actor, include_message=True)
@@ -140,6 +142,7 @@ def update(root: Path, name: str, *, commit: bool = True, actor=None) -> dict:
             raise ValueError(', '.join(sorted(changed)) + ' changed while planning extension update; nothing was committed; files were kept')
         try:
             validate(documents, root)
+            inputs.check()
             for path in paths:
                 dump(path, documents[path], root)
                 written[path] = path.read_bytes()

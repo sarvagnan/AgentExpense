@@ -477,22 +477,14 @@ fn plan_write(command: Command, mut snapshot: Snapshot, context: Context) -> Res
         ("client_zone".into(), json!(context.client_zone)),
     ]);
     documents.retain(|path, value| snapshot.documents.get(path) != Some(value));
-    Ok(Plan {
-        versions: snapshot.versions,
-        documents,
-        text_files: BTreeMap::new(),
-        audit: vec![Value::Object(audit)],
-        message: Some(message.join("\n")),
-        evidence: outcome.evidence,
-        runtime: outcome.runtime,
-        receipt: Receipt {
-            operation_id: context.operation_id,
-            request_hash: Some(request.request_hash),
-            result: outcome.result,
-        },
-        actor: context.actor,
-        time: context.time,
-    })
+    let mut plan = Plan::new(snapshot.versions, &context, outcome.result);
+    plan.documents = documents;
+    plan.audit.push(Value::Object(audit));
+    plan.message = Some(message.join("\n"));
+    plan.evidence = outcome.evidence;
+    plan.runtime = outcome.runtime;
+    plan.receipt.request_hash = Some(request.request_hash);
+    Ok(plan)
 }
 
 fn or_none(value: &str) -> &str {

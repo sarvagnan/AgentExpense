@@ -153,32 +153,32 @@ def item_changes(before, after, actions):
     return result
 
 
-def change_line(root, revision, actor, *, message=None, recorded=False, note=None, native=False):
+def change_line(root, revision, actor, *, message=None, recorded=False, note=None, inputs=None):
     from audit import event
-    fields, groups, commit = change_inputs(root, revision, actor, message=message, recorded=recorded, note=note)
-    if native and not recorded:
+    fields, groups = change_inputs(root, revision, actor, message=message, recorded=recorded, note=note)
+    if inputs and not recorded:
         from audit import stamp
         from setup_writes import change_context, plan_setup
-        from write_format2 import planner
-        if planner():
-            native_plan = plan_setup(root, 'change_audit', expected={'working_copy': commit},
-                                     versions=lambda: {'working_copy': identity(root, '@')['commit']},
-                                     context=lambda: change_context(actor, stamp()),
-                                     message=fields['message'], change_id=fields['change_id'],
-                                     paths_changed=fields['paths'], entries=groups[0], rules=groups[1], note=note)
-            if native_plan:
-                return native_plan(lambda plan: plan['audit'][0])
+        native_plan = plan_setup(root, 'change_audit', expected=inputs.expected, versions=inputs.read,
+                                 context=lambda: change_context(actor, stamp()),
+                                 message=fields['message'], change_id=fields['change_id'],
+                                 paths_changed=fields['paths'], entries=groups[0], rules=groups[1], note=note)
+        if native_plan:
+            return native_plan(lambda plan: plan['audit'][0])
     return event('change', **changed_items(fields, groups))
 
 
 def change_fields(root, revision, actor, *, message=None, recorded=False, note=None):
-    fields, groups, _ = change_inputs(root, revision, actor, message=message, recorded=recorded, note=note)
+    fields, groups = change_inputs(root, revision, actor, message=message, recorded=recorded, note=note)
     return changed_items(fields, groups)
 
 
 def changed_items(fields, groups):
-    return dict(fields,
-        entries=entry_changes(groups[0]), rules=rule_changes(groups[1]))
+    fields = fields.copy()
+    paths = fields.pop('paths')
+    note = fields.pop('note', None)
+    return dict(fields, entries=entry_changes(groups[0]), rules=rule_changes(groups[1]), paths=paths,
+                **({'note': note} if note is not None else {}))
 
 
 def change_inputs(root, revision, actor, *, message, recorded, note):
@@ -196,7 +196,7 @@ def change_inputs(root, revision, actor, *, message, recorded, note):
                   change_id=info['change_id'], commit=info['commit'] if recorded else None,
                   paths=[row for row in changed if not touches(row, audit_path)],
                   **({'note': note} if note is not None else {}))
-    return fields, history_versions(root, info, changed), info['commit']
+    return fields, history_versions(root, info, changed)
 
 
 def history_versions(root, info, changed):

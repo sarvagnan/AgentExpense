@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use super::{Context, EvidenceOperation, Plan, Receipt, Refusal, Snapshot, missing_facts};
+use super::{Context, EvidenceOperation, Plan, Refusal, Snapshot, missing_facts};
 use payments::Ledger;
 
 type Object = Map<String, Value>;
@@ -355,21 +355,8 @@ pub(super) fn plan(
     };
     let changes = changes(&state.ledger.rules, &rules);
     let mut result = json!({"changed": changes.len(), "changes": changes});
-    let mut plan = Plan {
-        versions: snapshot.versions,
-        documents: Map::new(),
-        text_files: BTreeMap::new(),
-        audit: vec![],
-        message: None,
-        evidence: vec![],
-        receipt: Receipt {
-            operation_id: context.operation_id.clone(),
-            request_hash: Some(op.request_hash.clone()),
-            result: Value::Null,
-        },
-        actor: context.actor,
-        time: context.time.clone(),
-    };
+    let mut plan = Plan::new(snapshot.versions, &context, Value::Null);
+    plan.receipt.request_hash = Some(op.request_hash.clone());
     if changes.is_empty() {
         if matches!(op.action, Action::Backfill | Action::CatchUp) {
             plan.receipt.result = result;

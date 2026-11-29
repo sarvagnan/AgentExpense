@@ -13,7 +13,7 @@ sys.path.insert(0, str(APPLICATION / 'scripts/ledger'))
 # The shared module uses a distinct name to avoid importing this API module again.
 from account_currency import currency_changes
 from store import commodities, commodity_directive, dump, read_json
-from setup_writes import change_context, documents_at, file_versions, plan_setup
+from setup_writes import change_context, documents_at, plan_setup
 from write_format2 import planner
 
 
@@ -60,7 +60,7 @@ def current_settings(settings, account=None):
 
 
 def update_currency(settings, code, account=None):
-    return update_settings(settings, lambda: currency_changes(settings.ledger, code, account),
+    return update_settings(settings, lambda inputs: currency_changes(settings.ledger, code, account, inputs=inputs),
                            dict(currency=code, account=account),
                            f"Change {'account ' + account if account else 'default'} currency to {code}")
 
@@ -72,7 +72,7 @@ def update_name(settings, name):
     root = settings.ledger
     path = root / 'ledger.json'
 
-    def changes():
+    def changes(_):
         manifest = read_json(path)
         manifest['name'] = trimmed
         return {path: manifest}
@@ -87,7 +87,7 @@ def update_name(settings, name):
                          audit_id=secrets.token_hex(16)),
             lambda manifest: dict(change_id=transaction.baseline['change_id'],
                                   canonical_manifest=serialize(path, manifest).encode('utf-8') == path.read_bytes()),
-            revision=transaction.baseline)
+            inputs=transaction.inputs)
 
     return update_settings(settings, changes, dict(name=trimmed), 'Change ledger name', plan=plan)
 
@@ -96,15 +96,14 @@ def update_weekly_review(settings, enabled, day, operation_id, today):
     from ledger_manifest import manifest_schema, validate_manifest
     path = settings.ledger / 'ledger.json'
 
-    def changes():
-        expected = file_versions([path]) if planner() else None
+    def changes(inputs):
         manifest = read_json(path)
         modules = manifest.setdefault('modules', {})
         activating = enabled and not modules.get('weeklyReview')
         enabled_on = today() if activating else None
-        if (expected is not None and isinstance(enabled, bool) and isinstance(day, str)
+        if (planner() and isinstance(enabled, bool) and isinstance(day, str)
                 and (not activating or isinstance(enabled_on, str))):
-            native = plan_setup(settings.ledger, 'schedule', {path: manifest}, paths=[path], expected=expected,
+            native = plan_setup(settings.ledger, 'schedule', {path: manifest}, versions=inputs.read, expected=inputs.expected,
                                 enabled=enabled, day=day, enabled_on=enabled_on)
             if native:
                 def checked(plan):
@@ -176,7 +175,7 @@ def _update_settings(settings, get_changes, result, description, operation_id, r
                                        plan['message'], audit_row=plan['audit'][0])
             result = native(persist)
         else:
-            changes = get_changes()
+            changes = get_changes(transaction.inputs)
             if operation_id: draft['request_hash']=request_hash
             result = commit_settings(transaction, fd, changes, result, f"{description}\n\n{transaction.marker}")
     return refresh(settings, result)
@@ -188,13 +187,13 @@ def commit_settings(transaction, fd, changes, result, message, *, audit_row=None
     from save_timing import make_commit
     settings, draft, records = transaction.settings, transaction.draft, transaction.drafts
     root = settings.ledger
+    transaction.check_inputs()
     audit_time = audit_row['time'] if audit_row else stamp()
     if audit_row is None and planner():
         from audit_changes import document_facts
-        paths = [*changes, root / 'ledger.json']
-        expected = file_versions(paths)
         facts = document_facts(root, changes)
-        native = plan_setup(root, 'change_audit', paths=paths, expected=expected,
+        native = plan_setup(root, 'change_audit', versions=transaction.inputs.read,
+                            expected=transaction.inputs.expected,
                             context=lambda: change_context('user', audit_time, draft['id']),
                             message=message, change_id=transaction.baseline['change_id'],
                             entries=facts[0], rules=facts[1], paths_changed=facts[2],
@@ -237,14 +236,13 @@ def create_account(settings, kind, name, currency):
         raise ValueError('Choose an account kind')
     account = parents[kind] + ':' + name
 
-    def changes():
+    def changes(inputs):
         path = settings.ledger / 'data/accounts.json'
-        expected = file_versions([path]) if planner() else None
         declared = read_json(path)
         metadata = dict(kind=kind, currency=currency, label=name, aliases=[name.lower()], statement=None)
-        if expected is not None:
+        if planner():
             directive = commodity_directive(currency) if currency not in commodities(declared) else None
-            native = plan_setup(settings.ledger, 'declare', {path: declared}, paths=[path], expected=expected,
+            native = plan_setup(settings.ledger, 'declare', {path: declared}, versions=inputs.read, expected=inputs.expected,
                                 account=account, metadata=metadata, directive=directive, mode='dashboard')
             if native:
                 return native(lambda plan: documents_at(settings.ledger, plan))

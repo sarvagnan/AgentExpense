@@ -7,13 +7,12 @@ from support import Fixture, ready
 class WriteReview(Fixture):
     def test_typing_hint_keeps_the_unsupported_format_guard(self):
         import json
-        from ledger_manifest import CURRENT_FORMAT
         with self.client(worker=False) as client:
             path = self.ledger / 'ledger.json'
             original = path.read_bytes()
             try:
                 manifest = json.loads(original)
-                manifest['format'] = CURRENT_FORMAT + 1
+                manifest['format'] = 4
                 path.write_text(json.dumps(manifest))
                 self.assertEqual(client.post('/api/add/interpret', json={'text':'bank statement October'}).status_code, 409)
             finally:

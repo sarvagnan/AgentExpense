@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashSet};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use super::{Context, EvidenceOperation, Plan, Receipt, Refusal, Snapshot, missing_facts};
+use super::{Context, EvidenceOperation, Plan, Refusal, Snapshot, missing_facts};
 
 #[derive(Debug, Deserialize)]
 pub struct Key {
@@ -418,21 +418,13 @@ pub(super) fn plan(
             (vec![Value::Object(record)], message)
         }
     };
-    Ok(Plan {
-        versions: snapshot.versions,
-        documents,
-        text_files: BTreeMap::new(),
-        audit,
-        message: Some(message),
-        evidence,
-        receipt: Receipt {
-            operation_id: context.operation_id,
-            request_hash,
-            result,
-        },
-        actor: context.actor,
-        time: context.time,
-    })
+    let mut plan = Plan::new(snapshot.versions, &context, result);
+    plan.documents = documents;
+    plan.audit = audit;
+    plan.message = Some(message);
+    plan.evidence = evidence;
+    plan.receipt.request_hash = request_hash;
+    Ok(plan)
 }
 
 fn acknowledge(

@@ -126,11 +126,13 @@ impl SqliteCandidate {
         to_python(py, &self.0.snapshot().map_err(value_error)?)
     }
 
+    #[pyo3(signature = (command, snapshot, context, *, before_apply=None))]
     fn apply<'py>(
         &mut self,
         command: &Bound<'py, PyAny>,
         snapshot: &Bound<'py, PyAny>,
         context: &Bound<'py, PyAny>,
+        before_apply: Option<&Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let py = command.py();
         let payload = encode_python(command)?;
@@ -143,6 +145,9 @@ impl SqliteCandidate {
         let snapshot = serde_json::from_str(&encode_python(snapshot)?).map_err(value_error)?;
         let context = serde_json::from_str(&encode_python(context)?).map_err(value_error)?;
         let plan = plan(command, snapshot, context).map_err(|error| value_error(error.message))?;
+        if let Some(check) = before_apply {
+            check.call0()?;
+        }
         let result = self.0.apply(plan).map_err(|error| match error {
             ApplyError::Stale => crate::commands::WriteConflict::new_err(
                 "The ledger changed before the write could be applied.",

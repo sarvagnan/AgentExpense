@@ -8,7 +8,7 @@ import re
 import secrets
 import shutil
 
-from transactions import BalanceRefusal, LedgerBusy, Transaction, clean, jj, refresh
+from transactions import BalanceRefusal, LedgerBusy, Transaction, jj, refresh
 from currency_settings import SettingsRecords
 from store import load, entries, dump, validate, store_paths, new_id
 from recurring import (active, advance, amounts, candidate, detect, identity, main_postings, read_only_pass,
@@ -622,7 +622,7 @@ def checked_amount(root, documents, rule, amount, actual, *, facts=None):
     return amount_check(rule, amount, actual, documents[root/'data/accounts.json']['accounts'])
 
 
-def prepare_bill(settings, documents, rule, actual, body, *, facts=None):
+def prepare_bill(settings, documents, rule, actual, body, *, facts=None, pin_uploads=lambda _: None):
     bill = deepcopy(body.get('bill'))
     if not isinstance(bill, dict):
         raise ValueError('Supply a bill')
@@ -654,6 +654,7 @@ def prepare_bill(settings, documents, rule, actual, body, *, facts=None):
             targets = evidence_paths(answer, bill_draft, root)
             copies = [(drafts.folder(bill_draft['id'])/'files'/f['name'], target)
                       for f, target in zip(bill_draft['files'], targets)]
+            pin_uploads([source for source, _ in copies])
             bill['evidence'] = [str(path.relative_to(root)) for path in targets]
     return bill, bill_draft, copies, check
 
@@ -700,6 +701,11 @@ def operate(settings, op_id, body, *, clock=None):
         for folder in store.root.iterdir():
             if (folder/'transaction.json').exists():
                 draft=json.loads((folder/'record.json').read_text());tx=Transaction(settings,store,draft);tx.marker=draft.get('marker','Rule operation: '+draft['id']);tx.recover()
+        draft = dict(id=op_id, request_hash=request_hash,
+                     marker=('Draft: ' if body.get('action') == 'bill-saved' else 'Rule operation: ')+op_id)
+        tx = Transaction(settings, store, draft)
+        tx.marker = draft['marker']
+        ready = tx.clean()
         lines=records(root); prior=next((r for r in lines if r.get('request_id')==op_id),None)
         if prior:
             if prior['request_hash']!=request_hash: raise ValueError('This operation id was used for a different payload')
@@ -716,12 +722,8 @@ def operate(settings, op_id, body, *, clock=None):
             raise ValueError('This operation id was used for a different payload')
         if receipt.get('committed_result'):
             return {**receipt['committed_result'], 'replayed': True}
-        from rules_commands import core_enabled, operate as plan_operation
-        draft = dict(id=op_id, request_hash=request_hash,
-                     marker=('Draft: ' if body.get('action') == 'bill-saved' else 'Rule operation: ')+op_id)
-        tx = Transaction(settings, store, draft)
-        tx.marker = draft['marker']
-        if not (tx.clean() if core_enabled() else clean(root)):
+        from rules_commands import operate as plan_operation
+        if not ready:
             raise LedgerBusy('Waiting for a clean ledger before changing rules')
         documents=load(root); rules=documents[root/'data/forecast.json']; before=deepcopy(rules)
         ignored=ignored_entries(lines)
@@ -792,7 +794,8 @@ def operate(settings, op_id, body, *, clock=None):
                         bill_record=rule['bill'];rule['bill']=None
                     else:
                         if rule['bill']: raise ValueError('Remove the saved bill before replacing it')
-                        bill, bill_draft, copies, check = prepare_bill(settings, documents, rule, actual, body)
+                        bill, bill_draft, copies, check = prepare_bill(settings, documents, rule, actual, body,
+                                                                      pin_uploads=tx.pin_uploads)
                         rule['bill']=bill;bill_record=bill
                 elif action=='edited':
                     prepare_edit(documents, root, rule, body.get('rule'), actual, accounts)

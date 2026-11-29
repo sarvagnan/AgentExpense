@@ -11,7 +11,7 @@ import sys
 
 from settings import APPLICATION
 from store import entries, load, read_json
-from setup_writes import documents_at, file_versions, plan_setup
+from setup_writes import documents_at, plan_setup
 from write_format2 import planner
 from currency_settings import update_settings
 from transactions import reject_invisible
@@ -60,13 +60,12 @@ def _name(value, label='Enter your name on one line.'):
 def save_about(settings, name, currency):
     name, currency = _name(name), _currency(currency)
 
-    def changes():
+    def changes(inputs):
         require_fresh(settings.ledger)
         path = settings.ledger / 'ledger.json'
-        expected = file_versions([path]) if planner() else None
         manifest = read_json(path)
-        if expected is not None:
-            native = plan_setup(settings.ledger, 'about', {path: manifest}, paths=[path], expected=expected,
+        if planner():
+            native = plan_setup(settings.ledger, 'about', {path: manifest}, versions=inputs.read, expected=inputs.expected,
                                 name=name, currency=currency)
             if native:
                 return native(lambda plan: documents_at(settings.ledger, plan))
@@ -89,10 +88,10 @@ def add_account(settings, kind, label, currency):
     label, currency = _name(label, 'Enter an account name on one line.'), _currency(currency)
     result = {}
 
-    def changes():
+    def changes(inputs):
         require_fresh(settings.ledger)
         changed, account = setup_ledger.account_changes(settings.ledger, kind=kind, label=label,
-                                                       currency=currency, aliases=[label], mode='first_run')
+                                                       currency=currency, aliases=[label], mode='first_run', inputs=inputs)
         result.update(account=account, currency=currency, label=label)
         return changed
 
@@ -125,9 +124,9 @@ def save_opening(settings, start, accounts, today=None, operation_id=None):
         rows.append(dict(kind=row['kind'], label=label, currency=_currency(row.get('currency')), balance=balance.strip()))
     result = dict(start=start, accounts=[])
 
-    def changes():
+    def changes(inputs):
         require_fresh(settings.ledger)
-        changed = setup_ledger.first_run_changes(settings.ledger, start, rows)
+        changed = setup_ledger.first_run_changes(settings.ledger, start, rows, inputs=inputs)
         declared = changed[settings.ledger / 'data/accounts.json']['accounts']
         result['accounts'] = [name for name, meta in declared.items() if meta.get('kind')]
         return changed

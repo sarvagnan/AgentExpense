@@ -341,7 +341,7 @@ def keep(settings, issue_id, operation_id, note):
         row = audit.event('review-resolution', operation_id=operation_id, review_issue_id=issue_id, actor='user',
                           **({'note': note} if note else {}))
         command = dict(action='keep', issue=issue_id, note=note)
-        if planned := plan_review(tx.root, command, key=audit_key(row), state=lambda: dict(open=opened),
+        if planned := plan_review(command, inputs=tx.inputs, key=audit_key(row), state=lambda: dict(open=opened),
                                   operation=operation_id, actor='user'):
             def publish(plan):
                 tx.publish_audit(plan['audit'], plan['message'], fd, lines=rows)
@@ -364,5 +364,6 @@ def attribute(settings, commit, actor):
             return dict(audit_id=prior['id'], actor=prior['actor'], replayed=True)
         if not any(r['commit'] == commit and not r.get('reason') for r in unrecorded(tx.root, rows)):
             raise ValueError(stale)
-        _, (audit_id,) = audit.record(tx.root, [dict(commit=commit, actor=actor)], lock_fd=fd, publish=tx.publish_audit)
+        _, (audit_id,) = audit.record(tx.root, [dict(commit=commit, actor=actor)], lock_fd=fd,
+                                      publish=tx.publish_audit, inputs=tx.inputs)
         return dict(audit_id=audit_id, actor=actor)
