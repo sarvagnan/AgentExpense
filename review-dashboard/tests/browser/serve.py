@@ -1210,6 +1210,16 @@ def weekly_review_issue(body: dict | None = None):
     finding = event('review', line_id=source['id'], verdict='issue', reviewer='Offline fixture reviewer',
                     note='Confirm the shop on the receipt.', decide='Which shop was this?', suggestion=suggestion)
     rows = [source, finding]
+    duplicate = None
+    if (body or {}).get('duplicate'):
+        later = dict(source, id=secrets.token_hex(16), text='Receipt filed the next day')
+        duplicate = event('review', line_id=later['id'], verdict='issue', reviewer='Offline fixture reviewer',
+                          note=f'The receipt linked to {entry_id} shows the next calendar day. '
+                               'The earlier date may reflect when the order was placed, and the bank posting may '
+                               'reflect when it cleared. The invoice itself gives no time or payment reference.',
+                          decide=f'Which date should be recorded for {entry_id}?',
+                          suggestion={'kind': 'question-only'})
+        rows.extend([later, duplicate])
     if (body or {}).get('carried'):
         rows.append(event('review-carry-over', run_id=secrets.token_hex(16), review_issue_id=finding['id'],
                           decide=finding['decide'], prior_turns=[]))
@@ -1217,7 +1227,8 @@ def weekly_review_issue(body: dict | None = None):
     with ledger_lock(settings.ledger) as fd:
         tx.journal.parent.mkdir(parents=True, exist_ok=True)
         tx.publish_audit(rows, 'Fictional weekly review finding', fd)
-    return fixture_refresh(dict(id=finding['id'], entry_id=entry_id, suggestion_id=suggestion['id'], saved=baseline['entry']['description']))
+    return fixture_refresh(dict(id=finding['id'], duplicate=duplicate and duplicate['id'], entry_id=entry_id,
+                                suggestion_id=suggestion['id'], saved=baseline['entry']['description']))
 
 
 uvicorn.run(app,host='127.0.0.1',port=settings.port,log_level='warning',timeout_keep_alive=900)

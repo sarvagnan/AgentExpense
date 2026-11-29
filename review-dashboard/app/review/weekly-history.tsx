@@ -1,12 +1,26 @@
 import {useEffect,useState} from 'react';
 import {request} from '../live/api';
 import {formatTimestamp} from '../date-time';
-import {EvidenceName} from '../ui';
+import {evidenceKind,EvidenceName} from '../ui';
 import type {Evidence,HistoryPage,ReviewEvent} from './weekly-api';
 
-export function ReviewEvidence({files=[]}:{files?:Evidence[]}) {
-  return files.length>0&&<ul className="weekly-evidence">{files.map(({path,href})=>
-    <li key={path}>{href?<a href={href}><EvidenceName path={path}/></a>:<EvidenceName path={path}/>}</li>)}</ul>;
+export function reviewEvidenceLabel({path,href}:Evidence) {
+  const name=path.split('/').at(-1)||path;
+  const page=href?.match(/#page=([1-9]\d*)$/)?.[1];
+  const kind=evidenceKind(path);
+  const label=kind==='Receipt'&&/\.(jpe?g|png|heic|webp)$/i.test(name)?'Receipt photo':
+    kind==='Statement'&&/^CardStatement-/i.test(name)?'Card statement':name;
+  return page?`${label}, page ${page}`:label;
+}
+
+export function ReviewEvidence({files=[],descriptive=false}:{files?:Evidence[];descriptive?:boolean}) {
+  const unique=new Map(files.map(file=>[descriptive&&file.href||file.path,file]));
+  const labels=[...unique.values()].map(reviewEvidenceLabel);
+  return unique.size>0&&<ul className="weekly-evidence">{[...unique].map(([key,{path,href}],index)=>{
+    const label=labels[index], repeated=labels.indexOf(label)!==labels.lastIndexOf(label);
+    const name=descriptive&&!repeated?<span title={path}>{label}</span>:<EvidenceName path={path}/>;
+    return <li key={key}>{href?<a href={href}>{name}</a>:name}</li>;
+  })}</ul>;
 }
 
 const eventLabel = (item:ReviewEvent) => item.kind==='review-message'?(item.actor==='user'?'Owner answer':'Reviewer'):

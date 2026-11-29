@@ -864,9 +864,12 @@ A weekly review batch appends its `review` and `rule-review` verdicts and one
 `weekly-review-run` marker in the same verified audit-only commit. Each verdict
 links to the marker by `run_id` and one-based `batch`. Line IDs can receive a
 verdict once. Rule verdicts list their originating audit IDs in `rule_sources`.
-An in-app `issue` includes `decide`, issued evidence IDs, a typed suggestion and
-an optional pair of choices. New records also keep `evidence_refs` with the
-server-issued ID, relative evidence path and pinned revision for each citation.
+An in-app `issue` includes a short `title`, one to three `points`, a `decide`
+question, issued evidence IDs, a typed suggestion and optional choices. The
+audit also keeps a joined `note` and, for an expense finding, the `entry_id`.
+Other lines covered by that finding record a `covered` verdict with its
+`review_issue_id` in the same batch. `evidence_refs` keeps the server-issued
+ID, relative evidence path and pinned revision for each citation.
 An entry or rule suggestion holds its server-assigned ID, target ID, target
 version and checked editor form. A question-only suggestion may include a reason
 why its proposed form could not be used.

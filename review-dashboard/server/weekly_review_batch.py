@@ -17,8 +17,8 @@ import audit
 import audit_changes
 from ledger_lock import ledger_lock
 from review_lookup import (ReviewLookup, committed_snapshot, encode, evidence_paths,
-                           git, issue_grant, lookup_calls, recorded_revision, review_task)
-from review_decisions import QUESTION, check_suggestion, rule_form_schema, suggestions_current
+                           git, issue_grant, line_entry_ids, lookup_calls, recorded_revision, review_task)
+from review_decisions import QUESTION, check_suggestion, issue_target, rule_form_schema, suggestions_current
 from store import entries, ledger_models, load, read_json
 from weekly_review_report import carry_answers, carry_events, carry_plan, carry_scope, reject_repeated_finding, CARRY_SCHEMA
 
@@ -37,22 +37,45 @@ def save(path, value):
         os.close(directory)
 
 
+def related_lines(lines):
+    """Keep connected audit lines together, in order of their first occurrence."""
+    parents, by_entry = {}, {}
+
+    def first(identity):
+        while parents[identity] != identity:
+            parents[identity] = parents[parents[identity]]
+            identity = parents[identity]
+        return identity
+
+    for row in lines:
+        identity = row['id']
+        parents[identity] = identity
+        for entry in line_entry_ids(row):
+            parents[first(identity)] = first(by_entry.setdefault(entry, identity))
+    related = {}
+    for row in lines:
+        related.setdefault(first(row['id']), []).append(row)
+    return related.values()
+
+
 def batches(lines, rules, entry_rules):
     active = {r['id'] for r in rules if r['lifecycle'] != 'removed'}
     groups, group = [], []
-    for row in lines:
+    for related in related_lines(lines):
+        row = related[0]
         paths = evidence_paths(row)
-        solo = row['kind'] in ('statement', 'change') or len(paths) > 1 or any(p.lower().endswith('.pdf') for p in paths)
+        solo = len(related) > 1 or row['kind'] in ('statement', 'change') or len(paths) > 1 or any(
+            p.lower().endswith('.pdf') for p in paths)
         if group and (solo or len(group) == 3):
-            groups.append(group)
+            groups.append((group, False))
             group = []
         if solo:
-            groups.append([row])
+            groups.append((related, len(related) > 1))
         else:
             group.append(row)
     if group:
-        groups.append(group)
-    for group in groups:
+        groups.append((group, False))
+    for group, linked_lines in groups:
         obligations = {}
         for row in group:
             if row['kind'] != 'change':
@@ -60,7 +83,8 @@ def batches(lines, rules, entry_rules):
                 for identity in sorted(linked & active):
                     obligations.setdefault(identity, []).append(row['id'])
         items = list(obligations.items())
-        yield dict(lines=[row['id'] for row in group], rules=dict(items[:3]))
+        yield dict(lines=[row['id'] for row in group], rules=dict(items[:3]),
+                   **({'linked_lines': True} if linked_lines else {}))
         yield from (dict(lines=[], rules=dict(items[i:i+3])) for i in range(3, len(items), 3))
 
 
@@ -115,7 +139,8 @@ def remaining(batch, records, rules, plan):
 def scope(root, work, revision, snapshot, batch, *, documents=None):
     lines = list(dict.fromkeys([*batch['lines'], *(s for sources in batch['rules'].values() for s in sources)]))
     documents = load(snapshot) if documents is None else documents
-    grant = issue_grant(root, work, revision, lines, rules=batch['rules'], snapshot=snapshot, documents=documents)
+    grant = issue_grant(root, work, revision, lines, rules=batch['rules'], snapshot=snapshot, documents=documents,
+                        line_limit=max(3, len(lines)))
     review = ReviewLookup(root, grant)
     review.documents = documents
     required = {line: [('audit_line', [line])] for line in lines}
@@ -148,25 +173,35 @@ def object_schema(**properties):
     return dict(type='object', properties=properties, required=list(properties), additionalProperties=False)
 
 
-TEXT = dict(type='string', minLength=1, maxLength=600)
+def prose(length):
+    return {
+        'type': 'string', 'minLength': 1, 'maxLength': length,
+        'not': {'pattern': r'\b(?:[A-Fa-f0-9]{16}|[A-Fa-f0-9]{32})\b|[Bb][Ii][Ll][Ll][Ss]/|[Dd][Aa][Tt][Aa]/'},
+    }
+
+
+TEXT = prose(600)
 ID = dict(type='string', pattern='^[0-9a-f]{32}$')
 TARGET = dict(type='string', pattern='^[0-9a-f]{16}$')
 SUGGESTION = dict(anyOf=[{'const': QUESTION},
                         object_schema(kind={'const': 'entry'}, target=TARGET, answer={'type': 'object'}),
                         object_schema(kind={'const': 'rule'}, target=TARGET, form={'type': 'object'})])
 LINE = object_schema(line=ID, verdict={'const': 'ok'}, note=TEXT)
-ISSUE = object_schema(line=ID, verdict={'const': 'issue'}, note=TEXT, decide=TEXT,
+ISSUE = object_schema(line=ID, verdict={'const': 'issue'}, title=prose(60), decide=prose(140),
+                      points=dict(type='array', items=prose(160), minItems=1, maxItems=3),
                       evidence=dict(type='array', items=ID, uniqueItems=True), suggestion=SUGGESTION,
                       choices=dict(anyOf=[dict(type='array', items=TEXT, minItems=2, maxItems=2), {'type': 'null'}]))
 ISSUE['required'].remove('choices')
-SCHEMA = object_schema(lines=dict(type='array', maxItems=3, items=dict(anyOf=[LINE, ISSUE])),
+COVERED = object_schema(line=ID, verdict={'const': 'covered'}, issue_line=ID)
+SCHEMA = object_schema(lines=dict(type='array', items=dict(anyOf=[LINE, ISSUE, COVERED])),
                        rules=dict(type='array', maxItems=3, items=object_schema(
                            rule=dict(type='string', pattern='^[0-9a-f]{16}$'),
                            verdict={'enum': ['confirm', 'propose-removal']}, reason=TEXT)))
 
 
-def output_schema(root):
+def output_schema(root, line_limit=3):
     schema = deepcopy(SCHEMA)
+    schema['properties']['lines']['maxItems'] = line_limit
     issue = schema['properties']['lines']['items']['anyOf'][1]
     issue['required'].append('choices')
     _, entry, rule = issue['properties']['suggestion']['anyOf']
@@ -191,6 +226,20 @@ def validate(raw, batch, review, needed, receipt_path, overflow):
     carry = carry_answers(answer, batch.get('carry', []))
     if not Draft202012Validator(SCHEMA).is_valid(answer):
         raise ValueError('Use only the fields and verdicts in the review schema')
+    findings = {item['line']: item for item in answer['lines'] if item['verdict'] == 'issue'}
+    sources = {identity: {identity} for identity in findings}
+    targets = {identity: issue_target(review.lines.get(identity, {}), item['suggestion'])
+               for identity, item in findings.items()}
+    expenses = [target for target in targets.values() if target and target[0] == 'entry']
+    if len(expenses) != len(set(expenses)):
+        raise ValueError('Give one issue per expense and point related verdicts to it')
+    for item in answer['lines']:
+        if item['verdict'] == 'covered':
+            identity = item['issue_line']
+            target = targets.get(identity)
+            if not target or target[0] != 'entry' or target[1] not in line_entry_ids(review.lines.get(item['line'], {})):
+                raise ValueError('A covered line must point to an issue for the same expense in this batch')
+            sources[identity].add(item['line'])
     seen = set(receipt_path.read_text().splitlines()) if receipt_path.exists() else set()
     uncovered = {line: [call for call in calls if encode(call) not in seen] for line, calls in needed.items()}
     missing = {}
@@ -199,7 +248,7 @@ def validate(raw, batch, review, needed, receipt_path, overflow):
         if sorted(item[identifier] for item in answer[kind]) != sorted(expected):
             raise ValueError('Give exactly one verdict for every selected ID')
         for item in answer[kind]:
-            for key in {'note', 'reason', 'decide'} & item.keys():
+            for key in {'note', 'reason', 'decide', 'title'} & item.keys():
                 item[key] = item[key].strip()
                 if not item[key]:
                     raise ValueError('Notes, reasons and questions need concrete text')
@@ -211,10 +260,18 @@ def validate(raw, batch, review, needed, receipt_path, overflow):
                     raise ValueError('Both offered choices need text')
             identity = item[identifier]
             if item['verdict'] == 'issue':
+                item['points'] = [point.strip() for point in item['points']]
+                if not all(item['points']):
+                    raise ValueError('Every finding point needs concrete text')
+                item['note'] = ' '.join(item['points'])
+                if (target := targets[identity]) and target[0] == 'entry':
+                    item['entry_id'] = target[1]
                 reject_repeated_finding(item, batch.get('carry', []))
-                allowed = {e for e, source in review.grant.evidence.items() if source.get('line') == identity}
-                if set(item['evidence']) - allowed or (allowed and not item['evidence']):
-                    raise ValueError('Cite evidence IDs issued for that audit line')
+                allowed = {e: source for e, source in review.grant.evidence.items()
+                           if source['line'] in sources[identity]}
+                cited = set(item['evidence'])
+                if cited - allowed.keys() or {allowed[e]['line'] for e in cited} != {s['line'] for s in allowed.values()}:
+                    raise ValueError('Cite evidence IDs issued for each audit line covered by the issue')
             elif item['verdict'] == 'ok':
                 if identity in overflow:
                     raise ValueError(f'Audit line {identity} has too many evidence pages to review automatically. Report one issue.')
@@ -335,10 +392,12 @@ def _run_batch(settings, plan_path, batch_number, batch, one_turn, cancel, deadl
                               'On page_limit, read each review_audit_line for its required list. Follow next cursors to the end. '
                               'For confirm, make the calls in rule_requirements and the required calls for its source line IDs. '
                               'A null argument or evidence page 0 indicates an unavailable source. Report it as an issue. '
-                              'If evidence has too_many_pages, report one issue for that line about the page limit for automatic review. '
+                              'If evidence has too_many_pages, flag the page limit in the issue covering that line. '
                               'For statement_export, use the filed statement without asking for a new file. '
                               'Give verdicts only for these line IDs and rule IDs: '
                               + encode([selected['lines'], list(rules)]) + '. Other source lines are context. '
+                              'Use one issue per expense. Use covered with issue_line pointing to its issue verdict for each '
+                              'additional affected line. Cite evidence for all lines covered by that issue. '
                               'For issues, propose a complete ready entry answer or a complete rule form '
                               '(description, date, status, postings, schedule, amount, notes) only for a target from that source. '
                               'Use question-only when unsure and report any unavailable source.')
@@ -346,7 +405,7 @@ def _run_batch(settings, plan_path, batch_number, batch, one_turn, cancel, deadl
                         prompt += '\nThe previous answer failed the server checks. ' + error
                     if missing:
                         prompt += '\nMissing required calls by ID: ' + encode(missing)
-                    schema = output_schema(snapshot)
+                    schema = output_schema(snapshot, len(selected['lines']))
                     if effective.get('carry'):
                         prompt += context
                         schema['properties']['carry'] = CARRY_SCHEMA

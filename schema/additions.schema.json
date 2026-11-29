@@ -57,9 +57,12 @@
     "checked": {"type": "integer", "minimum": 0},
     "issues": {"type": "integer", "minimum": 0},
     "status": {"enum": ["batch", "completed", "empty", "partial"]},
-    "rule_sources": {"type": "array", "minItems": 1, "maxItems": 3, "uniqueItems": true,
+    "rule_sources": {"type": "array", "minItems": 1, "uniqueItems": true,
                      "items": {"$ref": "#/properties/id"}},
     "decide": {"$ref": "#/$defs/reviewText"},
+    "title": {"type": "string", "minLength": 1, "maxLength": 60},
+    "points": {"type": "array", "minItems": 1, "maxItems": 3,
+               "items": {"type": "string", "minLength": 1, "maxLength": 160}},
     "evidence": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/properties/id"}},
     "evidence_refs": {"type": "array", "uniqueItems": true, "items": {
       "type": "object", "required": ["id", "path", "revision"], "additionalProperties": false,
@@ -359,7 +362,8 @@
     "verdict": {
       "enum": [
         "ok",
-        "issue"
+        "issue",
+        "covered"
       ]
     },
     "note": {
@@ -1305,7 +1309,18 @@
     },
     {
       "if": {"required": ["review_issue_id"]},
-      "then": {"properties": {"kind": {"enum": ["review-message", "review-carry-over", "review-resolution", "correction", "rule"]}}}
+      "then": {"properties": {"kind": {"enum": ["review", "review-message", "review-carry-over", "review-resolution", "correction", "rule"]}}}
+    },
+    {
+      "if": {"anyOf": [{"required": ["review_issue_id"], "properties": {"kind": {"const": "review"}}},
+                       {"required": ["verdict"], "properties": {"verdict": {"const": "covered"}}}]},
+      "then": {"required": ["run_id", "review_issue_id"],
+               "properties": {"kind": {"const": "review"}, "verdict": {"const": "covered"}}}
+    },
+    {
+      "if": {"anyOf": [{"required": ["title"]}, {"required": ["points"]}]},
+      "then": {"required": ["run_id", "title", "points"],
+               "properties": {"kind": {"const": "review"}, "verdict": {"const": "issue"}}}
     },
     {
       "if": {"required": ["evidence_refs"]},
@@ -1639,7 +1654,7 @@
             "legacy",
             "baseline",
             "run_id", "batch", "trigger", "slot", "started", "ended", "adapter", "model", "effort",
-            "period", "checked", "issues", "status", "rule_sources", "decide", "evidence", "choices", "suggestion", "evidence_refs",
+            "period", "checked", "issues", "status", "rule_sources", "decide", "title", "points", "evidence", "choices", "suggestion", "evidence_refs",
             "review_issue_id", "review_suggestion_id", "review_suggestion_edited", "review_proposal_id",
             "reply_to", "message_evidence", "prior_turns", "report"
           ]
