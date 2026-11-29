@@ -167,7 +167,7 @@ def billed_shares(amounts, billed):
     return shares
 
 
-def convert(entry, row, account):
+def conversion_allocation(entry, row, account):
     currency = next(p['commodity'] for p in entry['postings'] if p['account'] == account)
     old = card_amount(entry, account)
     original = foreign(entry, currency)
@@ -180,9 +180,15 @@ def convert(entry, row, account):
     net = sum((Decimal(p['amount']) for p in foreign_posts), Decimal(0))
     if (net > 0) != (row['direction'] == 'Debit'):
         raise ValueError('The billed amount can\'t balance these postings: the card charge and the foreign amount point opposite ways. Use Edit entry.')
+    return currency, old, [format(abs(share), 'f') for share in shares]
+
+
+def convert(entry, row, account):
+    currency, old, shares = conversion_allocation(entry, row, account)
+    foreign_posts = (p for p in entry['postings'] if p['commodity'] == row['foreignCurrency'])
     for p, share in zip(foreign_posts, shares):
         # A total cost is positive; hledger applies the posting's sign.
-        p['cost'] = dict(amount=format(abs(share), 'f'), commodity=currency, per='total')
+        p['cost'] = dict(amount=share, commodity=currency, per='total')
     for p in entry['postings']:
         if p['account'] == account:
             p['amount'] = '-' + row['amount'] if row['direction'] == 'Debit' else row['amount']

@@ -75,7 +75,12 @@ legacy month-card filenames remain readable.
    reading may recover extraction failures but must pass the same totals checks.
 4. Apply files the PDF under `Bills/<period-end>/`, writes membership, summary and
    reconciliation rows, appends an audit event and commits under the ledger lock.
-   Schema and membership checks still run; a failed apply rolls back.
+   The optional Rust planner builds the whole change from the locked checklist
+   before filing anything. The adapter checks the original clean revision and
+   upload again before staging the change. Schema and membership checks still run.
+   A failed Apply rolls back until its result is saved. If journal cleanup fails
+   after that point, the worker retries cleanup and then removes the upload.
+   First-run import uses the same Apply for each statement in order.
 
 `parse_pdf(path, expected_last4='')` combines PDFium extraction and parsing.
 `parse_text(text, expected_last4='')` is useful for adapting and testing a reader
@@ -93,5 +98,6 @@ The optional arguments default to `LEDGER_DIR/data/statements` and its
 `extracted.json`. Output keeps the reconciliation CLI's `statements` and
 `transactions` shape, with decimal-string amounts and explicit foreign currency.
 `organize_statement_pdfs.py` can file PDFs named by that export; read the selected
-ledger's entry policy before moving evidence. These batch tools do not apply
-transactions. They are separate from the server's locked Apply operation.
+ledger's entry policy before moving evidence. These batch tools prepare files for manual use. With the wheel enabled, Rust
+plans the export and the PDF moves through the staged format 2 adapter. PDF moves
+are checked as a batch before filing. Use `EXPENSES_CORE=0` for the Python paths.

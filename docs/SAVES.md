@@ -115,11 +115,12 @@ exact amount, currency and payee; ambiguous payments leave the rule alone withou
 failing Apply. Bill-paid events retain the statement file and doubts. Card and
 bank rollback restore the rule, bill and audit alongside all other store changes.
 
-Statement matching builds the ordered actual list and signature/linked-history
-indexes once under the lock, then updates the affected linked buckets and rule
-objects as rows are consumed. Per-row effects copy only their changed rule.
-The same locked audit snapshot is passed through bill and statement appends.
-All typed validation, per-entry strict checks and the final checked commit remain.
+With the Rust wheel enabled, Apply plans the full change before filing evidence.
+The adapter pins the clean revision when Apply acquires the lock and checks it
+again before the first durable write. The Python payment path builds its
+signature and linked-history indexes once under the lock. Both paths use the
+same locked audit snapshot for bill and statement appends and run the existing
+typed validation, per-entry strict checks and final checked commit.
 
 ## Dashboard publication
 

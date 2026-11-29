@@ -186,7 +186,7 @@ def payment_choice(root, draft, prepared):
     return None
 
 
-def addition_effects(root, entry_id, draft, *, documents=None, lines=None, persist=True, statement=False, batch=None, billing_period=None, update_rule=False):
+def addition_effects(root, entry_id, draft, *, documents=None, lines=None, persist=True, statement=False, batch=None, billing_period=None, update_rule=False, use_core=True):
     """Checked addition effects; statement batches validate and persist once at the end."""
     documents=load(root) if documents is None else documents
     rules=documents[root/'data/forecast.json']; before=deepcopy(rules) if batch is None else []
@@ -199,7 +199,7 @@ def addition_effects(root, entry_id, draft, *, documents=None, lines=None, persi
     entry_before=deepcopy(entry)
     from rules_commands import addition
     planned = addition(root, documents, actual, entry, draft, billing_period, update_rule,
-                       statement=statement, batch=batch) if batch is None or statement else None
+                       statement=statement, batch=batch) if use_core and (batch is None or statement) else None
     if planned is not None:
         if persist:
             validate(documents, root)
@@ -302,7 +302,7 @@ def addition_effects(root, entry_id, draft, *, documents=None, lines=None, persi
                 **({'paid_bill':paid_bill} if paid_bill else {}))
 
 
-def statement_effects(root, entry_ids, session, *, documents, lines=None):
+def statement_effects(root, entry_ids, session, *, documents, lines=None, use_core=True):
     """Link a statement's unlinked payments in its existing checked transaction.
 
     Reuse the caller's documents and validate/persist the final batch once. The
@@ -330,7 +330,8 @@ def statement_effects(root, entry_ids, session, *, documents, lines=None):
     for entry in sorted(payments, key=lambda e: e['date']):
         batch.pending.remove(entry['id'])
         previous = deepcopy(entry)
-        result = addition_effects(root, entry['id'], context, documents=documents, lines=lines, persist=False, statement=True, batch=batch)
+        result = addition_effects(root, entry['id'], context, documents=documents, lines=lines, persist=False,
+                                  statement=True, batch=batch, use_core=use_core)
         if entry != previous:
             changed_years.add(entry['date'][:4])
         if result.get('paid_bill'):

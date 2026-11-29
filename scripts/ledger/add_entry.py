@@ -52,13 +52,24 @@ def add_entry(entry: dict, *, root: Path = ROOT, dry_run: bool = False, document
 
 
 def _check_and_stage(entry, root, documents, path, dry_run, inputs):
+    check_entry(entry, root, documents)
+    if inputs:
+        inputs.check()
+    if not dry_run:
+        dump(path, documents[path])
+    return entry['id']
+
+
+def check_entry(entry, root, documents, *, planned_evidence=()):
+    """Check a proposed store and the new entry without staging either."""
     validate(documents, root)
     declared = set(documents[root / 'data/accounts.json']['accounts'])
     for posting in entry['postings']:
         if posting['account'] not in declared:
             raise ValueError(f"Undeclared account: {posting['account']}")
     for source in entry['evidence']:
-        if source.startswith('Bills/') and ('..' in Path(source).parts or not (root / source).is_file()):
+        if source.startswith('Bills/') and ('..' in Path(source).parts or
+                                            source not in planned_evidence and not (root / source).is_file()):
             raise ValueError(f'Missing or invalid evidence path: {source}')
     # Check the complete proposed store so balance assertions retain their history.
     try:
@@ -68,12 +79,6 @@ def _check_and_stage(entry, root, documents, path, dry_run, inputs):
         if error.refusal:
             raise_failure(documents, root, candidate=entry, detail=str(error), problems=error.problems)
         raise ValueError('Proposed entry fails the strict ledger check: ' + str(error)) from None
-    # All input checks precede writes, including dry runs. Same-day order remains stable.
-    if inputs:
-        inputs.check()
-    if not dry_run:
-        dump(path, documents[path])
-    return entry['id']
 
 
 def main(argv=None) -> None:
