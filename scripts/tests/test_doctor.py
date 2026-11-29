@@ -104,6 +104,19 @@ class DoctorFixture(unittest.TestCase):
 
 
 class DoctorTests(DoctorFixture):
+    def test_stale_served_frontend_warns(self):
+        dist = self.app / 'review-dashboard/dist'
+        dist.mkdir()
+        (dist / 'index.html').touch()
+        stamp = dist / '.app-version'
+        stamp.write_text('0.0.0\n')
+        frontend = self.rows()['Dashboard']
+        self.assertEqual(frontend.status, 'warn')
+        self.assertIn('0.0.0', frontend.detail)
+        self.assertIn(self.rows()['AgentExpense'].detail, frontend.detail)
+        stamp.unlink()
+        self.assertIn('version stamp is missing', self.rows()['Dashboard'].detail)
+
     def test_ready_machine_without_a_ledger_reports_information_only(self):
         rows = self.rows()
         self.assertEqual({name: row.status for name, row in rows.items()}, {

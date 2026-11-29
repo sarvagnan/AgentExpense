@@ -47,13 +47,21 @@ unless run with `--pre`, and the GitHub release is marked as a pre-release.
 
 ## Updating an installation
 
-From the application folder on the computer that runs AgentExpense, with the ledger
-selected as usual (`LEDGER_DIR` or `ledger/`):
+Run the updater from the application folder on the computer that runs AgentExpense.
 
 ```sh
 make update               # shows what changed, then asks
 make update ARGS="--yes"  # no question
 ```
+
+The updater uses the shell's `LEDGER_DIR` or the application's `ledger/` folder.
+If neither selects a ledger, it uses the absolute `LEDGER_DIR` from the service
+named in `local.json`. It reads the systemd user unit's `Environment=` settings
+or the loaded launchd agent's plist. It stops if the configured service cannot
+be inspected or selects a different ledger.
+When updating from a release older than this change, export the service's
+`LEDGER_DIR` before running `make update` because the installed updater starts
+the process.
 
 Other options: `--to vX.Y.Z` picks a release other than the newest (never an older
 one), `--pre` includes pre-releases, `--remote NAME` reads tags from another remote.
@@ -76,11 +84,11 @@ one), `--pre` includes pre-releases, `--remote NAME` reads tags from another rem
    interpreter in line with the release's lockfiles and interpreter pin, and to
    install the verified Rust wheel for this release and platform;
 7. runs the release's `make doctor`, then `make upgrade-ledger` for the selected ledger;
-8. runs `make update-checks` to check version agreement (`make check-version`).
-   With a selected ledger, it runs `make verify-data` (journal generation, strict
-   checks and the optional hledger check) and `make build-dashboard` (dashboard
-   data and build). If no ledger is selected, it reports that after checking the
-   versions.
+8. runs `make update-checks` to check version agreement (`make check-version`),
+   rebuild the frontend and check its built version stamp against `VERSION`.
+   With a ledger, it first runs `make verify-data` (journal generation, strict
+   checks and the optional hledger check) and generates dashboard data. Otherwise
+   it prints a warning and builds the frontend without ledger data.
 9. restarts the server when `local.json` names a service, and waits until it stays up:
 
    ```json
@@ -96,8 +104,12 @@ returns the checkout to where it was (your branch, if you were on one), reinstal
 release's dependencies where they differ, restores the prior Rust installation from
 its local checkpoint, restores the ledger to its checkpoint
 (`jj op restore` or `git reset --keep`) if nothing else has committed since the upgrade,
-rebuilds the journal and dashboard, and restarts a configured service. It then prints
+rebuilds the previous frontend and, when a ledger is selected, its journal and
+dashboard data, and restarts a configured service. It then prints
 the step that failed and each part it restored, or each part it couldn't.
+
+`make doctor` warns if the installed frontend is unstamped or its version differs
+from the application's `VERSION`.
 
 Format 2 can continue with Python if the optional wheel is unavailable or fails
 verification. Retry `make install` once the GitHub release is published or use the

@@ -12,6 +12,8 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+- Discover the configured service's ledger during updates, rebuild the frontend even without a ledger, and check that the build matches the release. When updating from an older release, export the service's `LEDGER_DIR` first.
+- Keep Add typing responsive by deferring suggestions and recovery writes and isolating the results list and navigation from keystrokes.
 - Install verified Rust release wheels on Linux x86_64 and macOS arm64 with `make install` or `make update`. Update rollback restores the previous wheel, and `make doctor` reports which backend is active.
 - Extend the format 3 rehearsal to statement Apply and store historical review evidence as verified ledger-local files.
 - Refuse saves when their ledger inputs change during planning, recheck affected Queue items before saving shorter time limits, and roll back both audit rows when saving a paid bill crosses UTC New Year.

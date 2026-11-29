@@ -21,6 +21,19 @@ def read_version(application=APPLICATION):
     return value
 
 
+def frontend_problem(version, application=APPLICATION):
+    dist = Path(application) / 'review-dashboard/dist'
+    try:
+        built = (dist / '.app-version').read_text().strip() if (dist / 'index.html').is_file() else ''
+    except (OSError, UnicodeError):
+        built = ''
+    if not SEMVER.fullmatch(built):
+        return f'Built frontend version stamp is missing or invalid (application {version}).'
+    if built != version:
+        return f'Built frontend version {built} differs from application {version}.'
+    return None
+
+
 def wheel_version(version):
     """Python wheel spelling of the release versions we publish."""
     return re.sub(r'-rc\.(\d+)$', r'rc\1', version)
@@ -144,6 +157,13 @@ def node_pin_problems(application=APPLICATION, package=None):
 
 
 def main():
+    if sys.argv[1:] == ['--frontend']:
+        version = read_version()
+        if problem := frontend_problem(version):
+            print(problem, file=sys.stderr)
+            return 1
+        print(f'Built frontend matches application {version}.')
+        return 0
     found = problems()
     if found:
         print('Version check failed:', *found, sep='\n  ', file=sys.stderr)

@@ -1,4 +1,4 @@
-import { createReadStream, statSync } from 'node:fs';
+import { createReadStream, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import {dashboardDataPath} from '../scripts/dashboard-data.mjs';
 import { ledgerRoot } from '../scripts/project-paths.mjs';
@@ -58,5 +58,12 @@ export default defineConfig(({ command, isPreview }) => ({
       : undefined,
   },
   preview: { host: '127.0.0.1' },
-  plugins: [react(), evidence()],
+  plugins: [react(), evidence(), {
+    name: 'application-version',
+    apply: 'build',
+    generateBundle() {
+      const version = readFileSync(new URL('../VERSION', import.meta.url), 'utf8').trim();
+      this.emitFile({ type: 'asset', fileName: '.app-version', source: version + '\n' });
+    },
+  }],
 }));

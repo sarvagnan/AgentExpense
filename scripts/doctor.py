@@ -335,7 +335,14 @@ def diagnose(application=APPLICATION, environ=None, python_version=None):
     application = Path(application)
     environ = dict(os.environ if environ is None else environ)
     python_version = tuple(sys.version_info[:3] if python_version is None else python_version)
-    return [check_app(application), check_python(python_version), *check_node(application, environ),
+    app = check_app(application)
+    frontend = []
+    if app.status != FAIL and (application / 'review-dashboard/dist').exists():
+        version = check_version.read_version(application)
+        problem = check_version.frontend_problem(version, application)
+        frontend.append(Row('Dashboard', WARN, problem, 'make build-dashboard') if problem else
+                        Row('Dashboard', OK, f'frontend matches application {version}'))
+    return [app, *frontend, check_python(python_version), *check_node(application, environ),
             *check_tools(environ), *check_rust(application, environ), *check_python_download(application, environ),
             check_ledger(application, environ), *check_entry_rules(selected_ledger(application, environ)),
             check_npm_packages(application),

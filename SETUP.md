@@ -325,10 +325,16 @@ For `make update` to restart a service after an update, name it in `local.json`:
 ## 9. Updates
 
 `make update` moves the application to the newest release, checks version agreement
-and installs the matching verified Rust wheel on supported platforms.
-When a ledger is selected, it upgrades the format if needed, verifies the ledger and
-builds the dashboard. It rolls everything back, including the prior wheel, if a
-step fails after checkout.
+and installs the matching verified Rust wheel on supported platforms. It always
+rebuilds the frontend and checks that the build matches the release.
+It selects a ledger from `LEDGER_DIR`, the application's `ledger/` folder, or
+the absolute `LEDGER_DIR` in the service named in `local.json`. If the service
+and the shell select different ledgers, the updater stops. Export the service's
+`LEDGER_DIR` explicitly when running the updater from an older release that
+doesn't discover the service ledger.
+With a ledger, the updater upgrades the format if needed, verifies the ledger
+and generates dashboard data. If a step fails after checkout, it restores the
+previous release, rebuilds its frontend and restores the ledger and wheel.
 The dashboard can also show when a newer release exists, but that contacts GitHub
 once a day, so it is off unless `local.json` turns it on
 (`{"updates": {"notice": true}}`). See [docs/RELEASING.md](docs/RELEASING.md).

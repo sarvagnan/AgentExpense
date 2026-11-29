@@ -4,7 +4,9 @@ The end-to-end update between tagged releases is test_update.py (make test-updat
 """
 from argparse import Namespace
 from pathlib import Path
+import plistlib
 import sys
+import tempfile
 from types import SimpleNamespace
 import unittest
 
@@ -27,6 +29,35 @@ class Clock:
 
 
 class ServiceTests(unittest.TestCase):
+    def test_systemd_reads_quoted_ledger_path(self):
+        def run(command, **options):
+            self.assertEqual(command, ['systemctl', '--user', 'show', '-p', 'Environment', '--value',
+                                       'expense-dashboard.service'])
+            return SimpleNamespace(returncode=0, stdout='OTHER=setting "LEDGER_DIR=/tmp/fictional ledger"\n')
+
+        service = update.Service('systemd', 'expense-dashboard.service', run=run)
+        self.assertEqual(service.ledger_path(), Path('/tmp/fictional ledger').resolve())
+
+    def test_launchd_reads_ledger_from_loaded_plist(self):
+        with tempfile.TemporaryDirectory() as folder:
+            definition = Path(folder) / 'fictional service.plist'
+            definition.write_bytes(plistlib.dumps({'EnvironmentVariables': {'LEDGER_DIR': '/tmp/fictional ledger'}}))
+
+            def run(command, **options):
+                self.assertEqual(command, ['launchctl', 'print', 'gui/501/org.example.agentexpense'])
+                return SimpleNamespace(returncode=0, stdout=f'\tpath = {definition}\n')
+
+            service = update.Service('launchd', 'org.example.agentexpense', run=run, uid=501)
+            self.assertEqual(service.ledger_path(), Path('/tmp/fictional ledger').resolve())
+
+    def test_unreadable_service_is_a_refusal(self):
+        def run(command, **options):
+            return SimpleNamespace(returncode=1, stdout='')
+
+        service = update.Service('systemd', 'expense-dashboard.service', run=run)
+        with self.assertRaisesRegex(update.Refusal, 'expense-dashboard.service could not be inspected'):
+            service.ledger_path()
+
     def service(self, kind, states, *, restart_code=0):
         self.clock, self.commands = Clock(), []
         states = iter(states)
@@ -98,6 +129,16 @@ class ServiceTests(unittest.TestCase):
 
 
 class EnvironmentTests(unittest.TestCase):
+    def test_refuses_a_shell_ledger_different_from_the_service_ledger(self):
+        with tempfile.TemporaryDirectory() as folder:
+            ledger = Path(folder) / 'shell'
+            service = SimpleNamespace(ledger_path=lambda: Path(folder) / 'service',
+                                      describe=lambda: 'The configured service')
+            updater = update.Updater(Namespace(yes=True), application=folder, environ={'LEDGER_DIR': str(ledger)},
+                                     service_factory=lambda *_: service)
+            with self.assertRaisesRegex(update.Refusal, 'LEDGER_DIR.*differs'):
+                updater.ledger_root(('systemd', 'expense-dashboard.service'))
+
     def test_each_make_run_is_its_own(self):
         # make passes command-line variables on in MAKEFLAGS; ARGS=--yes must not reach upgrade-ledger.
         environ = {'MAKEFLAGS': ' -- ARGS=--yes', 'MFLAGS': '', 'MAKEOVERRIDES': '${-*-command-variables-*-}', 'MAKELEVEL': '1',
