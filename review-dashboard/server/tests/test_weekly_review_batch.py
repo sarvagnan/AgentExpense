@@ -90,6 +90,75 @@ class WeeklyReviewBatchTests(Fixture):
         (self.ledger / 'Bills/later.png').write_bytes(pinned_receipt)
         self.assertEqual(self.run_batch(path, adapter, one_turn=True)['status'], 'committed')
 
+    def test_review_opens_the_filed_statement_for_an_interest_entry_moved_by_hand(self):
+        from support import metadata
+        from audit_changes import change_line
+        from store import read_json
+        from weekly_review_batch import freeze_run
+
+        account, income = 'Assets:Bank:Cedar', 'Income:Interest'
+        path = self.ledger / 'data/accounts.json'
+        accounts = read_json(path)
+        accounts['accounts'].update({account: metadata(account, kind='bank', currency='INR', label='Cedar Current'),
+                                     income: {}, 'Equity:Opening Balances': {}})
+        dump(path, accounts)
+        source, receipt = 'Bills/cedar-statement.csv', 'Bills/cedar-receipt.md'
+        opening = entry('1' * 16, '2026-09-30', 'Cedar opening',
+                        [posting(account, '1000.00', **{'assert': dict(amount='1000.00', commodity='INR')}),
+                         posting('Equity:Opening Balances', '-1000.00')])
+        interest = entry('2' * 16, '2026-10-28', 'Cedar interest', [posting(account, '75.00'), posting(income, '-75.00')],
+                         evidence=[source, receipt])
+        closing = entry('3' * 16, '2026-10-31', 'Closing balance',
+                        [posting(account, '0.00', **{'assert': dict(amount='1075.00', commodity='INR')})], evidence=[source])
+        expenses = self.ledger / 'data/expenses/2026.json'
+        dump(expenses, [opening, interest, closing])
+        printed = 'Date,Description,Amount\n2026-10-28,Cedar interest,75.00\n'
+        (self.ledger / source).write_text(printed)
+        (self.ledger / receipt).write_text('Fictional interest receipt')
+        member = dict(date=interest['date'], serial='1', description='Cedar interest', amount='75.00', direction='Credit',
+                      citation=dict(sheet='CSV', row=2), reference=None, balance='1075.00', disposition='recorded',
+                      **{'entry-id': interest['id'], 'review-candidates': []})
+        summary = dict(kind='bank', id='4' * 16, account=account, start='2026-10-01', end='2026-10-31',
+                       source=source, debits='0.00', credits='75.00', rows=1, members=[member], reader='generic-csv',
+                       **{'opening-balance': '1000.00', 'closing-balance': '1075.00', 'source-balance-style': None,
+                          'assertion-id': closing['id']})
+        dump(self.ledger / 'data/card-statements.json', [summary])
+        self.checkpoint('File the fictional Cedar statement')
+        interest['date'] = '2026-10-29'
+        dump(expenses, [opening, interest, closing])
+        self.checkpoint('Move the interest entry by one day')
+        revision = self.jj('log', '-r', 'main', '--no-graph', '-T', 'commit_id')
+        hand = change_line(self.ledger, revision, 'user', recorded=True)
+        audit.append(self.ledger, hand)
+        self.checkpoint('Record who moved the fictional entry')
+
+        def inspect(task):
+            call = task.lookups.call
+            pending, = call('review_pending', {})['items']
+            call('review_audit_line', {'line_id': hand['id']})
+            call('review_revision', {'line_id': hand['id']})
+            actual = json.loads(call('review_entry', {'entry_id': interest['id']})['data'])
+            self.assertEqual(actual['statements'][0]['members'][0]['citation'], dict(sheet='CSV', row=2))
+            handles = {actual['evidence'][handle]['label']: handle for handle in pending['evidence_ids']}
+            statement = call('review_evidence', {'evidence_id': handles['cedar-statement.csv']})
+            self.assertEqual(json.loads(statement['data'])['text'], printed)
+            return Result(dict(lines=[dict(line=hand['id'], verdict='issue', title='Check the interest date',
+                                           points=['The interest date moved by one day.'], decide='Which date belongs here?',
+                                           evidence=[handles['cedar-receipt.md']], suggestion={'kind': 'question-only'})], rules=[]))
+
+        adapter = self.reviewer(None)
+        adapter.run.side_effect = inspect
+        plan = freeze_run(self.settings)
+        self.assertEqual(self.run_batch(plan, adapter, one_turn=True)['status'], 'prepared')
+        result = self.run_batch(plan, adapter, one_turn=True)
+        self.assertEqual(result['status'], 'committed', result)
+        with self.client(worker=False) as client:
+            queue = client.get('/api/drafts?include_added=true&include_review=true').json()['review']['items']
+        finding = next(item for item in queue if item.get('finding_title') == 'Check the interest date')
+        statement, = [link for link in finding['links'] if link['kind'] == 'statement']
+        self.assertEqual(statement['label'], 'Cedar Current statement · row 2')
+        self.assertIn('statement_row=1', statement['href'])
+
     def test_review_links_two_verdicts_to_one_expense_issue(self):
         from weekly_review_batch import freeze_run
 

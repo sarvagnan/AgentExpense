@@ -12,6 +12,7 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+- Queue shows what weekly review suggestions change, lets you apply them directly or edit first, and adds one-tap answers, optional follow-up questions, Keep all as is and links to filed statement rows.
 - Keep Add typing responsive by deferring suggestions and recovery writes and isolating the results list and navigation from keystrokes.
 - Install verified Rust release wheels on Linux x86_64 and macOS arm64 with `make install` or `make update`. Update rollback restores the previous wheel, and `make doctor` reports which backend is active.
 - Extend the format 3 rehearsal to statement Apply and store historical review evidence as verified ledger-local files.

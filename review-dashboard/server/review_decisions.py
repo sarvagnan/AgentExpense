@@ -106,7 +106,33 @@ def save_link(rows, body, kind, target, version, form, *, extras=False):
         if version != suggestion['version'] or body.get('version') != version:
             raise ValueError(STALE)
         link['review_suggestion_edited'] = extras or form != suggestion['form']
+    if 'review_direct' in body and (body['review_direct'] is not True or not link or link['review_suggestion_edited']):
+        raise ValueError('Direct Apply requires the exact displayed suggestion. Use Edit first to make changes.')
     return link
+
+
+def entry_card_limit(entry, form, baseline, new_accounts):
+    proposed = form['entry']
+    if entry['date'] != proposed['date'] and any(Path(path).parent == Path('Bills', entry['date']) for path in entry['evidence']):
+        return 'Changing the date can move filed evidence.'
+    if entry['rule']:
+        return 'Saving can also change the linked rule.'
+    if proposed['postings'] != baseline['entry']['postings'] and any(
+            p['assert'] or p['notes'] or (p['cost'] or {}).get('per') == 'unit' for p in entry['postings']):
+        return 'Changing these postings can affect their prices, notes, or balance checks.'
+    if form.get('account-metadata') or any(account.startswith(('Assets:', 'Liabilities:')) for account in new_accounts):
+        return 'New account settings need review.'
+    return None
+
+
+def rule_card_limit(rule, form):
+    if set(form) != EDIT_FIELDS or not isinstance(form['schedule'], dict):
+        return 'Some rule details need review in the editor.'
+    if 'varies' in (rule['amount'], form['amount']):
+        return 'Saving can recalculate the rule’s variable amount.'
+    if form['date'] != form['schedule'].get('from'):
+        return 'The schedule can change the rule’s date.'
+    return None
 
 
 def targets(source):
@@ -216,7 +242,7 @@ def suggestions_current(settings, review, answer):
 
 @lru_cache(maxsize=4)
 def queue(settings, revision):
-    from review_lookup import committed_snapshot, evidence_paths, statement_matches
+    from review_lookup import committed_snapshot, entry_statements, evidence_paths, statement_matches
     from rules_service import review_proposals
     from transactions import payment_details
     root, base = settings.ledger, settings.base_path
@@ -253,11 +279,28 @@ def queue(settings, revision):
         source = by_id.get(source_id, {'kind': 'unknown'})
         entry_ids, rule_ids = targets(source)
         links = [dict(href=base + 'explorer/?' + urlencode(dict(month=actual[i]['date'][:7], entry=i)),
-                      kind='entry', id=i, label=actual[i]['description']) for i in sorted(entry_ids & actual.keys())]
+                      kind='entry', id=i, label=actual[i]['description'],
+                      balance_check=any(p['assert'] for p in actual[i]['postings'])) for i in sorted(entry_ids & actual.keys())]
         links.extend(dict(href=base + 'forecast/?section=rules#rule-' + i, kind='rule', id=i,
                           label=rules[i]['description']) for i in sorted(rule_ids & rules.keys()))
-        links.extend(dict(href=base + 'queue/?' + urlencode(dict(filed=s['end'], account=s['account'])),
-                          kind='statement', id=s['id']) for s in statements if statement_matches(source, s))
+        filed = {(s['id'], None): (s, {}) for s in statements if statement_matches(source, s)}
+        for identity in sorted(entry_ids & actual.keys()):
+            for summary, members in entry_statements(actual[identity], statements):
+                for member in members or [{}]:
+                    filed[summary['id'], member.get('serial')] = (summary, member)
+        for (identity, serial), (summary, member) in filed.items():
+            citation = member.get('citation') or {}
+            label = accounts[summary['account']].get('label') or summary['account'].split(':')[-1]
+            place = (f"row {citation['row']}" if 'row' in citation else
+                     f"page {citation['page']}, line {citation['line']}" if 'line' in citation else
+                     f'row {serial}' if serial else None)
+            query = dict(filed=summary['end'], account=summary['account'])
+            if serial:
+                query['statement_row'] = serial
+            links.append(dict(href=base + 'queue/?' + urlencode(query), kind='statement', id=identity,
+                              label=f'{label} statement · {place}' if place else f'{label} statement'))
+        if source.get('commit'):
+            links.append(dict(kind='change', id=source['commit'], href=base + 'api/review/sources/' + source_id))
         evidence = row.get('evidence_refs', [dict(path=p) for p in sorted(evidence_paths(source))])
         target = ('entry', row['entry_id']) if row.get('entry_id') else issue_target(
             source, by_id[row['id']].get('suggestion', QUESTION))
@@ -270,13 +313,27 @@ def queue(settings, revision):
                 totals, used = payment_details(entry, accounts)
                 details['entry'] = dict(date=entry['date'], totals={code: str(value) for code, value in totals.items()},
                                         accounts=used)
+        suggestion = row.get('suggestion', QUESTION)
+        suggested_target = suggestion.get('target')
+        if suggestion['kind'] == 'entry' and suggested_target in actual:
+            entry = actual[suggested_target]
+            baseline = wire_entry(settings, entry)
+            form = suggestion['form']
+            new_accounts = sorted(set(form['new-accounts']) - accounts.keys())
+            suggestion = dict(suggestion, baseline=baseline,
+                              outdated=entry_hash(entry) != suggestion['version'],
+                              new_accounts=new_accounts, direct_limit=entry_card_limit(entry, form, baseline, new_accounts))
+        elif suggestion['kind'] == 'rule' and suggested_target in rules:
+            rule = rules[suggested_target]
+            suggestion = dict(suggestion, baseline={key: rule[key] for key in EDIT_FIELDS},
+                              outdated=digest(rule) != suggestion['version'], direct_limit=rule_card_limit(rule, suggestion['form']))
         items.append(dict(id=row['id'], kind='review-issue', time=row['time'], note=row['note'],
                           title=(primary and primary['label']) or source_title(source), finding_title=row.get('title'),
                           points=row.get('points'), target=':'.join(target) if target else None,
                           first_raised=row['time'] if row['id'] in carried else None,
                           decide=questions.get(row['id'], row.get('decide', 'Review the cited record.')),
                           choices=None if row['id'] in questions else row.get('choices'),
-                          suggestion=row.get('suggestion', QUESTION), evidence=display_evidence(evidence, base), links=links,
+                          suggestion=suggestion, evidence=display_evidence(evidence, base), links=links,
                           source_href=base + 'api/review/sources/' + source_id,
                           related_sources=[dict(id=i, href=base + 'api/review/sources/' + i)
                                            for i in covered.get(row['id'], [])], **details))

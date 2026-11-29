@@ -696,7 +696,7 @@ def operate(settings, op_id, body, *, clock=None):
     if not re.fullmatch(r'[0-9a-f]{32}',op_id): raise ValueError('Use a unique 32-hex operation id')
     if not isinstance(body,dict): raise ValueError('Supply an operation object')
     allowed={'action','rule_id','rule','version','entry_id','client_time','client_zone','bill','text','draft_id','amount_anyway',
-             'review_issue_id','review_suggestion_id','review_proposal_id'}
+             'review_issue_id','review_suggestion_id','review_proposal_id','review_direct'}
     if set(body)-allowed: raise ValueError('Unknown rule operation field')
     if 'amount_anyway' in body and type(body['amount_anyway']) is not bool: raise ValueError('amount_anyway must be boolean')
     from draft_time import client_context
@@ -736,10 +736,12 @@ def operate(settings, op_id, body, *, clock=None):
         ignored=ignored_entries(lines)
         actual=[e for e in entries(documents) if e['id'] not in ignored]
         accounts=documents[root/'data/accounts.json']['accounts']; action=body.get('action');rule=next((r for r in rules if r['id']==body.get('rule_id')),None)
-        from review_decisions import STALE, save_link
+        from review_decisions import STALE, rule_card_limit, save_link
         link = save_link(lines, body, 'rule', body.get('rule_id'), digest(rule) if rule else None, body.get('rule'))
         if link and action != 'edited':
             raise ValueError(STALE)
+        if body.get('review_direct') and (limit := rule_card_limit(rule, body['rule'])):
+            raise ValueError(limit + ' Open Edit first to review the changes.')
         if action in ('removed', 'kept') or 'review_proposal_id' in body:
             proposal = review_proposals(lines)[0].get(body.get('rule_id'), {})
             pin = body.get('review_proposal_id')

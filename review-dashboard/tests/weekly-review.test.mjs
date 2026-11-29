@@ -12,7 +12,7 @@ test('owner help uses the weekly review controls and Queue action labels',async(
     [settings,['Run a review every week']],
     [review,['Review now','Retry summary']],
     [queue,['Needs you','In progress']],
-    [issue,['Apply suggestion','Keep as is','Answer','Explain more','Who made this change?','You','An agent']],
+    [issue,['Apply','Edit first','Keep all as is','Keep as is','Answer','Explain more','Who made this change?','You','An agent']],
   ]){
     for(const label of labels){
       assert.ok(source.includes(label),`Dashboard label changed: ${label}`);

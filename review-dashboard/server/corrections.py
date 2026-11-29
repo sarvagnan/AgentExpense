@@ -142,7 +142,7 @@ def prepare_replacement(settings, draft, editable, declarations, *, documents, c
 
 def apply(settings, entry_id, op_id, body, *, drafts=None, actor='user', trailer=None, prepare_receipt=None, defer=None):
     if not re.fullmatch('[0-9a-f]{32}',op_id) or not re.fullmatch('[0-9a-f]{16}',entry_id): raise ValueError('Invalid correction identity')
-    allowed={'version','proposal','sources','reason','approved_accounts','draft_id','receipt','review_issue_id','review_suggestion_id'}
+    allowed={'version','proposal','sources','reason','approved_accounts','draft_id','receipt','review_issue_id','review_suggestion_id','review_direct'}
     if not isinstance(body,dict) or set(body)-allowed: raise ValueError('Unknown correction field')
     if not isinstance(body.get('reason',''),str) or len(body.get('reason',''))>10000: raise ValueError('Enter a short correction reason')
     from audit import TEXT, reject_invisible
@@ -211,6 +211,16 @@ def apply(settings, entry_id, op_id, body, *, drafts=None, actor='user', trailer
         after['evidence'].extend(str(t.relative_to(root)) for t in targets)
         moves=move_evidence(docs,root,before,after)
         copies=[(drafts.folder(body['draft_id'])/'files'/file['name'],target) for file,target in zip(draft['files'],targets)]
+        if body.get('review_direct'):
+            from answers import person_amounts, to_form
+            from review_decisions import entry_card_limit
+            form = body['proposal']
+            if limit := entry_card_limit(before, form, wire_entry(settings, before), new_accounts):
+                raise ValueError(limit + ' Open Edit first to review the changes.')
+            shown = to_form(person_amounts(form), root)['entry']
+            shown['notes'] = [line for note in shown['notes'] for line in note.split('\n')]
+            if copies or moves or body.get('draft_id') or receipt or wire_entry(settings, after)['entry'] != shown:
+                raise ValueError('The checked save would make additional changes. Open Edit first to review them.')
         before_rules=documents[root/'data/forecast.json']
         audit = None
 

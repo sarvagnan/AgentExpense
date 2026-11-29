@@ -781,6 +781,12 @@ def confirmed_balances(body: dict):
     from corrections import wire_entry
     proposal=wire_entry(settings,paid);proposal['entry']['date']='2026-10-30';proposal['attachment-names']=[]
     data=json.loads(config.read_text());data['steps']=[dict(answer=proposal)];config.write_text(json.dumps(data));config.with_suffix('.count').unlink(missing_ok=True)
+    if body.get('review_link'):
+        from reconcile_statement import reconciliation_path
+        path = reconciliation_path(settings.ledger,summary['end'],account,declarations['accounts'][account])
+        filed = dict(rows=[dict(serial='1', date=paid['date'], description=paid['description'], amount='100.00',
+                               direction='Debit', citation=dict(sheet='CSV', row=2), page=1)])
+        update_settings(settings,lambda:{path:filed},{},'Fictional stored statement row')
     return dict(account=account,currency=currency,entry_id=paid['id'],rule_id=rule['id'],proposal=proposal)
 
 
@@ -1205,20 +1211,46 @@ def weekly_review_issue(body: dict | None = None):
     from corrections import wire_entry
     from ledger_lock import ledger_lock
     from replacements import entry_hash
-    from review_decisions import owner_transaction
+    from review_decisions import EDIT_FIELDS, owner_transaction
+    from rules_service import digest
     from store import entries, load
 
-    entry_id = review_action_scenario()['ids'][0]
+    options = body or {}
+    entry_id = options.get('entry_id') or review_action_scenario()['ids'][0]
     entry = next(row for row in entries(load(settings.ledger)) if row['id'] == entry_id)
+    if options.get('move_evidence'):
+        evidence = f"Bills/{entry['date']}/workshop-receipt.md"
+        path = settings.ledger/'data/expenses'/f"{entry['date'][:4]}.json"
+        entry['evidence'] = [evidence]
+        update_settings(settings, lambda:{path: [entry if item['id'] == entry_id else item for item in read_json(path)]},
+                        {}, 'Fictional receipt for review', files={settings.ledger/evidence: b'Fictional workshop receipt\n'})
     baseline = wire_entry(settings, entry)
     form = wire_entry(settings, entry)
-    form['entry']['description'] = 'Paper Kite Workshop'
+    if options.get('notes_only') or options.get('with_notes'):
+        form['entry']['notes'].append('The receipt confirms the shop name.')
+    if not options.get('notes_only'):
+        form['entry']['description'] = 'Paper Kite Workshop'
+    if options.get('move_evidence'):
+        form['entry']['date'] = '2026-10-02'
     source = event('draft', draft_id=secrets.token_hex(16), outcome='failed', entry_id=entry_id,
                    text='Meadow receipt', saved_at=None, pieces=None, files=[], questions=[],
                    runs=[], proposal=None, doubts=[], check_errors=[], error=None)
     suggestion = dict(kind='entry', id=secrets.token_hex(16), target=entry_id, version=entry_hash(entry), form=form)
+    if options.get('rule'):
+        recurring = store_rule('2026-12-01', 'Meadow standing payment', entry['postings'], id='000000000000b101')
+        path = settings.ledger/'data/forecast.json'
+        update_settings(settings, lambda:{path: [*read_json(path), recurring]}, {}, 'Fictional rule for weekly review')
+        source['entry_id'] = None
+        source['rule_id'] = recurring['id']
+        suggestion.update(kind='rule', target=recurring['id'], version=digest(recurring),
+                          form={**{key: recurring[key] for key in EDIT_FIELDS}, 'notes': ['The payment repeats each month.']})
+    note = 'Confirm the shop on the receipt.'
+    if options.get('legacy_text'):
+        note += (f" The hand change 68ab56ef moves {entry['description']} {entry_id} and "
+                 'assertion a67bcd1234567890 to the next day.')
     finding = event('review', line_id=source['id'], verdict='issue', reviewer='Offline fixture reviewer',
-                    note='Confirm the shop on the receipt.', decide='Which shop was this?', suggestion=suggestion)
+                    note=note, decide='Which shop was this?', suggestion=suggestion,
+                    choices=['Keep the recorded shop', 'Use the name on the receipt'])
     rows = [source, finding]
     duplicate = None
     if (body or {}).get('duplicate'):
@@ -1238,7 +1270,7 @@ def weekly_review_issue(body: dict | None = None):
         tx.journal.parent.mkdir(parents=True, exist_ok=True)
         tx.publish_audit(rows, 'Fictional weekly review finding', fd)
     return fixture_refresh(dict(id=finding['id'], duplicate=duplicate and duplicate['id'], entry_id=entry_id,
-                                suggestion_id=suggestion['id'], saved=baseline['entry']['description']))
+                                suggestion_id=suggestion['id'], target=suggestion['target'], saved=baseline['entry']['description']))
 
 
 uvicorn.run(app,host='127.0.0.1',port=settings.port,log_level='warning',timeout_keep_alive=900)

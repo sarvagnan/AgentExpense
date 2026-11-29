@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {forward,hold,settleTasks,withoutValidator} from './held.mjs';
+import {expectInjectedHttp} from './expected-errors.mjs';
 import {fixtureContext} from './suites.mjs';
 
 const runId = 'a'.repeat(32);
@@ -119,7 +120,105 @@ export async function runWeeklyReview({page:shared,base,persona,theme,expect,rec
 export async function runWeeklyReviewIssue({page,base,expect,go,control,refresh,record,snap,quiesce}) {
   await quiesce();
   await control('reset-review',{});
-  const grouped = await control('weekly-review-issue',{duplicate:true});
+  const direct = await control('weekly-review-issue',{with_notes:true,legacy_text:true});
+  await go('queue/?review_issue_id='+direct.id);
+  const directCard=page.getByRole('article',{name:'Review item'});
+  await expect(directCard.getByText(new RegExp(`your hand change moves ${direct.saved} and the balance check to the next day`,'i'))).toBeVisible();
+  await expect(directCard).not.toContainText(/\b[a-f0-9]{8,40}\b/i);
+  record('weekly-review-legacy-text-resolves-ids-without-repeating-names');
+  const summary=directCard.getByRole('region',{name:'Suggested fix'});
+  await expect(summary.getByText('Meadow receipt → Paper Kite Workshop',{exact:true})).toBeVisible();
+  const note='The receipt confirms the shop name.';
+  await expect(summary.getByText(note,{exact:true})).toBeVisible();
+  const correction=page.waitForResponse(res=>res.url().includes(`/entries/${direct.entry_id}/corrections/`)&&res.ok());
+  void correction.catch(()=>{});
+  await directCard.getByRole('button',{name:'Apply',exact:true}).click();
+  const saved=await correction;
+  const result=await saved.json();
+  assert.deepEqual(result.changed,['description','notes']);
+  assert.equal(saved.request().postDataJSON().review_suggestion_id,direct.suggestion_id);
+  const audit=await page.request.get(base+'api/review/sources/'+result.audit_id);
+  assert.ok(audit.ok(),await audit.text());
+  const {before,after}=await audit.json();
+  assert.deepEqual(after,{...before,description:'Paper Kite Workshop',notes:[...before.notes,note]});
+  await expect(directCard.getByText('1 finding closed',{exact:true})).toBeVisible();
+  record('weekly-review-shows-and-applies-exactly-the-description-and-note-changes');
+  await quiesce();
+  await control('reset-review',{});
+  const hidden=await control('weekly-review-issue',{move_evidence:true});
+  await go('queue/?review_issue_id='+hidden.id);
+  await expect(directCard.getByText(/Changing the date can move filed evidence/)).toBeVisible();
+  await expect(directCard.getByRole('button',{name:'Apply',exact:true})).toHaveCount(0);
+  const edit=directCard.getByRole('button',{name:'Edit first',exact:true});
+  await expect(edit).toBeEnabled();
+  const checked=await page.request.get(base+`api/review/issues/${hidden.id}/suggestion/${hidden.suggestion_id}`);
+  assert.ok(checked.ok(),await checked.text());
+  const {form,version}=await checked.json();
+  const refused=await page.request.post(base+`api/entries/${hidden.entry_id}/corrections/${crypto.randomUUID().replaceAll('-','')}`,{
+    data:{proposal:form,version,review_issue_id:hidden.id,review_suggestion_id:hidden.suggestion_id,review_direct:true,approved_accounts:[]},
+  });
+  assert.equal(refused.status(),409,await refused.text());
+  assert.match((await refused.json()).detail,/Changing the date can move filed evidence/);
+  record('weekly-review-requires-the-editor-for-a-change-with-unshown-evidence-effects');
+  await quiesce();
+  await control('reset-review',{});
+  const stale = await control('weekly-review-issue',{notes_only:true});
+  await go('queue/?review_issue_id='+stale.id);
+  const stalePath=`**/api/entries/${stale.entry_id}/corrections/*`;
+  const concurrentEdit=async route=>{
+    const {version,proposal}=route.request().postDataJSON();
+    proposal.entry.notes=['A newer owner note.'];
+    const response=await route.fetch({url:route.request().url().replace(/[^/]+$/,'d'.repeat(32)),
+      postData:{version,proposal,approved_accounts:[]}});
+    assert.equal(response.status(),200,await response.text());
+    expectInjectedHttp(page,route.request().url(),409);
+    await route.fallback();
+  };
+  await page.route(stalePath,concurrentEdit);
+  try {
+    await directCard.getByRole('button',{name:'Apply',exact:true}).click();
+    await expect(directCard.getByText('The saved record changed. Choose Explain more to request a fresh suggestion.')).toBeVisible();
+    await expect(directCard.getByRole('button',{name:'Apply',exact:true})).toHaveCount(0);
+  }finally{await page.unroute(stalePath,concurrentEdit);}
+  await directCard.getByRole('button',{name:'Explain more',exact:true}).click();
+  const question=directCard.getByLabel('What’s unclear? (optional)',{exact:true});
+  const ask=directCard.getByRole('button',{name:'Ask reviewer'});
+  await expect(question).toBeFocused();
+  await expect(ask).toBeEnabled();
+  await question.fill('Will the date affect the statement balance?');
+  const queue = '**/api/drafts?include_added=true&include_review=true';
+  const replyId='e'.repeat(32),failure='The fictional reviewer timed out.';
+  const heldReply=await hold(page,queue,{transform:body=>body});
+  const explained=page.waitForResponse(res=>res.url().includes(`/issues/${stale.id}/explain/`)&&res.ok());
+  void explained.catch(()=>{});
+  try {
+    await ask.click();
+    assert.deepEqual((await explained).request().postDataJSON(),{text:'Will the date affect the statement balance?'});
+    await heldReply.ready;
+    await expect(directCard.getByText('Waiting for the reviewer',{exact:true})).toBeVisible();
+    await expect(question).toHaveCount(0);
+  } finally {await heldReply.release();}
+  const retryPath=`**/api/review/issues/${stale.id}/retry/${replyId}`;
+  const retryReply=route=>route.fulfill({json:{reply_id:replyId}});
+  const failedReply=forward(page,async(response,route)=>{
+    const data=await response.json(),item=data.review.items.find(item=>item.id===stale.id);
+    Object.assign(item,{followup:'failed',reply_id:replyId,reason:failure});
+    await route.fulfill({response,headers:withoutValidator(response.headers()),json:data});
+  },{fetch:request=>({headers:withoutValidator(request.headers())})});
+  await page.route(retryPath,retryReply);
+  await page.route(queue,failedReply);
+  try {
+    await refresh();
+    await expect(directCard.getByText('Reviewer follow-up failed. '+failure)).toBeVisible();
+    const retried=page.waitForRequest(request=>request.url().endsWith('/retry/'+replyId));
+    void retried.catch(()=>{});
+    await directCard.getByRole('button',{name:'Retry',exact:true}).click();
+    assert.deepEqual((await retried).postDataJSON(),{});
+  } finally {await page.unroute(queue,failedReply);await page.unroute(retryPath,retryReply);}
+  record('weekly-review-stale-apply-refuses-and-explain-more-sends-the-question');
+  await quiesce();
+  await control('reset-review',{});
+  const grouped = await control('weekly-review-issue',{duplicate:true,with_notes:true});
   await go('queue/');
   const queueLinks = page.locator('a[href*="?review_issue_id="]');
   await expect(page.getByRole('region',{name:'Needs you'}).getByRole('link',{name:new RegExp(grouped.saved)}).and(queueLinks)).toHaveCount(1);
@@ -138,17 +237,13 @@ export async function runWeeklyReviewIssue({page,base,expect,go,control,refresh,
   for(const point of [first,finding]){
     await expect(point.getByRole('link',{name:'Audit line',exact:true})).toHaveAttribute('href',/\/api\/review\/sources\/[a-f0-9]{32}$/);
   }
-  const amount=(await card.locator('.weekly-entry-details').innerText()).split(' · ')[1];
   const suggestion=first.getByRole('region',{name:'Suggested fix',exact:true});
-  const postings=suggestion.locator('dl > div');
-  await expect(postings).toHaveCount(2);
-  await expect(postings.nth(0).locator('dt')).toHaveText('Review Coverage');
-  await expect(postings.nth(0).locator('dd')).toHaveText(amount);
-  await expect(postings.nth(1).locator('dt')).toHaveText('Willow Review');
-  await expect(postings.nth(1).locator('dd')).toHaveText('−'+amount);
+  await expect(suggestion.getByText('Meadow receipt → Paper Kite Workshop',{exact:true})).toBeVisible();
+  await expect(suggestion.getByText('The receipt confirms the shop name.',{exact:true})).toBeVisible();
+  await expect(suggestion.getByText('Amounts and accounts unchanged',{exact:true})).toBeVisible();
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'Grouped card fits the viewport');
   await snap('weekly-review-grouped-card');
-  const queue = '**/api/drafts?include_added=true&include_review=true';
+  record('weekly-review-grouped-suggestion-shows-the-description-and-note-changes');
   await finding.getByRole('button',{name:'Answer',exact:true}).click();
   const heldAnswer = finding.getByLabel('Your answer'), heldSend = finding.getByRole('button',{name:'Send answer'});
   const heldGroup = await hold(page,queue,{limit:10000,transform:body=>{
@@ -172,27 +267,95 @@ export async function runWeeklyReviewIssue({page,base,expect,go,control,refresh,
     for(const axis of ['x','y']) assert.ok(Math.abs(after[axis]-before[axis])<=2,axis);
   } finally {await heldGroup.release();}
   await finding.getByRole('button',{name:'Cancel',exact:true}).click();
+  await expect(heldAnswer).toHaveCount(0);
   await refresh();
   await page.waitForLoadState('networkidle');
-  await finding.getByRole('button',{name:'Keep as is',exact:true}).click();
   const afterKeep=await hold(page,queue,{limit:10000,transform:body=>body,
     accept:body=>!JSON.parse(body).review.items.some(row=>row.id===grouped.duplicate)});
   try {
     const kept = page.waitForRequest(request=>request.url().includes('/keep/')&&request.method()==='POST');
     void kept.catch(()=>{});
-    await page.getByRole('dialog',{name:'Keep as is'}).getByRole('button',{name:'Keep as is',exact:true}).click();
+    await finding.getByRole('button',{name:'Keep as is',exact:true}).click();
     assert.ok((await kept).url().includes('/issues/'+grouped.duplicate+'/keep/'));
+    await expect(page.getByRole('dialog',{name:'Keep as is'})).toHaveCount(0);
     await afterKeep.ready;
     await expect(finding).toHaveCount(0);
     await expect(first).toBeVisible();
     await expect(first.getByText('1 of 2',{exact:true})).toHaveCount(0);
+    await expect(card.getByText('1 finding closed, 1 left on this expense',{exact:true})).toBeVisible();
+    await expect(first.getByRole('heading',{name:firstTitle,exact:true})).toBeFocused();
   } finally {await afterKeep.release();}
   record('weekly-review-groups-stored-findings-and-keeps-decisions-separate');
+  const choice = page.waitForResponse(res=>res.url().includes(`/issues/${grouped.id}/answer/`)&&res.request().method()==='POST');
+  void choice.catch(()=>{});
+  await first.getByRole('button',{name:'Keep the recorded shop',exact:true}).click();
+  const answer=await choice;
+  assert.ok(answer.ok(),await answer.text());
+  assert.deepEqual(answer.request().postDataJSON(),{text:'Keep the recorded shop'});
+  const {audit_id:answerId}=await answer.json();
+  const answerSource=await page.request.get(base+'api/review/sources/'+answerId);
+  assert.ok(answerSource.ok(),await answerSource.text());
+  const message=await answerSource.json();
+  assert.equal(message.review_issue_id,grouped.id);
+  assert.equal(message.actor,'user');
+  assert.equal(message.text,'Keep the recorded shop');
+  record('weekly-review-choice-sends-owner-answer');
   await quiesce();
   await control('reset-review',{});
-  const seed = await control('weekly-review-issue',{carried:true});
+  const bulk = await control('weekly-review-issue',{duplicate:true});
+  await go('queue/?review_issue_id='+bulk.id);
+  const bulkKeep = card.getByRole('button',{name:'Keep all as is',exact:true});
+  const bulkRequests=[];
+  const bulkRoute=`**/api/review/issues/${bulk.duplicate}/keep/*`;
+  const interrupted=async route=>{
+    bulkRequests.push(route.request().url());
+    if(bulkRequests.length===1){
+      const result=await route.fetch();
+      assert.equal(result.status(),200);
+      await route.fulfill({status:200,contentType:'application/json',body:''});
+    }else await route.continue();
+  };
+  await page.route(bulkRoute,interrupted);
+  const firstKeep=page.waitForResponse(res=>res.url().includes(`/issues/${bulk.id}/keep/`)&&res.ok());
+  void firstKeep.catch(()=>{});
+  try {
+    await bulkKeep.click();
+    await firstKeep;
+    const retry=card.getByRole('button',{name:'Retry Keep all'});
+    await expect(retry).toBeEnabled();
+    const secondKeep=page.waitForResponse(res=>res.url().includes(`/issues/${bulk.duplicate}/keep/`)&&res.ok());
+    void secondKeep.catch(()=>{});
+    await retry.click();
+    assert.equal((await (await secondKeep).json()).replayed,true);
+    assert.equal(bulkRequests[0],bulkRequests[1]);
+    await expect(card.getByText('2 findings closed',{exact:true})).toBeVisible();
+    await expect(queueLinks).toHaveCount(0);
+    record('weekly-review-keep-all-replays-the-second-verdict-after-a-lost-response');
+  } finally {await page.unroute(bulkRoute,interrupted);}
+  await quiesce();
+  await control('reset-review',{});
+  const rule = await control('weekly-review-issue',{rule:true});
+  await go('queue/?review_issue_id='+rule.id);
+  await card.getByRole('button',{name:'Edit first',exact:true}).click();
+  const ruleEditor=page.getByRole('dialog',{name:'Edit rule'});
+  const ruleBanner=ruleEditor.getByRole('region',{name:'Weekly review suggestion'});
+  await expect(ruleBanner).toContainText(/Adds 1 note.*amounts and accounts unchanged/);
+  await expect(ruleBanner).toContainText('Save to apply it and close the finding.');
+  await expect(ruleEditor.getByLabel('Notes')).toHaveValue('The payment repeats each month.');
+  await ruleEditor.getByRole('button',{name:'Cancel',exact:true}).click();
+  await expect(ruleEditor).toHaveCount(0);
+  const ruleSave=page.waitForResponse(res=>res.url().includes('/rules/operations/')&&res.ok());
+  void ruleSave.catch(()=>{});
+  await card.getByRole('button',{name:'Apply',exact:true}).click();
+  const ruleBody=(await ruleSave).request().postDataJSON();
+  assert.equal(ruleBody.rule_id,rule.target);
+  assert.equal(ruleBody.review_suggestion_id,rule.suggestion_id);
+  await expect(card.getByText('1 finding closed',{exact:true})).toBeVisible();
+  record('weekly-review-rule-edit-first-opens-the-prefilled-banner-and-apply-closes');
+  await quiesce();
+  await control('reset-review',{});
+  const seed = await control('weekly-review-issue',{carried:true,with_notes:true});
   const url = 'queue/?review_issue_id='+seed.id;
-  const dialog = page.getByRole('dialog',{name:'Keep as is'});
   const issue = page.getByRole('article',{name:'Review item'});
   const cappedQueue = forward(page,async(response,route)=>{
     const payload=await response.json();
@@ -237,28 +400,25 @@ export async function runWeeklyReviewIssue({page,base,expect,go,control,refresh,
     await go(url);
     await expect(issue.getByRole('heading',{name:'What to decide'}).locator('..')).toContainText('Which shop was this?');
     await expect(issue.getByText(/Raised before/)).toBeVisible();
-    await expect(issue.getByText(/closes the issue without changing the entry and records your decision and any note/)).toBeVisible();
     const card=await issue.boundingBox(), buttons=[];
-    for(const name of ['Apply suggestion','Keep as is','Answer','Explain more']){
+    for(const name of ['Apply','Edit first','Keep as is','Answer','Explain more']){
       const rect=await issue.getByRole('button',{name,exact:true}).boundingBox();
       assert.ok(rect.x>card.x+8 && rect.x+rect.width<card.x+card.width-8,`${name} fits within the card padding`);
       buttons.push(rect);
     }
-    if(page.viewportSize().width>=1001)for(const rect of buttons)assert.ok(Math.abs(rect.y-buttons[0].y)<1,'The review actions share a row');
+    if(page.viewportSize().width>=1001)assert.ok(Math.abs(buttons[0].y-buttons[1].y)<1,'Apply and Edit first share a row');
     await snap('weekly-review-issue-actions');
     record('Carried issue actions fit inside the card and legacy issues omit the generic question');
-    await issue.getByRole('button',{name:'Apply suggestion'}).click();
+    await issue.getByRole('button',{name:'Edit first',exact:true}).click();
     const editor = page.getByRole('article',{name:'Edit entry'});
-    await expect(editor.getByLabel('Description',{exact:true})).toHaveValue('Paper Kite Workshop');
-    await expect(editor.getByText(/Saved.*Meadow receipt/)).toBeVisible();
+    await expect(editor.getByLabel('Description',{exact:true})).toHaveValue('Paper Kite Workshop',{timeout:15000});
+    const banner=editor.getByRole('region',{name:'Weekly review suggestion'});
+    await expect(banner).toContainText(/Changes description, Adds 1 note.*amounts and accounts unchanged/i);
+    await expect(banner).toContainText('Save to apply it and close the finding. Leaving without saving keeps it open.');
+    await snap('weekly-review-entry-suggestion-banner');
     await editor.getByRole('button',{name:'Back to review item'}).click();
-    await expect(issue.getByRole('button',{name:'Apply suggestion'})).toBeVisible();
+    await expect(issue.getByRole('button',{name:'Edit first',exact:true})).toBeVisible();
 
-    await issue.getByRole('button',{name:'Keep as is'}).click();
-    await expect(dialog.getByLabel('Resolution note (optional)')).toBeFocused();
-    await page.keyboard.press('Escape');
-    await expect(dialog).toHaveCount(0);
-    await expect(issue.getByRole('button',{name:'Keep as is'})).toBeFocused();
     await issue.getByRole('button',{name:'Answer',exact:true}).click();
     const answer = issue.getByLabel('Your answer'), send = issue.getByRole('button',{name:'Send answer'});
     const held = await hold(page,queue,{transform:body => {
@@ -288,8 +448,8 @@ export async function runWeeklyReviewIssue({page,base,expect,go,control,refresh,
     await expect(page.getByText('Owner answer',{exact:true})).toBeVisible();
 
     await go(url);
-    await issue.getByRole('button',{name:'Apply suggestion'}).click();
-    await expect(editor.getByLabel('Description',{exact:true})).toHaveValue('Paper Kite Workshop');
+    await issue.getByRole('button',{name:'Edit first',exact:true}).click();
+    await expect(editor.getByLabel('Description',{exact:true})).toHaveValue('Paper Kite Workshop',{timeout:15000});
     await editor.getByRole('button',{name:'Check entry'}).click();
     const saved = page.waitForRequest(request=>request.url().includes('/corrections/')&&request.method()==='POST');
     await editor.getByRole('button',{name:'Save',exact:true}).click();
@@ -299,6 +459,19 @@ export async function runWeeklyReviewIssue({page,base,expect,go,control,refresh,
     await page.getByText('Change history',{exact:true}).click();
     await expect(page.getByText('Correction saved',{exact:true})).toBeVisible();
     record('weekly-review-issue-editor-and-attachment');
+
+    await quiesce();
+    await control('reset-review',{});
+    const bank=await control('confirmed-balances',{review_link:true});
+    const bankFinding=await control('weekly-review-issue',{entry_id:bank.entry_id,notes_only:true});
+    await go('queue/?review_issue_id='+bankFinding.id);
+    const statement=issue.getByRole('link',{name:'Cedar Current statement · row 2',exact:true});
+    await expect(statement).toHaveAttribute('href',/statement_row=1/);
+    await statement.click();
+    await expect(page.locator('#filed-row-1')).toBeFocused();
+    await expect(page.locator('#filed-row-1')).toContainText('CSV · row 2');
+    await expect(page.getByRole('link',{name:'Open filed statement'})).toHaveAttribute('href',/cedar-statement\.csv$/);
+    record('weekly-review-opens-the-matched-row-of-an-uncited-statement');
   } finally {
     await quiesce();await control('reset-review',{});
   }

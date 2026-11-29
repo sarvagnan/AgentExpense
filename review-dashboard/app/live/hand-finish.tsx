@@ -10,6 +10,7 @@ import {dashboard} from '../data';
 import {Dialog,Icon,plural,copyAndAnnounce} from '../ui';
 import {accountFieldLabel} from '../account-labels';
 import {ExtensionFields} from '../extensions';
+import {SuggestionBanner} from '../review/suggestion-diff';
 import {api,apiUrl,fileUrl,upload,type Draft,type Proposal,type HandChecks,type CorrectionResult} from './api';
 
 const liveEditors=new Map<string,string>();
@@ -143,11 +144,8 @@ export default function HandFinish({draft,onDone,backLabel='Back to Queue',onCor
   const entry=form?.entry;
   return <article className="panel draft-detail hand-finish" aria-label={correction?'Edit entry':'Finish it yourself'}><div className="panel-header">{correction&&<button type="button" className="button" onClick={()=>void back()} disabled={busy&&!submitting.current}>{backLabel}</button>}<div><h2>{correction?correction.before.description||'Saved entry':'Finish it yourself'}</h2><p>{correction?'The saved entry keeps its identity and statement membership.':'Your form is kept in Queue. Activity renews this page’s 30-minute claim.'}</p></div></div><div className="panel-body">
 
-    {correction?.review_issue_id&&<section className="live-notice"><div><h3>Weekly review suggestion</h3>
-      <p>Saved description · {correction.before.description}</p>
-      <p>Saved postings · {correction.before.postings.map(p=>accountFieldLabel(p.account,dashboard.meta.accounts)+' '+p.amount+' '+p.commodity).join(' · ')}</p>
-      {error==='Suggestion is out of date'&&<button type="button" className="button" onClick={()=>void back()}>Back to review item for Explain more</button>}
-    </div></section>}
+    {correction?.review_issue_id&&correction.original_form&&draft.hand_form&&<SuggestionBanner before={correction.original_form} after={draft.hand_form}/>}
+    {correction?.review_issue_id&&error==='Suggestion is out of date'&&<button type="button" className="button" onClick={()=>void back()}>Back to review item for Explain more</button>}
     {changedUncertain&&<div className="live-notice" role="status"><p>The earlier correction may already be saved. Open the saved entry and compare it before saving these newer edits. <a href={`${import.meta.env.BASE_URL}explorer/?entry=${correction!.entry_id}`}>Open saved entry</a></p></div>}
     {staleRecovery&&<div className="live-notice" role="status"><div><strong>The saved entry changed</strong><p>Your kept edits are still below. Copy them before discarding them and starting from the current saved entry.</p><div className="notice-actions"><button type="button" className="button" onClick={()=>{const entry=latest.current?.entry;if(entry)void copyAndAnnounce([entry.date,entry.description,...entry.postings.map(posting=>`${posting.account}: ${posting.amount} ${posting.commodity}`),...entry.notes].join('\n'),'kept entry');}}>Copy kept entry</button><button type="button" className="button" disabled={!remoteForm.current} onClick={()=>{setSources(correction!.sources);setReason('');setNotesText(null);change(remoteForm.current!,correction!.version);}}>Discard kept edits</button></div></div></div>}
     {draft.ledger_fix&&<LedgerFixNotice fix={draft.ledger_fix} busy={busy||directBusy||unknownWrite||!!uncertainCorrection.current||!token.current} onDiscard={()=>void discard()}/>}

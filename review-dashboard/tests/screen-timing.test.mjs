@@ -137,6 +137,7 @@ function handHarness(directWrites={subscribeWrites:()=>()=>{},writeSnapshot:()=>
   handForm:(id,token,form,sources,reason)=>{calls.push(['form',id,token,form.entry.date,sources,reason]);return hold('form');},discard:(id,token)=>{calls.push(['discard',id,token]);return hold('discard');}};
  const element=(type,props)=>({type,props});
  const h=hookHarness('../app/live/hand-finish.tsx',{
+  '../review/suggestion-diff':{SuggestionBanner:()=>null},
   './direct-writes':directWrites,'./retained-state':'actual',
   './balance-refusal':{BalanceNotice:'notice',balanceSource:()=>''},'../date-time':{formatCalendarDate:x=>x},'../ui':{Dialog:'dialog',Icon:'icon',plural:(n,one)=>`${n} ${n===1?one:one+'s'}`},'../data':{dashboard:{meta:{ledger:{id:'fixture',defaultCurrency:'USD'},accounts:{}},transactions:[]}},'../account-labels':{accountFieldLabel:account=>account},'../extensions':{ExtensionFields:'extension-fields'},
   './api':{api,ApiError,apiUrl:path=>'/expenses/api/'+path,fileUrl:()=>'',upload:async()=>{}},'react/jsx-runtime':{jsx:element,jsxs:element,Fragment:'fragment'},
@@ -411,6 +412,7 @@ test('Rule editor passes its initiating interaction to the saved snapshot callba
   const held=deferred();let revision=0,accepted,closed=0;
   const element=(type,props)=>({type,props}),nodes=node=>!node||typeof node!=='object'?[]:Array.isArray(node)?node.flatMap(nodes):[node,...nodes(node.props?.children)];
   const h=hookHarness('../app/rule-editor.tsx',{
+   './review/suggestion-diff':{SuggestionBanner:()=>null},
    './live/interaction':{useInteractionSnapshot:value=>[value,{},()=>{}],useActionGuard:()=>({begin:()=>revision,unchanged:ticket=>ticket===revision,interaction:{}})},
    './data':{dashboard:{meta:{accounts:{'Assets:Bank:Willow':{kind:'bank',currency:'USD'},'Expenses:Classes':{}},ledger:{defaultCurrency:'USD'}}}},
    './date-time':{localDate:()=>'2026-11-01'},'./ui':{Dialog:'dialog',money:()=>'',dayLabel:x=>x,monthLong:x=>x,useDocumentScrollLock(){}},
