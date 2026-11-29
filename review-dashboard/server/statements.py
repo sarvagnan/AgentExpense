@@ -5,6 +5,7 @@ from decimal import Decimal
 from hashlib import sha256
 import io
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -18,10 +19,10 @@ import agent_timeouts
 from agent import now
 from draft_time import client_context, ensure_context
 from settings import APPLICATION
-from transactions import Transaction, jj, clean, refresh
+from transactions import Transaction, jj, refresh
 from ledger_lock import ledger_lock, LOCK_FD_ENV
 from store import commodities, load, entries, dump, empty_entry, new_id, posting as store_posting, store_paths
-from add_entry import add_entry
+from add_entry import check_entry
 from audit import event, append, audit_path, records
 sys.path.insert(0, str(APPLICATION / 'scripts/statements'))
 from statement_pdf import extract_text, recognised, card_identifier, printed_currency, account_currency
@@ -82,6 +83,7 @@ class Statements:
         self.mutex = threading.RLock()
         self.changed = threading.Condition(self.mutex)
         self.in_flight = set()
+        self.add_cleanup_candidates = {}
 
     def folder(self, identity):
         if not re.fullmatch('[a-f0-9]{32}', identity):
@@ -136,7 +138,9 @@ class Statements:
                 discarded = s.get('discarded_until') and datetime.fromisoformat(s['discarded_until']) <= datetime.now(timezone.utc)
                 if s.get('trashed_at') or s.get('audit_pending'): continue
                 if s['id'] not in self.in_flight and (completed or discarded):
-                    shutil.rmtree(self.folder(s['id']))
+                    folder = self.folder(s['id'])
+                    if not (folder/'transaction.json').exists():
+                        shutil.rmtree(folder)
 
     def create(self, data, original_name, upload_id=None, *, client_time=None, client_zone=None):
         context = client_context(client_time, client_zone)
@@ -171,6 +175,8 @@ class Statements:
         return session
 
     def remove_files(self, session):
+        if (self.folder(session['id'])/'transaction.json').exists():
+            return
         suffix = session.get('file_suffix','.pdf')
         for prefix in ('original','read'):
             (self.folder(session['id'])/(prefix+suffix)).unlink(missing_ok=True)
@@ -716,7 +722,23 @@ class Statements:
                 s['apply_started'] = bool(s.get('apply_started') or s.get('committed_result') or (self.folder(s['id'])/'transaction.json').exists())
                 self.put(s)
 
+    def cleanup_saved(self):
+        for journal in self.root.glob('*/transaction.json'):
+            try:
+                with ledger_lock(self.ledger, blocking=False):
+                    session = self.get(journal.parent.name)
+                    if session['state'] == 'applied' and session.get('committed_result'):
+                        StatementTransaction(self.settings, self, session).finish_add()
+                        self.remove_files(session)
+            except BlockingIOError:
+                return
+            except FileNotFoundError:
+                continue
+            except Exception:
+                logging.getLogger(__name__).exception('Saved statement journal recovery deferred')
+
     def work(self, stop_event, before=None):
+        self.cleanup_saved()
         with self.mutex:
             self.purge()
             sessions = self.all()
@@ -755,7 +777,7 @@ class Statements:
                             return True
                         s = latest
                     transaction = StatementTransaction(self.settings, self, s)
-                    recovered = s.get('committed_result') or transaction.recover()
+                    recovered = transaction.recover(add=True) or s.get('committed_result')
                     check = getattr(self, 'ledger_check', None)
                     refused, pending = (None, False) if recovered or not check else check.apply_guard((s.get('statement') or {}).get('account'))
                     if recovered:
@@ -770,7 +792,7 @@ class Statements:
                     elif pending:
                         s.update(waiting='Waiting for the ledger check of the latest save.', last_check=datetime.now(timezone.utc).timestamp())
                         self.put(s)
-                    elif not clean(self.ledger):
+                    elif not transaction.clean():
                         s.update(waiting='Waiting for other ledger changes to finish.', last_check=datetime.now(timezone.utc).timestamp())
                         self.put(s)
                     else:
@@ -817,7 +839,29 @@ class StatementTransaction(Transaction):
         super().__init__(settings, sessions, session)
         self.marker = 'Statement: ' + session['id']
 
+    def commit_statement(self, lock_fd, journal, result, message):
+        journal['result'] = result
+        self.save_journal(journal)
+        env = {**os.environ, 'LEDGER_DIR': str(self.root), LOCK_FD_ENV: str(lock_fd),
+               'EXPENSES_COMMIT_MESSAGE': message}
+        from save_timing import make_commit
+        completed = make_commit(self.settings.application, env, lock_fd)
+        if completed.returncode:
+            raise RuntimeError('The checked statement change failed; nothing was applied. '+(completed.stdout+completed.stderr)[-4000:])
+        result['commit_id'] = completed.stdout.strip()
+        self.data_candidate = getattr(completed, 'data_candidate', None)
+        self.draft['committed_result'] = result
+        try:
+            self.drafts.put(self.draft)
+        except BaseException:
+            self.draft.pop('committed_result', None)
+            raise
+
     def apply_statement(self, lock_fd):
+        from statement_commands import apply_plan, file_version
+
+        if self.baseline is None and not self.clean():
+            raise ValueError('Waiting for other ledger changes to finish.')
         s = self.draft
         import bookkeeping_policy
         bookkeeping_policy.read(self.settings)
@@ -825,6 +869,8 @@ class StatementTransaction(Transaction):
         if fingerprint(self.root) != s['fingerprint']:
             raise StaleChecklist('The ledger changed. Upload this statement again to rebuild the checklist.')
         statement, checklist = s['statement'], s['plan']['items']
+        upload = self.drafts.folder(s['id'])/('read'+(s['file_suffix'] if statement.get('kind') == 'bank' else '.pdf'))
+        upload_version = file_version(upload)
         if s.get('agent_verified'):
             import tempfile
             from statement_reading import safe_source, extract, verify
@@ -842,7 +888,7 @@ class StatementTransaction(Transaction):
                 statement['readerConfig'] = deepcopy(s['learning'])
         if statement.get('kind') == 'bank':
             from bank_statements import apply_bank
-            return apply_bank(self, documents, lock_fd)
+            return apply_bank(self, documents, lock_fd, upload=upload, upload_version=upload_version)
         account = select_account(documents, self.root, None if statement.get('accountAssigned') else statement.get('card_last4'), statement['account'])
         metadata = documents[self.root/'data/accounts.json']['accounts'][account]
         currency = metadata['currency']
@@ -859,6 +905,10 @@ class StatementTransaction(Transaction):
         reconciliation = reconciliation_path(self.root, statement['periodEnd'], account, metadata)
         if reconciliation.exists():
             raise ValueError('This reconciliation file already exists')
+        result = apply_plan(self, documents, lock_fd, account=account, label=label, currency=currency,
+                            upload=upload, upload_version=upload_version, target=target, reconciliation=reconciliation)
+        if result is not None:
+            return result
         opening = statement_opening(documents, self.root, statement)
         if opening:
             opening['evidence'] = [source]
@@ -868,7 +918,7 @@ class StatementTransaction(Transaction):
                                  self.root/'data/expenses'/f"{statement['periodStart'][:4]}.json"])
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(self.drafts.folder(s['id']) / 'read.pdf', target)
+            shutil.copyfile(upload, target)
             actuals = {e['id']:e for e in entries(documents)}
             changed, added, used = [], [], set()
             new_entries = []
@@ -939,7 +989,14 @@ class StatementTransaction(Transaction):
             for path, document in documents.items():
                 dump(path,document)
             for entry in new_entries:
-                added.append(add_entry(entry,root=self.root,documents=documents))
+                identity = entry['id'] = new_id(used_ids)
+                path = self.root/'data/expenses'/f"{entry['date'][:4]}.json"
+                items = documents.setdefault(path, [])
+                index = next((i for i, row in enumerate(items) if row['date'] > entry['date']), len(items))
+                items.insert(index, entry)
+                check_entry(entry, self.root, documents)
+                dump(path, items)
+                added.append(identity)
             if uncertain:
                 from review import link_pair
                 linked_documents = documents
@@ -956,23 +1013,14 @@ class StatementTransaction(Transaction):
             record['entry_ids']=changed+added+([opening['id']] if opening else [])
             from rules_service import statement_effects
             audit_lines=records(self.root)
-            changes=statement_effects(self.root,added,s,documents=documents,lines=audit_lines)
+            changes=statement_effects(self.root,added,s,documents=documents,lines=audit_lines,use_core=False)
             if changes:record['rule_changes']=changes
             append(self.root,record,lines=audit_lines)
             result=dict(entry_ids=record['entry_ids'],changed=len(changed),added=len(added),converted=sum(i['rule']=='foreign_currency' and (not i['decision'] or i['decision']['action']=='conversion') for i in checklist),source=source,end=statement['periodEnd'],audit_id=record['id'])
-            journal['result']=result
-            self.save_journal(journal)
             message=(f"Reconcile {label} statement ending {statement['periodEnd']}\n\nMatched {len(changed)} entries; converted {result['converted']}; added {len(added)}.\nSource: {source}\n{self.marker}\nAdded-by: dashboard statements ({s['extraction']})")
-            env={**os.environ,'LEDGER_DIR':str(self.root),LOCK_FD_ENV:str(lock_fd),'EXPENSES_COMMIT_MESSAGE':message}
-            from save_timing import make_commit
-            completed=make_commit(self.settings.application,env,lock_fd)
-            if completed.returncode:
-                raise RuntimeError('The checked statement change failed; nothing was applied. '+(completed.stdout+completed.stderr)[-4000:])
-            result['commit_id']=completed.stdout.strip()
-            s['committed_result']=result
-            self.drafts.put(s)
-            self.finish_commit(completed)
-            return result
+            self.commit_statement(lock_fd, journal, result, message)
         except BaseException:
             self.rollback(journal)
             raise
+        self.finish_add()
+        return result

@@ -1,18 +1,15 @@
 """Balance-style Apply using the existing lock, rollback journal and verified commit."""
 from copy import deepcopy
 from decimal import Decimal
-import os
 import shutil
-import subprocess
 from audit import event, append, audit_path, records
 from store import commodities, commodity_directive, empty_entry, entries, dump, new_id, posting, store_paths, validate
 from statement_readers import check_statement, signed, money_text, card_debt
 from reconcile_statement import reconciliation_path, card_amount
-from ledger_lock import LOCK_FD_ENV
-from transactions import jj
+from statement_commands import apply_plan
 
 
-def apply_bank(transaction, documents, lock_fd):
+def apply_bank(transaction, documents, lock_fd, *, upload, upload_version):
     from statements import statement_opening
     t, root, session = transaction, transaction.root, transaction.draft
     statement, checklist = session['statement'], session['plan']['items']
@@ -33,6 +30,11 @@ def apply_bank(transaction, documents, lock_fd):
     reconciliation = reconciliation_path(root, end, account, metadata)
     if reconciliation.exists():
         raise ValueError('This reconciliation file already exists')
+    label = metadata.get('label') or account.split(':')[-1]
+    result = apply_plan(t, documents, lock_fd, account=account, label=label, currency=currency,
+                        upload=upload, upload_version=upload_version, target=target, reconciliation=reconciliation)
+    if result is not None:
+        return result
     source = str(target.relative_to(root))
     record = event('statement', statement={**statement,'source':source}, counts=session['plan']['counts'], decisions=session['decisions'], entry_ids=[], extraction=session['extraction'], runs=session['runs'])
     paths = {root/'data/expenses'/f"{i['row']['date'][:4]}.json" for i in checklist}
@@ -40,7 +42,7 @@ def apply_bank(transaction, documents, lock_fd):
     journal = t.snapshot([*store_paths(root), root/'expense_ledger.ledger', target, reconciliation, audit_path(root,record), *paths])
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(t.drafts.folder(session['id'])/('read'+session['file_suffix']), target)
+        shutil.copyfile(upload, target)
         opening = statement_opening(documents, root, statement)
         if opening:
             opening['evidence'] = [source]
@@ -147,23 +149,14 @@ def apply_bank(transaction, documents, lock_fd):
         record['entry_ids'] = matched + added + ([] if card_debt(statement) else [assertion['id']]) + ([opening['id']] if opening else [])
         from rules_service import statement_effects
         audit_lines=records(root)
-        changes=statement_effects(root,added,session,documents=documents,lines=audit_lines)
+        changes=statement_effects(root,added,session,documents=documents,lines=audit_lines,use_core=False)
         if changes:record['rule_changes']=changes
         append(root,record,lines=audit_lines)
         result = dict(entry_ids=record['entry_ids'],changed=len(matched),added=len(added),converted=sum(i['rule']=='foreign_currency' and (i['decision'] or {}).get('action')=='conversion' for i in checklist),source=source,end=end,audit_id=record['id'],skipped=sum(m['disposition'] in ('already-in-ledger','pre-start','overlap-pending') for m in members))
-        journal['result'] = result
-        t.save_journal(journal)
-        label = metadata.get('label') or account.split(':')[-1]
         message = f"Reconcile {label} statement ending {end}\n\nMatched {len(matched)} entries; added {len(added)}; skipped {result['skipped']}.\nSource: {source}\n{t.marker}\nAdded-by: dashboard statements ({statement['reader']})"
-        from save_timing import make_commit
-        completed = make_commit(t.settings.application,{**os.environ,'LEDGER_DIR':str(root),LOCK_FD_ENV:str(lock_fd),'EXPENSES_COMMIT_MESSAGE':message},lock_fd)
-        if completed.returncode:
-            raise RuntimeError('The checked statement change failed; nothing was applied. '+(completed.stdout+completed.stderr)[-4000:])
-        result['commit_id'] = completed.stdout.strip()
-        session['committed_result'] = result
-        t.drafts.put(session)
-        t.finish_commit(completed)
-        return result
+        t.commit_statement(lock_fd, journal, result, message)
     except BaseException:
         t.rollback(journal)
         raise
+    t.finish_add()
+    return result

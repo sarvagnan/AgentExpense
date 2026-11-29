@@ -12,6 +12,7 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+- The optional Rust wheel plans card and balance-style statement Apply, including first-run imports, and terminal statement preparation through the format 2 adapter.
 - The optional Rust wheel plans recurring payments, rule changes and saved bills through the existing checked format 2 transactions.
 - The optional Rust wheel plans Add, staged entry additions, Edit and receipt corrections through their existing format 2 writers.
 - The optional Rust wheel plans ledger name and time-limit saves through the existing checked format 2 commit path. Set `EXPENSES_CORE=0` to use the Python planner.
