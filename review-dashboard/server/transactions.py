@@ -612,7 +612,28 @@ class Transaction:
         documents = prepared['documents']
         required = new if self.draft.get('finished_by') else prepared['new_roots']
         consent = self.draft.get('account_consent')
+        from add_edit_commands import copy_facts, evidence_for, plan_save
+        from proposal_consent import proposal_hash
+        from write_plan import WriteRefusal
+        command = dict(proposal_hash=proposal_hash(answer), prepared_hash=prepared['proposal_hash'],
+                       new_accounts=new, required_accounts=required, consent=consent)
+        usual = self.draft.get('usual_payment')
+
+        def context():
+            return dict(time=audit_record['time'], audit_id=audit_record['id'], operation_id=self.draft['id'],
+                        actor='user' if usual or self.draft.get('finished_by') else 'agent', saved_local=saved_local(self.draft),
+                        client_time=audit_record['client_time'], client_zone=audit_record['client_zone'])
+
         if required and (not consent or consent['proposal_hash'] != prepared['proposal_hash'] or set(required)-set(consent['accounts'])):
+            if not usual:
+                try:
+                    # Consent is checked before evidence or rule effects are prepared.
+                    plan_save(self, {'add': command}, lambda: dict(time='', audit_id='',
+                              operation_id=self.draft['id'], actor='user'))
+                except WriteRefusal as refusal:
+                    if refusal.code == 'account_consent':
+                        raise AccountError(str(refusal)) from None
+                    raise ProposalError(str(refusal)) from None
             raise AccountError('Approve the exact proposal before creating these accounts')
         if answer['entry'].get('original-amount') and not entry['original-amount']:
             notes = self.draft['runs'][-1].setdefault('normalisations', []) if self.draft['runs'] else self.draft.setdefault('normalisations', [])
@@ -621,10 +642,12 @@ class Transaction:
         targets = evidence_paths(answer, self.draft, self.root)
         entry['evidence'] = [str(p.relative_to(self.root)) for p in targets]
         from outcomes import draft_event
-        from audit import append, audit_path, records
+        from audit import records
         audit_lines = records(self.root)
         audit_record = draft_event(self.draft, 'added')
+        from rules_commands import core_enabled
         from rules_service import addition_effects
+        rust_rules = core_enabled()
         expense_path = self.root / 'data/expenses' / (entry['date'][:4] + '.json')
         changes = {expense_path: documents[expense_path]}
         if prepared['declarations_changed']:
@@ -636,12 +659,50 @@ class Transaction:
                                          update_rule=prepared.get('update_rule', False), persist=False)
         if recurring['rule_changes']:
             changes[self.root/'data/forecast.json'] = documents[self.root/'data/forecast.json']
-        journal = self.snapshot([audit_path(self.root, audit_record), *changes, self.root / 'expense_ledger.ledger', *targets])
-        try:
-            for file, target in zip(self.draft['files'], targets):
-                file_evidence(self.drafts.folder(self.draft['id']) / 'files' / file['name'], target)
-            for path, value in changes.items():
-                dump(path, value)
+        copies = [(self.drafts.folder(self.draft['id']) / 'files' / file['name'], target)
+                  for file, target in zip(self.draft['files'], targets)]
+
+        def bill_event(files):
+            from audit import event
+            from rules_service import digest
+            return event('rule', rule_action='bill-paid', rule_id=recurring['rule']['id'],
+                         request_id=self.draft['id'],
+                         request_hash=digest(dict(draft=self.draft['id'], bill=recurring['paid_bill'])),
+                         rule_changes=recurring['rule_changes'], bill=recurring['paid_bill'],
+                         text=self.draft['text'], files=files, doubts=audit_record['doubts'], entry_id=identity)
+
+        def state():
+            bill = None
+            if recurring.get('paid_bill'):
+                bill = bill_event(None)
+            return {'add': dict(
+                entry=entry, audit=audit_record, payment=payment(entry, declarations['accounts']),
+                copies=copy_facts(self.root, copies), declarations_changed=prepared['declarations_changed'],
+                questions=[q for q in self.draft['questions'] if q.get('answer') is not None],
+                doubts=answer['doubts'], model=self.settings.model, effort=self.settings.effort,
+                recurring=dict(result=recurring, bill_event=bill))}
+
+        def plan_documents():
+            return {**changes, expense_path: [row for row in changes[expense_path] if row['id'] != identity]}
+
+        # A wheel built before the rule planner still supports the W1 saves.
+        if not usual or rust_rules:
+            try:
+                planned = plan_save(self, {'add': command}, context, state=state, documents=plan_documents,
+                                    uploads=[source for source, _ in copies])
+            except WriteRefusal as refusal:
+                raise ProposalError(str(refusal)) from None
+            if planned:
+                def publish(plan):
+                    planned_copies, _ = evidence_for(self.root, plan)
+                    return self.publish_add(
+                        {self.root / path: value for path, value in plan['documents'].items()},
+                        planned_copies, plan['audit'], audit_lines, lock_fd,
+                        lambda: plan['receipt']['result'], lambda: plan['message'])
+
+                return planned(publish)
+
+        def reference_result():
             result = dict(outcome='ready', entry_id=identity, description=entry['description'],
                           new_accounts=new, sources=entry['evidence'], **payment(entry,declarations['accounts']))
             if recurring['rule'] or recurring['resume_rules']:
@@ -654,17 +715,35 @@ class Transaction:
                 result['usual_payment'] = deepcopy(self.draft['usual_payment'])
             audit_record['entry_id'] = identity
             audit_record['files'] = [dict(original_name=f['original_name'], **({'filed_path': result['sources'][i]} if i < len(result['sources']) else {})) for i, f in enumerate(self.draft['files'])]
-            append(self.root, audit_record, lines=audit_lines)
+            return result
+
+        def reference_rows():
+            yield audit_record
             if recurring.get('paid_bill'):
-                from audit import event
-                from rules_service import digest
-                append(self.root,event('rule',rule_action='bill-paid',rule_id=recurring['rule']['id'],
-                    request_id=self.draft['id'],request_hash=digest(dict(draft=self.draft['id'],bill=recurring['paid_bill'])),
-                    rule_changes=recurring['rule_changes'],bill=recurring['paid_bill'],text=self.draft['text'],
-                    files=audit_record['files'],doubts=audit_record['doubts'],entry_id=identity),lines=audit_lines)
+                yield bill_event(audit_record['files'])
+
+        return self.publish_add(
+            changes, copies, [audit_record], audit_lines, lock_fd, reference_result,
+            lambda: message_for(self.settings, self.draft, entry, new, answer, accounts=declarations['accounts']),
+            rows=reference_rows)
+
+    def publish_add(self, changes, copies, planned_rows, audit_lines, lock_fd, make_result, message, *, rows=None):
+        """Use the Add journal and one-way success receipt with either planner."""
+        from audit import append, audit_path
+        paths = [audit_path(self.root, row) for row in planned_rows]
+        journal = self.snapshot(list(dict.fromkeys([
+            *paths, *changes, self.root / 'expense_ledger.ledger', *(target for _, target in copies)])))
+        try:
+            for source, target in copies:
+                file_evidence(source, target)
+            for path, value in changes.items():
+                dump(path, value)
+            result = make_result()
+            for row in planned_rows if rows is None else rows():
+                append(self.root, row, lines=audit_lines)
             journal['result'] = result
             self.save_journal(journal)
-            result['commit_id'] = self.verified_commit(lock_fd, message_for(self.settings, self.draft, entry, new, answer, accounts=declarations['accounts']))
+            result['commit_id'] = self.verified_commit(lock_fd, message())
             # Persist the receipt before the journal is removed.
             self.save_result(result)
         except BaseException:

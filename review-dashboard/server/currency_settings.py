@@ -64,16 +64,30 @@ def update_currency(settings, code, account=None):
 
 
 def update_name(settings, name):
-    name = name.strip()
-    if not name or any(char in name for char in '\r\n'):
+    trimmed = name.strip()
+    if not trimmed or any(char in trimmed for char in '\r\n'):
         raise ValueError('Enter a name on one line')
+    root = settings.ledger
+    path = root / 'ledger.json'
 
     def changes():
-        manifest = read_json(settings.ledger / 'ledger.json')
-        manifest['name'] = name
-        return {settings.ledger / 'ledger.json': manifest}
+        manifest = read_json(path)
+        manifest['name'] = trimmed
+        return {path: manifest}
 
-    return update_settings(settings, changes, dict(name=name), 'Change ledger name')
+    def plan(transaction):
+        from audit import stamp
+        from store import serialize
+        from write_commands import plan_settings
+        return plan_settings(
+            root, 'setup', dict(action='change_name', name=name),
+            lambda: dict(time=stamp(), actor='user', operation_id=transaction.draft['id'],
+                         audit_id=secrets.token_hex(16)),
+            lambda manifest: dict(change_id=transaction.baseline['change_id'],
+                                  canonical_manifest=serialize(path, manifest).encode('utf-8') == path.read_bytes()),
+            revision=transaction.baseline)
+
+    return update_settings(settings, changes, dict(name=trimmed), 'Change ledger name', plan=plan)
 
 
 def update_weekly_review(settings, enabled, day, operation_id, today):
@@ -114,13 +128,13 @@ def account_details(settings, account):
                 openingBalance=format(opening, 'f') if reason is None else None)
 
 
-def update_settings(settings, get_changes, result, description, operation_id=None, request_hash=None):
+def update_settings(settings, get_changes, result, description, operation_id=None, request_hash=None, *, plan=None):
     from save_timing import operation
     with operation('settings'):
-        return _update_settings(settings, get_changes, result, description, operation_id, request_hash)
+        return _update_settings(settings, get_changes, result, description, operation_id, request_hash, plan)
 
 
-def _update_settings(settings, get_changes, result, description, operation_id=None, request_hash=None):
+def _update_settings(settings, get_changes, result, description, operation_id, request_hash, plan):
     records = SettingsRecords(settings.ledger)
     with ledger_lock(settings.ledger) as fd:
         for folder in records.root.iterdir():
@@ -139,34 +153,46 @@ def _update_settings(settings, get_changes, result, description, operation_id=No
         transaction = Transaction(settings, records, draft)
         if not transaction.clean():
             raise ValueError('The ledger has uncommitted changes; finish them before changing settings')
-        changes = get_changes()
-        if operation_id: draft['request_hash']=request_hash
-        records.put(draft)
-        from audit import audit_path, stamp
-        audit_time = stamp()
-        journal = transaction.snapshot([*changes, settings.ledger / 'expense_ledger.ledger',
-                                        audit_path(settings.ledger, {'time': audit_time})])
-        try:
-            for path, value in changes.items():
-                dump(path, value)
-            journal['result'] = result
-            transaction.save_journal(journal)
-            message = f"{description}\n\n{transaction.marker}"
-            from audit_changes import document_change
-            from audit import append
-            append(settings.ledger, document_change(settings.ledger, changes, journal, message, audit_time))
-            from save_timing import make_commit
-            run = make_commit(settings.application, {**os.environ, 'LEDGER_DIR': str(settings.ledger), LOCK_FD_ENV: str(fd), 'EXPENSES_COMMIT_MESSAGE': message}, fd)
-            if run.returncode:
-                raise RuntimeError('Settings change failed verification: ' + (run.stdout + run.stderr)[-4000:])
-            result['commit_id'] = run.stdout.strip()
-            draft['committed_result'] = result
-            records.put(draft)
-            transaction.finish_commit(run)
-        except BaseException:
-            transaction.rollback(journal)
-            raise
+        native = plan(transaction) if plan else None
+        if native:
+            def persist(plan):
+                changes = {settings.ledger / path: value for path, value in plan['documents'].items()}
+                return commit_settings(transaction, fd, changes, plan['receipt']['result'],
+                                       plan['message'], audit_row=plan['audit'][0])
+            result = native(persist)
+        else:
+            changes = get_changes()
+            if operation_id: draft['request_hash']=request_hash
+            result = commit_settings(transaction, fd, changes, result, f"{description}\n\n{transaction.marker}")
     return refresh(settings, result)
+
+
+def commit_settings(transaction, fd, changes, result, message, *, audit_row=None):
+    from audit import append, audit_path, stamp
+    from audit_changes import document_change
+    from save_timing import make_commit
+    settings, draft, records = transaction.settings, transaction.draft, transaction.drafts
+    root = settings.ledger
+    records.put(draft)
+    audit_time = audit_row['time'] if audit_row else stamp()
+    journal = transaction.snapshot([*changes, root / 'expense_ledger.ledger', audit_path(root, {'time': audit_time})])
+    try:
+        for path, value in changes.items():
+            dump(path, value)
+        journal['result'] = result
+        transaction.save_journal(journal)
+        append(root, audit_row or document_change(root, changes, journal, message, audit_time))
+        run = make_commit(settings.application, {**os.environ, 'LEDGER_DIR': str(root), LOCK_FD_ENV: str(fd), 'EXPENSES_COMMIT_MESSAGE': message}, fd)
+        if run.returncode:
+            raise RuntimeError('Settings change failed verification: ' + (run.stdout + run.stderr)[-4000:])
+        result['commit_id'] = run.stdout.strip()
+        draft['committed_result'] = result
+        records.put(draft)
+        transaction.finish_commit(run)
+    except BaseException:
+        transaction.rollback(journal)
+        raise
+    return result
 
 
 def create_account(settings, kind, name, currency):

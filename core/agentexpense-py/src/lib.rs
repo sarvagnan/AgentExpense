@@ -1,5 +1,6 @@
 //! Python bindings for the shared ledger logic.
 
+mod commands;
 mod response;
 mod save;
 mod snapshot;
@@ -42,6 +43,7 @@ fn canonical_text(value: &Bound<'_, PyAny>, flat: bool) -> PyResult<String> {
 
 #[pymodule]
 fn agentexpense_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    commands::register(module)?;
     module.add_function(wrap_pyfunction!(canonical_text, module)?)?;
     module.add_function(wrap_pyfunction!(snapshot::load_snapshot, module)?)?;
     module.add_function(wrap_pyfunction!(snapshot::balance, module)?)?;

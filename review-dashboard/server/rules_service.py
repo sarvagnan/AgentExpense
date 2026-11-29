@@ -197,6 +197,18 @@ def addition_effects(root, entry_id, draft, *, documents=None, lines=None, persi
     if entry is None:
         raise ValueError('This payment is missing or was undone and cannot be linked to a recurring rule')
     entry_before=deepcopy(entry)
+    from rules_commands import addition
+    planned = addition(root, documents, actual, entry, draft, billing_period, update_rule,
+                       statement=statement, batch=batch) if batch is None or statement else None
+    if planned is not None:
+        if persist:
+            validate(documents, root)
+            if entry != entry_before:
+                path = root/'data/expenses'/f"{entry['date'][:4]}.json"
+                dump(path, documents[path])
+            if rules != before:
+                dump(root/'data/forecast.json', rules)
+        return planned
     accounts=documents[root/'data/accounts.json']['accounts']
     link=None; resumed=[]; paid_bill=None; usual=draft.get('usual_payment')
     declined=set(draft.get('declined_rules', []))
@@ -435,7 +447,7 @@ def queue_usual(settings, drafts, draft, body):
         if rule['bill']:
             effective['amount']=rule['bill']['amount']
         elif not body.get('amount'): raise ValueError('Needs an amount')
-        check=amount_check(rule,effective['amount'],payments.history(rule,accounts),accounts)
+        check=checked_amount(settings.ledger, documents, rule, effective['amount'], payments.history(rule,accounts))
         if check and not body.get('amount_anyway'): raise AmountCheck(check)
     from transactions import safe_name
     proposal,estimated=wire_proposal(rule,day,[safe_name(f['original_name'].rsplit('.',1)[0]) for f in draft['files']],settings.ledger,effective)
@@ -484,7 +496,7 @@ def queue_bill(settings, drafts, draft, body):
     rule['bill']=bill;validate(documents,root)
     ignored=ignored_entries(records(root))
     actual=[e for e in entries(documents) if e['id'] not in ignored]
-    check=amount_check(rule,bill['amount'],actual,documents[root/'data/accounts.json']['accounts'])
+    check=checked_amount(root, documents, rule, bill['amount'], actual)
     if check and not body.get('amount_anyway'): raise AmountCheck(check)
     if draft.get('saved_at') is None: drafts.save_time(draft,body.get('client_time'),body.get('client_zone'))
     operation=dict(action='bill-saved',rule_id=rule['id'],version=version,draft_id=draft['id'],bill=bill,
@@ -599,6 +611,79 @@ def prepare_edit(documents, root, rule, form, actual, accounts):
     check_forecast([rule], set(accounts), commodities(documents[root / 'data/accounts.json']))
 
 
+def checked_amount(root, documents, rule, amount, actual, *, facts=None):
+    from rules_commands import core_enabled, effect, ledger_facts
+
+    if core_enabled() and isinstance(amount, str) and re.fullmatch(r'-?(0|[1-9][0-9]*)(\.[0-9]+)?', amount):
+        outcome = effect({'amount_check': dict(rule=rule, amount=amount)},
+                         facts if facts is not None else ledger_facts(root, documents, actual))
+        if outcome is not None:
+            return outcome['result']
+    return amount_check(rule, amount, actual, documents[root/'data/accounts.json']['accounts'])
+
+
+def prepare_bill(settings, documents, rule, actual, body, *, facts=None):
+    bill = deepcopy(body.get('bill'))
+    if not isinstance(bill, dict):
+        raise ValueError('Supply a bill')
+    root = settings.ledger
+    # Validate the candidate before arithmetic or filing.
+    rule['bill'] = bill
+    try:
+        validate(documents, root)
+    finally:
+        rule['bill'] = None
+    check = checked_amount(root, documents, rule, bill['amount'], actual, facts=facts)
+    if check and body.get('amount_anyway') is not True:
+        raise AmountCheck(check)
+    bill_draft, copies = None, []
+    if body.get('draft_id'):
+        from drafts import Drafts
+        from transactions import evidence_paths
+        drafts = Drafts(root)
+        with drafts.mutex:
+            bill_draft = drafts.get(body['draft_id'])
+            if bill_draft['state'] not in ('queued','working') or bill_draft.get('bill_request',{}).get('operation') != body or bill_draft.get('claim') or bill_draft.get('correction'):
+                raise ValueError('This item cannot save a bill now')
+            if bill.get('evidence'):
+                raise ValueError('Uploaded bills use their filed evidence')
+            if bill_draft.get('saved_at') is None:
+                drafts.save_time(bill_draft, body.get('client_time'), body.get('client_zone'))
+            answer = {'entry': {'date': bill['received']},
+                      'attachment-names': [f['original_name'].rsplit('.', 1)[0] for f in bill_draft['files']]}
+            targets = evidence_paths(answer, bill_draft, root)
+            copies = [(drafts.folder(bill_draft['id'])/'files'/f['name'], target)
+                      for f, target in zip(bill_draft['files'], targets)]
+            bill['evidence'] = [str(path.relative_to(root)) for path in targets]
+    return bill, bill_draft, copies, check
+
+
+def publish_operation(tx, documents, record, result, message, copies, lock_fd):
+    root = tx.root
+    tx.drafts.put(tx.draft)
+    journal = tx.snapshot([*documents, root/'expense_ledger.ledger', audit_path(root, record),
+                           *(target for _, target in copies)])
+    try:
+        from transactions import compress
+        for source, target in copies:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, target)
+            compress(target)
+        for path, value in documents.items():
+            dump(path, value)
+        append(root, record)
+        journal['result'] = result
+        tx.save_journal(journal)
+        result['commit_id'] = tx.verified_commit(lock_fd, message)
+        tx.draft['committed_result'] = result
+        tx.drafts.put(tx.draft)
+        tx.finish_commit()
+    except BaseException:
+        tx.rollback(journal)
+        raise
+    return result
+
+
 def operate(settings, op_id, body, *, clock=None):
     if not re.fullmatch(r'[0-9a-f]{32}',op_id): raise ValueError('Use a unique 32-hex operation id')
     if not isinstance(body,dict): raise ValueError('Supply an operation object')
@@ -631,7 +716,13 @@ def operate(settings, op_id, body, *, clock=None):
             raise ValueError('This operation id was used for a different payload')
         if receipt.get('committed_result'):
             return {**receipt['committed_result'], 'replayed': True}
-        if not clean(root): raise LedgerBusy('Waiting for a clean ledger before changing rules')
+        from rules_commands import core_enabled, operate as plan_operation
+        draft = dict(id=op_id, request_hash=request_hash,
+                     marker=('Draft: ' if body.get('action') == 'bill-saved' else 'Rule operation: ')+op_id)
+        tx = Transaction(settings, store, draft)
+        tx.marker = draft['marker']
+        if not (tx.clean() if core_enabled() else clean(root)):
+            raise LedgerBusy('Waiting for a clean ledger before changing rules')
         documents=load(root); rules=documents[root/'data/forecast.json']; before=deepcopy(rules)
         ignored=ignored_entries(lines)
         actual=[e for e in entries(documents) if e['id'] not in ignored]
@@ -647,114 +738,90 @@ def operate(settings, op_id, body, *, clock=None):
                 if action not in ('removed', 'kept') or proposal.get('rule_verdict') != 'propose-removal' or pin != proposal['id']:
                     raise ValueError('The rule removal proposal changed; reload rules')
                 link['review_proposal_id'] = pin
-        if body.get('version') and (not rule or digest(rule)!=body['version']): raise ValueError('The rule changed; reload it')
-        bill_draft=None;copies=[];check=None;bill_record=None
-        if action=='made':
-            proposed=deepcopy(body.get('rule')) if body.get('rule') else from_entry(settings,body['entry_id'])['rule'] if body.get('entry_id') else None
-            if not isinstance(proposed,dict): raise ValueError('Supply a complete rule')
-            used={e['id'] for v in documents.values() if isinstance(v,list) for e in v}
-            if not proposed.get('id'): proposed['id']=new_id(used)
-            elif proposed['id'] in used: raise ValueError('Rule id already exists')
-            proposed=complete_rule(proposed,action_day)
-            rules.append(proposed)
-            recompute_estimate(proposed,actual,accounts)
-        elif action in ('backfill','catch-up'):
-            if action=='backfill':
-                made,_=detect(actual,rules,accounts,documents.get(root/'data/recurring-settings.json',{}),today(clock))
-                for made_rule in made: made_rule['origin']['kind']='history-pass'
-                rules.extend(made)
-            else:
-                if body.get('rule_id') and not rule: raise ValueError('Unknown rule')
-                for old,last in stale_rules(actual,rules,accounts):
-                    if not body.get('rule_id') or old['id']==body['rule_id']:
-                        paid_occurrence = last['rule']['occurrence'] if (last['rule'] or {}).get('id') == old['id'] else last['date']
-                        rules[rules.index(old)]=advance(old,max(last['date'],paid_occurrence))
-            if rules==before:
-                result = dict(changed=0,changes=[])
-                store.put(dict(id=op_id,request_hash=request_hash,committed_result=result))
-                return result
+        planned = plan_operation(tx, documents, actual, rule, body,
+                                 action_day, context, link, fd, clock=clock)
+        if planned is not None:
+            result = planned
         else:
-            if action=='removed' and not rule and 'rule' in body and not body.get('rule_id'):
-                # Dismiss a suggestion by retaining its evidence as a suppression rule.
-                proposed=body['rule']
-                if not isinstance(proposed,dict) or not isinstance(proposed.get('origin'),dict) or not isinstance(proposed['origin'].get('entry-ids'),list):
-                    raise ValueError('Supply a current suggestion with its evidence')
-                evidence=proposed['origin']['entry-ids']
-                if not evidence or not any(e['id']==evidence[-1] for e in actual): raise ValueError('The suggestion evidence changed; reload rules')
-                _,suggestions=detect(actual,rules,accounts,documents.get(root/'data/recurring-settings.json',{}),today(clock))
-                suggestion=next((s['rule'] for s in suggestions if (s['rule']['origin'] or {}).get('entry-ids')==evidence),None)
-                if not suggestion: raise ValueError('The suggestion changed; reload rules')
-                # Trust the current detector, not caller-supplied postings.
-                rule=deepcopy(suggestion)
-                rules.append(rule)
-            if not rule: raise ValueError('Unknown rule')
-            life=rule['lifecycle']
-            if action in ('bill-saved','bill-removed'):
-                if rule['amount']!='varies': raise ValueError('Bills need a varying rule')
-                if action=='bill-removed':
-                    if not rule['bill']: raise ValueError('There is no saved bill')
-                    bill_record=rule['bill'];rule['bill']=None
+            if body.get('version') and (not rule or digest(rule)!=body['version']): raise ValueError('The rule changed; reload it')
+            bill_draft=None;copies=[];check=None;bill_record=None
+            if action=='made':
+                proposed=deepcopy(body.get('rule')) if body.get('rule') else from_entry(settings,body['entry_id'])['rule'] if body.get('entry_id') else None
+                if not isinstance(proposed,dict): raise ValueError('Supply a complete rule')
+                used={e['id'] for v in documents.values() if isinstance(v,list) for e in v}
+                if not proposed.get('id'): proposed['id']=new_id(used)
+                elif proposed['id'] in used: raise ValueError('Rule id already exists')
+                proposed=complete_rule(proposed,action_day)
+                rules.append(proposed)
+                recompute_estimate(proposed,actual,accounts)
+            elif action in ('backfill','catch-up'):
+                if action=='backfill':
+                    made,_=detect(actual,rules,accounts,documents.get(root/'data/recurring-settings.json',{}),today(clock))
+                    for made_rule in made: made_rule['origin']['kind']='history-pass'
+                    rules.extend(made)
                 else:
-                    if rule['bill']: raise ValueError('Remove the saved bill before replacing it')
-                    bill=deepcopy(body.get('bill'))
-                    if not isinstance(bill,dict): raise ValueError('Supply a bill')
-                    # Validate the entire candidate before arithmetic or filing.
-                    rule['bill']=bill;validate(documents,root)
-                    check=amount_check(rule,bill['amount'],actual,accounts)
-                    if check and body.get('amount_anyway') is not True: raise AmountCheck(check)
-                    if body.get('draft_id'):
-                        from drafts import Drafts
-                        drafts=Drafts(root)
-                        with drafts.mutex:
-                            bill_draft=drafts.get(body['draft_id'])
-                            if bill_draft['state'] not in ('queued','working') or bill_draft.get('bill_request',{}).get('operation')!=body or bill_draft.get('claim') or bill_draft.get('correction'): raise ValueError('This item cannot save a bill now')
-                            if bill.get('evidence'): raise ValueError('Uploaded bills use their filed evidence')
-                            if bill_draft.get('saved_at') is None: drafts.save_time(bill_draft,body.get('client_time'),body.get('client_zone'))
-                            from transactions import evidence_paths
-                            answer={'entry':{'date':bill['received']},'attachment-names':[f['original_name'].rsplit('.',1)[0] for f in bill_draft['files']]}
-                            targets=evidence_paths(answer,bill_draft,root)
-                            copies=[(drafts.folder(bill_draft['id'])/'files'/f['name'],target) for f,target in zip(bill_draft['files'],targets)]
-                            bill['evidence']=[str(p.relative_to(root)) for p in targets]
-                    rule['bill']=bill;bill_record=bill
-            elif action=='edited':
-                prepare_edit(documents, root, rule, body.get('rule'), actual, accounts)
-            elif action=='removed':
-                evidence = {e['id'] for e in actual if same_payment(e,rule,accounts)} | set((rule['origin'] or {}).get('entry-ids',[]))
-                rule.update(lifecycle='removed',removal={'date':action_day,'entry-ids':sorted(evidence)})
-            elif action=='kept': pass
+                    if body.get('rule_id') and not rule: raise ValueError('Unknown rule')
+                    for old,last in stale_rules(actual,rules,accounts):
+                        if not body.get('rule_id') or old['id']==body['rule_id']:
+                            paid_occurrence = last['rule']['occurrence'] if (last['rule'] or {}).get('id') == old['id'] else last['date']
+                            rules[rules.index(old)]=advance(old,max(last['date'],paid_occurrence))
+                if rules==before:
+                    result = dict(changed=0,changes=[])
+                    store.put(dict(id=op_id,request_hash=request_hash,committed_result=result))
+                    return result
             else:
-                transitions={'paused':({'active'},'paused'),'resumed':({'paused'},'active'),'ended':({'active','paused'},'ended'),'restored':({'ended','removed'},'active')}
-                if action not in transitions: raise ValueError('Unknown rule operation')
-                allowed_lives,target=transitions[action]
-                if life not in allowed_lives: raise ValueError('This operation does not apply to the rule lifecycle')
-                rule['lifecycle']=target
-        if action != 'edited': validate(documents,root)
-        changes=rule_changes(before,rules)
-        if link.get('review_issue_id') and not changes: raise ValueError('No changes yet')
-        record=event('rule',rule_action=action,request_id=op_id,request_hash=request_hash,rule_changes=changes,
-                     **context, **link,
-                     **({'rule_id':rule['id']} if rule else {}),
-                     )
-        if bill_record is not None:
-            record.update(bill=deepcopy(bill_record),text=bill_draft['text'] if bill_draft else body.get('text',''),
-                          files=[dict(original_name=f['original_name'],filed_path=source) for f,source in zip(bill_draft['files'],bill_record['evidence'])] if bill_draft else [dict(original_name=source,filed_path=source) for source in bill_record['evidence']],
-                          doubts=[amount_doubt(check)] if check else [])
-            if check: record['amount_check']=check
-        draft=dict(id=op_id,request_hash=request_hash,marker=('Draft: ' if action=='bill-saved' else 'Rule operation: ')+op_id);store.put(draft);tx=Transaction(settings,store,draft);tx.marker=draft['marker']
-        journal=tx.snapshot([*documents,root/'expense_ledger.ledger',audit_path(root,record),*[target for source,target in copies]])
-        try:
-            from transactions import compress
-            for source,target in copies:
-                target.parent.mkdir(parents=True,exist_ok=True)
-                shutil.copyfile(source,target);compress(target)
-            for path,value in documents.items(): dump(path,value)
-            append(root,record)
+                if action=='removed' and not rule and 'rule' in body and not body.get('rule_id'):
+                    # Dismiss a suggestion by retaining its evidence as a suppression rule.
+                    proposed=body['rule']
+                    if not isinstance(proposed,dict) or not isinstance(proposed.get('origin'),dict) or not isinstance(proposed['origin'].get('entry-ids'),list):
+                        raise ValueError('Supply a current suggestion with its evidence')
+                    evidence=proposed['origin']['entry-ids']
+                    if not evidence or not any(e['id']==evidence[-1] for e in actual): raise ValueError('The suggestion evidence changed; reload rules')
+                    _,suggestions=detect(actual,rules,accounts,documents.get(root/'data/recurring-settings.json',{}),today(clock))
+                    suggestion=next((s['rule'] for s in suggestions if (s['rule']['origin'] or {}).get('entry-ids')==evidence),None)
+                    if not suggestion: raise ValueError('The suggestion changed; reload rules')
+                    # Trust the current detector, not caller-supplied postings.
+                    rule=deepcopy(suggestion)
+                    rules.append(rule)
+                if not rule: raise ValueError('Unknown rule')
+                life=rule['lifecycle']
+                if action in ('bill-saved','bill-removed'):
+                    if rule['amount']!='varies': raise ValueError('Bills need a varying rule')
+                    if action=='bill-removed':
+                        if not rule['bill']: raise ValueError('There is no saved bill')
+                        bill_record=rule['bill'];rule['bill']=None
+                    else:
+                        if rule['bill']: raise ValueError('Remove the saved bill before replacing it')
+                        bill, bill_draft, copies, check = prepare_bill(settings, documents, rule, actual, body)
+                        rule['bill']=bill;bill_record=bill
+                elif action=='edited':
+                    prepare_edit(documents, root, rule, body.get('rule'), actual, accounts)
+                elif action=='removed':
+                    evidence = {e['id'] for e in actual if same_payment(e,rule,accounts)} | set((rule['origin'] or {}).get('entry-ids',[]))
+                    rule.update(lifecycle='removed',removal={'date':action_day,'entry-ids':sorted(evidence)})
+                elif action=='kept': pass
+                else:
+                    transitions={'paused':({'active'},'paused'),'resumed':({'paused'},'active'),'ended':({'active','paused'},'ended'),'restored':({'ended','removed'},'active')}
+                    if action not in transitions: raise ValueError('Unknown rule operation')
+                    allowed_lives,target=transitions[action]
+                    if life not in allowed_lives: raise ValueError('This operation does not apply to the rule lifecycle')
+                    rule['lifecycle']=target
+            if action != 'edited': validate(documents,root)
+            changes=rule_changes(before,rules)
+            if link.get('review_issue_id') and not changes: raise ValueError('No changes yet')
+            record=event('rule',rule_action=action,request_id=op_id,request_hash=request_hash,rule_changes=changes,
+                         **context, **link,
+                         **({'rule_id':rule['id']} if rule else {}),
+                         )
+            if bill_record is not None:
+                record.update(bill=deepcopy(bill_record),text=bill_draft['text'] if bill_draft else body.get('text',''),
+                              files=[dict(original_name=f['original_name'],filed_path=source) for f,source in zip(bill_draft['files'],bill_record['evidence'])] if bill_draft else [dict(original_name=source,filed_path=source) for source in bill_record['evidence']],
+                              doubts=[amount_doubt(check)] if check else [])
+                if check: record['amount_check']=check
             result=dict(audit_id=record['id'],action=action,changes=changes,changed=len(changes))
-            if action=='bill-saved':
-                result.update(outcome='bill',rule_id=rule['id'],description=rule['description'],bill=deepcopy(bill_record),sources=bill_record['evidence'],total=f"{bill_record['amount']} {main_postings(rule, accounts)[0]['commodity']}")
-            journal['result']=result;tx.save_journal(journal)
             message=f'Rules: {action}\n\n{tx.marker}\nAudit: {record["id"]}\nAdded-by: user (rule operation)'
             if action=='bill-saved':
+                result.update(outcome='bill',rule_id=rule['id'],description=rule['description'],bill=deepcopy(bill_record),sources=bill_record['evidence'],total=f"{bill_record['amount']} {main_postings(rule, accounts)[0]['commodity']}")
                 from draft_time import saved_local, client_context
                 local=bill_draft or {**(context or client_context()),'created_at':record['time']}
                 message='\n'.join([f"Record {rule['description']} bill via dashboard",'',
@@ -763,8 +830,5 @@ def operate(settings, op_id, body, *, clock=None):
                     'Evidence: '+(', '.join(bill_record['evidence']) or 'none'),
                     'Agent doubts: '+('; '.join(record['doubts']) or 'none'),f'Draft: {op_id}',
                     f"Added-by: user (bill, rule {rule['id']})"])
-            result['commit_id']=tx.verified_commit(fd,message)
-            draft['committed_result']=result;store.put(draft);tx.finish_commit()
-        except BaseException:
-            tx.rollback(journal);raise
-    return refresh(settings,result)
+            result = publish_operation(tx, documents, record, result, message, copies, fd)
+    return refresh(settings, result) if 'commit_id' in result else result

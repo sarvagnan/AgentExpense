@@ -15,6 +15,7 @@ use serde_json::Value;
 
 mod evidence;
 pub mod sqlite;
+pub mod write;
 
 pub use evidence::check_evidence;
 

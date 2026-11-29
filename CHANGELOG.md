@@ -14,6 +14,9 @@ that fails and keep its output.
 
 - Preserve applied card and bank statements when journal cleanup fails, and retain their uploads until cleanup succeeds.
 - Review related changes to an expense together and show one readable Queue card per expense, with separate actions for existing findings.
+- The optional Rust wheel plans recurring payments, rule changes and saved bills through the existing checked format 2 transactions.
+- The optional Rust wheel plans Add, staged entry additions, Edit and receipt corrections through their existing format 2 writers.
+- The optional Rust wheel plans ledger name and time-limit saves through the existing checked format 2 commit path. Set `EXPENSES_CORE=0` to use the Python planner.
 - Save Add, Usual, Edit, Review Keep and Settings with fewer repeated checks and report intake, queue, evidence and response timings in the server log.
 - The optional Rust wheel checks journal postings, confirmed balances, statement membership and price coverage during saves, with Python fallback when the wheel cannot run.
 
