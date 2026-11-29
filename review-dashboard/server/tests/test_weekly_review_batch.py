@@ -2,6 +2,7 @@
 import json
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from secrets import token_hex
 from unittest.mock import Mock, patch
 
 from support import Fixture, entry, png, posting, rule
@@ -88,6 +89,95 @@ class WeeklyReviewBatchTests(Fixture):
         self.assertEqual(self.run_batch(path, adapter, one_turn=True)['status'], 'prepared')
         (self.ledger / 'Bills/later.png').write_bytes(pinned_receipt)
         self.assertEqual(self.run_batch(path, adapter, one_turn=True)['status'], 'committed')
+
+    def test_review_links_two_verdicts_to_one_expense_issue(self):
+        from weekly_review_batch import freeze_run
+
+        first, identity, _ = self.file_later_receipt()
+        separate = self.add(files=[dict(original_name='Other PDF', filed_path='Bills/other.pdf')])
+        edit = self.add(entry_id=identity, files=[dict(original_name='Later receipt', filed_path='Bills/later.png')])
+        self.checkpoint('Record the later receipt and a separate upload')
+        path = freeze_run(self.settings)
+        self.assertEqual([b['lines'] for b in json.loads(path.read_text())['batches']], [[first, edit], [separate]])
+
+        def review(task):
+            rows = task.lookups.call('review_pending', {})['items']
+            self.assertEqual([row['id'] for row in rows], [first, edit])
+            self.assertEqual(len(task.images), 2)
+            evidence = list(dict.fromkeys(handle for row in rows for handle in row['evidence_ids']))
+            issue = dict(line=first, verdict='issue', title='Payment date unclear',
+                         points=['The two receipts show different dates.', 'The later receipt has no payment reference.'],
+                         decide='Which date did the payment go through?', evidence=evidence,
+                         suggestion={'kind': 'question-only'})
+            if adapter.run.call_count == 1:
+                return Result(dict(lines=[issue, dict(issue, line=edit)], rules=[]))
+            return Result(dict(lines=[
+                dict(line=edit, verdict='covered', issue_line=first), issue], rules=[]))
+
+        adapter = self.reviewer(None)
+        adapter.run.side_effect = review
+        committed = self.run_batch(path, adapter)
+        self.assertEqual(committed['status'], 'committed', committed)
+        self.assertEqual(adapter.run.call_count, 2)
+        self.assertEqual((committed['marker']['checked'], committed['marker']['issues']), (2, 1))
+        issue, = [r for r in audit.records(self.ledger) if r.get('verdict') == 'issue']
+        covered, = [r for r in audit.records(self.ledger) if r.get('verdict') == 'covered']
+        self.assertEqual((covered['line_id'], covered['review_issue_id']), (edit, issue['id']))
+        self.assertEqual(issue['entry_id'], identity)
+        self.assertEqual(len(issue['points']), 2)
+        plan = json.loads(freeze_run(self.settings).read_text())
+        self.assertEqual([item['id'] for batch in plan['batches'] for item in batch.get('carry', [])], [issue['id']])
+
+        def explain(task):
+            sources = task.lookups.call('review_pending', {})['items']
+            self.assertEqual({row['id'] for row in sources}, {first, edit})
+            self.assertIn(issue['points'][1], task.prompt)
+            return Result(dict(text='Use the date shown on the cleared payment.', suggestion=None))
+
+        with self.client(worker=False, timeout=15) as client:
+            weekly = client.app.state.worker.weekly
+            weekly.ready = True
+            result = client.post(f'/api/review/issues/{issue["id"]}/explain/{token_hex(16)}', json={})
+            self.assertEqual(result.status_code, 200, result.text)
+            adapter.run.side_effect = explain
+            with patch('adapters.get_adapter', return_value=adapter):
+                self.assertTrue(weekly.tick())
+                self.assertTrue(weekly.tick())
+            reply = audit.records(self.ledger)[-1]
+            self.assertEqual((reply['kind'], reply['actor'], reply['review_issue_id']), ('review-message', 'reviewer', issue['id']))
+
+    def test_review_timeout_keeps_large_linked_batches_together(self):
+        from weekly_review_batch import batches
+        from weekly_review_service import split
+
+        rows = [dict(id=str(index), kind='draft', entry_id='a' * 16) for index in range(4)]
+        batch, = batches(rows, [], {})
+        self.assertEqual(batch['lines'], [row['id'] for row in rows])
+        self.assertEqual(split(batch), [batch])
+        carry = dict(id='b' * 32)
+        self.assertEqual(split(dict(batch, carry=[carry])), [batch, dict(lines=[], rules={}, carry=[carry])])
+
+    def test_new_review_prose_rejects_long_notes_tokens_and_paths(self):
+        from jsonschema import Draft202012Validator
+        from review_lookup import review_wire_schema
+        from weekly_review_batch import SCHEMA, output_schema
+
+        validator = Draft202012Validator(SCHEMA)
+        good = dict(line='a' * 32, verdict='issue', title='Payment date unclear',
+                    points=['The receipt dates disagree.'], decide='Which date was paid?',
+                    evidence=[], suggestion={'kind': 'question-only'})
+        self.assertTrue(validator.is_valid(dict(lines=[good], rules=[])))
+        for fields in (dict(points=['x' * 161]), dict(points=['See ' + 'a' * 16 + '.']),
+                       dict(title='See ' + 'B' * 32), dict(decide='Check Bills/receipt.pdf?'),
+                       dict(points=['Read data/expenses.']), dict(note='x' * 601)):
+            with self.subTest(fields=fields):
+                self.assertFalse(validator.is_valid(dict(lines=[good | fields], rules=[])))
+
+        schema = output_schema(self.ledger)
+        wire = review_wire_schema(schema)
+        issue = wire['properties']['lines']['items']['anyOf'][1]
+        self.assertEqual(set(issue['properties']), set(issue['required']))
+        self.assertEqual(issue['properties']['points'], dict(type='array', items=dict(type='string'), minItems=1))
 
     def test_later_filed_entry_receipt_uses_batch_visual_limits(self):
         from review_lookup import ReviewLookup, issue_grant
@@ -223,7 +313,7 @@ class WeeklyReviewBatchTests(Fixture):
             handle = rows[0]['evidence_ids'][0]
             task.lookups.call('review_audit_line', {'line_id': line})
             self.assertEqual(task.lookups.call('review_evidence', {'evidence_id': handle})['status'], 'evidence_unavailable')
-            return Result(dict(lines=[dict(line=line, verdict='issue', note='Receipt unavailable',
+            return Result(dict(lines=[dict(line=line, verdict='issue', title='Receipt unavailable', points=['The receipt could not be opened.'],
                                            decide='Can you supply the receipt?', evidence=[handle],
                                            suggestion={'kind': 'question-only'})], rules=[]))
         adapter = self.reviewer(None)
@@ -386,7 +476,8 @@ class WeeklyReviewBatchTests(Fixture):
                                params=dict(name='review_evidence', arguments=args))
                     output = run(task.lookups.command, input=json.dumps(rpc) + '\n', text=True, capture_output=True, check=True)
                     self.assertEqual(json.loads(json.loads(output.stdout)['result']['content'][0]['text']), result)
-                    return Result(dict(lines=[dict(line=line, verdict='issue', note='Too many evidence pages to review automatically',
+                    return Result(dict(lines=[dict(line=line, verdict='issue', title='Automatic review page limit',
+                                                   points=['Too many evidence pages to review automatically.'],
                                                    decide='Can you review the remaining pages?', evidence=omitted,
                                                    suggestion={'kind': 'question-only'})], rules=[]))
 

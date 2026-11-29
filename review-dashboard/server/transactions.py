@@ -237,7 +237,7 @@ def payment_value(posting, *, points=False):
     return cost['commodity'], -value if amount < 0 else value
 
 
-def payment(entry, accounts=None):
+def payment_details(entry, accounts=None):
     # Allocation/category credits are never payment legs. Refunds and repayments
     # with no outflow name the incoming balance-sheet account once.
     kind = lambda p: accounts.get(p['account'], {}).get('kind') if accounts is not None else infer_kind(p['account'])
@@ -250,8 +250,13 @@ def payment(entry, accounts=None):
         code, amount = payment_value(p, points=kind(p) == 'points')
         totals[code] = totals.get(code, Decimal(0)) + abs(amount)
     accounts_used = postings or [p for p in entry['postings'] if kind(p) == 'points']
+    return totals, list(dict.fromkeys(p['account'] for p in accounts_used))
+
+
+def payment(entry, accounts=None):
+    totals, accounts_used = payment_details(entry, accounts)
     return {'total': ', '.join(f"{value} {code}" for code,value in totals.items()),
-            'payment_account': ', '.join(dict.fromkeys(p['account'] for p in accounts_used))}
+            'payment_account': ', '.join(accounts_used)}
 
 
 def message_for(settings, draft, entry, new, answer, *, accounts=None):

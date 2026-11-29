@@ -119,14 +119,93 @@ export async function runWeeklyReview({page:shared,base,persona,theme,expect,rec
 export async function runWeeklyReviewIssue({page,base,expect,go,control,refresh,record,snap,quiesce}) {
   await quiesce();
   await control('reset-review',{});
+  const grouped = await control('weekly-review-issue',{duplicate:true});
+  await go('queue/');
+  const queueLinks = page.locator('a[href*="?review_issue_id="]');
+  await expect(page.getByRole('region',{name:'Needs you'}).getByRole('link',{name:new RegExp(grouped.saved)}).and(queueLinks)).toHaveCount(1);
+  await go('queue/?review_issue_id='+grouped.duplicate);
+  const card = page.getByRole('article',{name:'Review item'});
+  const firstTitle='Confirm the shop on the receipt', secondTitle='The receipt linked to Meadow receipt shows the next…';
+  const first=card.getByRole('region',{name:firstTitle,exact:true}), finding=card.getByRole('region',{name:secondTitle,exact:true});
+  await expect(first.getByRole('heading',{name:firstTitle,exact:true})).toBeVisible();
+  await expect(finding.getByRole('heading',{name:secondTitle,exact:true})).toBeVisible();
+  await expect(first.getByText('1 of 2',{exact:true})).toBeVisible();
+  await expect(finding.getByText('2 of 2',{exact:true})).toBeVisible();
+  await expect(card.getByRole('heading',{name:grouped.saved}).getByRole('link')).toHaveAttribute('href',new RegExp('entry='+grouped.entry_id));
+  await expect(finding.getByRole('listitem')).toHaveCount(3);
+  await expect(finding).not.toContainText(/[a-f0-9]{16}/i);
+  await expect(finding.getByRole('link',{name:grouped.saved})).toHaveCount(2);
+  for(const point of [first,finding]){
+    await expect(point.getByRole('link',{name:'Audit line',exact:true})).toHaveAttribute('href',/\/api\/review\/sources\/[a-f0-9]{32}$/);
+  }
+  const amount=(await card.locator('.weekly-entry-details').innerText()).split(' · ')[1];
+  const suggestion=first.getByRole('region',{name:'Suggested fix',exact:true});
+  const postings=suggestion.locator('dl > div');
+  await expect(postings).toHaveCount(2);
+  await expect(postings.nth(0).locator('dt')).toHaveText('Review Coverage');
+  await expect(postings.nth(0).locator('dd')).toHaveText(amount);
+  await expect(postings.nth(1).locator('dt')).toHaveText('Willow Review');
+  await expect(postings.nth(1).locator('dd')).toHaveText('−'+amount);
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'Grouped card fits the viewport');
+  await snap('weekly-review-grouped-card');
+  const queue = '**/api/drafts?include_added=true&include_review=true';
+  await finding.getByRole('button',{name:'Answer',exact:true}).click();
+  const heldAnswer = finding.getByLabel('Your answer'), heldSend = finding.getByRole('button',{name:'Send answer'});
+  const heldGroup = await hold(page,queue,{limit:10000,transform:body=>{
+    const data=JSON.parse(body);
+    data.review.items=data.review.items.filter(row=>row.id!==grouped.id);
+    data.review.needs_you+=100; // The live subtitle confirms this snapshot reached the app.
+    return JSON.stringify(data);
+  }});
+  try {
+    await refresh();
+    await heldGroup.ready;
+    await heldAnswer.fill('It was paid the next morning.');
+    await heldSend.hover();
+    const before=await heldSend.boundingBox();
+    await heldGroup.release();
+    await expect(page.getByText(/^10\d need your attention$/)).toBeVisible();
+    await expect(heldAnswer).toHaveValue('It was paid the next morning.');
+    await expect(heldAnswer).toBeFocused();
+    await expect(heldSend).toBeEnabled();
+    const after=await heldSend.boundingBox();
+    for(const axis of ['x','y']) assert.ok(Math.abs(after[axis]-before[axis])<=2,axis);
+  } finally {await heldGroup.release();}
+  await finding.getByRole('button',{name:'Cancel',exact:true}).click();
+  await refresh();
+  await page.waitForLoadState('networkidle');
+  await finding.getByRole('button',{name:'Keep as is',exact:true}).click();
+  const afterKeep=await hold(page,queue,{limit:10000,transform:body=>body,
+    accept:body=>!JSON.parse(body).review.items.some(row=>row.id===grouped.duplicate)});
+  try {
+    const kept = page.waitForRequest(request=>request.url().includes('/keep/')&&request.method()==='POST');
+    void kept.catch(()=>{});
+    await page.getByRole('dialog',{name:'Keep as is'}).getByRole('button',{name:'Keep as is',exact:true}).click();
+    assert.ok((await kept).url().includes('/issues/'+grouped.duplicate+'/keep/'));
+    await afterKeep.ready;
+    await expect(finding).toHaveCount(0);
+    await expect(first).toBeVisible();
+    await expect(first.getByText('1 of 2',{exact:true})).toHaveCount(0);
+  } finally {await afterKeep.release();}
+  record('weekly-review-groups-stored-findings-and-keeps-decisions-separate');
+  await quiesce();
+  await control('reset-review',{});
   const seed = await control('weekly-review-issue',{carried:true});
-  const url = 'queue/?review_issue_id='+seed.id, queue = '**/api/drafts?include_added=true&include_review=true';
+  const url = 'queue/?review_issue_id='+seed.id;
   const dialog = page.getByRole('dialog',{name:'Keep as is'});
   const issue = page.getByRole('article',{name:'Review item'});
   const cappedQueue = forward(page,async(response,route)=>{
     const payload=await response.json();
     const item=payload.review.items.find(row=>row.id===seed.id);
-    if(item)item.followup='capped';
+    if(item){
+      item.followup='capped';
+      item.finding_title='Shop name needs confirmation';
+      item.points=['The shop name on the receipt is unclear.'];
+      item.evidence=[
+        {path:'Bills/workshop-receipt.jpg',href:base+'bills/workshop-receipt.jpg'},
+        {path:'Bills/CardStatement-2026-10-31.pdf',href:base+'bills/CardStatement-2026-10-31.pdf#page=2'},
+      ];
+    }
     await route.fulfill({response,headers:withoutValidator(response.headers()),json:payload});
   },{fetch:request=>({headers:withoutValidator(request.headers())})});
   const legacyQueue = forward(page,async(response,route)=>{
@@ -139,6 +218,9 @@ export async function runWeeklyReviewIssue({page,base,expect,go,control,refresh,
     await page.route(queue,cappedQueue);
     try{
       await go(url);
+      await expect(issue.getByRole('heading',{name:'Shop name needs confirmation',exact:true})).toBeVisible();
+      await expect(issue.getByRole('link',{name:'Receipt photo',exact:true})).toHaveAttribute('href',base+'bills/workshop-receipt.jpg');
+      await expect(issue.getByRole('link',{name:'Card statement, page 2',exact:true})).toHaveAttribute('href',base+'bills/CardStatement-2026-10-31.pdf#page=2');
       await expect(issue.getByText(/going round in circles/)).toContainText('Choose Keep as is, edit the entry, or wait for next week');
       await expect(issue.getByRole('button',{name:'Answer',exact:true})).toBeDisabled();
       await expect(issue.getByRole('button',{name:'Explain more',exact:true})).toBeDisabled();
@@ -149,7 +231,7 @@ export async function runWeeklyReviewIssue({page,base,expect,go,control,refresh,
     await page.route(queue,legacyQueue);
     try{
       await go(url);
-      await expect(issue.getByText('Confirm the shop on the receipt.')).toBeVisible();
+      await expect(issue.getByRole('heading',{name:firstTitle,exact:true})).toBeVisible();
       await expect(issue.getByRole('heading',{name:'What to decide'})).toHaveCount(0);
     }finally{await page.unroute(queue,legacyQueue);}
     await go(url);

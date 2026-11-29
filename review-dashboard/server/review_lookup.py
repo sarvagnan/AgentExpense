@@ -98,10 +98,11 @@ class ReviewGrant:
     rule_sources: dict = field(default_factory=dict)
 
 
-def issue_grant(root, work, revision, lines, evidence=None, *, rules=(), timeout=180, snapshot=None, documents=None):
+def issue_grant(root, work, revision, lines, evidence=None, *, rules=(), timeout=180, snapshot=None, documents=None,
+                line_limit=3):
     if not re.fullmatch(COMMIT, revision):
         raise ValueError('invalid_revision')
-    if max(len(lines), len(rules)) > 3:
+    if len(lines) > line_limit or len(rules) > 3:
         raise ValueError('batch_limit')
     expires = time.time() + min(timeout, 180)
     snapshot = snapshot or committed_snapshot(root, work, revision)
@@ -662,7 +663,7 @@ class ReviewLookup:
     def images(self, work):
         import pypdfium2 as pdfium
         from PIL import Image, ImageOps
-        images, total = [], 0
+        images, total, prepared = [], 0, {}
 
         def attach(page, prepare, *args):
             nonlocal total
@@ -686,8 +687,18 @@ class ReviewLookup:
                 break
             if Path(source['path']).suffix.lower() in TEXT_EXTENSIONS | WORKBOOK_EXTENSIONS:
                 continue
+            revision = source.get('revision', self.grant.revision)
+            key = (source['path'], revision, tuple(source.get('pages') or ()))
+            if key in prepared:
+                previous = prepared[key]
+                if previous in self.visuals:
+                    self.visuals[identity] = self.visuals[previous]
+                if previous in self.omitted:
+                    self.omitted[identity] = self.omitted[previous]
+                continue
+            prepared[key] = identity
             try:
-                data = self.source(source['path'], source.get('revision', self.grant.revision))
+                data = self.source(source['path'], revision)
                 if not data:
                     continue
                 if data.startswith(b'%PDF'):
@@ -801,6 +812,27 @@ def resize_receipt(image, box):
     return output.getvalue(), 'jpg'
 
 
+def review_wire_schema(schema):
+    """Send provider-supported structure. The server validates the full schema."""
+    from store_models import WIRE_DROPPED
+
+    def project(node):
+        result = {key: value for key, value in node.items() if key not in WIRE_DROPPED | {'not', 'maxItems'}}
+        if result.get('minItems', 0) > 1:
+            result['minItems'] = 1
+        for key in ('properties', '$defs'):
+            if key in result:
+                result[key] = {name: project(value) for name, value in result[key].items()}
+        for key in ('anyOf', 'allOf', 'oneOf'):
+            if key in result:
+                result[key] = [project(value) for value in result[key]]
+        if 'items' in result:
+            result['items'] = project(result['items'])
+        return result
+
+    return project(schema)
+
+
 def review_task(settings, work, grant, prompt, schema, deadline, *, prepared=None, **options):
     from adapters import get_adapter, require_isolation
     from adapters.base import LookupTools, Task
@@ -811,4 +843,4 @@ def review_task(settings, work, grant, prompt, schema, deadline, *, prepared=Non
     lookups = LookupTools.for_settings(reviewer, grant=grant, work=work, prepared=prepared)
     snapshot = Path(grant.snapshot)
     policy = review_policy(replace(reviewer, ledger=snapshot), fuel='fuel' in read_manifest(snapshot).get('extensions', {}))
-    return Task('\n\n'.join((prompt, *policy)), lookups.images, lookups, schema, deadline, work=work, **options)
+    return Task('\n\n'.join((prompt, *policy)), lookups.images, lookups, review_wire_schema(schema), deadline, work=work, **options)
