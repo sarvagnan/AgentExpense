@@ -93,9 +93,16 @@ jobs:
           UV_PYTHON_DOWNLOADS=automatic uv sync --locked --project review-dashboard/server
           uv tool install --python "$PWD/review-dashboard/server/.venv/bin/python" maturin==1.16.0
           uv tool dir --bin >> "$GITHUB_PATH"
+      - name: Pinned hledger and jj for the format 3 parity and activation tests (Linux)
+        # macOS skips those tests; the Linux job requires them.
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/setup
+        with:
+          install-python: "false"
       - name: Check and test the core offline
         env:
           AGENTEXPENSE_REQUIRE_CORE: "1"
+          AGENTEXPENSE_REQUIRE_TOOLS: ${{ runner.os == 'Linux' && '1' || '0' }}
           PYO3_USE_ABI3_FORWARD_COMPATIBILITY: "1"
         run: |
           cargo fmt --manifest-path core/Cargo.toml --all --check

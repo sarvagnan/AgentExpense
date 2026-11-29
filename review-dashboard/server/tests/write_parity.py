@@ -27,15 +27,17 @@ def files(root):
 
 
 class WriteParity(Fixture):
-    @classmethod
-    def setUpClass(cls):
+    # Skip per test, not per class: the server runner counts executed tests
+    # against discovery, and a class-level skip leaves its tests uncounted.
+    def setUp(self):
         try:
             import agentexpense_core
         except ModuleNotFoundError as error:
             if error.name != 'agentexpense_core' or os.environ.get('AGENTEXPENSE_REQUIRE_CORE') == '1':
                 raise
-            raise unittest.SkipTest('Rust wheel is missing. Run make core.') from error
-        cls.core = agentexpense_core
+            self.skipTest('Rust wheel is missing. Run make core.')
+        self.core = agentexpense_core
+        super().setUp()
 
     def compare_write(self, run, *, refusals=None, plans=1, recover=None, expect_clean=True, first_id=1):
         """Run a deterministic caller. Map legacy error messages to wire refusal codes."""

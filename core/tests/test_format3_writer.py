@@ -31,6 +31,18 @@ from store import dump, empty_entry, load_parsed, posting, read_json
 from datetime import datetime, timezone
 
 NOW = datetime(2026, 11, 25, 12, tzinfo=timezone.utc)
+
+
+def require_tools(case):
+    """hledger and jj are needed for report parity and history import. CI's Linux
+    job installs both and sets AGENTEXPENSE_REQUIRE_TOOLS=1; elsewhere a missing
+    tool skips the test instead of failing it."""
+    import shutil
+    missing = [name for name, found in (('hledger', find_hledger()), ('jj', shutil.which('jj'))) if not found]
+    if missing:
+        if os.environ.get('AGENTEXPENSE_REQUIRE_TOOLS') == '1':
+            case.fail('Missing required tools: ' + ', '.join(missing))
+        case.skipTest('Needs ' + ', '.join(missing))
 MANIFEST = 'ledger.json'
 
 
@@ -176,6 +188,9 @@ class Format3Writer(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.core = rust_module()
+
+    def setUp(self):
+        require_tools(self)
 
     def test_review_actions_dual_run(self):
         from account_metadata import complete

@@ -22,7 +22,7 @@ from format3_snapshot import publish_snapshot, verify_snapshot
 from format3_store import connect, publish, revision
 from ledger_manifest import REVIEW_OBJECTS, read_manifest, sqlite_identity
 from settings import Settings
-from test_format3_writer import Compatibility as CrashHost, request_for
+from test_format3_writer import Compatibility as CrashHost, request_for, require_tools
 from update import Updater
 
 
@@ -44,6 +44,7 @@ class Activation(unittest.TestCase):
         rust_module()
 
     def setUp(self):
+        require_tools(self)
         self.work = Path(self.enterContext(TemporaryDirectory(prefix='agentexpense-activation-'))).resolve()
 
     def child(self, operation, point, root):
