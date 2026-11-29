@@ -92,7 +92,14 @@ struct Question {
 #[derive(Debug, Deserialize)]
 struct RuleEffects {
     result: Value,
-    bill_event: Option<Object>,
+    bill_event: Option<BillEvent>,
+}
+
+#[derive(Debug, Deserialize)]
+struct BillEvent {
+    id: String,
+    time: String,
+    request_hash: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -214,6 +221,9 @@ fn add_plan(add: Add, mut snapshot: Snapshot, context: Context) -> Result<Plan, 
         result.insert("audit_id".into(), json!(context.audit_id));
         audit.insert("rule_changes".into(), json!(rule_changes));
     }
+    if let Some(usual) = audit.get("usual_payment") {
+        result["usual_payment"] = usual.clone();
+    }
     audit.insert("entry_id".into(), json!(id));
     let files: Vec<Value> = list(&audit, "files")?
         .iter()
@@ -264,7 +274,12 @@ fn add_plan(add: Add, mut snapshot: Snapshot, context: Context) -> Result<Plan, 
         ),
         format!("New accounts: {}", or_none(add.new_accounts.join(", "))),
         format!("Draft: {}", context.operation_id),
-        if let Some(finished_by) = audit.get("finished_by").and_then(Value::as_object) {
+        if let Some(usual) = audit.get("usual_payment").and_then(Value::as_object) {
+            format!(
+                "Added-by: user (usual payment, rule {})",
+                text(usual, "rule_id")?
+            )
+        } else if let Some(finished_by) = audit.get("finished_by").and_then(Value::as_object) {
             let reason = text(finished_by, "reason")?
                 .replace('\n', "\\n")
                 .replace('\r', "\\r");
@@ -289,16 +304,21 @@ fn add_plan(add: Add, mut snapshot: Snapshot, context: Context) -> Result<Plan, 
         .and_then(Value::as_array_mut)
         .ok_or_else(missing_facts)?;
     insert_entry(rows, state.entry, None)?;
+    let paid_bill = state.recurring.bill_event.map(|bill| {
+        json!({
+            "version": 1, "id": bill.id, "kind": "rule", "time": bill.time,
+            "rule_action": "bill-paid", "rule_id": recurring["rule"]["id"],
+            "request_id": context.operation_id, "request_hash": bill.request_hash,
+            "rule_changes": rule_changes, "bill": recurring["paid_bill"],
+            "text": audit["text"], "files": audit["files"], "doubts": audit["doubts"],
+            "entry_id": audit["entry_id"],
+        })
+    });
     let mut plan = base_plan(snapshot, context, result);
     plan.message = Some(lines.join("\n"));
     plan.evidence = copies(state.copies).collect();
-    if let Some(mut bill_event) = state.recurring.bill_event {
-        bill_event.insert("files".into(), audit["files"].clone());
-        plan.audit.push(Value::Object(audit));
-        plan.audit.push(Value::Object(bill_event));
-    } else {
-        plan.audit.push(Value::Object(audit));
-    }
+    plan.audit.push(Value::Object(audit));
+    plan.audit.extend(paid_bill);
     Ok(plan)
 }
 

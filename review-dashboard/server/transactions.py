@@ -608,7 +608,7 @@ class Transaction:
 
         def context():
             return dict(time=audit_record['time'], audit_id=audit_record['id'], operation_id=self.draft['id'],
-                        actor='user' if self.draft.get('finished_by') else 'agent', saved_local=saved_local(self.draft),
+                        actor='user' if usual or self.draft.get('finished_by') else 'agent', saved_local=saved_local(self.draft),
                         client_time=audit_record['client_time'], client_zone=audit_record['client_zone'])
 
         if required and (not consent or consent['proposal_hash'] != prepared['proposal_hash'] or set(required)-set(consent['accounts'])):
@@ -632,7 +632,9 @@ class Transaction:
         from audit import records
         audit_lines = records(self.root)
         audit_record = draft_event(self.draft, 'added')
+        from rules_commands import core_enabled
         from rules_service import addition_effects
+        rust_rules = core_enabled()
         expense_path = self.root / 'data/expenses' / (entry['date'][:4] + '.json')
         changes = {expense_path: documents[expense_path]}
         if prepared['declarations_changed']:
@@ -657,17 +659,21 @@ class Transaction:
                          text=self.draft['text'], files=files, doubts=audit_record['doubts'], entry_id=identity)
 
         def state():
+            bill = None
+            if recurring.get('paid_bill'):
+                bill = bill_event(None)
             return {'add': dict(
                 entry=entry, audit=audit_record, payment=payment(entry, declarations['accounts']),
                 copies=copy_facts(self.root, copies), declarations_changed=prepared['declarations_changed'],
                 questions=[q for q in self.draft['questions'] if q.get('answer') is not None],
                 doubts=answer['doubts'], model=self.settings.model, effort=self.settings.effort,
-                recurring=dict(result=recurring, bill_event=bill_event(None) if recurring.get('paid_bill') else None))}
+                recurring=dict(result=recurring, bill_event=bill))}
 
         def plan_documents():
             return {**changes, expense_path: [row for row in changes[expense_path] if row['id'] != identity]}
 
-        if not usual:
+        # A wheel built before the rule planner still supports the W1 saves.
+        if not usual or rust_rules:
             try:
                 planned = plan_save(self, {'add': command}, context, state=state, documents=plan_documents,
                                     uploads=[source for source, _ in copies])

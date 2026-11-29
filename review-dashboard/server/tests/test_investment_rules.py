@@ -237,6 +237,28 @@ class InvestmentRules(Fixture):
         self.assertEqual(read_json(self.ledger/'data/forecast.json')[0]['date'],'2026-12-02')
         self.assertEqual(records(self.ledger)[-1]['rule_changes'][0]['id'],r['id'])
 
+    def test_native_rule_planner_error_rolls_back_statement_and_retries(self):
+        from rules_commands import core_enabled
+        from transactions import clean
+        from write_parity import files
+
+        if not core_enabled():
+            self.skipTest('Rust payment effects are disabled')
+        self.seed(varying=True)
+        sessions, identity = self.bank_statement([('2026-10-15', 'SIP contribution', '5000.00')])
+        before = files(self.ledger)
+        with patch('agentexpense_core.rule_effect', side_effect=RuntimeError('injected planner failure')):
+            sessions.queue_apply(identity)
+            sessions.work(threading.Event())
+        failed = sessions.get(identity)
+        self.assertEqual(failed['state'], 'failed')
+        self.assertIn('Rust could not plan the recurring payment', failed['error'])
+        self.assertEqual(files(self.ledger), before)
+        self.assertTrue(clean(self.ledger))
+        sessions.queue_apply(identity)
+        sessions.work(threading.Event())
+        self.assertEqual(sessions.get(identity)['state'], 'applied')
+
     def test_statement_batch_settles_an_on_time_and_an_early_payment_in_order(self):
         rule=self.seed()
         rule['date']=rule['schedule']['from']='2026-10-02'

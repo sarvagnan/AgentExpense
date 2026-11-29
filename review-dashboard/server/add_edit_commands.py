@@ -1,4 +1,4 @@
-"""Project the locked Add and Edit inputs onto their Rust write commands."""
+"""Project locked save inputs onto their Rust write commands."""
 from write_commands import plan_format2, versions
 
 
@@ -11,7 +11,7 @@ def copy_facts(root, copies):
             for upload, target in copies]
 
 
-def plan_save(transaction, command, context, *, state=None, documents=dict, uploads=()):
+def plan_save(transaction, command, context, *, state=None, documents=dict, uploads=(), family='add_edit'):
     root = transaction.root
 
     def dependencies(revision=None):
@@ -27,10 +27,10 @@ def plan_save(transaction, command, context, *, state=None, documents=dict, uplo
         return expected
 
     def snapshot():
-        return dict(versions=dependencies(transaction.baseline), add_edit=state() if state else None,
-                    documents=relative_documents(root, documents()))
+        return dict(versions=dependencies(transaction.baseline), documents=relative_documents(root, documents()),
+                    **{family: state() if state else None})
 
-    return plan_format2('add_edit', command, snapshot, context, lambda _: dependencies())
+    return plan_format2(family, command, snapshot, context, lambda _: dependencies())
 
 
 def evidence_for(root, plan):

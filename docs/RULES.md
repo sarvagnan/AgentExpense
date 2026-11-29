@@ -52,6 +52,14 @@ apply. Rule operations use the same per-ledger FIFO as additions and Review,
 re-read policy under the ledger lock, require a clean ledger, keep recovery
 journals, validate, audit and commit through the shared transaction service.
 
+With the optional Rust wheel enabled, the checked format 2 writer uses Rust
+plans for rule operations, saved bills and Usual commits. Add, Edit and
+statement Apply share the Rust payment effects in
+[the recurring payment module](../core/agentexpense-core/src/commands/rules/payments.rs).
+The server prepares editable forms, resolves upload paths, and applies the
+plans through the ledger's existing lock, validation and recovery journal.
+Set `EXPENSES_CORE=0` to run the Python implementation.
+
 | Method/path | Contract |
 | --- | --- |
 | GET `/api/rules` | `rules`, `suggestions`, `history`; each rule includes lifecycle, `version`, `last_payment`, `next_due`, `rule_status`, latest outstanding `review`. Status is on-track, due, overdue, stale, paused, ended or removed. |
@@ -201,8 +209,8 @@ two-posting payments in one currency with one paying account can vary. Costs,
 split postings and assertions are refused. Automatic detection and matching
 rank/tolerance remain unchanged. Existing rule notes remain untouched.
 
-The estimate is stored in the postings. `recurring.recompute_estimate` computes
-the exact Decimal median of the latest three payments (or all available payments;
+The estimate is stored in the postings. The payment effects compute
+the exact decimal median of the latest three payments (or all available payments;
 none keeps the existing amount). Explicit links count; older unlinked history
 requires the same main category, payer, commodity and shared payee words. Entries
 linked to another rule and explicitly undone payments are excluded. No amount

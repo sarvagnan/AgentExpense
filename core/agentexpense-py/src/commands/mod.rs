@@ -67,5 +67,6 @@ fn plan_write<'py>(
 pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<WritePlan>()?;
     module.add("WriteConflict", module.py().get_type::<WriteConflict>())?;
+    rules::register(module)?;
     module.add_function(wrap_pyfunction!(plan_write, module)?)
 }
