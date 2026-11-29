@@ -47,6 +47,4 @@ where
     }
 }
 
-/// Format 3 adapter stub for the SQLite track. Implement WriteStore over its
-/// writer transaction once evidence intents and durable receipts are available.
-pub struct Format3;
+pub use crate::sqlite::format3::Format3;

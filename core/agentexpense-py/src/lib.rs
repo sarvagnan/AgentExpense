@@ -60,5 +60,6 @@ fn agentexpense_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<save::SaveHistory>()?;
     module.add_class::<snapshot::Snapshot>()?;
     module.add_class::<sqlite::SqliteRead>()?;
+    include!("format3/register.rs")?;
     module.add_class::<sqlite::RuleInput>()
 }

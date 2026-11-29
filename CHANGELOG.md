@@ -12,6 +12,8 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+- Add an isolated SQLite format 3 writer and compatibility exports for rehearsals. Format 2 remains active.
+
 - The optional Rust wheel plans ledger name and time-limit saves through the existing checked format 2 commit path. Set `EXPENSES_CORE=0` to use the Python planner.
 - Rehearse the Format 3 SQLite import with `make upgrade-ledger ARGS="--dry-run --to 3"` and compare the projected ledger, journal and hledger reports byte for byte.
 - Save Add, Usual, Edit, Review Keep and Settings with fewer repeated checks and report intake, queue, evidence and response timings in the server log.

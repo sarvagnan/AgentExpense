@@ -15,6 +15,16 @@ CREATE TABLE ledger_state (
     schema_version INTEGER NOT NULL CHECK (schema_version = 1),
     change_number INTEGER NOT NULL REFERENCES changes
 ) STRICT;
+CREATE TABLE domain_versions (
+    domain TEXT PRIMARY KEY, change_number INTEGER NOT NULL REFERENCES changes
+) STRICT;
+CREATE TRIGGER baseline_domains AFTER INSERT ON ledger_state BEGIN
+    INSERT INTO domain_versions VALUES
+        ('accounts',NEW.change_number),('extensions',NEW.change_number),
+        ('entries',NEW.change_number),('rules',NEW.change_number),
+        ('statements',NEW.change_number),('audit',NEW.change_number),
+        ('prices',NEW.change_number),('evidence',NEW.change_number);
+END;
 CREATE TABLE ledger_settings (
     singleton INTEGER PRIMARY KEY REFERENCES ledger_state,
     body TEXT NOT NULL CHECK (json_type(body) = 'object'),
@@ -270,11 +280,12 @@ CREATE TABLE price_lines (
 CREATE INDEX price_history ON price_lines(instrument, quote, day) WHERE day IS NOT NULL;
 
 CREATE TABLE evidence_files (
-    id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE,
+    id INTEGER PRIMARY KEY, path TEXT NOT NULL,
     sha256 TEXT NOT NULL CHECK (length(sha256) = 64 AND sha256 NOT GLOB '*[^0-9a-f]*'),
     byte_size INTEGER NOT NULL CHECK (byte_size >= 0),
     lifecycle TEXT NOT NULL CHECK (lifecycle IN ('live','trash','retired'))
 ) STRICT;
+CREATE UNIQUE INDEX evidence_current_path ON evidence_files(path) WHERE lifecycle!='retired';
 -- Each citation has exactly one typed owner. Source keeps the literal label.
 CREATE TABLE evidence_citations (
     id INTEGER PRIMARY KEY, position INTEGER NOT NULL, source TEXT NOT NULL,
@@ -291,7 +302,9 @@ CREATE TABLE evidence_citations (
 CREATE INDEX cited_file ON evidence_citations(file_id);
 CREATE TABLE evidence_operations (
     id TEXT PRIMARY KEY, file_id INTEGER REFERENCES evidence_files, old_path TEXT, new_path TEXT,
-    anticipated_sha256 TEXT NOT NULL, state TEXT NOT NULL, change_number INTEGER REFERENCES changes
+    anticipated_sha256 TEXT NOT NULL, byte_size INTEGER NOT NULL, state TEXT NOT NULL
+        CHECK (state IN ('intent','switched','finished','cancelled')),
+    change_number INTEGER REFERENCES changes
 ) STRICT;
 
 CREATE TABLE legacy_revisions (
@@ -347,7 +360,7 @@ CREATE TABLE audit_subjects (
 ) STRICT;
 CREATE INDEX audit_subject ON audit_subjects(subject, role);
 CREATE TABLE operation_receipts (
-    kind TEXT, operation_id TEXT, audit_id TEXT NOT NULL UNIQUE REFERENCES audit_events,
+    kind TEXT, operation_id TEXT, audit_id TEXT UNIQUE REFERENCES audit_events,
     request_hash TEXT, result TEXT NOT NULL CHECK (json_type(result) = 'object'),
     PRIMARY KEY (kind, operation_id)
 ) STRICT;
@@ -365,3 +378,6 @@ CREATE TRIGGER change_items_immutable BEFORE UPDATE ON change_items BEGIN SELECT
 CREATE TRIGGER change_items_retained BEFORE DELETE ON change_items BEGIN SELECT raise(ABORT, 'Immutable history'); END;
 CREATE TRIGGER audit_events_immutable BEFORE UPDATE ON audit_events BEGIN SELECT raise(ABORT, 'Immutable history'); END;
 CREATE TRIGGER audit_events_retained BEFORE DELETE ON audit_events BEGIN SELECT raise(ABORT, 'Immutable history'); END;
+
+CREATE TRIGGER receipts_immutable BEFORE UPDATE ON operation_receipts BEGIN SELECT raise(ABORT, 'Immutable receipt'); END;
+CREATE TRIGGER receipts_retained BEFORE DELETE ON operation_receipts BEGIN SELECT raise(ABORT, 'Immutable receipt'); END;
