@@ -59,7 +59,7 @@ export async function runCorrections({page,base,persona,expect,control,go,refres
     await expect(save).toBeEnabled();
     await expect(description).toBeFocused();
     await expect(description).toHaveValue('Birch rent corrected while checking');
-    await expect(form.getByRole('alert')).toBeEmpty();
+    await expect(form.locator('[role="alert"]')).toHaveCount(0);
     assert.ok(Math.abs((await fieldY())-before)<=2);
     assert.equal((await get('drafts/'+draftId+'/edit-status')).changed,false);
     await description.fill('Birch rent corrected');

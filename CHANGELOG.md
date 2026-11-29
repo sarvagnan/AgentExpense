@@ -45,6 +45,7 @@ that fails and keep its output.
 - Rebuild the dashboard frontend on every update; an update that could not find the ledger kept an old frontend whose Review page went blank.
 - Normalize ledger paths before Make launches the dashboard, including paths with spaces.
 - Show one failed-reply message in Queue and let the owner retry the reviewer turn.
+- Announce Save validation errors only when a check fails in Edit entry or Finish it yourself.
 - Stop statements from asking about every row: a unique same-amount entry on the same account within two days settles automatically, and rows with a candidate are asked as matches, never as new purchases.
 
 ### Upgrade notes

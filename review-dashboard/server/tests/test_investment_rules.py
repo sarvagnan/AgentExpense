@@ -33,7 +33,7 @@ class InvestmentRules(Fixture):
         p['entry'].update(date=day,description='SIP contribution',postings=[dict(account=DESTINATION,amount=amount,commodity='INR',cost=None),dict(account=PAYER,amount='-'+amount,commodity='INR',cost=None)])
         return p
 
-    def bank_statement(self, rows, *, start='2026-10-01', end='2026-12-31', opening='20000.00'):
+    def bank_statement(self, rows, *, start='2026-10-01', end='2026-12-31', opening='20000.00', choose_accounts=True):
         """Read a fictional statement through its real reader and Apply queue."""
         from decimal import Decimal
         from statements import Statements
@@ -47,7 +47,7 @@ class InvestmentRules(Fixture):
         sessions=Statements(self.settings);s=sessions.create(csv.encode(),'Contribution.csv',client_time='2026-11-01T12:00:00+00:00',client_zone='UTC');s['assigned_account']=PAYER;sessions.put(s);sessions.read(s)
         s=sessions.get(s['id']);self.assertIn(s['state'],('found','review'),s.get('error'))
         for item in s['plan']['items']:
-            if item['needs_user']:sessions.decide(s['id'],item['row']['serial'],dict(action='account',account=DESTINATION))
+            if choose_accounts and item['needs_user']:sessions.decide(s['id'],item['row']['serial'],dict(action='account',account=DESTINATION))
         return sessions,s['id']
 
     def assert_statement_pays_bill(self, day):
@@ -80,9 +80,16 @@ class InvestmentRules(Fixture):
                       (2,'2026-11-15','SIP contribution corrected',None),
                       (3,'2026-12-15','SIP contribution linked',dict(id=r['id'],occurrence='2026-09-15'))]]
         dump(self.ledger/'data/expenses/2026.json',existing)
-        sessions,identity=self.bank_statement([(e['date'],e['description'],'5000.00') for e in existing],opening='0.00')
+        sessions,identity=self.bank_statement([(e['date'],e['description'],'5000.00') for e in existing],
+                                              opening='0.00',choose_accounts=False)
+        by_date={e['date']:e['id'] for e in existing}
+        for item in sessions.get(identity)['plan']['items']:
+            self.assertTrue(item['needs_user'])
+            row=item['row']
+            sessions.decide(identity,row['serial'],dict(action='match',entry_id=by_date[row['date']]))
         sessions.queue_apply(identity);sessions.work(threading.Event());s=sessions.get(identity)
         self.assertEqual(s['state'],'applied',s.get('error'))
+        self.assertEqual((s['result']['changed'],s['result']['added']),(len(existing),0))
         actual={e['id']:e['rule'] for e in entries(load(self.ledger))}
         self.assertEqual({e['id']:actual[e['id']] for e in existing},{e['id']:e['rule'] for e in existing})
         self.assertEqual(read_json(self.ledger/'data/forecast.json'),[r])

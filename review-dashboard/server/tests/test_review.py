@@ -259,7 +259,7 @@ class ReviewTests(Fixture):
             self.assertIn('uncommitted',response.text)
         self.assertEqual(records(self.ledger),[])
 
-    def test_same_day_card_match_requires_a_strong_printed_description(self):
+    def test_same_day_card_match_settles_only_for_a_unique_candidate(self):
         from statement_rules import plan
 
         self.seed(statement=True)
@@ -271,14 +271,20 @@ class ReviewTests(Fixture):
         row = dict(date=candidate['date'], serial='RW-2', amount='12.50', direction='Debit', page=1)
         statement = dict(account=card, accountAssigned=True, periodStart='2026-10-29', periodEnd='2026-11-28',
                          totalDue='25.00')
-        for printed, needs_user in [('Cable fees', True), ('FABLE SHOP PAYMENT', False)]:
+        for printed in ('Cable fees', 'FABLE SHOP PAYMENT'):
             with self.subTest(printed=printed):
                 item = plan(docs, {**statement, 'rows': [{**row, 'description': printed}]}, self.ledger)['items'][0]
-                self.assertIs(item['needs_user'], needs_user)
-                if needs_user:
-                    self.assertEqual(item['candidates'][0]['entryId'], candidate['id'])
-                else:
-                    self.assertEqual(item['entry_id'], candidate['id'])
+                self.assertFalse(item['needs_user'])
+                self.assertEqual(item['entry_id'], candidate['id'])
+                self.assertEqual([c['entryId'] for c in item['candidates']], [candidate['id']])
+
+        other = next(e for e in entries(docs) if e['id'] == '0000000000000001')
+        other['date'] = candidate['date']
+        other['postings'][1]['account'] = card
+        item = plan(docs, {**statement, 'rows': [{**row, 'description': 'FABLE SHOP PAYMENT'}]}, self.ledger)['items'][0]
+        self.assertTrue(item['needs_user'])
+        self.assertIsNone(item['entry_id'])
+        self.assertEqual([c['entryId'] for c in item['candidates']], [candidate['id'], other['id']])
 
     def test_statement_uncertain_candidates_survive_pending_apply(self):
         from statement_rules import plan
