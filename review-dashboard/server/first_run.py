@@ -11,6 +11,8 @@ import sys
 
 from settings import APPLICATION
 from store import entries, load, read_json
+from setup_writes import documents_at, file_versions, plan_setup
+from write_format2 import planner
 from currency_settings import update_settings
 from transactions import reject_invisible
 
@@ -60,7 +62,14 @@ def save_about(settings, name, currency):
 
     def changes():
         require_fresh(settings.ledger)
-        manifest = read_json(settings.ledger / 'ledger.json')
+        path = settings.ledger / 'ledger.json'
+        expected = file_versions([path]) if planner() else None
+        manifest = read_json(path)
+        if expected is not None:
+            native = plan_setup(settings.ledger, 'about', {path: manifest}, paths=[path], expected=expected,
+                                name=name, currency=currency)
+            if native:
+                return native(lambda plan: documents_at(settings.ledger, plan))
         if manifest.get('name') == name and manifest.get('defaultCurrency') == currency:
             return {}
         manifest.update(name=name, defaultCurrency=currency)
@@ -82,9 +91,8 @@ def add_account(settings, kind, label, currency):
 
     def changes():
         require_fresh(settings.ledger)
-        if setup_ledger.account_name(kind, label) in read_json(settings.ledger / 'data/accounts.json')['accounts']:
-            raise ValueError(f'An account called {label} already exists. Choose it, or use another name.')
-        changed, account = setup_ledger.account_changes(settings.ledger, kind=kind, label=label, currency=currency, aliases=[label])
+        changed, account = setup_ledger.account_changes(settings.ledger, kind=kind, label=label,
+                                                       currency=currency, aliases=[label], mode='first_run')
         result.update(account=account, currency=currency, label=label)
         return changed
 

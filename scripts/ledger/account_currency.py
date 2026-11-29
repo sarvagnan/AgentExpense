@@ -1,8 +1,11 @@
 """Account-currency changes relabel opening balances, never convert transactions."""
 from decimal import Decimal
 from copy import deepcopy
+from pathlib import Path
 import re
-from store import commodities, commodity_directive, load, read_json
+from store import commodities, commodity_directive, load, read_json, settings_paths, store_paths
+from setup_writes import documents_at, file_versions, plan_setup
+from write_format2 import planner
 
 
 def check_code(code):
@@ -10,11 +13,24 @@ def check_code(code):
         raise ValueError('Currency must be a three-letter uppercase code')
 
 
-def currency_changes(root, code, account=None):
+def currency_changes(root, code, account=None, *, native=True):
     if account is None:
         check_code(code)
-    documents = deepcopy(load(root))
-    manifest = read_json(root / 'ledger.json')
+    path = root / 'ledger.json'
+    def versions():
+        return file_versions([*settings_paths(root), *store_paths(root)])
+    expected = versions() if native and planner() else None
+    documents = load(root)
+    manifest = read_json(path)
+    if expected is not None:
+        snapshot = {path: manifest}
+        if account is not None:
+            snapshot.update(documents)
+            snapshot[Path('commodity_symbols')] = sorted(commodities(documents[root / 'data/accounts.json']))
+        native = plan_setup(root, 'currency', snapshot, versions=versions, expected=expected, code=code, account=account)
+        if native:
+            return native(lambda plan: documents_at(root, plan))
+    documents = deepcopy(documents)
     if account is None:
         manifest['defaultCurrency'] = code
         return {root / 'ledger.json': manifest}

@@ -191,8 +191,8 @@ conflict refuses the application. Python fallback is available during planning
 and stops before the adapter call. The SQLite write adapter is reserved for
 format 3. Both read selections use format 2 for writes.
 
-Ledger name and time-limit saves use the planner when the wheel is installed
-and `EXPENSES_CORE` is enabled. The time-limit planner checks approval against
+Setup, maintenance and time-limit saves use the planner when the wheel is
+installed and `EXPENSES_CORE` is enabled. The time-limit planner checks approval against
 the established preview, which still reads expiry, statement coverage and
 entry origins in Python. The existing follow-up sweep processes the approved
 items after the settings commit. Use `EXPENSES_CORE=0` for the Python reference.
@@ -259,7 +259,7 @@ Ledger upgrades are tracked separately.
 | W3 `statements` | Add typed checked card/balance apply inputs. Route Apply and first-run import and retain reader/confirmation state in Python. Coordinate batch import preparation and shared rule effects. | Compare filed evidence/rows, ordering, balance assertions, duplicate and stale coverage, totals/membership and interrupted apply. Update this table and the statement workflow docs. |
 | W4 `retention` | Add Delete, Restore, Remove and Queue commands to the existing time-limit planner. Carry history/coverage dependencies and provisional runtime intents into the existing writer and retry path. | Compare expiry boundaries, approval drift, statement refusal audit, evidence ownership, replay and crash recovery. Update this table and retention instructions. |
 | W5 `review` | Add typed review decisions, batch/finish, messaging and audit-only outcomes. Route each server and terminal appender through its current checked transaction. | Compare all verdicts and replay, evidence hashes, stale targets, record order and suffix recovery. Update this table and weekly review help. |
-| W6 `setup` | Add typed setup/first-run, currency, account, extension, price and hand-write commands alongside Rename. Keep staging versus checked commit behavior for terminal calls. | Compare each writer's refusal, no-op, bytes and receipt, including price races and hand writer interrupts. Update this table and setup/save documentation. |
+| W6 `setup` | Plans setup, settings, account and opening documents, currency relabels, extension updates, price reconciliation, formatting and audited hand commits. The format 2 adapter uses the original staged or checked write path. | `test_write_setup_parity.py` compares paths, bytes, audit rows, commit messages and failures on the fictional fixtures. See [SAVES.md](SAVES.md). |
 
 Use `review-dashboard/server/tests/write_parity.py` and the family's
 `test_write_<family>_parity.py`. Start with a fictional fixture, inject matching

@@ -26,9 +26,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from ledger_lock import ledger_lock
 from strict_check import account_problem
 from project_paths import APPLICATION_ROOT
-from store import ROOT, commodities, commodity_directive, dump, empty_entry, load, new_id, posting, read_json, validate
+from store import ROOT, commodities, commodity_directive, dump, empty_entry, load, new_id, posting, read_json, settings_paths, store_paths, validate
 from store_models import POINTS_CODE_PATTERN
 from account_metadata import empty
+from setup_writes import documents_at, file_versions, plan_setup
+from write_format2 import planner
 
 KINDS = ('bank', 'card', 'cash', 'wallet', 'loan', 'investment', 'person', 'points')
 PARENTS = {'bank': 'Assets:Bank', 'card': 'Liabilities:Credit Cards', 'cash': 'Assets:Cash', 'wallet': 'Assets:Wallets',
@@ -60,14 +62,18 @@ def check_account_name(name):
 
 
 def account_changes(root, *, kind=None, label=None, currency=None, aliases=(), reader=None, identifier=None,
-                    account=None, readers=None, documents=None, manifest=None):
+                    account=None, readers=None, documents=None, manifest=None, mode="setup"):
     """The changed accounts document for one new account, validated, not yet written.
 
     `documents` and `manifest` let a caller chain several changes in memory before
     one write (the first-run screens); by default both are read from the ledger.
     """
+    path = root / 'data/accounts.json'
+    def versions():
+        return file_versions([*settings_paths(root), *store_paths(root)])
+    expected = versions() if planner() else None
     documents = load(root) if documents is None else documents
-    declared = deepcopy(documents[root / 'data/accounts.json'])
+    declared = deepcopy(documents[path])
     manifest = read_json(root / 'ledger.json') if manifest is None else manifest
     if kind is None:
         if not account or label or currency or aliases or reader or identifier:
@@ -105,7 +111,20 @@ def account_changes(root, *, kind=None, label=None, currency=None, aliases=(), r
                 raise ValueError(f'Unknown statement reader {reader!r}; known readers: {", ".join(sorted(known))}.')
             meta['statement'] = {'reader': reader, 'identifier': identifier.strip() if identifier else None, 'options': None}
     check_account_name(name)
+    if expected is not None:
+        directive = (commodity_directive(meta['currency'])
+                     if meta.get('currency') and meta['currency'] not in commodities(declared) else None)
+        native = plan_setup(root, 'declare', {path: declared}, versions=versions, expected=expected,
+                            account=name, metadata=meta, directive=directive, mode=mode)
+        if native:
+            def checked(plan):
+                changes = documents_at(root, plan)
+                validate(documents | changes, root)
+                return changes, plan['receipt']['result']
+            return native(checked)
     if name in declared['accounts']:
+        if mode == 'first_run':
+            raise ValueError(f'An account called {meta["label"]} already exists. Choose it, or use another name.')
         raise ValueError(f'{name} is already declared.')
     if meta.get('kind') and any(existing.startswith(name + ':') or name.startswith(existing + ':')
                     for existing, other in declared['accounts'].items() if other.get('kind')):
@@ -153,6 +172,10 @@ def opening_changes(root, start, balances, *, documents=None, manifest=None):
     Each balance is "ACCOUNT=AMOUNT" or an (account, amount) pair.
     """
     date.fromisoformat(start)
+    def versions():
+        year = root / 'data/expenses' / f'{start[:4]}.json'
+        return file_versions([*settings_paths(root), *store_paths(root), year])
+    expected = versions() if planner() else None
     documents = deepcopy(load(root) if documents is None else documents)
     accounts_path = root / 'data/accounts.json'
     declared = documents[accounts_path]
@@ -166,7 +189,7 @@ def opening_changes(root, start, balances, *, documents=None, manifest=None):
         raise ValueError('Give at least one ACCOUNT=AMOUNT.')
     path = root / 'data/expenses' / f'{start[:4]}.json'
     entries = documents.setdefault(path, [])
-    seen = set()
+    seen, prepared = set(), []
     for item in balances:
         if isinstance(item, tuple):
             key, value = item
@@ -192,9 +215,21 @@ def opening_changes(root, start, balances, *, documents=None, manifest=None):
         negated = amount_text(str(-number), currency, points=points)[1]
         identity = new_id(used)
         used.add(identity)
+        prepared.append(dict(id=identity, account=name, currency=currency, held=text, equity=negated))
+    if expected is not None:
+        native = plan_setup(root, 'opening', {accounts_path: declared, path: entries, root / 'ledger.json': manifest},
+                            versions=versions, expected=expected, start=start, balances=prepared)
+        if native:
+            def checked(plan):
+                changes = documents_at(root, plan)
+                validate(documents | changes, root)
+                return changes
+            return native(checked)
+    for row in prepared:
+        name, text, currency = row['account'], row['held'], row['currency']
         held = posting(name, text, currency, assertion={'amount': text, 'commodity': currency})
-        entries.append(empty_entry(root, id=identity, date=start, status='confirmed', description='Opening balance', postings=[
-            held, posting(OPENING, negated, currency)]))
+        entries.append(empty_entry(root, id=row['id'], date=start, status='confirmed', description='Opening balance', postings=[
+            held, posting(OPENING, row['equity'], currency)]))
     entries.sort(key=lambda entry: entry['date'])
     if OPENING not in declared['accounts']:
         declared['accounts'][OPENING] = {}

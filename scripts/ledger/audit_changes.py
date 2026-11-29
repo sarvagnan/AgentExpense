@@ -153,7 +153,7 @@ def item_changes(before, after, actions):
     return result
 
 
-def change_line(root, revision, actor, *, message=None, recorded=False, note=None):
+def change_line(root, revision, actor, *, message=None, recorded=False, note=None, native=False):
     from audit import event
     if actor not in ('user', 'agent'):
         raise ValueError('Use make commit m="what changed" by=user or by=agent.')
@@ -165,9 +165,30 @@ def change_line(root, revision, actor, *, message=None, recorded=False, note=Non
         raise ValueError('The commit changes no covered ledger data.')
     if any(touches(row, audit_path) for row in changed):
         raise ValueError('The commit touches the audit log; it already carries its own line or is not a hand change.')
+    groups = history_versions(root, info, changed)
+    message = info['message'].rstrip('\n') if message is None else message
+    changed = [row for row in changed if not touches(row, audit_path)]
+    if native and not recorded:
+        from audit import stamp
+        from setup_writes import change_context, plan_setup
+        from write_format2 import planner
+        if planner():
+            native_plan = plan_setup(root, 'change_audit', expected={'working_copy': info['commit']},
+                                     versions=lambda: {'working_copy': identity(root, '@')['commit']},
+                                     context=lambda: change_context(actor, stamp()),
+                                     message=message, change_id=info['change_id'], paths_changed=changed,
+                                     entries=groups[0], rules=groups[1], note=note)
+            if native_plan:
+                return native_plan(lambda plan: plan['audit'][0])
+    return event('change', actor=actor, message=message, change_id=info['change_id'],
+                 commit=info['commit'] if recorded else None, entries=entry_changes(groups[0]),
+                 rules=rule_changes(groups[1]), paths=changed, **({'note': note} if note is not None else {}))
+
+
+def history_versions(root, info, changed):
     groups = []
-    for predicate, actions in ((lambda p: bool(re.fullmatch(r'data/expenses/[^/]+\.json', p)), ('added', 'changed', 'removed')),
-                               (lambda p: p == 'data/forecast.json', ('made', 'edited', 'removed'))):
+    for predicate in (lambda p: bool(re.fullmatch(r'data/expenses/[^/]+\.json', p)),
+                      lambda p: p == 'data/forecast.json'):
         old, new = set(), set()
         for row in changed:
             source = row.get('source', row['path'])
@@ -175,11 +196,16 @@ def change_line(root, revision, actor, *, message=None, recorded=False, note=Non
                 old.add(source)
             if row['status'] != 'removed' and predicate(row['path']):
                 new.add(row['path'])
-        groups.append(item_changes(snapshots(root, info['parents'][0], old), snapshots(root, info['commit'], new), actions))
-    return event('change', actor=actor, message=info['message'].rstrip('\n') if message is None else message,
-                 change_id=info['change_id'], commit=info['commit'] if recorded else None,
-                 entries=groups[0], rules=groups[1], paths=[row for row in changed if not touches(row, audit_path)],
-                 **({'note': note} if note is not None else {}))
+        groups.append(dict(before=snapshots(root, info['parents'][0], old), after=snapshots(root, info['commit'], new)))
+    return groups
+
+
+def entry_changes(items):
+    return item_changes(items['before'], items['after'], ('added', 'changed', 'removed'))
+
+
+def rule_changes(items):
+    return item_changes(items['before'], items['after'], ('made', 'edited', 'removed'))
 
 
 def main_history(root):
@@ -261,26 +287,46 @@ def unrecorded(root, lines, *, snapshot=None, revision='main'):
     return result
 
 
-def document_change(root, documents, journal, message, time):
-    """Settings already own these before-images and writes; no jj diff is needed."""
-    import base64
-    from audit import event
+def _document_versions(images):
     changed, before, after = [], {}, {}
-    for path in sorted(documents):
-        rel = str(path.relative_to(root))
-        saved = journal['files'][rel]
-        old = base64.b64decode(saved['bytes']) if saved else None
-        new = path.read_bytes()
+    for rel, old, new in images:
         if old == new:
             continue
         changed.append(dict(path=rel, status='added' if old is None else 'modified'))
         before[rel] = json.loads(old) if old is not None else []
         after[rel] = json.loads(new)
     groups = []
-    for predicate, actions in ((lambda p:p.startswith('data/expenses/'), ('added','changed','removed')),
-                               (lambda p:p=='data/forecast.json', ('made','edited','removed'))):
-        old = {item['id']:item for name, items in before.items() if predicate(name) for item in items}
-        new = {item['id']:item for name, items in after.items() if predicate(name) for item in items}
-        groups.append(item_changes(old,new,actions))
+    for predicate in (lambda p: p.startswith('data/expenses/'), lambda p: p == 'data/forecast.json'):
+        def by_id(documents):
+            return {item['id']: item for name, items in documents.items() if predicate(name) for item in items}
+        groups.append(dict(before=by_id(before), after=by_id(after)))
+    return groups[0], groups[1], changed
+
+
+def document_facts(root, documents):
+    from store import serialize
+    def images():
+        for path in sorted(documents):
+            if path.is_symlink():
+                raise ValueError(f'Refusing to replace symlink: {path}')
+            yield (str(path.relative_to(root)), path.read_bytes() if path.exists() else None,
+                   serialize(path, documents[path], root).encode('utf-8'))
+
+    return _document_versions(images())
+
+
+def document_change(root, documents, journal, message, time):
+    """Settings already own these before-images and writes; no jj diff is needed."""
+    import base64
+    from audit import event
+
+    def images():
+        for path in sorted(documents):
+            rel = str(path.relative_to(root))
+            saved = journal['files'][rel]
+            yield rel, base64.b64decode(saved['bytes']) if saved else None, path.read_bytes()
+
+    entries, rules, changed = _document_versions(images())
     return event('change', actor='user', message=message, change_id=journal['change_id'], commit=None,
-                 entries=groups[0], rules=groups[1], paths=changed, note='Settings via dashboard') | {'time':time}
+                 entries=entry_changes(entries), rules=rule_changes(rules), paths=changed,
+                 note='Settings via dashboard') | {'time': time}

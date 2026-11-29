@@ -27,19 +27,35 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from ledger_lock import ledger_lock
 from ledger_manifest import read_manifest
-from store import ROOT, dump, read_json, store_paths, validate
+from store import ROOT, dump, read_json, settings_paths, store_paths, validate
+from setup_writes import documents_at, file_versions, plan_setup
+from write_format2 import planner
 import store_models as m
 
 
-def plan(root: Path, name: str) -> tuple[dict, dict]:
+def plan(root: Path, name: str, *, actor=None, include_message=False):
     """The changed documents and a summary; raises ValueError when values would be lost."""
     if not re.fullmatch(r'[a-z][a-z0-9]*(-[a-z0-9]+)*', name or ''):
         raise ValueError('NAME must be an extension name, such as NAME=work.')
+    def versions():
+        return file_versions([*settings_paths(root), m.built_in_extension(name)])
+    expected = versions() if planner() else None
     manifest = read_manifest(root)
     listed = list(manifest['extensions'])
     definitions = {item.name: item.definition for item in m.ledger_extensions(root, manifest['extensions'])}
     fields = list(definitions[name].fields) if name in definitions else []
     documents = {path: read_json(path) for path in store_paths(root)}
+    if expected is not None:
+        native = plan_setup(root, 'extension', documents, versions=versions, expected=expected,
+                            name=name, listed=listed, fields=fields if name in definitions else None,
+                            actor=actor or 'user')
+        if native:
+            def read(plan):
+                summary = plan['receipt']['result']
+                summary.update(added=set(summary['added']), removed=set(summary['removed']))
+                result = documents_at(root, plan), summary
+                return (*result, plan['message']) if include_message else result
+            return native(read)
     summary = dict(listed=name in definitions, added=set(), removed=set(), changed=0)
     held = {}
     for path, document in documents.items():
@@ -80,7 +96,7 @@ def plan(root: Path, name: str) -> tuple[dict, dict]:
     if held:
         what = '; '.join(f'{count} entries hold values in {key}' for key, count in sorted(held.items()))
         raise ValueError(f'Not changed: {what}. Clear those values (Edit entry) or keep the field, then run this again.')
-    return documents, summary
+    return (documents, summary, message(name, summary, actor or "user")) if include_message else (documents, summary)
 
 
 def message(name: str, summary: dict, actor='user') -> str:
@@ -107,7 +123,7 @@ def update(root: Path, name: str, *, commit: bool = True, actor=None) -> dict:
                 raise ValueError('Finish covered ledger changes before extension-update; it only commits its own changes.' + audit_restore_hint(root))
         before = {path: path.read_bytes() for path in store_paths(root)
                   if path.parent.name == 'expenses' or path.name == 'trash.json'}
-        documents, summary = plan(root, name)
+        documents, summary, description = plan(root, name, actor=actor, include_message=True)
         if not summary['changed']:
             # No entry changes, but ledger.json or the definition may have (listing on an empty
             # ledger, a field added while every group is null, only `ask` changed): commit those.
@@ -130,7 +146,7 @@ def update(root: Path, name: str, *, commit: bool = True, actor=None) -> dict:
             commit_id = None
             if commit:
                 from commit import commit as verified_commit
-                commit_id = verified_commit(root, message(name, summary, actor or 'user'), actor=actor, lock_fd=fd)
+                commit_id = verified_commit(root, description, actor=actor, lock_fd=fd)
         except BaseException:
             for path, data in written.items():
                 if path.exists() and path.read_bytes() == data:

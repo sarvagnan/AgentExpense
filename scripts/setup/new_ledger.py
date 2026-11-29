@@ -20,6 +20,8 @@ import uuid
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from project_paths import APPLICATION_ROOT
 from ledger_manifest import CURRENT_FORMAT, app_version, manifest_schema, ordered_manifest, validate_manifest
+from setup_writes import plan_setup
+from write_format2 import planner
 
 TEMPLATE = APPLICATION_ROOT / 'templates/ledger'
 # Make passes its own variables through these; nested make runs must not inherit them.
@@ -45,11 +47,7 @@ def check_target(target: Path, application: Path = APPLICATION_ROOT) -> Path:
     return target
 
 
-def manifest(name: str, currency: str, locale: str | None) -> dict:
-    template = json.loads((TEMPLATE / 'ledger.json').read_text())
-    value = dict(template, format=CURRENT_FORMAT, id=str(uuid.uuid4()), name=name.strip(), defaultCurrency=currency, auditStart={'after': None})
-    if locale:
-        value['locale'] = locale
+def checked_manifest(value: dict) -> dict:
     value = ordered_manifest(value)
     for field, label in (('name', 'NAME'), ('defaultCurrency', 'CURRENCY'), ('locale', 'LOCALE')):
         if field in value:
@@ -61,19 +59,41 @@ def manifest(name: str, currency: str, locale: str | None) -> dict:
     return value
 
 
-def write_ledger(target: Path, name: str, currency: str, locale: str | None, today: date) -> dict:
+def write_ledger(target: Path, name: str, currency: str, locale: str | None, today: date, *, publish=None) -> dict:
     known = json.loads((APPLICATION_ROOT / 'schema/currencies.json').read_text())
     if currency not in known:
         raise SetupError(f'CURRENCY must be an ISO 4217 code such as USD, EUR or INR; {currency!r} is not one.')
-    settings = manifest(name, currency, locale)
-    shutil.copytree(TEMPLATE, target, dirs_exist_ok=True)
-    (target / 'ledger.json').write_text(json.dumps(settings, indent=2, ensure_ascii=False) + '\n')
-    accounts = json.loads((TEMPLATE / 'data/accounts.json').read_text())
+    manifest_path, accounts_path = Path('ledger.json'), Path('data/accounts.json')
+    manifest = json.loads((TEMPLATE / manifest_path).read_text())
+    accounts = json.loads((TEMPLATE / accounts_path).read_text())
+    identity, name = str(uuid.uuid4()), name.strip()
+
+    def write(documents, message):
+        settings = checked_manifest(documents[str(manifest_path)])
+        shutil.copytree(TEMPLATE, target, dirs_exist_ok=True)
+        for relative, value in documents.items():
+            path = target / relative
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(json.dumps(settings if relative == str(manifest_path) else value,
+                                       indent=2, ensure_ascii=False) + '\n')
+        if publish:
+            publish(message)
+        return settings
+
+    year = f'data/expenses/{today.year}.json'
+    if planner():
+        native = plan_setup(target, 'new_ledger', {manifest_path: manifest, accounts_path: accounts},
+                            paths=[TEMPLATE / manifest_path, TEMPLATE / accounts_path],
+                            name=name, currency=currency, locale=locale or None, format=CURRENT_FORMAT,
+                            id=identity, year=today.year, version=app_version())
+        if native:
+            return native(lambda plan: write(plan['documents'], plan['message']))
+    manifest.update(format=CURRENT_FORMAT, id=identity, name=name, defaultCurrency=currency, auditStart={'after': None})
+    if locale:
+        manifest['locale'] = locale
     accounts['commodities'] = [currency]
-    (target / 'data/accounts.json').write_text(json.dumps(accounts, indent=2, ensure_ascii=False) + '\n')
-    (target / 'data/expenses').mkdir(exist_ok=True)
-    (target / f'data/expenses/{today.year}.json').write_text('[]\n')
-    return settings
+    return write({str(manifest_path): manifest, str(accounts_path): accounts, year: []},
+                 f'Create ledger from the AgentExpense template (app v{app_version()})')
 
 
 def environment(target: Path) -> dict:
@@ -126,10 +146,12 @@ def create(target: Path, name: str, currency: str, locale: str | None = None, vc
     target = check_target(target)
     vcs = choose_vcs(vcs)
     created = not target.exists()
-    try:
-        settings = write_ledger(target, name, currency, locale, today or date.today())
+    def publish(message):
         verify(target)
-        first_commit(target, vcs, f'Create ledger from the AgentExpense template (app v{app_version()})')
+        first_commit(target, vcs, message)
+
+    try:
+        settings = write_ledger(target, name, currency, locale, today or date.today(), publish=publish)
     except BaseException:
         # Leave nothing half-made: remove what this run wrote.
         if created:

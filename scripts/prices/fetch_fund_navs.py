@@ -17,6 +17,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from project_paths import ledger_root
 from ledger_manifest import read_manifest, price_source
 from ledger.ledger_lock import LOCK_FD_ENV, ledger_lock
+from setup_writes import file_versions, plan_setup
+from write_format2 import planner
 
 INTERFACE_VERSION = 1
 PRICE_PATH = 'data/prices/mutual-funds.prices'
@@ -82,30 +84,61 @@ def download(root, start, end):
     return identity, prices, fetched
 
 
-def merge(root, identity, previous, fetched):
-    if price_source(read_manifest(root)) != identity:
-        return False
+def price_rows(prices):
+    for key, quantity in prices.items():
+        value = Decimal(quantity).as_tuple()  # parse_directives already checked finite and positive
+        digits = ''.join(map(str, value.digits))
+        coefficient = digits.rstrip('0')
+        yield dict(key=key, text=quantity, numeric=f'{coefficient}e{value.exponent + len(digits) - len(coefficient)}')
+
+
+def merge(root, identity, previous, fetched, *, publish=None):
     path = root / PRICE_PATH
-    text = path.read_text() if path.exists() else ''
-    prices = parse_directives(text)
+    paths = [root / 'ledger.json', path]
+    expected = file_versions(paths) if planner() else None
+    configured = price_source(read_manifest(root))
+    if configured == identity:
+        text = path.read_text() if path.exists() else ''
+        prices = parse_directives(text)
+    elif expected is not None:
+        text = ''
+        prices, previous, fetched = {}, {}, {}
+    else:
+        return False
+    header = [line for line in text.splitlines() if line.startswith(';')]
+
+    def write(text, message=None):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_suffix('.tmp')
+        try:
+            temporary.write_text(text)
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+        if publish:
+            publish(message)
+        return True
+
+    if expected is not None:
+        native = plan_setup(root, 'prices', paths=paths, expected=expected, identity=identity,
+                            configured=configured, header=header, previous=list(price_rows(previous)),
+                            current=list(price_rows(prices)), fetched=list(price_rows(fetched)), scheduled=publish is not None)
+        if native:
+            def persist(plan):
+                return plan['receipt']['result'] and write(plan['text_files'][PRICE_PATH], plan['message'])
+            return native(persist)
+    if configured != identity:
+        return False
     # A price changed by another writer during the download takes precedence.
     fetched = {key: value for key, value in fetched.items() if prices.get(key) == previous.get(key)}
     changed = any(key not in prices or Decimal(prices[key]) != Decimal(value) for key, value in fetched.items())
     if not changed:
         return False
     prices.update(fetched)
-    header = [line for line in text.splitlines() if line.startswith(';')]
     if not header:
         header = ['; Price source: ' + identity, '; Written by scripts/prices/fetch_fund_navs.py.']
     body = header + [''] + [f'P {day} "{commodity}" {value} {currency}' for (day, commodity, currency), value in sorted(prices.items())]
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix('.tmp')
-    try:
-        temporary.write_text('\n'.join(body) + '\n')
-        temporary.replace(path)
-    finally:
-        temporary.unlink(missing_ok=True)
-    return True
+    return write('\n'.join(body) + '\n')
 
 
 def update(root, start=None, end=None, *, scheduled=False):
@@ -114,11 +147,12 @@ def update(root, start=None, end=None, *, scheduled=False):
     if downloaded is None or not downloaded[2]:
         return False
     with ledger_lock(root) as lock_fd:
-        changed = merge(root, *downloaded)
-        if changed and scheduled:
+        def publish(message):
+            env = {**os.environ, LOCK_FD_ENV: str(lock_fd), 'EXPENSES_PRICE_COMMIT_MESSAGE': message or ''}
             subprocess.run(['/bin/sh', str(Path(__file__).with_name('update_fund_prices.sh')), '--ledger-locked'],
-                           env={**os.environ, LOCK_FD_ENV: str(lock_fd)}, pass_fds=(lock_fd,), check=True)
-    return changed
+                           env=env, pass_fds=(lock_fd,), check=True)
+
+        return merge(root, *downloaded, publish=publish if scheduled else None)
 
 
 def main():
