@@ -59,13 +59,12 @@ class DailyRefresh:
                 return
             try:
                 with ledger_lock(self.settings.ledger, blocking=False):
-                    if not clean(self.settings.ledger):
+                    from ledger_manifest import sqlite_identity
+                    if not sqlite_identity(self.settings.ledger) and not clean(self.settings.ledger):
                         return
                     if job:
                         # A local-day change affects every date-sensitive builder.
-                        from second_check import committed
-                        job.prepare(force=True, day=today)
-                        job.activate(job.committed(committed(self.settings.ledger)))
+                        job.prepare_current(force=True, day=today)
                         result = job.result({})
                     else:
                         result = refresh(self.settings, {})

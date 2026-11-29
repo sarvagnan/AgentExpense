@@ -30,7 +30,7 @@ from drafts import Drafts
 from run_events import read_events
 from settings import Settings, UPLOAD_FILE_BYTES
 from dashboard_data import public_data
-from ledger_manifest import read_manifest
+from ledger_manifest import read_manifest, sqlite_identity
 from worker import Worker
 from transactions import BalanceRefusal, ledger_lock
 from statements import Statements
@@ -189,11 +189,18 @@ class DashboardGZipMiddleware(GZipMiddleware):
 
 def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clock=None):
     settings = settings or Settings.from_env()
-    read_manifest(settings.ledger)
+    active_sqlite = bool(sqlite_identity(settings.ledger))
+    if not active_sqlite:
+        read_manifest(settings.ledger)
+    from format3_server import read_settings
+
+    def committed_reader():
+        return read_settings(settings) if active_sqlite else settings
     import save_timing
     save_timing.configure_log()
     drafts = Drafts(settings.ledger, clock=agent_clock)
     worker = Worker(settings, drafts)
+    worker.active_sqlite = active_sqlite
     from retention_service import Retention
     retention = Retention(settings, drafts, agent_clock)
     worker.retention = retention
@@ -232,12 +239,19 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
     @asynccontextmanager
     async def lifespan(app):
         from corrections import recover_pending
-        if not start_worker: recover_pending(settings,drafts)
+        if active_sqlite and start_worker:
+            worker.start()
+        elif active_sqlite:
+            from format3_server import initialize
+            initialize(settings.ledger, drafts)
+        elif not start_worker:
+            recover_pending(settings,drafts)
         drafts.purge()
-        saves.start()
+        if not active_sqlite:
+            saves.start()
         data_refresh.start()
         gate.start()
-        if start_worker:
+        if start_worker and not active_sqlite:
             worker.start()
         # hledger's background second check: one check now, then after each commit.
         ledger_check.start()
@@ -314,7 +328,11 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
                 if not valid:
                     return JSONResponse({'detail': 'Foreign Origin'}, status_code=403)
         try:
-            read_manifest(settings.ledger)
+            live_sqlite = bool(sqlite_identity(settings.ledger))
+            if live_sqlite != active_sqlite:
+                raise ValueError('The ledger format changed. Restart the dashboard server.')
+            if not active_sqlite:
+                read_manifest(settings.ledger)
         except (ValueError, OSError) as exc:
             if request.scope['path'] == '/api/add/interpret' and isinstance(exc, (json.JSONDecodeError, OSError)):
                 # A hint may be blank during rollback; unsupported ledger
@@ -322,6 +340,12 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
                 return await call_next(request)
             from fastapi.responses import JSONResponse
             return JSONResponse({'detail': str(exc)}, status_code=409)
+        if active_sqlite and request.method not in ('GET', 'HEAD', 'OPTIONS'):
+            endpoint = request.scope['path']
+            if (endpoint not in ('/api/settings/name', '/api/data-refresh', '/api/ledger-check/run',
+                                 '/api/settings/retention-preview')
+                    and not re.fullmatch(r'/api/retention/operations/[a-f0-9]{32}', endpoint)):
+                return JSONResponse({'detail': 'This operation needs a format 3 writer.'}, status_code=409)
         return await call_next(request)
 
     def get(identity, **kwargs):
@@ -373,6 +397,9 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
                    d['result'].get('resume_rules') for d in values):
             return [public(d, receipt_lines=False) for d in values]
         from audit import records
+        if active_sqlite:
+            lines = records(committed_reader().ledger)
+            return [public(d, receipt_lines=lines) for d in values]
         deadline = time.monotonic() + 1
         while True:
             try:
@@ -390,12 +417,17 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
         from rules_service import snapshot, today
         at = agent_clock() if agent_clock else datetime.now().astimezone()
         clock = lambda: at
+        if active_sqlite:
+            return snapshot(committed_reader(), clock=clock)
         return rules_cache.get(lambda: snapshot(settings, clock=clock), key=today(clock))
 
     @app.get('/api/rules/match')
     def match_rules(text: str = '', today: str | None = None, currency: str | None = None):
         from rules_service import match, match_inputs
         try:
+            if active_sqlite:
+                reader = committed_reader()
+                return match(reader, text, today, currency, inputs=match_inputs(reader))
             inputs = rule_match_cache.get(lambda: match_inputs(settings))
             return match(settings, text, today, currency, inputs=inputs)
         except (ValueError, TypeError) as exc:
@@ -412,7 +444,9 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
             return allocated
 
         try:
-            if backend := sqlite_backend():
+            if active_sqlite:
+                result = from_entry(committed_reader(), identity)
+            elif backend := sqlite_backend():
                 result = sqlite_reads.read(
                     backend, lambda view: sqlite_reads.rule(view, identity, allocate(view), today()),
                     lambda: from_entry(settings, identity))
@@ -570,6 +604,14 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
     def committed_settings(account: str | None = None):
         from currency_settings import current_settings
         try:
+            if active_sqlite:
+                from currency_settings import account_details
+                reader = committed_reader()
+                manifest = read_manifest(reader.ledger)
+                result = dict(name=manifest['name'], currency=manifest['defaultCurrency'], commit_id=reader.ledger.name)
+                if account:
+                    result.update(account=account, account_currency=account_details(reader, account)['currency'])
+                return result
             return current_settings(settings, account)
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
@@ -578,6 +620,9 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
     def ledger_name(body: NameChange):
         from currency_settings import update_name
         try:
+            if active_sqlite:
+                from format3_server import change_name
+                return worker.call(lambda: change_name(settings, body.name), kind='settings')
             return update_name(settings, body.name)
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
@@ -603,7 +648,9 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
                              lambda: account_details(settings, account), locked=True)
 
         try:
-            if backend := sqlite_backend():
+            if active_sqlite:
+                result = account_details(committed_reader(), account)
+            elif backend := sqlite_backend():
                 result = sqlite_reads.read(backend, lambda view: sqlite_reads.account(view, account),
                                            lambda: account_details(settings, account))
             else:
@@ -639,6 +686,8 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
     @app.get('/api/setup')
     def first_run_status():
         from first_run import status
+        if active_sqlite:
+            return status(committed_reader())
         return setup_cache.get(lambda: status(settings))
 
     @app.post('/api/setup/about')
@@ -705,6 +754,9 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
     def review_snapshot(request, fields=None):
         from review import timed_snapshot
         at = review_clock() if review_clock else datetime.now(timezone.utc)
+        if active_sqlite:
+            result, _, _ = timed_snapshot(committed_reader().ledger, at, base=settings.base_path)
+            return conditional_json(request, result if fields is None else {field: result[field] for field in fields})
         def usable(value):
             _, start, end = value
             return (start is None or start <= at) and (end is None or at < end)
@@ -746,7 +798,12 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
     def review_source(identity: str):
         from audit_changes import identity as revision
         from review_decisions import published
-        rows = published(settings.ledger, revision(settings.ledger, 'main')['commit'])
+        if active_sqlite:
+            from format3_store import revision as current
+            key = current(settings.ledger)
+        else:
+            key = revision(settings.ledger, 'main')['commit']
+        rows = published(settings.ledger, key)
         if row := next((r for r in rows if r['id'] == identity), None):
             return row
         raise HTTPException(404, 'Unknown review source')
@@ -794,7 +851,12 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
         from audit_changes import identity
         from review_decisions import entry_issues, issue_history, published
         root = settings.ledger
-        rows = published(root, identity(root, 'main')['commit'])
+        if active_sqlite:
+            from format3_store import revision
+            key = revision(root)
+        else:
+            key = identity(root, 'main')['commit']
+        rows = published(root, key)
         return issue_history(rows, entry_issues(rows).get(entry_id, set()), offset, limit, base=settings.base_path)
 
     @app.post('/api/review/weekly')
@@ -1361,21 +1423,38 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
 
     @app.get('/api/entries/{entry_id}/retention')
     def entry_retention(entry_id: str):
-        try: return retention.eligibility(entry_id)
+        try:
+            if active_sqlite:
+                from format3_server import retention_reader
+                reader = retention_reader(retention, settings)
+                from audit import records
+                from store import entries, load
+                root = reader.settings.ledger
+                docs = load(root)
+                if entry := next((e for e in entries(docs) if e['id'] == entry_id), None):
+                    return reader.entry_status(docs, entry, records(root))
+                raise ValueError('Unknown entry')
+            return retention.eligibility(entry_id)
         except ValueError as exc: raise HTTPException(409, str(exc))
 
     @app.get('/api/trash')
     def trash_list():
+        if active_sqlite:
+            from format3_server import retention_reader
+            return retention_reader(retention, settings).listing()
         with ledger_lock(settings.ledger): return retention.listing()
 
     @app.get('/api/settings/retention')
     def retention_settings():
         from retention_service import limits
-        return limits(read_manifest(settings.ledger))
+        return limits(read_manifest(committed_reader().ledger))
 
     @app.post('/api/settings/retention-preview')
     def retention_preview(body: dict = Body(...)):
         try:
+            if active_sqlite:
+                from format3_server import retention_reader
+                return retention_reader(retention, settings).preview(body)
             with ledger_lock(settings.ledger): return retention.preview(body)
         except ValueError as exc: raise HTTPException(422, str(exc))
 
@@ -1406,6 +1485,10 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
     def retention_operation(operation_id: str, body: dict = Body(...)):
         prepared=None
         try:
+            if active_sqlite:
+                from format3_server import set_time_limits
+                return worker.call(lambda: set_time_limits(settings, retention, operation_id, body),
+                                   kind='retention-settings')
             if body.get('action')=='queue-discard':
                 with drafts.mutex:
                     try: current=drafts.get(body.get('item_id',''),include_discarded=True)
@@ -1450,10 +1533,11 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
         from store import load
         statements.purge()
         def ledger_metadata():
-            documents = load(settings.ledger)
-            return dict(filed=documents[settings.ledger/'data/card-statements.json'],
-                        accounts=list(documents[settings.ledger/'data/accounts.json']['accounts']))
-        metadata = statement_metadata_cache.get(ledger_metadata)
+            root = committed_reader().ledger
+            documents = load(root)
+            return dict(filed=documents[root/'data/card-statements.json'],
+                        accounts=list(documents[root/'data/accounts.json']['accounts']))
+        metadata = ledger_metadata() if active_sqlite else statement_metadata_cache.get(ledger_metadata)
         sessions = statements.all()
         return conditional_json(request, dict(**metadata,
                     sessions=[s for s in sessions if not s.get('discarded_until') and s['state'] not in ('applied','already_filed')],
@@ -1463,15 +1547,16 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
     @app.get('/api/statements/filed/{end}')
     def filed_statement(end: str, account: str | None = None):
         from store import load
-        documents = load(settings.ledger)
-        matches = [s for s in documents[settings.ledger/'data/card-statements.json'] if s['end']==end and (account is None or s['account']==account)]
+        root = committed_reader().ledger
+        documents = load(root)
+        matches = [s for s in documents[root/'data/card-statements.json'] if s['end']==end and (account is None or s['account']==account)]
         if len(matches) > 1:
             raise HTTPException(409, 'Choose the statement account.')
         summary = matches[0] if matches else None
         if not summary:
             raise HTTPException(404,'Unknown filed statement')
         from reconcile_statement import filed_details
-        return filed_details(settings.ledger, documents, summary)
+        return filed_details(root, documents, summary)
 
     @app.post('/api/statements',status_code=201)
     def create_statement(file: UploadFile=File(...), upload_id: str=Form(''),

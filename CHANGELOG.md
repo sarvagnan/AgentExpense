@@ -18,6 +18,8 @@ that fails and keep its output.
 - The optional Rust wheel plans Add, staged entry additions, Edit and receipt corrections through their existing format 2 writers.
 - The optional Rust wheel plans Delete, Trash restore and permanent removal, Queue discard and restore, and the writes triggered by expiry sweeps through the checked format 2 commit path.
 - The optional Rust wheel plans format 2 setup, settings, extensions, prices, formatting and hand-change audit writes through their existing staging and commit paths.
+- Add explicit format 3 activation and recovery for disposable rehearsals, sealed SQLite backups, and server publication from committed SQLite changes. Format 2 remains the default.
+- Add an isolated SQLite format 3 writer and compatibility exports for rehearsals. Format 2 remains active.
 
 - The optional Rust wheel plans ledger name and time-limit saves through the existing checked format 2 commit path. Set `EXPENSES_CORE=0` to use the Python planner.
 - The optional Rust wheel plans review acknowledgements, Keep, review messages, weekly verdicts and completion, audit attribution and terminal draft outcomes through the existing checked format 2 transactions.

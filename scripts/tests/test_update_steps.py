@@ -58,6 +58,23 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(self.commands[1], ['launchctl', 'print', 'gui/501/org.example.agentexpense'])
         self.assertEqual(self.clock.sleeps, [1.0] * 3)
 
+    def test_launchd_sqlite_maintenance_unloads_and_reloads_the_definition(self):
+        commands = []
+        clock = Clock()
+
+        def run(command, **options):
+            commands.append(command)
+            return SimpleNamespace(returncode=0, stdout='path = /private/tmp/test-expenses.plist\nstate = running\n',
+                                   stderr='')
+
+        service = update.Service('launchd', 'org.example.agentexpense', run=run, uid=501,
+                                 clock=clock, sleep=clock.sleep)
+        self.assertTrue(service.stop())
+        service.restart()
+        self.assertEqual([command[1] for command in commands],
+                         ['print', 'bootout', 'bootstrap', 'kickstart', 'print', 'print', 'print'])
+        self.assertEqual(commands[2][-1], '/private/tmp/test-expenses.plist')
+
     def test_gives_up_after_thirty_seconds_without_a_steady_service(self):
         service = self.service('systemd', ['activating'] * 100)
         with self.assertRaisesRegex(update.UpdateError, 'not running steadily 30 seconds after its restart'):

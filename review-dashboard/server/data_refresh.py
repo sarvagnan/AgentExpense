@@ -143,10 +143,18 @@ class DataRefresh:
         self.stale = (self.ready != identity or record.get('stale', False) or
                       self.provenance != dict(builder=self.builder, day=self.today()) or
                       self.force_version > self.satisfied_force)
-        dirty = subprocess.check_output(['jj', '--config', 'snapshot.max-new-file-size=0', '-R', str(self.root), 'diff', '--summary'], text=True).strip()
-        if self.stale and not dirty:
-            self.prepare()
-            self.activate(self.committed(identity))
+        if self.stale and not self.dirty():
+            self.prepare_current()
+
+    def dirty(self):
+        from ledger_manifest import sqlite_identity
+        return not sqlite_identity(self.root) and subprocess.check_output(
+            ['jj', '--config', 'snapshot.max-new-file-size=0', '-R', str(self.root), 'diff', '--summary'],
+            text=True).strip()
+
+    def prepare_current(self, **options):
+        pinned = self.prepare(**options)
+        self.activate(self.committed(pinned or current_commit(self.root)))
 
     def close(self):
         with self.condition:
@@ -172,17 +180,21 @@ class DataRefresh:
         # Raw financial documents belong to the ledger, even when the generated
         # dashboard output root uses its application-directory default.
         source = self.snapshot_folder / identity
+        from format3_store import publish
+        from ledger_manifest import sqlite_identity
+        sealed = publish(self.root) if sqlite_identity(self.root) else None
+        base = sealed or self.root
         work.mkdir(parents=True)
         source.mkdir(parents=True)
-        shutil.copyfile(self.root / 'ledger.json', source / 'ledger.json')
+        shutil.copyfile(base / 'ledger.json', source / 'ledger.json')
         (source / 'data').mkdir()
-        for path in (self.root / 'data').glob('*.json'):
+        for path in (base / 'data').glob('*.json'):
             shutil.copyfile(path, source / 'data' / path.name)
         for name in ('expenses', 'prices', 'additions'):
-            if (self.root / 'data' / name).exists():
-                shutil.copytree(self.root / 'data' / name, source / 'data' / name)
-        if (self.root / 'extensions').exists():
-            shutil.copytree(self.root / 'extensions', source / 'extensions')
+            if (base / 'data' / name).exists():
+                shutil.copytree(base / 'data' / name, source / 'data' / name)
+        if (base / 'extensions').exists():
+            shutil.copytree(base / 'extensions', source / 'extensions')
         inputs = {str(path.relative_to(source)): hashlib.sha256(path.read_bytes()).hexdigest()
                   for path in source.rglob('*') if path.is_file()}
         changed = {name for name in inputs.keys() | previous_inputs.keys() if inputs.get(name) != previous_inputs.get(name)}
@@ -203,6 +215,7 @@ class DataRefresh:
             self.error = None
             self.stale = True
             self.write()  # durable before jj commit
+        return sealed.name if sealed else None
 
     def committed(self, identity, *, at=None):
         with self.condition:
@@ -298,10 +311,9 @@ class DataRefresh:
     def retry(self):
         # No draft/statement mutex is held by this endpoint.
         with ledger_lock(self.root):
-            if subprocess.check_output(['jj', '--config', 'snapshot.max-new-file-size=0', '-R', str(self.root), 'diff', '--summary'], text=True).strip():
+            if self.dirty():
                 raise ValueError('Finish the ledger changes before refreshing views')
-            self.prepare(force=True)
-            self.activate(self.committed(current_commit(self.root)))
+            self.prepare_current(force=True)
         return self.status()
 
     def tick(self):
@@ -310,9 +322,8 @@ class DataRefresh:
             if self.error or identity == self.wanted and (not self.stale or self.running or self.pending or self.prepared): return
         try:
             with ledger_lock(self.root, blocking=False):
-                if subprocess.check_output(['jj', '--config', 'snapshot.max-new-file-size=0', '-R', str(self.root), 'diff', '--summary'], text=True).strip(): return
-                self.prepare()
-                self.activate(self.committed(current_commit(self.root)))
+                if self.dirty(): return
+                self.prepare_current()
         except BlockingIOError:
             return
 

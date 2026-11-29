@@ -1,0 +1,89 @@
+"""Bound the historical review reads while the source repository is available."""
+from hashlib import sha256
+
+from audit_changes import HistoryUnavailable, bounded_read, read_jj
+from format3_store import connect
+from ledger_manifest import sqlite_identity
+
+HISTORY_BYTES = 16 * 1024 * 1024
+SOURCE = 25 * 1024 * 1024
+
+
+def diff_files(line):
+    files = 'glob:data/** ~ glob:data/additions/** ~ glob:data/prices/** | glob:Bills/**'
+    if any(change['path'] == 'ledger.json' for change in line.get('paths', [])):
+        files += ' | ledger.json'
+    return files
+
+
+def historical_file(root, revision, path):
+    if (not path.startswith('Bills/') or
+            any(p in ('', '.', '..') or '\\' in p or '\0' in p for p in path.split('/'))):
+        return 'unavailable', None
+    prefix = ['env', 'GIT_NO_LAZY_FETCH=1', 'git', '--no-optional-locks',
+              '--git-dir=' + str(root / '.git'), '--literal-pathspecs']
+    listed = bounded_read([*prefix, 'ls-tree', '-rz', '-l', revision, '--', path], root, HISTORY_BYTES)
+    metadata, _, name = listed.rstrip(b'\0').partition(b'\t')
+    fields = metadata.split()
+    if name != path.encode() or len(fields) != 4 or fields[0] not in (b'100644', b'100755'):
+        return 'unavailable', None
+    if int(fields[3]) > SOURCE:
+        return 'oversized', None
+    data = bounded_read([*prefix, 'cat-file', 'blob', fields[2].decode()], root, SOURCE)
+    return ('available', data) if len(data) == int(fields[3]) else ('unavailable', None)
+
+
+def materialize(db, root, head, events):
+    by_id = {row['id']: row for row in events}
+    revisions = {commit for commit, in db.execute('SELECT commit_id FROM legacy_revisions')}
+    refs = {(head, path) for path, in db.execute("SELECT path FROM evidence_files WHERE path LIKE 'Bills/%'")}
+    refs.update((ref['revision'], ref['path']) for row in events for ref in row.get('evidence_refs', [])
+                if ref['revision'] in revisions)
+    if (root / '.jj').is_dir():
+        for identity, commit in db.execute("SELECT id,resolved_revision FROM audit_events "
+                                           "WHERE kind='change' AND resolved_revision IS NOT NULL"):
+            line = by_id[identity]
+            for index, parent in db.execute('SELECT position,parent_id FROM legacy_parents '
+                                            'WHERE commit_id=? ORDER BY position', (commit,)):
+                try:
+                    patch = read_jj(root, 'diff', '--from', parent, '--to', commit, '--git',
+                                    diff_files(line), limit=HISTORY_BYTES)
+                except (HistoryUnavailable, UnicodeError):
+                    patch = None
+                db.execute('INSERT INTO review_diffs VALUES (?,?,?)', (identity, index, patch))
+                if index == 0:
+                    for change in line['paths']:
+                        path, old = change['path'], change.get('source', '')
+                        if path.startswith('Bills/'):
+                            refs.add((parent if change['status'] == 'removed' else commit, path))
+                        if old.startswith('Bills/'):
+                            refs.add((parent, old))
+    for revision, path in sorted(refs):
+        try:
+            status, data = historical_file(root, revision, path)
+        except HistoryUnavailable:
+            status, data = 'unavailable', None
+        digest = sha256(data).hexdigest() if data is not None else None
+        if digest:
+            db.execute('INSERT OR IGNORE INTO review_blobs VALUES (?,?)', (digest, data))
+        db.execute('INSERT INTO review_evidence VALUES (?,?,?,?)', (revision, path, digest, status))
+
+
+def revision_info(root, audit_id):
+    return connect(root).review_revision(audit_id)
+
+
+def parent_diff(root, audit_id, position):
+    return connect(root).review_diff(audit_id, position)
+
+
+def source(root, revision, path):
+    return connect(root).review_source(revision, path)
+
+
+def revisions(root, *, unrecorded=False):
+    return connect(root).legacy_revisions(unrecorded)
+
+
+def activated(root):
+    return sqlite_identity(root) is not None

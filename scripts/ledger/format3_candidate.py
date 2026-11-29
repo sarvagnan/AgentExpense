@@ -109,6 +109,9 @@ def create_candidate(path, snapshot, source, files, documents, manifest, head, e
             added = import_audit(db, snapshot, audit_paths, events, encode)
             import_origins(db, source, revisions, added, events)
             import_evidence(db, snapshot, files, documents, events)
+            if head:
+                from format3_review import materialize
+                materialize(db, source, head, events)
         if db.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone() != (0, 0, 0):
             raise ValueError('Could not seal the candidate')
     return len(revisions)
@@ -132,7 +135,8 @@ def table_export(db):
         return data
 
     result = {'format': 3, 'schema_version': SCHEMA_VERSION, 'tables': {}}
-    for name, in db.execute("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*' ORDER BY name"):
+    for name, in db.execute("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*' "
+                            "AND name NOT IN ('review_blobs','backup_pins') ORDER BY name"):
         table = '"' + name.replace('"', '""') + '"'
         pk = sorted((row[5], row[0] + 1) for row in db.execute(f'PRAGMA table_xinfo({table})') if row[5])
         order = ','.join(str(column) for _, column in pk)

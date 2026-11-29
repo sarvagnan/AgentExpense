@@ -67,7 +67,7 @@
     "evidence_refs": {"type": "array", "uniqueItems": true, "items": {
       "type": "object", "required": ["id", "path", "revision"], "additionalProperties": false,
       "properties": {"id": {"$ref": "#/properties/id"}, "path": {"type": "string", "pattern": "^Bills/"},
-                     "revision": {"type": "string", "pattern": "^[0-9a-f]{40}$"}}
+                     "revision": {"type": "string", "pattern": "^(?:[0-9a-f]{40}|[0-9a-fA-F-]{36}-[0-9]{20})$"}}
     }},
     "review_issue_id": {"$ref": "#/properties/id"},
     "reply_to": {"$ref": "#/properties/id"},
@@ -942,6 +942,8 @@
       "minProperties": 1,
       "description": "Read-only details projected from older-app audit lines. See docs/STORE.md."
     },
+    "incarnation": {"type": "string", "format": "uuid"},
+    "change_number": {"type": "integer", "minimum": 1},
     "change_id": {
       "type": "string",
       "pattern": "^[k-z]{32}$"
@@ -1272,12 +1274,12 @@
     {
       "if": {"properties": {"kind": {"const": "review-carry-over"}}},
       "then": {"required": ["run_id", "review_issue_id", "decide", "prior_turns"],
-               "propertyNames": {"enum": ["version", "id", "kind", "time", "run_id", "review_issue_id", "decide", "prior_turns"]}}
+               "propertyNames": {"enum": ["version", "id", "kind", "time", "run_id", "review_issue_id", "decide", "prior_turns", "incarnation", "change_number"]}}
     },
     {
       "if": {"properties": {"kind": {"const": "weekly-review-summary"}}},
       "then": {"required": ["run_id", "report"],
-               "propertyNames": {"enum": ["version", "id", "kind", "time", "run_id", "report"]}}
+               "propertyNames": {"enum": ["version", "id", "kind", "time", "run_id", "report", "incarnation", "change_number"]}}
     },
     {
       "if": {"required": ["prior_turns"]},
@@ -1296,7 +1298,8 @@
       "then": {"required": ["operation_id", "review_issue_id", "actor", "reply_to", "text"],
                "properties": {"actor": {"enum": ["user", "reviewer"]}, "text": {"maxLength": 2000}},
                "propertyNames": {"enum": ["version", "id", "kind", "time", "operation_id", "review_issue_id", "actor",
-                                          "reply_to", "text", "request_hash", "draft_id", "message_evidence", "suggestion"]},
+                                          "reply_to", "text", "request_hash", "draft_id", "message_evidence", "suggestion",
+                                          "incarnation", "change_number"]},
                "if": {"properties": {"actor": {"const": "user"}}},
                "then": {"required": ["request_hash"], "not": {"required": ["suggestion"]}},
                "else": {"not": {"anyOf": [{"required": ["request_hash"]}, {"required": ["draft_id"]}, {"required": ["message_evidence"]}]}}}
@@ -1305,7 +1308,7 @@
       "if": {"properties": {"kind": {"const": "review-resolution"}}},
       "then": {"required": ["operation_id", "review_issue_id", "actor"],
                "properties": {"actor": {"const": "user"}, "note": {"maxLength": 2000}},
-               "propertyNames": {"enum": ["version", "id", "kind", "time", "operation_id", "review_issue_id", "actor", "note"]}}
+               "propertyNames": {"enum": ["version", "id", "kind", "time", "operation_id", "review_issue_id", "actor", "note", "incarnation", "change_number"]}}
     },
     {
       "if": {"required": ["review_issue_id"]},
@@ -1561,8 +1564,6 @@
         "required": [
           "actor",
           "message",
-          "change_id",
-          "commit",
           "entries",
           "rules",
           "paths"
@@ -1575,6 +1576,11 @@
             ]
           }
         },
+        "oneOf": [
+          {"required": ["change_id", "commit"], "not": {"required": ["change_number"]}},
+          {"required": ["incarnation", "change_number"],
+           "not": {"anyOf": [{"required": ["change_id"]}, {"required": ["commit"]}]}}
+        ],
         "propertyNames": {
           "enum": [
             "version",
@@ -1586,6 +1592,8 @@
             "message",
             "change_id",
             "commit",
+            "incarnation",
+            "change_number",
             "entries",
             "rules",
             "paths"
@@ -1656,7 +1664,7 @@
             "run_id", "batch", "trigger", "slot", "started", "ended", "adapter", "model", "effort",
             "period", "checked", "issues", "status", "rule_sources", "decide", "title", "points", "evidence", "choices", "suggestion", "evidence_refs",
             "review_issue_id", "review_suggestion_id", "review_suggestion_edited", "review_proposal_id",
-            "reply_to", "message_evidence", "prior_turns", "report"
+            "reply_to", "message_evidence", "prior_turns", "report", "incarnation", "change_number"
           ]
         }
       }
@@ -1688,7 +1696,9 @@
             "time",
             "actor",
             "message",
-            "baseline"
+            "baseline",
+            "incarnation",
+            "change_number"
           ]
         }
       },
@@ -1742,6 +1752,8 @@
     }
   ],
   "dependentRequired": {
+    "incarnation": ["change_number"],
+    "change_number": ["incarnation"],
     "client_time": [
       "client_zone"
     ],

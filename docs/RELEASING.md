@@ -91,6 +91,13 @@ release's dependencies where they differ, restores the ledger to its checkpoint
 rebuilds the journal and dashboard, and restarts a configured service. It then prints
 the step that failed and each part it restored, or each part it couldn't.
 
+For an explicitly activated format 3 rehearsal, the updater stops the configured
+service, fences SQLite writes and seals a database and evidence checkpoint before
+changing releases. It builds the dashboard from a sealed generation. Rollback
+restores the checkpoint and dashboard pointer, then reopens the database with
+a fresh incarnation. Keep a failed update's checkpoint under `drafts/` until
+recovery succeeds. The fence at `.format3/update` records its relative path.
+
 ### Going back by hand
 
 `make update` never downgrades. To return to an earlier release after a successful
