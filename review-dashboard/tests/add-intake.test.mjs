@@ -43,6 +43,7 @@ test('Usual payment waits for file interpretation before enabling its moving act
  const rule={id:'fictional-rule',description:'Fictional usual payment'},result={matches:[{id:rule.id}],rule_id:rule.id,pick_list:false};
  const composer={form:{text:'Fictional usual payment',declined_rules:[]},built:{fields:{}},pending:[],draft:{files:[{id:'receipt'}]},saving:false,recovering:false,interpretation:{busy:false,value:{words:{kind:'expense'},files:[{id:'receipt',kind:'receipt'}]}},update(){},save(){}};
  const element=(type,props)=>({type,props});
+ composer.previewText=composer.form.text;
  const exports={};
  vm.runInNewContext(source,{exports,navigator:{language:'en'},require:name=>{
   if(name==='react')return {useMemo:fn=>fn(),useEffect(){},useState:initial=>[initial===null?{text:composer.form.text,result}:initial,()=>{}]};
@@ -62,4 +63,5 @@ test('Usual payment waits for file interpretation before enabling its moving act
  for(const kind of ['ambiguous','statement']){composer.interpretation.value={words:{kind:'expense'},files:[{id:'receipt',kind}]};assert.equal(disabled(),true,kind+' is not a confirmed receipt');}
  composer.interpretation.value={words:{kind:'expense'},files:[{id:'receipt',kind:'receipt'}]};assert.equal(disabled(),false);
  composer.draft.files=[];composer.interpretation.value=null;assert.equal(disabled(),false,'A words-only usual payment still works');
+ composer.previewText='Fictional older words';assert.equal(disabled(),true,'A stale preview cannot submit a usual payment');
 });

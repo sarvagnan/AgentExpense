@@ -28,7 +28,8 @@ from add_entry import check_entry
 from audit import event, append, audit_path, records
 sys.path.insert(0, str(APPLICATION / 'scripts/statements'))
 from statement_pdf import extract_text, recognised, card_identifier, printed_currency, account_currency
-from statement_rules import plan, convert
+from statement_rules import MATCH_RULE_VERSION, plan, convert, saved_choices
+from statement_commands import matched_id
 from reconcile_statement import select_account, reconciliation_path
 from statement_readers import Registry, RowDateError, check_statement, signed, money_text, continuity_entries, movement_start
 from ledger_manifest import read_manifest
@@ -132,6 +133,31 @@ class Statements:
     def all(self):
         with self.mutex:
             return [json.loads(p.read_text()) for p in self.root.glob('*/session.json')]
+
+    @staticmethod
+    def needs_replan(session):
+        return (session['state'] in ('found', 'review', 'failed') and not session.get('discarded_until')
+                and not session.get('apply_started') and not session.get('committed_result')
+                and session.get('failure_reason') != 'stale_checklist'
+                and 'rows' in session.get('statement', {}) and 'items' in session.get('plan', {})
+                and session['plan'].get('match_rule_version', 0) < MATCH_RULE_VERSION)
+
+    def replan_pending(self, session, *, blocking=True):
+        if not self.needs_replan(session):
+            return session
+        identity = session['id']
+        with ledger_lock(self.ledger, blocking=blocking), self.mutex:
+            session = self.get(identity, include_discarded=True)
+            if not self.needs_replan(session) or (self.folder(identity)/'transaction.json').exists():
+                return session
+            if fingerprint(self.ledger) != session.get('fingerprint'):
+                # A matching change cannot renew checks over an edited ledger.
+                session.update(state='failed', failure_reason='stale_checklist',
+                               error='The ledger changed. Upload this statement again to rebuild the checklist.')
+            else:
+                session['plan'] = plan(load(self.ledger), session['statement'], self.ledger, fixed=saved_choices(session))
+            self.put(session)
+            return session
 
     def purge(self):
         with self.mutex:
@@ -554,9 +580,6 @@ class Statements:
                 raise ValueError('This statement predates the latest filed statement. Resolve the missing history before applying it.')
             opening = statement_opening(documents, self.ledger, statement)
             checklist = plan(documents, statement, self.ledger)
-            for item in checklist['items']:
-                if item.get('conversion'):
-                    item['needs_user'] = True
             session.update(state='found', opening=opening, plan=checklist, fingerprint=fingerprint(self.ledger))
             duplicates = sorted((other for other in self.all() if other['id'] != session['id'] and not other.get('discarded_until') and other['state'] in ('found', 'review', 'failed') and other.get('fingerprint') == session['fingerprint'] and other.get('failure_reason') != 'stale_checklist' and other.get('statement', {}).get('account') == account and other.get('statement', {}).get('periodEnd') == statement['periodEnd']), key=lambda other: (other['created_at'], other['id']))
             if duplicates:
@@ -664,16 +687,18 @@ class Statements:
             action = body.get('action')
             decision = None
             if action == 'conversion':
-                if not item.get('conversion') or not item.get('entry_id'):
-                    raise ValueError('This row has no currency estimate to replace')
-                decision = dict(action=action)
+                candidates = {c['entryId'] for c in item['candidates'] if c.get('conversion')}
+                if item.get('conversion') and item.get('entry_id'):
+                    candidates.add(item['entry_id'])  # old checklist
+                selected = body.get('entry_id') or (next(iter(candidates)) if len(candidates) == 1 else None)
+                if not isinstance(selected, str) or selected not in candidates:
+                    raise ValueError('Choose a currency estimate to replace.')
+                decision = dict(action=action, entry_id=selected)
             elif action == 'match':
-                identity = body.get('entry_id')
-                if identity not in [c['entryId'] for c in item['candidates']]:
+                selected = body.get('entry_id')
+                if selected not in [c['entryId'] for c in item['candidates'] if not c.get('conversion')]:
                     raise ValueError('Choose one of this row’s candidate entries.')
-                if any(i['row']['serial'] != serial and (i['entry_id'] == identity or (i['decision'] or {}).get('entry_id') == identity) for i in s['plan']['items']):
-                    raise ValueError('That entry is already assigned to another row.')
-                decision = dict(action=action, entry_id=identity)
+                decision = dict(action=action, entry_id=selected)
             elif action in ('pending', 'account'):
                 account = 'Expenses:Uncategorized' if action == 'pending' else body.get('account')
                 declared = load(self.ledger)[self.ledger / 'data/accounts.json']['accounts']
@@ -682,6 +707,9 @@ class Statements:
                 decision = dict(action=action, account=account)
             elif action != 'reset':
                 raise ValueError('Choose match, account or pending.')
+            selected = matched_id({**item, 'decision': decision})
+            if selected and any(i is not item and matched_id(i) == selected for i in s['plan']['items']):
+                raise ValueError('That entry is already assigned to another row.')
             item['decision'] = decision
             s['decisions'].append(dict(serial=serial, time=now(), **(decision or {'action':'reset'})))
             s.update(state='review', error=None)
@@ -714,6 +742,12 @@ class Statements:
 
     def recover_work(self):
         for s in self.all():
+            try:
+                self.replan_pending(s, blocking=False)
+            except BlockingIOError:
+                pass  # A later open can upgrade the checklist after the writer finishes.
+            except (OSError, ValueError):
+                logging.getLogger(__name__).exception('Pending statement checklist could not be refreshed')
             if s['state'] == 'reading' and s.get('reading_run'):
                 run=s.pop('reading_run')
                 run.update(end=now(),outcome='interrupted',error='Server restarted during statement reading')
@@ -986,7 +1020,7 @@ class StatementTransaction(Transaction):
         uncertain = []
         for item in checklist:
             row, decision = item['row'], item['decision']
-            identity = decision.get('entry_id') if decision and decision['action']=='match' else item['entry_id'] if not decision or decision['action']=='conversion' else None
+            identity = matched_id(item)
             if identity:
                 if identity in used:
                     raise ValueError('An entry was assigned more than once')

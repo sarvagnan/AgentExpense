@@ -21,6 +21,21 @@ function composerFixture(overrides={}){
  return {h,api,calls,removed,get saved(){return saved;},get record(){return record;},set record(next){record=next;},type(text){h.current.update({...h.current.form,text});h.render();},active(value){active=value;h.render();}};
 }
 
+test('Add defers local recovery to the next task and flushes pending words on departure',async()=>{
+ const f=composerFixture(),{h}=f;
+ try{
+  await h.settle();
+  h.current.update({...h.current.form,text:'First fictional meal'},true);h.render();
+  assert.equal(f.saved,null);
+  await h.advance(0);
+  assert.equal(f.saved.text,'First fictional meal');
+  h.current.update({...h.current.form,text:'Newer fictional meal'},true);h.render();
+  assert.equal(f.saved.text,'First fictional meal');
+  h.events.dispatchEvent(new Event('pagehide'));
+  assert.equal(f.saved.text,'Newer fictional meal');
+ }finally{h.close();}
+});
+
 test('Add autosave waits 350ms, serializes held edits, and preserves newer words across a late response',async()=>{
  const f=composerFixture(),{h}=f;try{
   await h.settle();f.type('First meal');await h.advance(349);assert.equal(f.calls.length,0);await h.advance(1);assert.equal(f.calls.at(-1),'First meal');
@@ -158,7 +173,7 @@ test('Rule guesses wait 180ms, cancel obsolete matches, and retain authoritative
   'react/jsx-runtime':{jsx:element,jsxs:element,Fragment:'fragment'},
  });
  function choice(node){if(!node||typeof node!=='object')return;if(node.type?.name==='RuleGuessChoice')return node;for(const child of [node.props?.children].flat()){const found=choice(child);if(found)return found;}}
- const render=()=>h.render(m=>m.RuleGuess({composer,online:true}));
+ const render=()=>h.render(m=>m.RuleGuess({composer:{...composer,previewText:composer.form.text},online:true}));
  try{
   render();await h.advance(179);assert.equal(requests.length,0);await h.advance(1);assert.equal(requests.length,1);assert.equal(choice(h.current).props.disabled,true);
   composer.form.text='Birch rent today';render();assert.equal(requests[0].signal.aborted,true);await h.advance(180);requests[1].resolve(result);await h.settle();assert.equal(choice(h.current).props.disabled,false);
@@ -178,7 +193,7 @@ test('A rule match answered after its request was aborted cannot replace the new
   'react/jsx-runtime':{jsx:element,jsxs:element,Fragment:'fragment'},
  });
  function choice(node){if(!node||typeof node!=='object')return;if(node.type?.name==='RuleGuessChoice')return node;for(const child of [node.props?.children].flat()){const found=choice(child);if(found)return found;}}
- const render=()=>h.render(m=>m.RuleGuess({composer,online:true}));
+ const render=()=>h.render(m=>m.RuleGuess({composer:{...composer,previewText:composer.form.text},online:true}));
  try{
   render();await h.advance(180);assert.equal(requests.length,1);
   // Each edit is a new form, as the composer makes it.

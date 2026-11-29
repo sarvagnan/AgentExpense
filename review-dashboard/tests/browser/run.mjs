@@ -68,7 +68,7 @@ async function staging(persona) {
   const {readdir,symlink}=await import('node:fs/promises');
   await mkdir(join(dash,'node_modules'));
   for(const name of await readdir(dependencies))if(!name.startsWith('.vite'))await symlink(join(dependencies,name),join(dash,'node_modules',name));
-  if(process.env.BROWSER_LARGE==='1')await run(python,[join(source,'scripts/fixtures/generate_large.py'),'--dir',ledger,'--no-repository'],{cwd:app,env:{...process.env,PYTHONDONTWRITEBYTECODE:'1'},log:join(root,'large.log')});
+  if(process.env.BROWSER_LARGE==='1')await run(python,[join(source,'scripts/fixtures/generate_large.py'),'--dir',ledger,'--no-repository','--entries',process.env.BROWSER_LARGE_ENTRIES||'4500'],{cwd:app,env:{...process.env,PYTHONDONTWRITEBYTECODE:'1'},log:join(root,'large.log')});
   else await cp(join(source,'fixtures/ledgers',persona),ledger,{recursive:true,filter,preserveTimestamps:true});
   await readFile(join(ledger,'AGENTS.md'),'utf8');
   const manifestPath=join(ledger,'ledger.json'),fixtureManifest=JSON.parse(await readFile(manifestPath,'utf8'));

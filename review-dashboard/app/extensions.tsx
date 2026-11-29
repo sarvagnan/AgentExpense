@@ -1,4 +1,4 @@
-import { Fragment } from 'react';
+import { Fragment, type AriaAttributes, type ReactNode } from 'react';
 import { dashboard } from './data';
 import { dayLabel } from './ui';
 import type { DashboardTransaction, ExtensionDefinition, ExtensionField, ExtensionGroups, ExtensionValue } from './data-types';
@@ -35,18 +35,18 @@ export function parseValue(field: ExtensionField, text: string): ExtensionValue 
   return text;
 }
 
-function Control({ id, field, value, onChange, disabled }: { id: string; field: ExtensionField; value: ExtensionValue; onChange: (value: ExtensionValue) => void; disabled?: boolean }) {
+function Control({ id, field, value, onChange, disabled, attributes }: { id: string; field: ExtensionField; value: ExtensionValue; onChange: (value: ExtensionValue) => void; disabled?: boolean; attributes?: AriaAttributes }) {
   const text = value === null || value === undefined ? '' : field.type === 'yes-no' ? (value ? 'yes' : 'no') : String(value);
   const set = (next: string) => onChange(parseValue(field, next));
-  if (field.type === 'yes-no') return <select id={id} className="field" value={text} disabled={disabled} onChange={e => set(e.target.value)}><option value="">Not given</option><option value="yes">Yes</option><option value="no">No</option></select>;
-  if (field.type === 'choice') return <select id={id} className="field" value={text} disabled={disabled} onChange={e => set(e.target.value)}><option value="">Not given</option>{(field.values || []).map(option => <option key={option} value={option}>{option}</option>)}</select>;
-  if (field.type === 'date') return <input id={id} type="date" className="field" value={text} disabled={disabled} onChange={e => set(e.target.value)}/>;
-  if (field.type === 'whole-number') return <input id={id} className="field" inputMode="numeric" pattern="[0-9]*" value={text} disabled={disabled} onChange={e => set(e.target.value.trim())}/>;
-  return <input id={id} className="field" inputMode={field.type === 'decimal' ? 'decimal' : undefined} value={text} disabled={disabled} onChange={e => set(field.type === 'decimal' ? e.target.value.trim() : e.target.value)}/>;
+  if (field.type === 'yes-no') return <select {...attributes} id={id} className="field" value={text} disabled={disabled} onChange={e => set(e.target.value)}><option value="">Not given</option><option value="yes">Yes</option><option value="no">No</option></select>;
+  if (field.type === 'choice') return <select {...attributes} id={id} className="field" value={text} disabled={disabled} onChange={e => set(e.target.value)}><option value="">Not given</option>{(field.values || []).map(option => <option key={option} value={option}>{option}</option>)}</select>;
+  if (field.type === 'date') return <input {...attributes} id={id} type="date" className="field" value={text} disabled={disabled} onChange={e => set(e.target.value)}/>;
+  if (field.type === 'whole-number') return <input {...attributes} id={id} className="field" inputMode="numeric" pattern="[0-9]*" value={text} disabled={disabled} onChange={e => set(e.target.value.trim())}/>;
+  return <input {...attributes} id={id} className="field" inputMode={field.type === 'decimal' ? 'decimal' : undefined} value={text} disabled={disabled} onChange={e => set(field.type === 'decimal' ? e.target.value.trim() : e.target.value)}/>;
 }
 
 /** Edit entry and the hand form: one control per field of every listed extension. */
-export function ExtensionFields({ idPrefix, value, onChange, disabled }: { idPrefix: string; value: ExtensionGroups; onChange: (value: ExtensionGroups) => void; disabled?: boolean }) {
+export function ExtensionFields({ idPrefix, value, onChange, disabled, fieldAttrs, fieldError }: { idPrefix: string; value: ExtensionGroups; onChange: (value: ExtensionGroups) => void; disabled?: boolean; fieldAttrs?: (path: string) => AriaAttributes; fieldError?: (path: string) => ReactNode }) {
   const listed = definitions().filter(item => Object.hasOwn(value, item.name));
   return <>{listed.map(item => {
     const group = value[item.name];
@@ -57,7 +57,8 @@ export function ExtensionFields({ idPrefix, value, onChange, disabled }: { idPre
     return <fieldset key={item.name} className="hand-extension"><legend className="sr-only">{nameLabel(item.name)}</legend><p className="hand-extension-title" aria-hidden="true">{nameLabel(item.name)}</p>
       {Object.entries(item.fields).map(([key, field]) => {
         const id = `${idPrefix}-${item.name}-${key}`;
-        return <label key={key} htmlFor={id}>{nameLabel(key)}<Control id={id} field={field} value={group?.[key] ?? null} disabled={disabled} onChange={next => update(key, next)}/><small className="live-hint">{field.description}</small></label>;
+        const path = `entry.extensions.${item.name}.${key}`;
+        return <label key={key} htmlFor={id}>{nameLabel(key)}<Control attributes={fieldAttrs?.(path)} id={id} field={field} value={group?.[key] ?? null} disabled={disabled} onChange={next => update(key, next)}/><small className="live-hint">{field.description}</small>{fieldError?.(path)}</label>;
       })}
     </fieldset>;
   })}</>;

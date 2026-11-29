@@ -27,7 +27,7 @@ SOURCE = UPLOAD_FILE_BYTES
 # Bound each model request by both prepared bytes and image count.
 VISUAL_BYTES = 16 * 1024 * 1024
 VISUAL_LIMIT = 20
-TEXT_EXTENSIONS = {'.md', '.txt'}
+TEXT_EXTENSIONS = {'.csv', '.md', '.txt'}
 WORKBOOK_EXTENSIONS = {'.xls', '.xlsx'}
 COMMIT = r'[0-9a-f]{40}'
 SQLITE_REVISION = r'[0-9a-fA-F-]{36}-[0-9]{20}'
@@ -123,10 +123,19 @@ def issue_grant(root, work, revision, lines, evidence=None, *, rules=(), timeout
         raise ValueError('invalid_batch_lines')
     linked = {identity: line_entry_ids(row) for identity, row in scoped.items()}
     entry_ids = set().union(*linked.values())
-    cited, alternate = {}, []
+    cited, alternate, statement_entries = {}, [], {}
     if entry_ids:
         documents = load(snapshot) if documents is None else documents
-        cited = {entry['id']: entry['evidence'] for entry in entries(documents) if entry['id'] in entry_ids}
+        statements = documents[snapshot / 'data/card-statements.json']
+        for entry in entries(documents):
+            identity = entry['id']
+            if identity not in entry_ids:
+                continue
+            cited[identity] = list(entry['evidence'])
+            for summary, _ in entry_statements(entry, statements):
+                path = summary['source']
+                cited[identity].append(path)
+                statement_entries.setdefault(path, set()).add(identity)
     for identity, row in scoped.items():
         current_paths = {path for entry_id in linked[identity] for path in cited.get(entry_id, ()) if path.startswith('Bills/')}
         paths = evidence_paths(row) | current_paths
@@ -147,7 +156,9 @@ def issue_grant(root, work, revision, lines, evidence=None, *, rules=(), timeout
                 handle = hashlib.sha256(encode([*key, commit]).encode()).hexdigest()[:32]
                 if handle not in evidence:
                     alternate.append((previous, handle))
-            evidence.setdefault(handle, {'path': path, 'line': identity, 'revision': commit})
+            source = evidence.setdefault(handle, {'path': path, 'line': identity, 'revision': commit})
+            if commit == revision and (associated := statement_entries.get(path, set()) & linked[identity]):
+                source['entry_ids'] = sorted(associated)
     validate_evidence(root, revision, evidence.values())
     for previous, handle in alternate:
         source = evidence[previous]
@@ -167,6 +178,8 @@ def issue_grant(root, work, revision, lines, evidence=None, *, rules=(), timeout
             # Preserve the existing handle and visual order when the file is identical.
             if current == revision:
                 source['revision'] = current
+            if 'entry_ids' in evidence[handle]:
+                source['entry_ids'] = evidence[handle]['entry_ids']
             del evidence[handle]
     prepare_review_shadow(snapshot)
     return ReviewGrant(str(snapshot), revision, tuple(lines), tuple(rules), evidence, expires, secrets.token_hex(32))
@@ -215,6 +228,19 @@ def evidence_paths(row):
 def line_entry_ids(row):
     from review_decisions import targets
     return targets(row)[0] | set(identifiers(source_records(row), 'entry-id'))
+
+
+def entry_statements(entry, statements):
+    """Filed membership and the printed rows for an entry, independent of its current date."""
+    accounts = {p['account'] for p in entry['postings']}
+    membership = entry.get('statement') or {}
+    for summary in statements:
+        if summary.get('kind') == 'bank':
+            rows = [m for m in summary['members'] if m.get('entry-id') == entry['id']]
+            if rows or summary.get('assertion-id') == entry['id']:
+                yield summary, rows
+        elif summary['end'] == membership.get('end') and summary['account'] in accounts:
+            yield summary, [membership]
 
 
 def identifiers(value, key, *, many=False):
@@ -463,6 +489,7 @@ class ReviewLookup:
                              **({'too_many_pages': self.omitted[handle]} if handle in self.omitted else {}))
                 for handle, source in self.grant.evidence.items()
                 if source.get('line') == identity and 'line' in source
+                or identity in source.get('entry_ids', ())
                 or encode(source['path']) in raw}
 
     def audit_line(self, line_id, cursor=None):
@@ -509,10 +536,7 @@ class ReviewLookup:
             return {'status': 'outside_grant'}
         item = next((e for e in entries(self.documents) if e['id'] == entry_id), None)
         accounts = self.documents[self.ledger/'data/accounts.json']['accounts']
-        memberships = [s for s in self.documents[self.ledger/'data/card-statements.json']
-                       if item and item.get('statement') and s['end'] == item['statement']['end']
-                       and any(p['account'] == s['account'] for p in item['postings'])
-                       or entry_id in identifiers(s, 'entry-id')]
+        memberships = [summary for summary, _ in entry_statements(item, self.documents[self.ledger/'data/card-statements.json'])] if item else []
         return self.page('entry', [entry_id], dict(entry=item, changes=changes, statements=memberships, evidence=self.evidence_handles(item or {}),
                          accounts={p['account']: accounts[p['account']] for p in item['postings']} if item else {}), cursor)
 
@@ -540,8 +564,9 @@ class ReviewLookup:
         from reconcile_statement import filed_details
         summaries = self.documents[self.ledger/'data/card-statements.json']
         summary = next((s for s in summaries if s['id'] == statement_id), None)
-        if not summary or not any(statement_matches(line, summary)
-                for line in self.lines.values()):
+        associated = summary and any(source['path'] == summary['source'] and source.get('entry_ids')
+                                     for source in self.grant.evidence.values())
+        if not summary or not (associated or any(statement_matches(line, summary) for line in self.lines.values())):
             return {'status': 'outside_grant'}
         result = filed_details(self.ledger, self.documents, summary)
         result['evidence'] = self.evidence_handles(summary)

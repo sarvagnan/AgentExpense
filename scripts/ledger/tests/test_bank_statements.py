@@ -53,6 +53,10 @@ class BankMembershipTests(Fixture):
         self.assertEqual(planned['items'][1]['rule'],'serial')
         self.assertEqual(planned['items'][1]['entry_id'],'2'*16)
         self.assertIsNone(planned['items'][0]['entry_id'])
+        documents[self.year][1]['statement'] = statement_row(serial='EX-ALIAS')
+        rows[0]['reference'] = 'EX-ALIAS'
+        competing = bank_plan(documents, statement, self.root)['items']
+        self.assertTrue(all(i['needs_user'] and i['candidates'][0]['entryId'] == '2'*16 for i in competing))
 
     def test_later_history_uses_imported_after_start_hook(self):
         documents=self.documents();documents[self.root/'data/card-statements.json']=[]
@@ -61,16 +65,37 @@ class BankMembershipTests(Fixture):
         self.assertEqual(planned['items'][0]['duplicate_reason'],'imported-after-start')
         self.assertTrue(planned['items'][0]['needs_user'])
 
-    def test_same_day_bank_match_requires_a_strong_printed_description(self):
+    def test_amount_matching_ignores_description_and_asks_about_ambiguous_rows(self):
         docs = self.documents()
         docs[self.root/'data/card-statements.json'] = []
-        row = {**self.member, 'reference': None}
-        for printed, needs_user in [('Cable fees', True), ('FABLE SHOP PAYMENT', False)]:
-            with self.subTest(printed=printed):
-                statement = dict(account=BANK, periodEnd='2026-01-28', rows=[{**row, 'description': printed}])
+        row = {**self.member, 'reference': None, 'description': 'Cable fees'}
+        statement = dict(account=BANK, periodEnd='2026-01-28', rows=[row])
+        for day, amount, candidates, needs_user in [
+            ('2026-01-02', '10.00', ['2'*16], False),
+            ('2026-01-04', '10.00', ['2'*16], False),
+            ('2026-01-05', '10.00', ['2'*16], True),
+            ('2026-01-02', '12.00', [], True),
+        ]:
+            with self.subTest(day=day, amount=amount):
+                row.update(date=day, amount=amount)
                 item = bank_plan(docs, statement, self.root)['items'][0]
+                self.assertEqual([c['entryId'] for c in item['candidates']], candidates)
                 self.assertIs(item['needs_user'], needs_user)
-                self.assertEqual(item['candidates'][0]['entryId'], '2'*16)
+        row.update(date='2026-01-02', amount='10.00')
+        statement['rows'].append({**row, 'serial': 'another', 'date': '2026-01-05'})
+        items = bank_plan(docs, statement, self.root)['items']
+        self.assertTrue(all(item['needs_user'] and item['candidates'] for item in items))
+        statement['rows'].pop()
+        docs[self.year].append({**docs[self.year][1], 'id': '5'*16, 'date': '2026-01-03'})
+        item = bank_plan(docs, statement, self.root)['items'][0]
+        self.assertTrue(item['needs_user'])
+        self.assertEqual([c['entryId'] for c in item['candidates']], ['2'*16, '5'*16])
+        row['direction'] = 'Credit'
+        self.assertEqual(bank_plan(docs, statement, self.root)['items'][0]['candidates'], [])
+        row['direction'] = 'Debit'
+        docs[self.year].pop()
+        docs[self.year][1]['postings'][1]['commodity'] = 'USD'
+        self.assertEqual(bank_plan(docs, statement, self.root)['items'][0]['candidates'], [])
 
     def test_read_only_bank_reconciliation_uses_general_matching(self):
         from reconcile_statement import reconcile,text_report

@@ -4,18 +4,18 @@ import {Dialog,dayLabel} from '../ui';
 import {RuleGuess} from './rule-guess';
 import {validatePiece} from './persistence';
 import {LABELS,SOURCES} from './builder';
-import {statementWords,type FileChoice,type InterpretedFile} from './add-intake';
+import {type FileChoice,type Interpretation,type InterpretedFile} from './add-intake';
 import type {Composer} from './composer';
-export function AddUnderstood({composer:c,online}:{composer:Composer;online:boolean|null}){
+export function AddUnderstood({composer:c,online,words}:{composer:Composer;online:boolean|null;words:Interpretation['words']}){
  const [edit,setEdit]=useState<string|null>(null),[value,setValue]=useState('');
  const editError=edit?validatePiece(edit,value):'';
- const data=c.interpretation.value,files=data?.files||[],words=data?.words||statementWords(c.form.text);
+ const files=c.interpretation.value?.files||[];
  const hasPieces=!!c.form.text.trim()||!!c.draft?.files.length||!!c.pending.length;
  function choice(id:string,next:FileChoice){c.update({...c.form,fileChoices:{...c.form.fileChoices,[id]:next}});}
  return <section className="panel understood-panel" data-has-pieces={hasPieces}><div className="panel-header"><h2>Understood as</h2>{hasPieces&&<span className="tag">{files.some(f=>f.kind==='statement')||words.kind==='statement'?'Statement':files.some(f=>f.kind==='ambiguous')?'Statement or receipt?':'Expense'}</span>}</div><div className="understood-body">
  {!hasPieces?<div className="sentence-empty"><p>The pieces will appear here as you type or attach a file.</p></div>:<>
  {files.map(file=><FileInterpretation key={file.id} file={file} choice={c.form.fileChoices?.[file.id]||{}} onChoice={next=>choice(file.id,next)} password={c.passwords[file.id]||''} onPassword={password=>c.setPasswords(xs=>({...xs,[file.id]:password}))}/>)}
- {words.kind==='statement'&&!files.length?<><h3>Statement</h3><p>{words.account?dashboard.meta.accounts[words.account]?.label:'Bank or card statement'}</p><p className="live-hint">Attach the statement file to continue. Its currency and printed figures will be checked before anything is applied.</p></>:(!c.usualCard&&(!files.length||files.some(f=>f.kind==='receipt'))&&<div className="expense-interpretation"><p className="interpretation-sentence">{['what','place','service','person','purpose','amount','pay','date'].filter(k=>c.built.fields[k]).map(key=><button key={key} type="button" className={`sentence-piece source-${c.built.fields[key].source}`} title={`${LABELS[key]} · ${SOURCES[c.built.fields[key].source]}`} onClick={()=>{setEdit(key);setValue(c.built.fields[key].value);}}>{c.built.fields[key].shown}</button>)}</p><p className="live-hint">Tap a piece to change it. The agent checks the details.</p></div>)}
+ {words.kind==='statement'&&!files.length?<><h3>Statement</h3><p>{words.account?dashboard.meta.accounts[words.account]?.label:'Bank or card statement'}</p><p className="live-hint">Attach the statement file to continue. Its currency and printed figures will be checked before anything is applied.</p></>:(!c.usualCard&&(!files.length||files.some(f=>f.kind==='receipt'))&&<div className="expense-interpretation"><p className="interpretation-sentence">{['what','place','service','person','purpose','amount','pay','date'].filter(k=>c.built.fields[k]).map(key=><button key={key} type="button" disabled={c.previewText!==c.form.text} className={`sentence-piece source-${c.built.fields[key].source}`} title={`${LABELS[key]} · ${SOURCES[c.built.fields[key].source]}`} onClick={()=>{setEdit(key);setValue(c.built.fields[key].value);}}>{c.built.fields[key].shown}</button>)}</p><p className="live-hint">Tap a piece to change it. The agent checks the details.</p></div>)}
  {!files.some(f=>f.kind==='statement')&&words.kind!=='statement'&&<RuleGuess composer={c} online={online}/>}
  {c.interpretation.busy&&files.length>0&&<p className="live-hint">Checking the file…</p>}{c.interpretation.error&&<p className="live-error">{c.interpretation.error}</p>}
  </>}

@@ -351,11 +351,15 @@ html { scroll-padding-bottom: var(--live-bottom-space, 24px); }
 /* The legend names the group for assistive technology; the visible title is an ordinary grid item (a floated legend overflows in WebKit). */
 .hand-posting .hand-posting-title { grid-column: 1 / -1; margin: 0; color: var(--text-secondary); font: var(--text-callout); font-weight: 600; }
 .hand-posting .hand-cost-toggle { grid-column: 1 / -1; }
+.hand-posting > .field-error { grid-column: 1 / -1; margin-top: 0; }
 .hand-posting .hand-cost-amount { grid-column: 2; }
 .hand-posting .hand-cost-commodity { grid-column: 3; }
 .hand-posting .hand-remove { align-self: end; }
 .hand-posting .hand-remove .icon { width: 14px; height: 14px; }
 .hand-finish .hand-add-posting { justify-self: start; }
+.hand-account-consent { max-width: 760px; overflow-wrap: anywhere; }
+.hand-finish .hand-create-account { display: flex; align-items: center; min-height: var(--control-height); }
+.hand-create-account input { flex: none; }
 /* One group per extension the ledger lists: its fields under a quiet title, like a posting. */
 .hand-extension { display: grid; gap: 12px; min-width: 0; margin: 0; padding: 12px 0 0; border: 0; border-top: 1px solid var(--separator); }
 .hand-extension .hand-extension-title { margin: 0; color: var(--text-secondary); font: var(--text-callout); font-weight: 600; }

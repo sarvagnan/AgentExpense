@@ -4,7 +4,7 @@ import type {StatementSession} from './statements-api';
 import {clientTime} from '../date-time';
 import { dashboard } from '../data';
 import { paymentAccounts } from '../../scripts/account-metadata.mjs';
-import {useEffect, useMemo, useRef, useState} from 'react';
+import {useDeferredValue, useEffect, useMemo, useRef, useState} from 'react';
 import {fetchGzipJson} from '../data';
 import {announce} from '../ui';
 import {api,isRemoved,isRemovalPending, ApiError, request, upload, type Attachment, type Draft} from './api';
@@ -19,7 +19,7 @@ const blank=():Recovery=>({id:null,text:'',edits:{},declined_rules:[]});
 function recover():Recovery {const x=readStored<Recovery>(KEY);return x && typeof x.text==='string' && (!x.id || /^[a-f0-9]{32}$/.test(x.id)) && (!x.declined_rules||Array.isArray(x.declined_rules)&&x.declined_rules.every(v=>typeof v==='string'&&/^[a-f0-9]{16}$/.test(v))) && x.edits && typeof x.edits==='object' && Object.values(x.edits).every(v=>typeof v==='string')?x:blank();}
 const fingerprint=(f:Recovery)=>JSON.stringify([f.text,f.edits,f.declined_rules||[]]);
 const EMPTY:PatternData={patterns:{},people:[],accounts:[]};
-/** Owned by Dashboard, so requests, File objects and recovery outlive Add's route. */
+/** Mounted across routes so requests, File objects and recovery outlive Add's page. */
 export function useComposer(active:boolean){
   const [form,setForm]=useState(recover),[draft,setDraft]=useState<Draft|null>(null),[patterns,setPatterns]=useState(EMPTY);
   const [pending,setPending]=useState<Pending[]>(()=> (form.uploads||[]).map(p=>({...p,progress:0,busy:false,error:p.error||'Upload interrupted. Choose this file again.'})));
@@ -29,16 +29,43 @@ export function useComposer(active:boolean){
   const interpretation=useAddInterpretation(form.id,form.text,draft?.files.map(f=>f.id).join(',')||'',form.fileChoices||{},passwords,active&&!recovering,saving);
   const current=useRef(form),uploads=useRef(pending),creation=useRef<Promise<Draft>|null>(null),syncing=useRef<Promise<void>|null>(null),savingRef=useRef(false),generation=useRef(0),fileRequest=useRef(0),restoration=useRef<Promise<void>|null>(null);
   current.current=form;uploads.current=pending;
-  const built=useMemo(()=>buildSentence(form.text,{...patterns,extensions:dashboard.meta.ledger.extensions,payments:paymentAccounts(dashboard.meta.accounts)},form.edits,!!draft?.files.length),[form,patterns,draft?.files.length,dashboard.meta.accounts]);
-  const builtRef=useRef(built);builtRef.current=built;
-  function persist(next=current.current,items=uploads.current){setLocalOK(writeStored(KEY,{...next,uploads:items.map(p=>({key:p.key,name:p.name,error:p.error,cancelled:p.cancelled}))}));}
-  function update(next:Recovery){if(next.text!==current.current.text&&(!next.id||next.id!==current.current.id))setDirectPath(null);if(next.id&&isRemovalPending(next.id)){next={...next,id:null};setDraft(null);setDirectPath(null);}if(next.id&&next.id===usualRetry.current?.id&&fingerprint(next)!==fingerprint(usualRetry.current.submitted)){next={...next,id:null};setDraft(null);setDirectPath(null);}if(next.id&&next.id===current.current.id)next={...next,declined_rules:[...new Set([...(current.current.declined_rules||[]),...(next.declined_rules||[])])]};if(next.text!==current.current.text || JSON.stringify(next.edits)!==JSON.stringify(current.current.edits) || JSON.stringify(next.declined_rules)!==JSON.stringify(current.current.declined_rules))next={...next,updatedAt:Math.max(Date.now(),(current.current.updatedAt||0)+1)};current.current=next;setForm(next);setSuccess('');persist(next);}
+  const {accounts,ledger}=dashboard.meta;
+  const patternData=useMemo(()=>({...patterns,extensions:ledger.extensions,payments:paymentAccounts(accounts)}),[patterns,ledger.extensions,accounts]);
+  const previewText=useDeferredValue(form.text),hasFiles=!!draft?.files.length;
+  const built=useMemo(()=>buildSentence(previewText,patternData,form.edits,hasFiles),[previewText,patternData,form.edits,hasFiles]);
+  function pieces(value:Recovery,files:boolean){
+    const {accounts,ledger}=dashboard.meta;
+    return draftPieces(buildSentence(value.text,{...patterns,extensions:ledger.extensions,payments:accounts},value.edits,files),value.edits);
+  }
+  const localTimer=useRef<ReturnType<typeof setTimeout>|null>(null);
+  function persist(next=current.current,items=uploads.current){
+    if(localTimer.current!==null){clearTimeout(localTimer.current);localTimer.current=null;}
+    const ok=writeStored(KEY,{...next,uploads:items.map(p=>({key:p.key,name:p.name,error:p.error,cancelled:p.cancelled}))});
+    setLocalOK(ok);return ok;
+  }
+  function update(next:Recovery,deferLocal=false){
+    const previous=current.current;
+    if(next.text!==previous.text&&(!next.id||next.id!==previous.id))setDirectPath(null);
+    if(next.id&&(isRemovalPending(next.id)||next.id===usualRetry.current?.id&&fingerprint(next)!==fingerprint(usualRetry.current.submitted))){
+      next={...next,id:null};setDraft(null);setDirectPath(null);
+    }
+    if(next.id&&next.id===previous.id&&next.declined_rules!==previous.declined_rules){
+      next={...next,declined_rules:[...new Set([...(previous.declined_rules||[]),...(next.declined_rules||[])])]};
+    }
+    if(next.text!==previous.text||JSON.stringify(next.edits)!==JSON.stringify(previous.edits)||JSON.stringify(next.declined_rules)!==JSON.stringify(previous.declined_rules)){
+      next={...next,updatedAt:Math.max(Date.now(),(previous.updatedAt||0)+1)};
+    }
+    current.current=next;setForm(next);setSuccess('');
+    if(!deferLocal)persist(next);
+    else if(localTimer.current===null)localTimer.current=setTimeout(()=>persist(),0);
+  }
   function changeUploads(fn:(xs:Pending[])=>Pending[]){const next=fn(uploads.current);uploads.current=next;setPending(next);persist(current.current,next);}
   useEffect(()=>{if(!active)return;let alive=true;void fetchGzipJson<PatternData>('add-patterns').then(x=>{if(alive)setPatterns(x);},()=>{if(alive)setPatternError('History suggestions are unavailable. You can still describe the expense.');});return()=>{alive=false;};},[active]);
   async function ensureDraft():Promise<Draft>{
     await restoration.current;
     if(current.current.id){const d=await api.get(current.current.id);if(d.trashed_at){forgetDiscarded(d.id);throw Error('This item moved to Trash.');}return d;}
-    if(!creation.current)creation.current=api.create(current.current.text,draftPieces(builtRef.current,current.current.edits),current.current.updatedAt||0,current.current.declined_rules).then(d=>{update({...current.current,id:d.id});setDraft(d);draftsChanged();return d;}).finally(()=>{creation.current=null;});
+    const value=current.current;
+    if(!creation.current)creation.current=api.create(value.text,pieces(value,hasFiles),value.updatedAt||0,value.declined_rules).then(d=>{update({...current.current,id:d.id});setDraft(d);draftsChanged();return d;}).finally(()=>{creation.current=null;});
     return creation.current;
   }
   async function sync(){
@@ -55,7 +82,7 @@ export function useComposer(active:boolean){
       if(run!==generation.current||savingRef.current||current.current.id!==d.id||usualRetry.current?.id===d.id)return;
       if(d.trashed_at){forgetDiscarded(d.id);return;}if(d.state!=='editing')return;
       let copy:Recovery;
-      do{copy=current.current;const saved=await api.edit(d.id,copy.text,draftPieces(buildSentence(copy.text,{...patterns,extensions:dashboard.meta.ledger.extensions,payments:paymentAccounts(dashboard.meta.accounts)},copy.edits,!!d.files.length),copy.edits),copy.updatedAt||0,copy.declined_rules);if(isRemoved(d.id)||current.current.id!==d.id)return;if(saved.declined_rules?.some(id=>!current.current.declined_rules?.includes(id)))update({...current.current,declined_rules:saved.declined_rules});setSynced(fingerprint(copy));setSyncError('');setDraft(old=>old?.id===saved.id?{...saved,files:old.files}:saved);}while(fingerprint(copy)!==fingerprint(current.current) && !savingRef.current);
+      do{copy=current.current;const saved=await api.edit(d.id,copy.text,pieces(copy,!!d.files.length),copy.updatedAt||0,copy.declined_rules);if(isRemoved(d.id)||current.current.id!==d.id)return;if(saved.declined_rules?.some(id=>!current.current.declined_rules?.includes(id)))update({...current.current,declined_rules:saved.declined_rules});setSynced(fingerprint(copy));setSyncError('');setDraft(old=>old?.id===saved.id?{...saved,files:old.files}:saved);}while(fingerprint(copy)!==fingerprint(current.current) && !savingRef.current);
     }catch(e){if(run===generation.current&&(e as Error).name!=='AbortError')setSyncError(`Could not save to Queue. ${(e as Error).message}`);}finally{syncing.current=null;}})();
     return syncing.current;
   }
@@ -146,7 +173,7 @@ export function useComposer(active:boolean){
   async function save(usual?:UsualRequest){
     if(savingRef.current||uploads.current.some(p=>p.busy))return;
     lastSave.current=usual;savingRef.current=true;setSaving(true);setError('');const submitted=current.current;
-    try{await syncing.current;const d=await ensureDraft();if(d.state==='editing'){await api.edit(d.id,submitted.text,draftPieces(buildSentence(submitted.text,{...patterns,extensions:dashboard.meta.ledger.extensions,payments:paymentAccounts(dashboard.meta.accounts)},submitted.edits,!!d.files.length),submitted.edits),submitted.updatedAt||0,submitted.declined_rules);
+    try{await syncing.current;const d=await ensureDraft();if(d.state==='editing'){await api.edit(d.id,submitted.text,pieces(submitted,!!d.files.length),submitted.updatedAt||0,submitted.declined_rules);
         if(usual){const signature=JSON.stringify(usual);if(usualRetry.current?.id!==d.id||usualRetry.current.signature!==signature)usualRetry.current={id:d.id,signature,body:{...usual,...clientTime()},submitted};await saveUsual(d.id,usualRetry.current.body);}else if(d.files.length){
           const result=await request<{blocked:boolean;statements:StatementSession[];drafts:Draft[]}>(`drafts/${d.id}/continue`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({choices:current.current.fileChoices||{},passwords,...clientTime()})},120000);
           if(result.blocked)throw Error('Check the file choices, account and password before continuing.');
@@ -157,10 +184,19 @@ export function useComposer(active:boolean){
     finally{savingRef.current=false;setSaving(false);}
   }
   const serverSaved=!!form.id&&fingerprint(form)===synced;
-  useEffect(()=>{const guard=(e:BeforeUnloadEvent)=>{if((!localOK&&!serverSaved&&!!form.text)||pending.some(p=>p.busy)){e.preventDefault();e.returnValue='';}};window.addEventListener('beforeunload',guard);return()=>window.removeEventListener('beforeunload',guard);},[localOK,serverSaved,form.text,pending]);
+  useEffect(()=>{
+    const flush=()=>localTimer.current===null?localOK:persist();
+    const guard=(e:BeforeUnloadEvent)=>{
+      if((!flush()&&!!current.current.text&&(!current.current.id||fingerprint(current.current)!==synced))||uploads.current.some(p=>p.busy)){
+        e.preventDefault();e.returnValue='';
+      }
+    };
+    window.addEventListener('beforeunload',guard);window.addEventListener('pagehide',flush);
+    return()=>{window.removeEventListener('beforeunload',guard);window.removeEventListener('pagehide',flush);};
+  },[localOK,synced]);
   function forgetDiscarded(id:string){if(current.current.id!==id)return;for(const item of uploads.current)item.controller?.abort();uploadQueue.current=[];changeUploads(()=>[]);generation.current++;fileRequest.current++;setRecovering(false);update(blank());setDraft(null);setPasswords({});setError('');setSyncError('');setSynced('');}
   function retryStorage(){persist();void sync();}
   async function retrySave(){const attempt=usualRetry.current;if(!attempt||completedUsual.current.has(attempt.id))return save(lastSave.current);if(savingRef.current)return;savingRef.current=true;setSaving(true);setError('');try{await saveUsual(attempt.id,attempt.body);finishUsual(attempt.id,!!attempt.body.bill_only,attempt.submitted);return true;}catch(e){setError(`Could not save. ${(e as Error).message}`);return false;}finally{savingRef.current=false;setSaving(false);}}
-  return {retrySave,directPath,usualCard,setUsualCard,ruleDecisionNeeded,form,draft,interpretation,passwords,setPasswords,patterns:{...patterns,extensions:dashboard.meta.ledger.extensions,payments:paymentAccounts(dashboard.meta.accounts)},pending,patternError,error,saving,success,forgetDiscarded,lastSavedId,recovering,built,localOK,serverSaved,syncError,update,pick,cancel,retry,remove,save,restore,retryStorage,forgetUpload:(key:string)=>changeUploads(xs=>xs.filter(p=>p.key!==key))};
+  return {retrySave,directPath,usualCard,setUsualCard,ruleDecisionNeeded,form,draft,interpretation,passwords,setPasswords,patterns:patternData,pending,patternError,error,saving,success,forgetDiscarded,lastSavedId,recovering,built,previewText,localOK,serverSaved,syncError,update,pick,cancel,retry,remove,save,restore,retryStorage,forgetUpload:(key:string)=>changeUploads(xs=>xs.filter(p=>p.key!==key))};
 }
 export type Composer=ReturnType<typeof useComposer>;

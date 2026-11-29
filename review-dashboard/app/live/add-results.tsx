@@ -1,4 +1,4 @@
-import {useEffect,useRef,useState} from 'react';
+import {memo,useEffect,useMemo,useRef,useState} from 'react';
 import {dashboard,dataStatus} from '../data';
 import {announce,money,useQueryState,Icon} from '../ui';
 import {plainReason} from '../first-run';
@@ -33,27 +33,29 @@ export function useAddResults(live:LiveDrafts){
   });
   return()=>{alive=false;};
  },[ids,live.drafts,live.statements]);
- const rows=ids.map(item=>{
+ const rows=useMemo(()=>ids.map(item=>{
   const found=saved[item.id];
   if(item.type==='statement')return {...item,value:live.statements.find(s=>s.id===item.id)||found};
   const listed=live.drafts.find(d=>d.id===item.id);
   // The Queue list may still show the draft before its save was acknowledged.
   return {...item,value:hasUsualReceipt(found)&&listed?.state!=='added'&&!listed?.trashed_at?found:listed||found};
- }).filter((item):item is VisitResult&{value:Draft|StatementSession}=>!!item.value);
+ }).filter((item):item is VisitResult&{value:Draft|StatementSession}=>!!item.value),[ids,saved,live.drafts,live.statements]);
  useEffect(()=>{for(const row of rows){const status=row.type==='draft'?draftStatus(row.value as Draft):statementStatus(row.value as StatementSession);const old=statuses.current[row.id];if((old&&old!==status)||(!old&&!initialIds.current.has(row.id)&&['Added','Applied','Needs an answer','Needs decisions'].includes(status)))announce(`${status}: ${row.type==='draft'?(row.value as Draft).result?.description||(row.value as Draft).text:(row.value as StatementSession).original_name}`);statuses.current[row.id]=status;}},[rows]);
- return rows.filter(row=>{
+ const transactions=dashboard?.transactions,stale=dataStatus?.data_stale;
+ const removed=rows.filter(row=>isRemoved(row.id)).map(row=>row.id).join(',');
+ return useMemo(()=>rows.filter(row=>{
   if(isRemoved(row.id)||(row.value as Draft).trashed_at)return false;
   const entryId=row.type==='draft'?(row.value as Draft).result?.entry_id:undefined;
-  return !entryId||dataStatus?.data_stale||!dashboard?.transactions||dashboard.transactions.some(entry=>entry.storeId===entryId||entry.id===entryId);
- });
+  return !entryId||stale||!transactions||transactions.some(entry=>entry.storeId===entryId||entry.id===entryId);
+ }),[rows,removed,stale,transactions]);
 }
 const hasUsualReceipt=(value:Draft|StatementSession|undefined)=>value?.state==='added'&&!!value.result?.usual_payment;
-export function AddResults({live,rows}:{live:LiveDrafts;rows:ReturnType<typeof useAddResults>}){
+export const AddResults=memo(function AddResults({live,rows}:{live:LiveDrafts;rows:ReturnType<typeof useAddResults>}){
  const [selected,setSelected]=useQueryState('entry','');
- const entry=dashboard.transactions.find(e=>e.id===selected||e.storeId===selected);
+ const entry=selected?dashboard.transactions.find(e=>e.id===selected||e.storeId===selected):undefined;
  if(!rows.length)return null;
  return <section className="just-added" aria-labelledby="just-added-title"><h2 id="just-added-title">Just added</h2><div className="just-added-rows">{rows.map(row=><ResultRow key={row.id} type={row.type} value={row.value} live={live} onOpen={id=>setSelected(id)}/>)}</div>{entry&&<TransactionDetails transaction={entry} onClose={()=>setSelected('')}/>}<footer><a href={`${import.meta.env.BASE_URL}queue/`}>Questions and work in Queue</a></footer></section>;
-}
+});
 const queueHref=(id:string)=>`${import.meta.env.BASE_URL}queue/?draft=${id}`;
 /** "18.60 USD" → the app's currency format; account paths → their labels. */
 export function resultFacts(r:NonNullable<Draft['result']>){

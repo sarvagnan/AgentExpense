@@ -10,7 +10,8 @@ import {type MatchResult,type Rule,rulesApi,useRules} from './rules-api';
 /** Self-contained so the guess can move with the composer into a future layout. */
 export function RuleGuess({composer:c,online}:{composer:Composer;online:boolean|null}) {
   const source=useRules(online),rules=source.data.rules,metadata=dashboard.meta.accounts,locale=dashboard.meta.ledger.locale||navigator.language;
-  const instant=useMemo(()=>matchRules(rules,c.form.text,metadata,localDate(),dashboard.meta.ledger.defaultCurrency,locale),[rules,c.form.text,metadata,locale]);
+  const currency=dashboard.meta.ledger.defaultCurrency;
+  const instant=useMemo(()=>matchRules(rules,c.previewText,metadata,localDate(),currency,locale),[rules,c.previewText,metadata,currency,locale]);
   const [live,setLive]=useState<{text:string;result:MatchResult}|null>(null),[matchError,setMatchError]=useState('');
   const [selected,setSelected]=useState('');
   useEffect(()=>setSelected(''),[c.form.text]);
@@ -31,9 +32,18 @@ export function RuleGuess({composer:c,online}:{composer:Composer;online:boolean|
   if(!shown||!matches.length&&!suggestions.length)return null;
   const decline=(ids:string[])=>c.update({...c.form,declined_rules:[...new Set([...(c.form.declined_rules||[]),...ids])]});
   if(!rule&&!matches.length)return <aside className="rule-guess rule-suggestion" aria-label="Usual payment"><p className="rule-suggestion-question">{suggestions.length===1?<>Is this your <strong>{suggestions[0].description}</strong>?</>:'Is this one of your usual payments?'}</p><p className="rule-match-reason">Only {[...new Set(suggestions.flatMap(m=>m.matched_words))].map(w=>`‘${w}’`).join(', ')} matched.</p><div className="rule-actions">{suggestions.map(m=><button key={m.id} type="button" className="button" onClick={()=>setSelected(m.id)}>{suggestions.length===1?'Show usual payment':m.description}</button>)}<button type="button" className="text-button" onClick={()=>decline(suggestions.map(m=>m.id))}>Not this</button></div></aside>;
-  return <aside className="rule-guess" aria-label="Usual payment"><p className="eyebrow">A usual payment?</p>{!rule?<><label><span className="field-label">Which rule did you mean?</span><select className="field" value="" onChange={e=>setSelected(e.target.value)}><option value="">Choose a rule</option>{matches.map(m=><option key={m.id} value={m.id}>{m.description}{(()=>{const r=rules.find(r=>r.id===m.id);if(!r)return '';const p=payer(r,metadata);return ' · '+Object.entries(ruleAmounts(r,metadata)).map(([code,value])=>money(Number(value),code)).join(' + ')+(p?' · '+(metadata[p.account]?.label||p.account):'');})()}</option>)}</select></label><p className="live-hint">Several rules match these words.</p><button className="button" onClick={()=>decline(matches.map(m=>m.id))}>Not this</button></>:<RuleGuessChoice key={rule.id} rule={rule} match={match!} text={c.form.text} initialDate={c.built.fields.date?.value} disabled={!authoritative||online!==true||!source.ready||c.saving||c.recovering||c.interpretation.busy||!filesReady||c.pending.some(p=>p.busy||!!p.error)} onAdd={body=>c.save(body)} onDecline={()=>{c.update({...c.form,declined_rules:[...(c.form.declined_rules||[]),rule.id]});}}/>}{matchError&&<p className="live-hint">Live matching is unavailable. {matchError}</p>}</aside>;
+  return <aside className="rule-guess" aria-label="Usual payment"><p className="eyebrow">A usual payment?</p>{!rule?<><label><span className="field-label">Which rule did you mean?</span><select className="field" value="" onChange={e=>setSelected(e.target.value)}><option value="">Choose a rule</option>{matches.map(m=><option key={m.id} value={m.id}>{m.description}{(()=>{const r=rules.find(r=>r.id===m.id);if(!r)return '';const p=payer(r,metadata);return ' · '+Object.entries(ruleAmounts(r,metadata)).map(([code,value])=>money(Number(value),code)).join(' + ')+(p?' · '+(metadata[p.account]?.label||p.account):'');})()}</option>)}</select></label><p className="live-hint">Several rules match these words.</p><button className="button" onClick={()=>decline(matches.map(m=>m.id))}>Not this</button></>:<RuleGuessChoice key={rule.id} rule={rule} match={match!} text={c.previewText} initialDate={c.built.fields.date?.value} disabled={c.previewText!==c.form.text||!authoritative||online!==true||!source.ready||c.saving||c.recovering||c.interpretation.busy||!filesReady||c.pending.some(p=>p.busy||!!p.error)} onAdd={body=>c.save(body)} onDecline={()=>{c.update({...c.form,declined_rules:[...(c.form.declined_rules||[]),rule.id]});}}/>}{matchError&&<p className="live-hint">Live matching is unavailable. {matchError}</p>}</aside>;
 }
 export function RuleGuessChoice(props:Parameters<typeof FixedRuleChoice>[0]) {return props.rule.amount==='varies'?<VaryingRuleChoice {...props}/>:<FixedRuleChoice {...props}/>;}
+
+const currencies=new Set(Intl.supportedValuesOf('currency'));
+function useTypedAmount(text:string,code:string){
+  const {defaultCurrency,locale= navigator.language}=dashboard.meta.ledger;
+  return useMemo(()=>{
+    const explicit=(text.match(/\b[A-Za-z]{3}\b/g)||[]).map(c=>c.toUpperCase()).filter(c=>currencies.has(c));
+    return (explicit.length?explicit.includes(code):code===defaultCurrency)?textAmounts(text,locale)[0]:undefined;
+  },[text,code,defaultCurrency,locale]);
+}
 
 function useRuleChoice(rule:Rule,date:string,amountChange='') {
   const period=changedPaymentDay(rule,date);
@@ -53,10 +63,8 @@ function useRuleChoice(rule:Rule,date:string,amountChange='') {
 
 function FixedRuleChoice({rule,match,text,initialDate,disabled,onAdd,onDecline}:{rule:Rule;match:MatchResult['matches'][number];text:string;initialDate?:string;disabled:boolean;onAdd:Composer['save'];onDecline:()=>void}) {
   const accounts=dashboard.meta.accounts,amounts=ruleAmounts(rule,dashboard.meta.accounts),code=Object.keys(amounts)[0],value=amounts[code],pay=payer(rule,accounts);
-  const quantities=textAmounts(text,dashboard.meta.ledger.locale||navigator.language);
-  const explicit=(text.match(/\b[A-Za-z]{3}\b/g)||[]).map(c=>c.toUpperCase()).filter(c=>Intl.supportedValuesOf('currency').includes(c));
-  const typed=Object.keys(amounts).length===1&&(!explicit.length?code===dashboard.meta.ledger.defaultCurrency:explicit.includes(code))?quantities[0]:undefined;
-  const different=typed!==undefined&&typed>0&&Math.abs(typed-value)>1e-9;
+  const typed=useTypedAmount(text,code);
+  const different=Object.keys(amounts).length===1&&typed!==undefined&&typed>0&&Math.abs(typed-value)>1e-9;
   const [date,setDate]=useState(initialDate||localDate()),[account,setAccount]=useState(''),[remember,setRemember]=useState(false),[another,setAnother]=useState(false);
   // A live render during native input propagation can write the old value back.
   const capturedAccount=useRef<string|null>(null);
@@ -77,9 +85,7 @@ function FixedRuleChoice({rule,match,text,initialDate,disabled,onAdd,onDecline}:
 
 function VaryingRuleChoice({rule,match,text,initialDate,disabled,onAdd,onDecline}:Parameters<typeof FixedRuleChoice>[0]) {
   const amounts=ruleAmounts(rule,dashboard.meta.accounts),code=Object.keys(amounts)[0],estimate=amounts[code],bill=rule.bill;
-  const quantities=textAmounts(text,dashboard.meta.ledger.locale||navigator.language);
-  const explicit=(text.match(/\b[A-Za-z]{3}\b/g)||[]).map(c=>c.toUpperCase()).filter(c=>Intl.supportedValuesOf('currency').includes(c));
-  const typed=(!explicit.length?code===dashboard.meta.ledger.defaultCurrency:explicit.includes(code))?quantities[0]:undefined;
+  const typed=useTypedAmount(text,code);
   const key=JSON.stringify([text,bill?.amount??null]),empty={choice:null as 'paid'|'bill'|null,anyway:false,another:false};
   const [selection,setSelection]=useState({...empty,key}),[date,setDate]=useState(initialDate||localDate()),[payBy,setPayBy]=useState('');
   const {choice,anyway,another}=selection.key===key?selection:empty;

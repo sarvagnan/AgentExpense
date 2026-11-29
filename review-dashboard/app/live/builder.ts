@@ -26,6 +26,27 @@ export const availablePatterns = (manifest: {extensions?: unknown}) => PATTERN_D
 const NEW: Pattern = { id: 'new', name: 'Something new', pieces: ['what', 'amount', 'pay', 'date'], sentence: '{what} for {amount}, paid with {pay}, {date}.' };
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const words = (s: string) => new RegExp(`(?<![\\p{L}\\p{N}_])${escape(s)}(?![\\p{L}\\p{N}_])`, 'iu');
+function hasNonAsciiCase(text: string) {
+  const nonAscii = text.replace(/[\x00-\x7F]/g, '');
+  return nonAscii.toUpperCase() !== nonAscii.toLowerCase();
+}
+const currencies = Intl.supportedValuesOf('currency');
+const amountMatchers = new Map<string, {code: string; symbol: string; hint: string; matcher?: RegExp}>();
+let amountLocale: string | undefined;
+function amountMatcher(code: string, text: string) {
+  let amount = amountMatchers.get(code);
+  if (!amount) {
+    const symbol = currencySymbol(code);
+    // Let the regex handle locale-specific case folding for symbols with non-ASCII letters.
+    const hint = hasNonAsciiCase(symbol) ? '' : symbol.toLowerCase();
+    amount = {code: code.toLowerCase(), symbol, hint};
+    amountMatchers.set(code, amount);
+  }
+  if (!text.includes(amount.code) && !(amount.symbol && text.includes(amount.hint))) return;
+  if (amount.matcher) return amount.matcher;
+  const marker = `(?:(?<![a-z])${escape(code)}(?![a-z])${amount.symbol && amount.symbol !== code ? `|${escape(amount.symbol)}` : ''})`;
+  return amount.matcher = new RegExp(`${marker}\\s*(\\d[\\d,]*(?:\\.\\d+)?)|(?:\\b)(\\d[\\d,]*(?:\\.\\d+)?)\\s*${marker}(?![a-z])`, 'i');
+}
 /** A ride's service as typed: "Cedar Taxi" rather than the matched key "taxi"; the key alone keeps its typed case. */
 function rideService(text: string, rest: string, hit?: string) {
   if (!hit) return '';
@@ -37,6 +58,10 @@ export const mentionsPoints = (text: string) => /\bpoints?\b/i.test(text)
   || (text.match(/\b[a-z]+pts\b/gi) || []).some(code => isPointsCurrency(code.toUpperCase()));
 export function buildSentence(text: string, data: PatternData, edits: Record<string, string> = {}, hasFiles = false, today = localDate()) {
   const low = text.toLowerCase().replace(/’/g, "'");
+  const nonAsciiCase = hasNonAsciiCase(low);
+  // Avoid running Unicode boundary regexes for every name in the history.
+  const mayMatch = (value: string, word: string) => value.includes(word.toLowerCase()) || nonAsciiCase || hasNonAsciiCase(word);
+  const matchesWord = (value: string, word: string) => mayMatch(value, word) && words(word).test(value);
   const points = mentionsPoints(text);
   // A repayment mentioning coffee is still a repayment; specific financial patterns win.
   const definitions = availablePatterns(data);
@@ -45,10 +70,10 @@ export function buildSentence(text: string, data: PatternData, edits: Record<str
   // Remove specific payment names before looking for category trigger words.
   let patternText = low;
   for (const [account, meta] of Object.entries(payments)) for (const word of [account, accountLabel(account, payments), ...(meta.aliases || [])]) {
-    if (!['bank','card','cash','wallet','loan','person'].includes(word.toLowerCase())) patternText = patternText.replace(words(word), ' ');
+    if (!['bank','card','cash','wallet','loan','person'].includes(word.toLowerCase()) && mayMatch(patternText, word)) patternText = patternText.replace(words(word), ' ');
   }
-  const merchant = Object.entries(data.merchants || {}).sort(([a],[b])=>b.length-a.length).find(([name])=>words(name).test(patternText))?.[1];
-  const pattern = priority.find(p => p.keys?.some(k => words(k).test(patternText)) || merchant?.pattern===p.id) || NEW;
+  const merchant = Object.entries(data.merchants || {}).filter(([name])=>mayMatch(patternText,name)).sort(([a],[b])=>b.length-a.length).find(([name])=>words(name).test(patternText))?.[1];
+  const pattern = priority.find(p => p.keys?.some(k => matchesWord(patternText,k)) || merchant?.pattern===p.id) || NEW;
   const stats = data.patterns[pattern.id];
   const known = merchant?.name;
   let rest = low;
@@ -64,18 +89,20 @@ export function buildSentence(text: string, data: PatternData, edits: Record<str
   }
   // Explicit ISO codes and recognizable currency symbols are evidence. An
   // unmarked amount inherits its selected payment account's currency below.
-  const codes = [...new Set([moneySettings().defaultCurrency, ...Object.values(payments).map(meta => meta.currency), ...Intl.supportedValuesOf('currency')].filter((code): code is string => !!code && /^[A-Z]{3}$/.test(code)))];
+  const {locale,defaultCurrency}=moneySettings();
+  if(locale!==amountLocale){amountMatchers.clear();amountLocale=locale;}
+  const codes = new Set([defaultCurrency, ...Object.values(payments).map(meta => meta.currency), ...currencies]);
   for (const code of codes) {
-    const symbol = currencySymbol(code);
-    const marker = `(?:(?<![a-z])${escape(code)}(?![a-z])${symbol && symbol !== code ? `|${escape(symbol)}` : ''})`;
-    if (take(new RegExp(`${marker}\\s*(\\d[\\d,]*(?:\\.\\d+)?)|(?:\\b)(\\d[\\d,]*(?:\\.\\d+)?)\\s*${marker}(?![a-z])`, 'i'), 'amount', m => (m[1] || m[2]).replace(/,/g, ''))) { typed.currency = code; break; }
+    if (!code || !/^[A-Z]{3}$/.test(code)) continue;
+    const matcher = amountMatcher(code, rest);
+    if (matcher && take(matcher, 'amount', m => (m[1] || m[2]).replace(/,/g, ''))) { typed.currency = code; break; }
   }
   if (!typed.amount && !points) take(/(\d[\d,]*(?:\.\d+)?)(?![\d.])/, 'amount', m => m[1].replace(/,/g, ''));
   const generic = new Set(['card','bank','cash','wallet','loan','person']);
   const matches = new Set<string>();
   let ambiguousPay = false;
   const named = Object.entries(payments).filter(([, meta]) => pattern.id !== 'payback' || meta.kind !== 'person').flatMap(([account, meta]) => [account, accountLabel(account, payments), ...(meta.aliases || [])].filter(word => !generic.has(word.toLowerCase())).map(word => ({account, word})));
-  const longest = named.filter(({word}) => words(word).test(rest)).sort((a,b) => b.word.length-a.word.length);
+  const longest = named.filter(({word}) => matchesWord(rest,word)).sort((a,b) => b.word.length-a.word.length);
   // Prefer a full label over a shorter alias contained in it.
   for (const {word} of longest) if (words(word).test(rest)) {
     for (const hit of named.filter(hit => hit.word.toLowerCase() === word.toLowerCase())) matches.add(hit.account);
@@ -92,7 +119,7 @@ export function buildSentence(text: string, data: PatternData, edits: Record<str
     break;
   }
   if (hasExtension(data, 'fuel')) take(/\b(?:other vehicle|rental|rented|scooter)\b/, 'vehicle', () => 'another vehicle');
-  for (const person of data.people || []) if (take(words(person), 'person', () => person)) break;
+  for (const person of data.people || []) if (mayMatch(rest,person) && take(words(person), 'person', () => person)) break;
   if (pattern.id === 'payback' && !typed.person) take(/^\s*([\p{L}][\p{L}'-]*(?:\s+[\p{L}'-]+)?)(?=\s+(?:paid|repaid|sent|returned)\b)/u, 'person');
   const hit = 'keys' in pattern ? pattern.keys?.find(k => words(k).test(rest)) : undefined;
   if (hit) rest = rest.replace(words(hit), ' ');

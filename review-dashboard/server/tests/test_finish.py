@@ -248,6 +248,14 @@ class FinishTests(Fixture):
                 response=client.post(url+'/hand-form',json=dict(claim_token=token,proposal=form))
                 self.assertEqual(response.status_code,200,response.text);self.assertFalse(response.json()['ok'])
                 self.assertEqual(client.app.state.drafts.get(identity)['hand_form'],form)
+            form=ready()
+            form['entry']['postings'][0]['amount']='wrong'
+            checked=client.post(url+'/hand-form',json=dict(claim_token=token,proposal=form)).json()
+            self.assertFalse(checked['ok'])
+            self.assertEqual(checked['field'],'entry.postings.0.amount')
+            submitted=client.post(url+'/hand-add',json=dict(claim_token=token,proposal_hash=checked['proposal_hash']))
+            self.assertEqual(submitted.status_code,422)
+            self.assertEqual(records(self.ledger),[])
 
     def test_review_uses_the_same_fifo_during_pause(self):
         with self.client() as client:

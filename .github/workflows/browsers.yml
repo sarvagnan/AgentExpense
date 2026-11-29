@@ -67,6 +67,9 @@ jobs:
         run: BROWSER_PROBE_REQUIRED=1 SCANNER_TESTS=test_browser_failure_and_signal_remove_owned_roots make test-scanner
       - name: Browser suites, every size, in Light
         run: ENGINES=${{ matrix.engine }} PERSONA=${{ matrix.persona }} THEMES=light CAPTURE=0 make browser-tests
+      - name: Add typing with a large fictional ledger
+        if: matrix.persona == 'asha' && matrix.engine != 'firefox'
+        run: ENGINES=${{ matrix.engine }} PERSONA=asha THEMES=light CAPTURE=0 BROWSER_LARGE=1 BROWSER_LARGE_ENTRIES=1600 BROWSER_FOCUS=add-typing make browser-tests
       - name: Keep failing-case traces
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

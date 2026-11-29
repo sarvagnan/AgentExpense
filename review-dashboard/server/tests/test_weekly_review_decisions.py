@@ -83,6 +83,7 @@ class WeeklyReviewDecisionTests(Fixture):
             opened = client.get(url)
             self.assertEqual(opened.status_code, 200, opened.text)
             self.assertEqual(opened.json()['form'], suggested)
+
             self.assertEqual(opened.json()['baseline'], original)
             draft = client.post(editor + '/correction-form', json=link).json()
             draft_url = f'/api/drafts/{draft["id"]}'
@@ -106,6 +107,63 @@ class WeeklyReviewDecisionTests(Fixture):
             self.assertEqual((save.status_code, save.json()['detail']), (409, 'Suggestion is out of date'))
             self.assertEqual(client.get(draft_url).json()['hand_form'], edited)
             self.assertFalse(any(row.get('review_issue_id') == issue['id'] for row in audit.records(self.ledger)))
+
+    def test_queue_suggestion_direct_correction_is_exact_and_version_checked(self):
+        from replacements import entry_hash
+        from store import entries, load
+
+        stale_entry, accepted_entry = test_review.ReviewTests.seed(self)[:2]
+        proposals = {e['id']: wire_entry(self.settings, e) for e in (stale_entry, accepted_entry)}
+        for proposal in proposals.values():
+            proposal['entry']['notes'].append('The receipt confirms the shop name.')
+        sources = {e['id']: self.add(entry_id=e['id']) for e in (stale_entry, accepted_entry)}
+        findings = self.review_suggestions(*(
+            (source, dict(kind='entry', target=identity, answer=proposals[identity]))
+            for identity, source in sources.items()))
+
+        def suggestion(entry, items):
+            finding_id = findings[sources[entry['id']]]['id']
+            item = next(row for row in items if row['id'] == finding_id)
+            change = item['suggestion']
+            body = dict(version=change['version'], proposal=change['form'], approved_accounts=change['new_accounts'],
+                        review_issue_id=finding_id, review_suggestion_id=change['id'], review_direct=True)
+            return body, change
+
+        with self.client(worker=False) as client:
+            queue = '/api/drafts?include_added=true&include_review=true'
+            items = client.get(queue).json()['review']['items']
+            accepted, change = suggestion(accepted_entry, items)
+            self.assertEqual(change['baseline'], wire_entry(self.settings, accepted_entry))
+            stale, _ = suggestion(stale_entry, items)
+            edited = wire_entry(self.settings, stale_entry)
+            edited['entry']['notes'].append('The owner added a newer note.')
+            url = f'/api/entries/{stale_entry["id"]}/corrections/'
+            update = client.post(url + token_hex(16), json=dict(version=entry_hash(stale_entry), proposal=edited))
+            self.assertEqual(update.status_code, 200, update.text)
+            head = self.jj('log', '-r', 'main', '--no-graph', '-T', 'commit_id')
+            refused = client.post(url + token_hex(16), json=stale)
+            self.assertEqual(refused.status_code, 409, refused.text)
+            self.assertIn('Suggestion is out of date', refused.text)
+            self.assertEqual(self.jj('log', '-r', 'main', '--no-graph', '-T', 'commit_id'), head)
+
+            op = token_hex(16)
+            url = f'/api/entries/{accepted_entry["id"]}/corrections/{op}'
+            result = client.post(url, json=accepted)
+            self.assertEqual(result.status_code, 200, result.text)
+            self.assertEqual(result.json()['changed'], ['notes'])
+            self.assertTrue(client.post(url, json=accepted).json()['replayed'])
+            remaining = client.get(queue).json()['review']['items']
+            self.assertNotIn(accepted['review_issue_id'], [row['id'] for row in remaining])
+            self.assertTrue(suggestion(stale_entry, remaining)[1]['outdated'])
+        record, = [row for row in audit.records(self.ledger) if row.get('operation_id') == op]
+        self.assertEqual(record['actor'], 'user')
+        self.assertEqual(record['review_issue_id'], accepted['review_issue_id'])
+        self.assertFalse(record['review_suggestion_edited'])
+        saved = next(e for e in entries(load(self.ledger)) if e['id'] == accepted_entry['id'])
+        self.assertEqual(saved, {**accepted_entry, 'notes': accepted['proposal']['entry']['notes']})
+        message = self.jj('log', '-r', 'main', '--no-graph', '-T', 'description')
+        self.assertIn('Changed: notes:', message)
+        self.assertIn('Added-by: user (correction)', message)
 
     def test_review_owner_actions_close_only_on_verified_commit(self):
         from unittest.mock import patch

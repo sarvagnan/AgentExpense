@@ -21,11 +21,12 @@ from base64 import urlsafe_b64encode
 from hashlib import sha256
 import json
 import os
-import sys
 from pathlib import Path
+import plistlib
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from zipfile import ZipFile
@@ -72,7 +73,8 @@ FAKE_SERVICE = '''#!/bin/sh
 printf '%s %s\\n' "$(basename "$0")" "$*" >> "$FAKE_SERVICE_LOG"
 case "$(basename "$0") $1 $2" in
   "systemctl --user is-active") echo active ;;
-  "launchctl print "*) echo "state = running" ;;
+  "systemctl --user show") printf '"LEDGER_DIR=%s"\n' "$FAKE_LEDGER_DIR" ;;
+  "launchctl print "*) printf 'path = %s\nstate = running\n' "$FAKE_PLIST" ;;
 esac
 exit 0
 '''
@@ -166,6 +168,11 @@ def release_020(root):
 def release_030(root):
     replace_once(root / 'Makefile', 'verify-data: ledger\n',
                  "verify-data: ledger\n\t@echo 'Injected failure: this test release must roll back.' >&2\n\t@exit 1\n")
+    # With no ledger to verify, simulate a build returning success but leaving dist stale.
+    package = root / 'review-dashboard/package.json'
+    value = json.loads(package.read_text())
+    value['scripts']['build'] = 'node --version'
+    package.write_text(json.dumps(value, indent=2) + '\n')
     bump_version(root, NEXT, FAILING, '### Changed\n\n- A release whose own checks fail (test release).\n\n'
                  '### Upgrade notes\n\n1. Run `make update`.')
 
@@ -250,28 +257,33 @@ def make_ledger(clone, target, kind, environ):
 class UpdateScenario(unittest.TestCase):
     kind = None
     service = None
+    shell_ledger = True
 
     @classmethod
     def setUpClass(cls):
         if cls.kind is None:
             raise unittest.SkipTest('base class')
         base, environ = state['base'], dict(state['environ'])
-        cls.clone, cls.ledger = base / f'{cls.kind}-application', base / f'{cls.kind}-ledger'
+        cls.clone, cls.ledger = base / cls.__name__, base / f'{cls.__name__} ledger'
         if cls.kind == 'jj':
             run(['jj', 'git', 'clone', '--colocate', str(state['remote']), str(cls.clone)], base, environ)
         else:
             run(['git', 'clone', '--quiet', str(state['remote']), str(cls.clone)], base, environ)
         install(cls.clone)
-        (cls.clone / 'local.json').write_text(json.dumps({'service': dict([cls.service])}))
-        make_ledger(cls.clone, cls.ledger, cls.kind, environ)
-        environ.update(LEDGER_DIR=str(cls.ledger), FAKE_SERVICE_LOG=str(state['fake_log']))
+        environ['FAKE_SERVICE_LOG'] = str(state['fake_log'])
+        if cls.service:
+            (cls.clone / 'local.json').write_text(json.dumps({'service': dict([cls.service])}))
+            make_ledger(cls.clone, cls.ledger, cls.kind, environ)
+            plist = base / f'{cls.__name__}.plist'
+            plist.write_bytes(plistlib.dumps({'EnvironmentVariables': {'LEDGER_DIR': str(cls.ledger)}}))
+            environ.update(LEDGER_DIR=str(cls.ledger), FAKE_LEDGER_DIR=str(cls.ledger), FAKE_PLIST=str(plist))
         cls.environ = environ
         installed = run(['make', '--no-print-directory', 'install'], cls.clone,
                         dict(environ, CORE_WHEEL=state['wheels'][INSTALLED]))
         if f'Installed Rust core {INSTALLED}' not in installed:
             raise AssertionError(installed)
         cls.initial = cls.app_commit()
-        cls.checkpoint = cls.ledger_commit()
+        cls.checkpoint = cls.ledger_commit() if cls.service else None
 
     @classmethod
     def app_commit(cls):
@@ -289,8 +301,11 @@ class UpdateScenario(unittest.TestCase):
         # make reports any failing recipe as status 2; the output says which outcome it was.
         state['fake_log'].unlink(missing_ok=True)
         command = ['make', '--no-print-directory', 'update'] + (['ARGS=' + ' '.join(arguments)] if arguments else [])
+        environ = dict(self.environ, CORE_WHEEL=state['wheels'][wheel])
+        if not self.shell_ledger:
+            environ.pop('LEDGER_DIR', None)
         try:
-            result = subprocess.run(command, cwd=self.clone, env=dict(self.environ, CORE_WHEEL=state['wheels'][wheel]),
+            result = subprocess.run(command, cwd=self.clone, env=environ,
                                     input=answer, text=True,
                                     stdin=None if answer is not None else subprocess.DEVNULL,
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=2400)
@@ -329,6 +344,14 @@ class UpdateScenario(unittest.TestCase):
     def manifest(self):
         return json.loads((self.ledger / 'ledger.json').read_text())
 
+    @property
+    def dist(self):
+        return self.clone / 'review-dashboard/dist'
+
+    def assert_frontend_version(self, version):
+        self.assertTrue((self.dist / 'index.html').is_file())
+        self.assertEqual((self.dist / '.app-version').read_text().strip(), version)
+
     def wheel_version(self):
         return run([str(self.clone / 'review-dashboard/server/.venv/bin/python'), '-I', '-c',
                     'import agentexpense_core; print(agentexpense_core.RELEASE)'], self.clone, self.environ)
@@ -364,6 +387,7 @@ class UpdateScenario(unittest.TestCase):
         # The previous release still works against the restored ledger and its rebuilt outputs.
         self.assertTrue((self.ledger / 'expense_ledger.ledger').is_file())
         self.assertTrue((self.clone / 'review-dashboard/public/data/dashboard.json.gz').is_file())
+        self.assert_frontend_version(INSTALLED)
         verify = self.make('verify-data')
         self.assertEqual(verify.returncode, 0, verify.stdout[-4000:])
         # Only the rollback restarts the service: the release failed before its restart.
@@ -376,6 +400,10 @@ class UpdateScenario(unittest.TestCase):
         self.assertEqual(code, 0, update_output_excerpt(output))
         self.assertEqual(f'Update AgentExpense {INSTALLED} to {NEXT}? [y/N]' in output, prompt)
         self.assertIn(f'AgentExpense updated from {INSTALLED} to {NEXT}. Ledger format {NEXT_FORMAT}. The server was restarted.', output)
+        self.assertIn(f'Ledger checkpoint: {self.checkpoint}', output)
+        self.assertIn('scripts/ledger/check_store.py', output)
+        self.assertTrue((self.dist / 'data/dashboard.json.gz').is_file())
+        self.assert_frontend_version(NEXT)
         self.assertIn(f'## [{NEXT}] - 2026-11-05', output)
         self.assertNotIn(f'## [{FAILING}]', output)
         self.assertEqual((self.clone / 'VERSION').read_text().strip(), NEXT)
@@ -396,8 +424,9 @@ class UpdateScenario(unittest.TestCase):
         self.assertIn(f'{NEXT} matches app {NEXT}. Server uses Python (EXPENSES_CORE=0).', doctor.stdout)
         # The upgraded format reads as current. A git-only ledger also gets doctor's
         # non-blocking warning that saves need jj, which is true of this fixture.
-        expected = (rf'(?m)^Ledger +ok +format {NEXT_FORMAT} at \S+, jj repository$' if self.kind == 'jj' else
-                    rf'(?m)^Ledger +warn +format {NEXT_FORMAT} at \S+, git repository without jj; saves need jj$')
+        ledger_path = re.escape(str(self.ledger.resolve()))
+        expected = (rf'(?m)^Ledger +ok +format {NEXT_FORMAT} at {ledger_path}, jj repository$' if self.kind == 'jj' else
+                    rf'(?m)^Ledger +warn +format {NEXT_FORMAT} at {ledger_path}, git repository without jj; saves need jj$')
         self.assertRegex(doctor.stdout, expected)
 
 
@@ -405,6 +434,7 @@ class GitCloneUpdate(UpdateScenario):
     """A plain git clone on main, a git ledger and a systemd unit."""
     kind = 'git'
     service = ('systemd', 'agentexpense-test.service')
+    shell_ledger = False
 
     def test_1_refuses_local_changes(self):
         self.check_refuses_local_changes()
@@ -453,6 +483,36 @@ class JjCloneUpdate(UpdateScenario):
 
     def test_3_yes_skips_the_prompt(self):
         self.check_update_to_020(prompt=False)
+
+
+class LedgerlessUpdate(UpdateScenario):
+    kind = 'git'
+
+    def test_1_stale_frontend_fails_and_rollback_rebuilds(self):
+        self.dist.mkdir()
+        (self.dist / 'index.html').touch()
+        (self.dist / '.app-version').write_text('0.0.0\n')
+        code, output = self.update('--yes')
+        self.assertEqual(code, 2, update_output_excerpt(output))
+        self.assertIn(f'Built frontend version 0.0.0 differs from application {FAILING}', output)
+        self.assertIn(f'Nothing from {FAILING} remains installed.', output)
+        self.assert_frontend_version(INSTALLED)
+        self.assertEqual(self.app_commit(), self.initial)
+
+    def test_2_builds_frontend_without_a_ledger(self):
+        code, output = self.update('--yes', '--to', f'v{NEXT}', wheel=NEXT)
+        self.assertEqual(code, 0, update_output_excerpt(output))
+        self.assertIn('WARNING: No ledger selected', output)
+        self.assertNotIn('Ledger checkpoint:', output)
+        self.assertNotIn('scripts/ledger/check_store.py', output)
+        self.assertFalse((self.dist / 'data').exists())
+        self.assert_frontend_version(NEXT)
+
+    def test_3_update_checks_accepts_the_default_from_older_updaters(self):
+        checked = self.make('update-checks', f'LEDGER_DIR={self.clone}/ledger')
+        self.assertEqual(checked.returncode, 0, update_output_excerpt(checked.stdout))
+        self.assertIn('WARNING: No ledger selected', checked.stdout)
+        self.assert_frontend_version(NEXT)
 
 
 if __name__ == '__main__':

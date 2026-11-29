@@ -20,6 +20,7 @@ test('the rule editor flags a schedule note beside Notes and submits other dates
     notes: [], schedule: {every: 'month', interval: 1, from: '2026-11-15'}};
   const harness = hookHarness('../app/rule-editor.tsx', {
     'react/jsx-runtime': jsx,
+    './review/suggestion-diff': {SuggestionBanner: () => null},
     './live/interaction': {useActionGuard: () => ({
       touch: () => { revision++; }, begin: () => revision, unchanged: ticket => ticket === revision,
     })},

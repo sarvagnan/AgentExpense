@@ -18,10 +18,17 @@ export EXPENSES_COMMIT_ACTOR = $(by)
 endif
 
 HLEDGER ?= $(shell command -v hledger 2>/dev/null || printf '%s' /opt/homebrew/bin/hledger)
+# The updater distinguishes a caller selection from an absent default ledger.
+ifneq ($(MAKECMDGOALS),update)
 LEDGER ?= ledger
+endif
 LEDGER_DIR ?= $(LEDGER)
 # Normalize before npm changes directory into review-dashboard.
-override LEDGER_DIR := $(abspath $(LEDGER_DIR))
+ifneq ($(strip $(LEDGER_DIR)),)
+ifeq ($(filter /%,$(firstword $(LEDGER_DIR))),)
+override LEDGER_DIR := $(CURDIR)/$(LEDGER_DIR)
+endif
+endif
 export LEDGER_DIR
 ifneq ($(strip $(DASHBOARD_DATA_DIR)),)
 override DASHBOARD_DATA_DIR := $(abspath $(DASHBOARD_DATA_DIR))
@@ -132,22 +139,28 @@ dashboard-inside: node-modules verify test-migrations
 	npm --prefix review-dashboard run data
 	npm --prefix review-dashboard run build
 
-# The installation's own dashboard data and build, without tests; make update uses it.
-.PHONY: build-dashboard update-checks update test-update
-build-dashboard: node-modules
+# The installation's dashboard data and frontend build, without development tests.
+.PHONY: dashboard-data build-dashboard build-frontend update-checks update test-update
+dashboard-data: node-modules
 	npm --prefix review-dashboard run data
-	npm --prefix review-dashboard run build
 
-# Check release versions, then verify the selected ledger and build its dashboard.
-# Without a ledger, only the version check runs.
+build-dashboard: dashboard-data
+build-dashboard build-frontend: node-modules
+	npm --prefix review-dashboard run build
+	@python3 scripts/check_version.py --frontend
+
+# Verify a selected ledger before generating its data. Always rebuild the frontend.
 update-checks:
 	$(MAKE) --no-print-directory check-version
-ifneq ($(wildcard $(LEDGER_DIR)/.),)
-	$(MAKE) --no-print-directory verify-data
-	$(MAKE) --no-print-directory build-dashboard
-else
-	@echo "No ledger selected: no ledger to verify or dashboard to build."
-endif
+	@default_ledger="$$(pwd -P)/ledger"; \
+	ledger="$${LEDGER_DIR:-$$default_ledger}"; \
+	if [ -e "$$ledger" ] || [ -L "$$ledger" ] || [ "$$ledger" != "$$default_ledger" ]; then \
+	  $(MAKE) --no-print-directory verify-data LEDGER_DIR="$$ledger" && \
+	    $(MAKE) --no-print-directory build-dashboard LEDGER_DIR="$$ledger"; \
+	else \
+	  echo "WARNING: No ledger selected. Building the frontend without ledger data."; \
+	  $(MAKE) --no-print-directory build-frontend; \
+	fi
 
 # The GitHub workflows' structure, checked offline with the server environment's PyYAML.
 .PHONY: check-workflows

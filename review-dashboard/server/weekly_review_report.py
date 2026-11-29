@@ -5,7 +5,7 @@ import json
 import audit
 from jsonschema import Draft202012Validator
 
-from review_decisions import display_evidence, open_issues, source_title, targets
+from review_decisions import check_owner_prose, display_evidence, open_issues, source_title, targets
 from review_lookup import encode, git, validate_evidence
 from rules_service import digest
 
@@ -85,8 +85,10 @@ def carry_answers(answer, items):
     answered = {item['id'] for item in items if any(turn.get('actor') == 'user' for turn in item['turns'])}
     for row in carry:
         question = row['question']
-        if question is not None and not question.strip():
-            raise ValueError(f'Carry-over issue {row["issue"]}: the question needs concrete text')
+        if question is not None:
+            if not question.strip():
+                raise ValueError(f'Carry-over issue {row["issue"]}: the question needs concrete text')
+            check_owner_prose('decide', question)
         if question is None and row['issue'] not in answered:
             raise ValueError(f'Carry-over issue {row["issue"]}: the owner has not answered it, so give its question again')
     return carry

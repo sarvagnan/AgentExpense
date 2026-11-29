@@ -44,11 +44,13 @@ export async function runAdd({page,base,persona,engine,theme,width,height,stage,
  record('Add as usual waits for a late payment date choice, then saves with This payment only');
  // Both choices use the production correction transaction, with the filed receipt kept.
  for(const answer of ['keep','use']){
-  await quiesce();await control('reset-workflows',{});await resetDrafts({persona,empty:true});await control('gate',{state:'ready'});const {rules}=await control('rules',{});await control('receipt-answer',{amount:'120.00'});await go('add/');await words.fill('Birch rent');
+  await quiesce();await control('reset-workflows',{});await resetDrafts({persona,empty:true});await control('gate',{state:'ready'});const {rules,currency}=await control('rules',{});await control('receipt-answer',{amount:'120.00'});await go('add/');
+  const paymentWords=process.env.BROWSER_LARGE==='1'?'Birch rent 100 '+currency:'Birch rent';
+  await words.fill(paymentWords);
   const receipt=Buffer.from(await(await fetch(base+'__test/receipt',{method:'POST'})).arrayBuffer());await page.getByLabel('Upload files',{exact:true}).setInputFiles({name:'Fictional-receipt.png',mimeType:'image/png',buffer:receipt});await expect(page.locator('.pending-upload')).toHaveCount(0);
   await paymentDate.fill(rules.find(rule=>rule.description==='Birch rent').date);
   await addUsual.click();
-  await expect.poll(async()=>{added=(await get('drafts?include_added=true')).find(d=>d.text==='Birch rent');return added?.receipt_reading?.state;},{timeout:180000}).toBe('question');await refresh();const receiptRow=list.locator('.receipt-inline');
+  await expect.poll(async()=>{added=(await get('drafts?include_added=true')).find(d=>d.text===paymentWords);return added?.receipt_reading?.state;},{timeout:180000}).toBe('question');await refresh();const receiptRow=list.locator('.receipt-inline');
   await visibleAboveBar(receiptRow.getByRole('button',{name:'Use the receipt'}));await visibleAboveBar(receiptRow.getByRole('button',{name:'Keep the entry'}));await shots('receipt-question');
   await words.fill('Lunch 14 cash');await expect(understood).toBeVisible();await visibleAboveBar(receiptRow.getByRole('button',{name:'Use the receipt'}));await visibleAboveBar(receiptRow.getByRole('button',{name:'Keep the entry'}));
   await receiptRow.getByRole('button',{name:'More'}).click();await visibleAboveBar(receiptRow.getByRole('button',{name:'Use the receipt'}));await visibleAboveBar(receiptRow.getByRole('button',{name:'Keep the entry'}));await expect(button).toBeEnabled();await page.mouse.move(1,1);await shots('receipt-more');

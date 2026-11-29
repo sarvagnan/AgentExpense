@@ -12,8 +12,8 @@
    `git switch --detach <tag>` in a git clone), then reinstall dependencies that differ
    from the release's lockfiles (`make install`).
 6. `make doctor` for the release, then `make upgrade-ledger` for the selected ledger.
-7. `make update-checks`: version agreement and, when a ledger is selected,
-   `make verify-data` and `make build-dashboard`.
+7. `make update-checks`: version agreement and a verified frontend build, plus
+   `make verify-data` and dashboard data generation when a ledger is selected.
 8. Restart the server when local.json names a service, and wait until it stays up.
 9. On any failure after checkout: return to the previous checkout, reinstall its
    dependencies and native wheel, restore the ledger to its checkpoint (op restore or reset --keep),
@@ -28,14 +28,18 @@ import argparse
 import json
 import os
 from pathlib import Path
+import plistlib
+import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
+from xml.parsers.expat import ExpatError
 
 APPLICATION = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(APPLICATION / 'scripts'))
+import check_version  # noqa: E402
 import local_settings  # noqa: E402
 import releases  # noqa: E402
 import core_wheel  # noqa: E402
@@ -199,13 +203,39 @@ class Service:
             return ['launchctl', 'bootout', target]
         return ['launchctl', 'kickstart', '-k', target] if action == 'restart' else ['launchctl', 'print', target]
 
+    @staticmethod
+    def launchd_definition(status):
+        return next((line.strip().partition(' = ')[2] for line in status.splitlines()
+                     if line.strip().startswith('path = ')), '')
+
+    def ledger_path(self):
+        command = (['systemctl', '--user', 'show', '-p', 'Environment', '--value', self.name]
+                   if self.kind == 'systemd' else self.command('status'))
+        try:
+            result = self.run(command, capture_output=True, text=True)
+            if result.returncode:
+                raise ValueError('service lookup failed')
+            if self.kind == 'systemd':
+                environment = dict(word.split('=', 1) for word in shlex.split(result.stdout))
+            else:
+                definition = Path(self.launchd_definition(result.stdout))
+                if not definition.is_absolute():
+                    raise ValueError('missing launchd plist path')
+                environment = plistlib.loads(definition.read_bytes()).get('EnvironmentVariables', {})
+            configured = environment.get('LEDGER_DIR')
+        except (OSError, ValueError, AttributeError, ExpatError) as exc:
+            raise Refusal(f'{self.describe()} could not be inspected for LEDGER_DIR. Check the service in local.json '
+                          'and its loaded definition before updating.') from exc
+        if configured and (not isinstance(configured, str) or not Path(configured).is_absolute()):
+            raise Refusal(f'{self.describe()} must set LEDGER_DIR to an absolute path.')
+        return Path(configured).resolve() if configured else None
+
     def stop(self):
         if self.kind == 'launchd':
             status = self.run(self.command('status'), capture_output=True, text=True)
             if status.returncode:
                 return False
-            definition = next((line.strip().partition(' = ')[2] for line in status.stdout.splitlines()
-                               if line.strip().startswith('path = ')), None)
+            definition = self.launchd_definition(status.stdout)
             if not definition or not Path(definition).is_absolute():
                 raise UpdateError(f'{self.describe()} has no definition path for stopping and restarting it.')
         elif self.status() == 'failed':
@@ -291,14 +321,20 @@ class Updater:
             self.make('build-dashboard', step='Building sealed dashboard views',
                       environ=dict(self.environ, LEDGER_DIR=str(projection), DASHBOARD_DATA_DIR=folder))
 
-    def ledger_root(self):
+    def ledger_root(self, service):
         configured = self.environ.get('LEDGER_DIR')
-        default = self.application / 'ledger'
+        nested = self.application / 'ledger'
+        default = nested.resolve() if nested.exists() or nested.is_symlink() else None
         root = Path(configured).expanduser().resolve() if configured else default
-        if root.resolve() == default.resolve() and not default.exists():
-            return None
-        if not root.is_dir():
-            raise Refusal(f'LEDGER_DIR {root} is not a folder. Select your ledger, or unset LEDGER_DIR.')
+        if service:
+            controller = self.service_factory(*service)
+            service_root = controller.ledger_path() or default
+            if root and service_root and root != service_root:
+                raise Refusal(f'Selected LEDGER_DIR {root} differs from the ledger used by {controller.describe()}: '
+                              f'{service_root}. Set LEDGER_DIR to the service ledger and retry.')
+            root = root or service_root
+        if root is not None and not root.is_dir():
+            raise Refusal(f'LEDGER_DIR {root} is not a folder. Check the selected ledger path.')
         return root
 
     def confirm(self, current, target):
@@ -355,7 +391,9 @@ class Updater:
         if tagged != str(target):
             raise Refusal(f'{target.tag} contains VERSION {tagged or "(none)"}, not {target}; the release is malformed.')
         self.check_node(app, commit, target)
-        root = self.ledger_root()
+        root = self.ledger_root(service)
+        if root:
+            self.environ['LEDGER_DIR'] = str(root)
         ledger = Ledger(root) if root else None
         if ledger and ledger.changes():
             raise Refusal(f'The ledger at {root} has uncommitted changes. Commit or discard them (or wait for the '
@@ -411,6 +449,8 @@ class Updater:
                 self.sqlite_checks(ledger.root)
             else:
                 self.make('update-checks', step=progress['step'])
+            if problem := check_version.frontend_problem(str(target), self.application):
+                raise UpdateError(problem)
             if service:
                 progress['step'] = 'Restarting the server'
                 self.say(f'\n==> {progress["step"]}')
@@ -485,6 +525,8 @@ class Updater:
                         (ledger.root / '.format3/update').unlink(missing_ok=True)
                 else:
                     attempt('journal and dashboard rebuilt', lambda: self.make('ledger', 'build-dashboard', step='Rebuilding'))
+            else:
+                attempt('frontend rebuilt', lambda: self.make('build-frontend', step='Rebuilding'))
             if service and (not checkpoint or 'snapshot' not in checkpoint or not problems):
                 attempt('server restarted on the previous release',
                         lambda: (controller or self.service_factory(*service)).restart())

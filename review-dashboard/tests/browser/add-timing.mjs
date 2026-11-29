@@ -5,6 +5,78 @@ import {hold,settleTasks} from './held.mjs';
 
 export const holdAddResponse=(page,pattern,method='GET')=>hold(page,pattern,{method});
 async function stable(locator,before,expect){await expect(locator).toBeEnabled();const after=await locator.boundingBox();for(const key of ['x','y','width','height'])assert.ok(Math.abs(before[key]-after[key])<1,`${key}: Add's control moved during held background work`);}
+
+export async function runAddTyping({page,base,stage,expect,control,go,refresh,record,quiesce}){
+ await quiesce();await control('drafts',{empty:true});
+ await control('gate',{state:'ready'});
+ const results=await Promise.all([1,2,3].map(n=>control('add-result',{state:'question',text:`Fictional meal ${n}`})));
+ await go('add/');
+ const words=page.locator('#expense-words'),upload=page.getByRole('button',{name:'Upload',exact:true});
+ await expect(upload).toBeEnabled();
+ const manifest=JSON.parse(await readFile(join(stage.ledger,'ledger.json'),'utf8'));
+ await page.evaluate(({key,results})=>{sessionStorage.setItem(key,JSON.stringify(results));dispatchEvent(new Event('add-results-changed'));},{key:`ledger-add-visit-${manifest.id}`,results});
+ await expect(page.locator('.just-added-row')).toHaveCount(3);
+ await words.focus();
+ const poll=await holdAddResponse(page,base+'api/drafts?include_added=true&include_review=true');
+ try{
+  await refresh();await poll.ready;
+  const before=await upload.boundingBox();
+  const text='Lunch at Copper Finch 148.50 paid in cash';
+  await page.evaluate(()=>{
+   const target=document.querySelector('#expense-words'),keys=[],tasks=[];
+   let insideInput=false,writes=0,lastBeat=performance.now();
+   const capture=()=>{insideInput=true;},bubble=()=>{insideInput=false;};
+   const key=event=>{if(event.target===target&&event.isTrusted)keys.push({start:event.timeStamp,delay:Math.max(0,performance.now()-event.timeStamp)});};
+   const setItem=Storage.prototype.setItem;
+   Storage.prototype.setItem=function(key,value){if(insideInput&&key==='ledger-add-v1')writes++;return setItem.call(this,key,value);};
+   addEventListener('keydown',key,true);addEventListener('input',capture,true);addEventListener('input',bubble);
+   let observer,heartbeat;
+   if(PerformanceObserver.supportedEntryTypes.includes('longtask')){
+    observer=new PerformanceObserver(list=>tasks.push(...list.getEntries().map(e=>[e.startTime,e.duration])));
+    observer.observe({type:'longtask'});
+   }else{
+    // WebKit lacks Long Tasks. An 8 ms heartbeat catches stalls between inputs too.
+    heartbeat=setInterval(()=>{const now=performance.now(),delay=now-lastBeat-8;if(delay>50)tasks.push([lastBeat+8,delay]);lastBeat=now;},8);
+   }
+   window.finishAddTyping=()=>{
+    const end=performance.now();
+    if(observer)tasks.push(...observer.takeRecords().map(e=>[e.startTime,e.duration]));
+    observer?.disconnect();clearInterval(heartbeat);
+    removeEventListener('keydown',key,true);removeEventListener('input',capture,true);removeEventListener('input',bubble);
+    Storage.prototype.setItem=setItem;delete window.finishAddTyping;
+    return {keys,writes,long:tasks.filter(([start,duration])=>start<end&&start+duration>keys[0]?.start)};
+   };
+  });
+  await page.keyboard.type(text,{delay:18});
+  const timing=await page.evaluate(()=>window.finishAddTyping());
+  await poll.release();await stable(upload,before,expect);
+  await expect(words).toHaveValue(text);await expect(words).toBeFocused();
+  assert.equal(timing.keys.length,text.length);
+  // Three 60 Hz frames leave room for CI scheduling variance while rejecting a visible hitch.
+  const worst=Math.max(...timing.keys.map(key=>key.delay));
+  assert.ok(worst<=50,`Slowest Add input dispatch: ${worst.toFixed(1)} ms (50 ms budget)`);
+  assert.deepEqual(timing.long,[],'No long task overlaps typing');
+  assert.equal(timing.writes,0,'Keystrokes do not write recovery storage synchronously');
+  const kept=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('ledger-add-v1')||'null')?.text);
+  await expect.poll(kept).toBe(text);
+  record(`Add types ${text.length} characters during a held Queue poll (slowest dispatch ${worst.toFixed(1)} ms)`);
+
+  // Deliver pagehide within the input task, before a recovery timer can run.
+  const previous=await words.evaluate((target,value)=>{
+   target.value=value;
+   target.dispatchEvent(new InputEvent('input',{bubbles:true}));
+   const stored=JSON.parse(localStorage.getItem('ledger-add-v1')||'null')?.text;
+   dispatchEvent(new Event('pagehide'));
+   return stored;
+  },text+' yesterday');
+  assert.equal(previous,text);
+  await page.reload();
+  await expect(words).toHaveValue(text+' yesterday');
+  record('Add flushes its pending local recovery on reload before the timer runs');
+ }finally{await poll.release();}
+ await quiesce();
+}
+
 export async function runAddTiming({page,base,stage,persona,expect,control,go,refresh,record,quiesce,resetDrafts}){
  const reset=async()=>{await quiesce();await control('reset-workflows',{});await resetDrafts({persona,empty:true});await control('gate',{state:'ready'});await go('add/');};
  const words=page.locator('#expense-words'),upload=page.getByRole('button',{name:'Upload',exact:true}),button=page.getByRole('button',{name:'Continue',exact:true});

@@ -387,7 +387,7 @@ class ReconcileTests(Fixture):
         opening = entry(day='2026-01-01'); opening['postings'][0]['account'] = 'Equity:Opening Balances'
         one = entry(identity='0000000000000002', statement=statement_row(serial='serial'))
         candidate = entry(identity='0000000000000003', day='2026-01-04')
-        untouched = entry(identity='0000000000000004', day='2026-01-20')
+        untouched = entry(identity='0000000000000004', day='2026-01-20', amount='11.00')
         dump(self.year, [opening, one, candidate, untouched])
         row = dict(date='2026-01-02', serial='serial', description='Purchase', amount='10.00', direction='Debit', page=2)
         rows = [row, {**row, 'serial': 'candidate', 'date': '2026-01-04'}, {**row, 'serial': 'new', 'amount': '999.00'}]

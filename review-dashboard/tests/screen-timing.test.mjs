@@ -94,7 +94,7 @@ function ruleGuessHarness(instant){
   'react/jsx-runtime':{jsx:element,jsxs:element,Fragment:'fragment'},
  });
  const nodes=node=>!node||typeof node!=='object'?[]:Array.isArray(node)?node.flatMap(nodes):[node,...nodes(node.props?.children)];
- const render=()=>h.render(m=>m.RuleGuess({composer,online:true}));
+ const render=()=>h.render(m=>m.RuleGuess({composer:{...composer,previewText:composer.form.text},online:true}));
  return {h,requests,updates,composer,render,button:text=>nodes(h.current).find(n=>n.type==='button'&&n.props.children===text)};
 }
 
@@ -137,6 +137,7 @@ function handHarness(directWrites={subscribeWrites:()=>()=>{},writeSnapshot:()=>
   handForm:(id,token,form,sources,reason)=>{calls.push(['form',id,token,form.entry.date,sources,reason]);return hold('form');},discard:(id,token)=>{calls.push(['discard',id,token]);return hold('discard');}};
  const element=(type,props)=>({type,props});
  const h=hookHarness('../app/live/hand-finish.tsx',{
+  '../review/suggestion-diff':{SuggestionBanner:()=>null},
   './direct-writes':directWrites,'./retained-state':'actual',
   './balance-refusal':{BalanceNotice:'notice',balanceSource:()=>''},'../date-time':{formatCalendarDate:x=>x},'../ui':{Dialog:'dialog',Icon:'icon',plural:(n,one)=>`${n} ${n===1?one:one+'s'}`},'../data':{dashboard:{meta:{ledger:{id:'fixture',defaultCurrency:'USD'},accounts:{}},transactions:[]}},'../account-labels':{accountFieldLabel:account=>account},'../extensions':{ExtensionFields:'extension-fields'},
   './api':{api,ApiError,apiUrl:path=>'/expenses/api/'+path,fileUrl:()=>'',upload:async()=>{}},'react/jsx-runtime':{jsx:element,jsxs:element,Fragment:'fragment'},
@@ -146,7 +147,10 @@ function handHarness(directWrites={subscribeWrites:()=>()=>{},writeSnapshot:()=>
  Object.assign(draft,options.draft||{});
  h.render(m=>m.default({draft,onDone:async()=>{done++;}}));
  const form={entry:{date:'2026-11-02',description:'Fictional lunch',postings:[],notes:[]},'new-accounts':[],'attachment-names':[]};
- return {h,api,ApiError,calls,holds,stored,form,draft,get done(){return done;},nodes:()=>nodes(h.current),button:text=>nodes(h.current).find(n=>n.type==='button'&&n.props.children===text)};
+ const buttonText=({children,type})=>type==='submit'?(children.props.pending?'Saving…':children.props.text||children.props.children):children;
+ return {h,api,ApiError,calls,holds,stored,form,draft,get done(){return done;},nodes:()=>nodes(h.current),
+  button:text=>nodes(h.current).find(n=>n.type==='button'&&buttonText(n.props)===text),
+  submit:()=>nodes(h.current).find(n=>n.type==='form').props.onSubmit({preventDefault(){}})};
 }
 
 for(const correction of [false,true])test(`Native Notes survive controlled writeback while a ${correction?'correction':'hand addition'} claim reply is held`,async()=>{
@@ -159,6 +163,10 @@ for(const correction of [false,true])test(`Native Notes survive controlled write
   const input={value:'Native Notes before the claim reply'},event={target:input,currentTarget:input};
   notes().props.onInputCapture?.(event);input.value=''; // A controlled render writes back before bubbling.
   (notes().props.onInput||notes().props.onChange)(event);await g.h.settle();
+  const recoveryKey='ledger-form-fixture-hand-'+ 'd'.repeat(32)+'-form';
+  assert.deepEqual(JSON.parse(stored.get(recoveryKey)).entry.notes,[]);
+  await g.h.advance(0);
+  assert.deepEqual(JSON.parse(stored.get(recoveryKey)).entry.notes,['Native Notes before the claim reply']);
   g.holds.claim[0].resolve({claim_token:g.calls[0][2],form:g.form,original_form:g.form});await g.h.settle();
   await g.h.advance(499);assert.equal(saved.length,0,'The existing autosave waits 500 ms');await g.h.advance(1);
   assert.deepEqual(saved,[['Native Notes before the claim reply']]);assert.equal(notes().props.value,'Native Notes before the claim reply');
@@ -398,6 +406,7 @@ test('Leaving a hand form during a shelf retry keeps its claim and shows the sha
  try{
   g.holds.claim[0].resolve({claim_token:'t'.repeat(64),form:g.form});await g.h.settle();pending=true;notify();await g.h.settle();
   assert.ok(g.button('Saving…'));assert.equal(g.button('Saving…').props.disabled,true);assert.equal(g.button('Back to Queue').props.disabled,false);
+  await g.h.advance(500);assert.equal(g.calls.some(call=>call[0]==='form'),false,'Autosave does not use a claim that Retry may have consumed');
   g.button('Back to Queue').props.onClick();await g.h.settle();assert.equal(g.done,1);g.h.close();await g.h.settle();assert.equal(g.calls.some(call=>call[0]==='release'),false,'Navigation must not release a claim belonging to the queued retry');
  }finally{g.h.close();}
 });
@@ -407,6 +416,7 @@ test('Rule editor passes its initiating interaction to the saved snapshot callba
   const held=deferred();let revision=0,accepted,closed=0;
   const element=(type,props)=>({type,props}),nodes=node=>!node||typeof node!=='object'?[]:Array.isArray(node)?node.flatMap(nodes):[node,...nodes(node.props?.children)];
   const h=hookHarness('../app/rule-editor.tsx',{
+   './review/suggestion-diff':{SuggestionBanner:()=>null},
    './live/interaction':{useInteractionSnapshot:value=>[value,{},()=>{}],useActionGuard:()=>({begin:()=>revision,unchanged:ticket=>ticket===revision,interaction:{}})},
    './data':{dashboard:{meta:{accounts:{'Assets:Bank:Willow':{kind:'bank',currency:'USD'},'Expenses:Classes':{}},ledger:{defaultCurrency:'USD'}}}},
    './date-time':{localDate:()=>'2026-11-01'},'./ui':{Dialog:'dialog',money:()=>'',dayLabel:x=>x,monthLong:x=>x,useDocumentScrollLock(){}},
@@ -534,14 +544,18 @@ test('A late first-run account declaration assigns only an unchanged file in the
  }
  assert.deepEqual(outcomes,[{mode:'unchanged',assignments:['Assets:Bank:Willow original']},{mode:'new-choice',assignments:['Assets:Bank:Cedar choice']},{mode:'unmounted',assignments:[]}]);
 });
-test('A hand worker refusal reclaims and rechecks before Retry, preserving its original reason',async()=>{
+test('A hand worker refusal keeps its reason, reclaims the form and checks again on Retry',async()=>{
  const g=handHarness();try{
   g.holds.claim[0].resolve({claim_token:'original',form:g.form});await g.h.settle();
-  g.nodes().find(n=>n.type==='form').props.onSubmit({preventDefault(){}});await g.h.settle();g.holds.form[0].resolve({ok:true,checks:[],new_accounts:[],proposal_hash:'checked'});await g.h.settle();
-  g.api.handAdd=async()=>{throw Object.assign(Error('Worker refused this entry'),{terminal:true});};g.button('Save and add').props.onClick();await g.h.settle();
+  g.api.handAdd=async()=>{throw Object.assign(Error('Worker refused this entry'),{terminal:true});};
+  g.submit();await g.h.settle();g.holds.form[0].resolve({ok:true,checks:[],new_accounts:[],proposal_hash:'checked'});await g.h.settle();
   assert.equal(g.calls.filter(call=>call[0]==='claim').length,2,'The worker consumed the original claim');
-  g.holds.claim[1].resolve({claim_token:'renewed',form:g.form});await g.h.settle();assert.equal(g.calls.at(-1)[2],'renewed');
-  g.holds.form.at(-1).resolve({ok:true,checks:[],new_accounts:[],proposal_hash:'rechecked'});await g.h.settle();assert.equal(g.button('Retry').props.disabled,false);assert.ok(JSON.stringify(g.h.current).includes('Worker refused this entry'));
+  g.holds.claim[1].resolve({claim_token:'renewed',form:g.form});await g.h.settle();
+  assert.equal(g.button('Retry').props.disabled,false);assert.ok(JSON.stringify(g.h.current).includes('Worker refused this entry'));
+  g.api.handAdd=async(_id,token,hash)=>{g.calls.push(['add',token,hash]);};
+  g.submit();await g.h.settle();assert.equal(g.calls.at(-1)[2],'renewed');
+  g.holds.form.at(-1).resolve({ok:true,checks:[],new_accounts:[],proposal_hash:'rechecked'});await g.h.settle();
+  assert.deepEqual(g.calls.at(-1),['add','renewed','rechecked']);
   const date=g.nodes().find(n=>n.type==='input'&&n.props['aria-label']==='Date');date.props.onChange({target:{value:'2026-11-03'}});g.h.render();await g.h.advance(500);assert.equal(g.calls.at(-1)[2],'renewed','Autosave uses the renewed claim too');
  }finally{g.holds.form?.forEach(hold=>hold.resolve({}));g.h.close();}
 });
@@ -549,13 +563,24 @@ test('A hand worker refusal reclaims and rechecks before Retry, preserving its o
 test('An uncertain Hand transport failure never reclaims an accepted worker draft',async()=>{
  const g=handHarness();try{
   g.holds.claim[0].resolve({claim_token:'original',form:g.form});await g.h.settle();
-  g.nodes().find(n=>n.type==='form').props.onSubmit({preventDefault(){}});await g.h.settle();g.holds.form[0].resolve({ok:true,checks:[],new_accounts:[],proposal_hash:'checked'});await g.h.settle();
-  g.api.handAdd=async()=>{throw Error('Fictional network interruption');};g.button('Save and add').props.onClick();await g.h.settle();
+  g.api.handAdd=async()=>{throw Error('Fictional network interruption');};
+  g.submit();await g.h.settle();g.holds.form[0].resolve({ok:true,checks:[],new_accounts:[],proposal_hash:'checked'});await g.h.settle();
   assert.equal(g.calls.filter(call=>call[0]==='claim').length,1,'An unknown result cannot pull queued work into a new claim');
  }finally{g.holds.form?.forEach(hold=>hold.resolve({}));g.h.close();}
 });
 
-test('Newer edits after an uncertain correction get plain recovery words and no impossible Retry',async()=>{const g=handHarness(undefined,true);try{g.holds.claim[0].resolve({claim_token:'token',form:g.form});await g.h.settle();g.nodes().find(n=>n.type==='form').props.onSubmit({preventDefault(){}});await g.h.settle();g.holds.form[0].resolve({ok:true,checks:[],new_accounts:[],proposal_hash:'checked'});await g.h.settle();g.api.correct=async()=>{throw Error('Reply lost');};g.button('Save').props.onClick();await g.h.settle();const description=g.nodes().find(n=>n.type==='input'&&n.props.value==='Fictional lunch');description.props.onChange({target:{value:'Newer description'}});g.h.render();g.nodes().find(n=>n.type==='form').props.onSubmit({preventDefault(){}});await g.h.settle();g.holds.form.at(-1).resolve({ok:true,checks:[],new_accounts:[],proposal_hash:'new'});await g.h.settle();assert.ok(JSON.stringify(g.h.current).includes('earlier correction may already be saved'));assert.equal(g.button('Save').props.disabled,true);}finally{g.holds.form?.forEach(hold=>hold.resolve({}));g.h.close();}});
+test('Newer edits after an uncertain correction get plain recovery words and no impossible Retry',async()=>{
+ const g=handHarness(undefined,true);try{
+  g.holds.claim[0].resolve({claim_token:'token',form:g.form});await g.h.settle();
+  g.api.correct=async()=>{throw Error('Reply lost');};
+  g.submit();await g.h.settle();g.holds.form[0].resolve({ok:true,checks:[],new_accounts:[],proposal_hash:'checked'});await g.h.settle();
+  const description=g.nodes().find(n=>n.type==='input'&&n.props.value==='Fictional lunch');
+  description.props.onChange({target:{value:'Newer description'}});g.h.render();
+  assert.ok(JSON.stringify(g.h.current).includes('earlier correction may already be saved'));
+  assert.equal(g.button('Save').props.disabled,true);
+  g.submit();await g.h.settle();assert.equal(g.holds.form.length,1);
+ }finally{g.holds.form?.forEach(hold=>hold.resolve({}));g.h.close();}
+});
 
 
 test('A committed statement discard replay clears its old refusal and shows its Trash destination',async()=>{
@@ -600,9 +625,9 @@ test('Cancel stays disabled after a Save reply is lost and explains the unknown 
  const g=handHarness(undefined,true);
  try{
   g.holds.claim[0].resolve({claim_token:g.calls[0][2],form:g.form,original_form:g.form});await g.h.settle();
-  g.nodes().find(n=>n.type==='form').props.onSubmit({preventDefault(){}});await g.h.settle();
+  g.api.correct=async()=>{throw Error('Reply lost');};
+  g.submit();await g.h.settle();
   g.holds.form[0].resolve({ok:true,checks:[],new_accounts:[],proposal_hash:'checked'});await g.h.settle();
-  g.api.correct=async()=>{throw Error('Reply lost');};g.button('Save').props.onClick();await g.h.settle();
   assert.equal(g.button('Cancel').props.disabled,true);assert.match(JSON.stringify(g.h.current),/result is unknown/);
  }finally{g.h.close();}
 });

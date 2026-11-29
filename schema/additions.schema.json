@@ -1296,13 +1296,15 @@
     {
       "if": {"properties": {"kind": {"const": "review-message"}}},
       "then": {"required": ["operation_id", "review_issue_id", "actor", "reply_to", "text"],
-               "properties": {"actor": {"enum": ["user", "reviewer"]}, "text": {"maxLength": 2000}},
+               "properties": {"actor": {"enum": ["user", "reviewer"]}},
                "propertyNames": {"enum": ["version", "id", "kind", "time", "operation_id", "review_issue_id", "actor",
                                           "reply_to", "text", "request_hash", "draft_id", "message_evidence", "suggestion",
                                           "incarnation", "change_number"]},
                "if": {"properties": {"actor": {"const": "user"}}},
-               "then": {"required": ["request_hash"], "not": {"required": ["suggestion"]}},
-               "else": {"not": {"anyOf": [{"required": ["request_hash"]}, {"required": ["draft_id"]}, {"required": ["message_evidence"]}]}}}
+               "then": {"required": ["request_hash"], "properties": {"text": {"maxLength": 2000}},
+                        "not": {"required": ["suggestion"]}},
+               "else": {"properties": {"text": {"maxLength": 4000}},
+                        "not": {"anyOf": [{"required": ["request_hash"]}, {"required": ["draft_id"]}, {"required": ["message_evidence"]}]}}}
     },
     {
       "if": {"properties": {"kind": {"const": "review-resolution"}}},

@@ -104,8 +104,8 @@ export async function runLedgerCheck({page,base,persona,engine,theme,width,expec
     await expect(form.getByLabel('Notes',{exact:true})).toHaveValue(/Checked for the ledger check/);
     await page.mouse.move(1,1);await snap('ledger-check-fix-proposal');
     // Keyboard focus through the form's end stays clear of the banner (reveal and scroll padding).
-    for(const control of [form.getByLabel('Notes',{exact:true}),form.getByRole('button',{name:'Check entry',exact:true})]){await control.focus();await page.waitForTimeout(50);await clear(control,'Focused '+(await control.getAttribute('aria-label')||'Check entry'));}
-    await form.getByRole('button',{name:'Check entry',exact:true}).click();await expect(form).toContainText('Checks passed');
+    for(const control of [form.getByLabel('Notes',{exact:true}),form.getByRole('button',{name:'Save',exact:true})]){await control.focus();await page.waitForTimeout(50);await clear(control,'Focused '+(await control.getAttribute('aria-label')||'Save'));}
+
     // The fix draft completes on the server before the save answers (the data rebuild runs in
     // between). Hold that answer, let a Queue poll see the completed draft, then release it:
     // Edit entry stays open and shows the saved correction.
@@ -207,13 +207,13 @@ export async function runLedgerCheck({page,base,persona,engine,theme,width,expec
       const failed=await get('drafts/'+id),description='Fictional fix completed from '+origin;
       assert.equal(failed.state,'failed');
       await form.getByLabel('Description',{exact:true}).fill(description);
-      await form.getByRole('button',{name:'Check entry',exact:true}).click();await expect(form).toContainText('Checks passed');
+
       const [response]=await Promise.all([page.waitForResponse(r=>r.request().method()==='POST'&&r.url().includes('/corrections/')&&r.request().postDataJSON()?.draft_id===id),form.getByRole('button',{name:'Save',exact:true}).click()]);
       assert.equal(response.status(),200,await response.text());const saved=await response.json();
       assert.equal(saved.entry_id,failed.correction.entry_id);assert.equal(saved.description,description);
       await expect(page.getByText('Correction saved',{exact:true})).toBeVisible({timeout:180000});
       const done=await get('drafts/'+id);assert.equal(done.state,'added');assert.equal(done.result.description,description);assert.ok(!done.correction_save);
-      record('failed fix '+origin+': Check entry and Save keep the entry identity and complete the draft');
+      record('failed fix '+origin+': Save keeps the entry identity and complete the draft');
     }
 
   } finally {

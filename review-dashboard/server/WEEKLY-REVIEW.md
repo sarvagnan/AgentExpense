@@ -27,18 +27,24 @@ into one finding.
 If earlier runs left several findings for the same expense or rule, they share
 a card. Each finding keeps its own question, evidence, conversation and actions.
 
-- **Apply suggestion** opens the normal entry or rule editor with the proposed
-  changes. You can edit them first. The finding closes when you save a change.
-- **Keep as is** closes the finding and lets you record a note.
+- **Apply** saves the displayed changes and closes the finding. If the entry
+  or rule changed since the suggestion, use **Explain more** for a fresh one.
+- **Edit first** opens the normal editor with the suggestion filled in. Save to
+  apply your edits and close the finding. Leaving the editor keeps it open.
+- **Keep as is** closes one finding immediately. **Keep all as is** closes every
+  open finding on the card and records a separate verdict for each.
 - **Answer** sends text, a supporting file or both. The finding stays open for
   your decision and moves to **In progress** while the reviewer prepares a reply.
-- **Explain more** asks the reviewer for more detail. Use it to request a fresh
-  suggestion if the old one is out of date. Use **Retry** if that reply fails.
+  You can also send a reviewer’s suggested answer by choosing it on the card.
+- **Explain more** asks what the reviewer is unsure about, what evidence it
+  checked, what each choice would change and what it recommends. Add an
+  optional question about a specific point, or ask for a fresh suggestion.
+  If the reply couldn't be used, choose **Retry**.
 
 A reviewer can send ten replies per finding in the server's local week. Ten
 rounds should be enough to clarify an expense. At that point, choose **Keep as
 is**, edit the entry, or wait until next week to continue. The reviewer can open
-evidence linked to an entry in the reviewed revision, including files attached
+evidence linked to an entry in the reviewed revision, including filed statements and files attached
 after the original save. Each source can be up to 25 MiB. Up to 20 prepared
 visuals totalling 16 MiB keep each batch's model request bounded.
 

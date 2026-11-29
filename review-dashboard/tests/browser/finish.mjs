@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
+import {hold} from './held.mjs';
 import {runMonthCutoff} from './month-cutoff.mjs';
 
 export async function runFinish({page,base,persona,engine,theme,width,stage,expect,control,go,refresh,overflow,snap,record,quiesce,resetDrafts}) {
@@ -31,13 +32,50 @@ export async function runFinish({page,base,persona,engine,theme,width,stage,expe
  const receipt=Buffer.from(await (await fetch(base+'__test/receipt',{method:'POST'})).arrayBuffer());
  await form.getByLabel('Attachments',{exact:true}).setInputFiles({name:'Fictional-Hand-Receipt.png',mimeType:'image/png',buffer:receipt});
  await expect(form.getByText('1 attachment',{exact:true})).toBeVisible();
- await form.getByRole('button',{name:'Check entry',exact:true}).click();await expect(form.getByRole('heading',{name:'Checks passed',exact:true})).toBeVisible();
+ const save=form.getByRole('button',{name:'Save and add',exact:true});
+ const amount=form.getByRole('group',{name:'Posting 1',exact:true}).getByLabel('Amount',{exact:true});
+ const originalAmount=await amount.inputValue();
+ const journalPath=join(stage.ledger,'expense_ledger.ledger'), before=await readFile(journalPath,'utf8');
+ const originalState=(await get('drafts/'+seeded.id)).state;
+ await amount.fill('wrong');
+ await save.click();
+ await expect(amount).toBeFocused();
+ await expect(amount).toHaveAccessibleDescription(/Enter a number/);
+ await expect(form.getByRole('alert')).toContainText('Posting 1');
+ assert.equal(await readFile(journalPath,'utf8'),before);
+ assert.equal((await get('drafts/'+seeded.id)).state,originalState);
+ await amount.fill(originalAmount);
  await overflow('finish form');await snap('finish-by-hand');await page.setViewportSize({width:320,height:915});await overflow('finish form 320');await page.setViewportSize({width,height:width>760?1000:915});
  await form.getByRole('button',{name:'Back to Queue',exact:true}).click();
  await page.getByRole('button',{name:'Finish it yourself',exact:true}).click();
  await expect(form.getByLabel('Notes',{exact:true})).toHaveValue(notes);
- await form.getByRole('button',{name:'Check entry',exact:true}).click();await expect(form.getByRole('heading',{name:'Checks passed',exact:true})).toBeVisible();
- await form.getByRole('button',{name:'Save and add',exact:true}).click();
+ const posting=form.getByRole('group',{name:'Posting 1',exact:true});
+ await posting.getByLabel('Account',{exact:true}).selectOption({label:'New account…'});
+ const newAccount=`Expenses:Food:Copper Finch ${engine} ${width}`;
+ await posting.getByLabel('Account',{exact:true}).fill(newAccount);
+ await save.click();
+ await expect(form.getByRole('heading',{name:'These accounts will be created',exact:true})).toBeVisible();
+ const consent=form.getByRole('checkbox',{name:'Create '+newAccount,exact:true});
+ await expect(consent).toBeFocused();
+ await expect(consent).not.toBeChecked();
+ assert.equal(await readFile(journalPath,'utf8'),before);
+ assert.equal((await get('drafts/'+seeded.id)).state,originalState);
+ await snap('save-checks-hand-consent');
+ const recheck=await hold(page,'**/api/drafts/'+seeded.id+'/hand-form',{method:'POST'});
+ try {
+   await consent.check();
+   await save.click();
+   await recheck.ready;
+   await consent.uncheck();
+   await recheck.release();
+   await expect(save).toBeEnabled();
+   await expect(consent).not.toBeChecked();
+   assert.equal(await readFile(journalPath,'utf8'),before);
+   assert.equal((await get('drafts/'+seeded.id)).state,originalState);
+ } finally {await recheck.release();}
+ record('Hand Save respects account consent withdrawn during a held check');
+ await consent.check();
+ await save.click();
  const added=await wait(seeded.id,'added');assert.equal(added.finished_by.actor,'user');assert.equal(added.result.sources.length,1);
  const journal=await readFile(join(stage.ledger,'expense_ledger.ledger'),'utf8');
  assert.ok(journal.includes('    ; Finished from a fictional receipt\n    ; \n    ; Second paragraph.'));

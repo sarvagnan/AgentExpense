@@ -92,6 +92,7 @@ class WeeklyReviewFollowupTests(Fixture):
             weekly.gate = Mock()
             proposal = wire_entry(self.settings, entry)
             proposal['entry']['description'] = 'Willow Workshop pottery'
+            explanation = '\n\n'.join(['The receipt shows the booking date. The card statement shows the payment date. ' * 11] * 3)
             def reply(task):
                 self.assertIn('Go ahead', task.prompt)
                 source, = task.lookups.call('review_pending', {})['items']
@@ -102,8 +103,8 @@ class WeeklyReviewFollowupTests(Fixture):
                 proofs = [json.loads(result['data']) for result in evidence]
                 self.assertEqual([p['text'] for p in proofs if 'text' in p], ['Fictional evidence'])
                 self.assertEqual([v for p in proofs for v in p['visuals']], [dict(page=1, image=1)])
-                return Result(dict(text='Please confirm the payment date.',
-                                   suggestion=dict(kind='entry', target=entry['id'], answer=proposal)))
+                return Result(dict(text=explanation,
+                                   suggestion=dict(kind='entry', target=entry['id'], answer={**proposal, 'billing-period': None})))
             adapter = Mock(run=Mock(side_effect=reply))
             with patch('adapters.get_adapter', return_value=adapter):
                 weekly.tick()  # Reviewer gate.
@@ -116,7 +117,7 @@ class WeeklyReviewFollowupTests(Fixture):
             history = client.get(f'/api/drafts?include_review=true&review_issue_id={issue}').json()['review']['history']
             self.assertEqual([(r['actor'], r['reply_to']) for r in history['items']],
                              [('user', issue), ('reviewer', message)])
-            self.assertEqual(history['items'][1]['text'], 'Please confirm the payment date.')
+            self.assertEqual(history['items'][1]['text'], explanation.strip())
             replacement = history['items'][1]['suggestion']['id']
             ref = client.get(f'/api/review/issues/{issue}/suggestion/{replacement}')
             self.assertEqual(ref.json()['form'], proposal)
@@ -209,25 +210,41 @@ class WeeklyReviewFollowupTests(Fixture):
         with self.client(worker=False, timeout=15) as client:
             weekly = client.app.state.worker.weekly
             weekly.gate = Mock()
-            response = client.post(f'/api/review/issues/{issue}/explain/{token_hex(16)}', json={})
+            owner_text = 'Which date did you compare?'
+            response = client.post(f'/api/review/issues/{issue}/explain/{token_hex(16)}', json={'text': owner_text})
             self.assertEqual(response.status_code, 200, response.text)
-            self.assertIn('precedent', audit.records(self.ledger)[-1]['text'])
+            self.assertEqual(audit.records(self.ledger)[-1]['text'], owner_text)
             weekly.folder.rename(weekly.folder.with_name('old-review-drafts'))
-            adapter = Mock(run=Mock(return_value=Result(dict(text='\u200b'))))
+            private = 'Fictional reply content that must stay out of feedback'
+            adapter = Mock(run=Mock(side_effect=[Result(dict(text=private.ljust(6001, 'a'), suggestion=None)),
+                                                 Result(dict(text='Check references.order-id?', suggestion=None))]))
             def finding():
                 view = client.get('/api/drafts?include_review=true').json()['review']
                 return next(item for item in view['items'] if item['id'] == issue)
             reply_id = finding()['reply_id']
             with patch('adapters.get_adapter', return_value=adapter):
-                for _ in range(4):
-                    weekly.tick()
+                with self.assertLogs(level='WARNING') as logs:
+                    for _ in range(4):
+                        weekly.tick()
                 self.assertEqual(finding()['followup'], 'failed')
-                self.assertEqual(adapter.run.call_count, 3)
+                self.assertEqual(finding()['reason'], "The reviewer's reply couldn't be used")
+                self.assertEqual(adapter.run.call_count, 2)
+                first, second = [call.args[0].prompt for call in adapter.run.call_args_list]
+                for instruction in ('what exactly is wrong or uncertain', 'what you checked', 'name the evidence you opened',
+                                    'what each choice would change in the ledger', 'which choice you recommend and why'):
+                    self.assertIn(instruction, first)
+                    self.assertLess(first.index(owner_text), first.index(instruction))
+                diagnostic = 'text was 6001 characters, exceeding the 4000-character limit'
+                self.assertIn(diagnostic, second)
+                self.assertIn(diagnostic, '\n'.join(logs.output))
+                self.assertNotIn(private, second + '\n'.join(logs.output))
+                self.assertNotIn('references.order-id', '\n'.join(logs.output))
                 retry = f'/api/review/issues/{issue}/retry/{reply_id}'
                 for _ in range(2):
                     self.assertEqual(client.post(retry, json={}).json()['reply_id'], reply_id)
-                # A reply in paragraphs keeps them (the zero-width reply above still failed).
-                adapter.run.return_value = Result(dict(text='Please check the filed reference.\n\nThen\tcompare it.'))
+                # A valid reply keeps its paragraphs after the owner retries.
+                adapter.run.side_effect = None
+                adapter.run.return_value = Result(dict(text='Please check the filed reference.\n\nThen\tcompare it.', suggestion=None))
                 weekly.tick()
                 weekly.tick()
                 self.assertNotIn('followup', finding())

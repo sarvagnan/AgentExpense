@@ -74,10 +74,6 @@ async function checkedEntry(t, {edit, open}) {
   const desc = form.getByLabel('Description', {exact: true});
   const formCore = handCore;
   await step('Type description', () => type(desc, 'Willow market corrected'), {core: formCore, typing: true});
-  const checks = form.getByRole('heading', {name: 'Checks passed', exact: true});
-  await arrival('Check entry', response(draftPath + '/hand-form'),
-    () => form.getByRole('button', {name: 'Check entry', exact: true}).click(),
-    () => expect(checks).toBeVisible(), {core: formCore, actionGroup: 'Entry editor', watch: ['[aria-label="Entry checks"]']});
   const endpoint = edit ? '**/api/entries/*/corrections/*' : draftPath + '/hand-add';
   const confirm = edit ? 'Save' : 'Save and add';
   const done = edit ? () => expect(page.getByText('Correction saved', {exact: true})).toBeVisible() : async () => {};
@@ -85,7 +81,7 @@ async function checkedEntry(t, {edit, open}) {
   const prepared = edit ? null : await t.prepare(publication);
   try {
     await arrival(confirm, response(endpoint), () => form.getByRole('button', {name: confirm, exact: true}).click(),
-      done, {core: formCore, watch: ['.hand-finish', '.draft-detail', '.action-feedback']});
+      done, {core: formCore, actionGroup: 'Entry editor', watch: ['.hand-finish', '.draft-detail', '.action-feedback']});
     if (!edit) await arrival('Hand addition saved', publication, null, async () => {
       await expect.poll(async () => (await t.get(`drafts/${t.handDraft}`)).state).toBe('added');
       await expect(form.locator('[data-action-state=saved]')).toBeVisible();
