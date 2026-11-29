@@ -207,6 +207,7 @@ class LedgerCheck:
         good = record.get('good') if isinstance(record.get('good'), dict) else None
         self.checking_commit = commit
         result = self.runner(self.root, commit, good['commit'] if good else None)
+        commit = result.get('commit', commit)
         self.checking_commit = None
         self.runs += 1
         with self.condition:

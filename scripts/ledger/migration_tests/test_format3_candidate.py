@@ -201,11 +201,12 @@ class CandidateTests(Fixture):
         return subprocess.run([sys.executable, str(APPLICATION_ROOT / 'scripts/ledger/upgrade_ledger.py'),
                                '--root', str(self.root), *args], capture_output=True, text=True)
 
-    def test_activation_is_unavailable(self):
+    def test_rollback_without_pending_activation_is_refused(self):
+        self.dependencies()
         before = self.snapshot()
-        result = self.run_cli('--to', '3')
+        result = self.run_cli('--to', '3', '--rollback')
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('Format 3 requires --dry-run', result.stderr)
+        self.assertIn('No interrupted activation to recover', result.stderr)
         self.assertEqual(before, self.snapshot())
 
     def test_invalid_source_failure_is_redacted_and_read_only(self):

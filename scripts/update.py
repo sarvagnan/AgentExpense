@@ -31,6 +31,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 APPLICATION = Path(__file__).resolve().parents[1]
@@ -133,9 +134,11 @@ class Ledger:
     """The selected ledger repository's checkpoint, recorded before its upgrade."""
 
     def __init__(self, root):
+        from ledger_manifest import sqlite_identity
         self.root = Path(root)
+        self.sqlite = sqlite_identity(self.root, standalone=True) is not None
         self.jj = (self.root / '.jj').is_dir()
-        if not self.jj and not (self.root / '.git').exists():
+        if not self.sqlite and not self.jj and not (self.root / '.git').exists():
             raise Refusal(f'The ledger at {self.root} is not a jj or git repository; '
                           'initialise it (jj git init --colocate) so its upgrade can be rolled back.')
 
@@ -143,6 +146,8 @@ class Ledger:
         return output((*JJ, *args) if self.jj else ('git', *args), self.root)
 
     def changes(self):
+        if self.sqlite:
+            return []
         if self.jj:
             names = self.run('diff', '-r', '@', '--name-only').splitlines()
         else:
@@ -150,6 +155,10 @@ class Ledger:
         return [name for name in names if name != '.lock']
 
     def commit(self):
+        if self.sqlite:
+            from ledger_manifest import sqlite_identity
+            _, incarnation, number = sqlite_identity(self.root, standalone=True)
+            return f'{incarnation}-{number:020}'
         return self.run('log', '-r', '@-', '--no-graph', '-T', 'commit_id') if self.jj else self.run('rev-parse', 'HEAD')
 
     def checkpoint(self):
@@ -179,12 +188,33 @@ class Service:
     def __init__(self, kind, name, *, run=subprocess.run, clock=time.monotonic, sleep=time.sleep, uid=None):
         self.kind, self.name, self.run, self.clock, self.sleep = kind, name, run, clock, sleep
         self.uid = os.getuid() if uid is None else uid
+        self.definition = None
 
     def command(self, action):
         if self.kind == 'systemd':
-            return ['systemctl', '--user', 'restart' if action == 'restart' else 'is-active', self.name]
+            return ['systemctl', '--user', 'is-active' if action == 'status' else action, self.name]
         target = f'gui/{self.uid}/{self.name}'
+        if action == 'stop':
+            return ['launchctl', 'bootout', target]
         return ['launchctl', 'kickstart', '-k', target] if action == 'restart' else ['launchctl', 'print', target]
+
+    def stop(self):
+        if self.kind == 'launchd':
+            status = self.run(self.command('status'), capture_output=True, text=True)
+            if status.returncode:
+                return False
+            definition = next((line.strip().partition(' = ')[2] for line in status.stdout.splitlines()
+                               if line.strip().startswith('path = ')), None)
+            if not definition or not Path(definition).is_absolute():
+                raise UpdateError(f'{self.describe()} has no definition path for stopping and restarting it.')
+        elif self.status() == 'failed':
+            return False
+        result = self.run(self.command('stop'), capture_output=True, text=True)
+        if result.returncode:
+            raise UpdateError(f'{self.describe()} could not stop for SQLite maintenance.')
+        if self.kind == 'launchd':
+            self.definition = definition
+        return True
 
     def status(self):
         """'up', 'starting' or 'failed'."""
@@ -197,6 +227,12 @@ class Service:
         return 'up' if any(line.strip() == 'state = running' for line in result.stdout.splitlines()) else 'starting'
 
     def restart(self):
+        if self.definition:
+            loaded = self.run(['launchctl', 'bootstrap', f'gui/{self.uid}', self.definition],
+                              capture_output=True, text=True)
+            if loaded.returncode:
+                raise UpdateError(f'{self.describe()} could not reload its definition.')
+            self.definition = None
         result = self.run(self.command('restart'), capture_output=True, text=True)
         if result.returncode:
             detail = (result.stderr or result.stdout).strip().splitlines()
@@ -230,11 +266,29 @@ class Updater:
     def say(self, text=''):
         print(text, file=self.out, flush=True)
 
-    def make(self, *targets, step):
+    def make(self, *targets, step, environ=None):
         self.say(f'\n==> {step}: make {" ".join(targets)}')
-        result = subprocess.run(['make', '--no-print-directory', *targets], cwd=self.application, env=self.environ)
+        result = subprocess.run(['make', '--no-print-directory', *targets], cwd=self.application,
+                                env=self.environ if environ is None else environ)
         if result.returncode:
             raise UpdateError(f'{step} failed (make {" ".join(targets)} exited with status {result.returncode}).')
+
+    def sqlite_tool(self, action, root, destination=None):
+        command = ['uv', 'run', '--locked', '--offline', '--project', 'review-dashboard/server',
+                   'python', 'scripts/ledger/format3_snapshot.py', action, '--root', str(root)]
+        if destination is not None:
+            command.extend(('--destination', str(destination)))
+        result = subprocess.run(command, cwd=self.application, env=self.environ, capture_output=True, text=True)
+        if result.returncode:
+            raise UpdateError(f'SQLite {action} failed. Check that the server is stopped and the native store is available.')
+        return Path(result.stdout.strip()) if result.stdout.strip() else None
+
+    def sqlite_checks(self, root):
+        projection = self.sqlite_tool('verify', root)
+        self.make('check-version', step='Checking versions')
+        with tempfile.TemporaryDirectory(prefix='agentexpense-update-views-') as folder:
+            self.make('build-dashboard', step='Building sealed dashboard views',
+                      environ=dict(self.environ, LEDGER_DIR=str(projection), DASHBOARD_DATA_DIR=folder))
 
     def ledger_root(self):
         configured = self.environ.get('LEDGER_DIR')
@@ -311,13 +365,28 @@ class Updater:
             self.say('Update cancelled; nothing changed.')
             return 1
         previous = app.state()
-        checkpoint = ledger.checkpoint() if ledger else None
+        checkpoint = ledger.checkpoint() if ledger and not ledger.sqlite else None
+        snapshot_dir = None
+        controller = None
+        if ledger and ledger.sqlite:
+            controller = self.service_factory(*service) if service else None
+            stopped = controller.stop() if controller else False
+            try:
+                snapshot_dir = Path(tempfile.mkdtemp(prefix='.release-checkpoint-', dir=ledger.root / 'drafts'))
+                snapshot = self.sqlite_tool('publish-update', ledger.root, snapshot_dir)
+            except BaseException:
+                if snapshot_dir:
+                    shutil.rmtree(snapshot_dir)
+                if stopped:
+                    controller.restart()
+                raise
+            checkpoint = {'commit': ledger.commit(), 'snapshot': snapshot}
         if ledger:
             self.say(f'Ledger checkpoint: {checkpoint["commit"]}')
         self.say(f'\n==> Checking out {target.tag}')
-        app.checkout(commit)
-        progress = {'step': f'Checking out {target.tag}', 'upgraded': None}
+        progress = {'step': f'Checking out {target.tag}', 'upgraded': None, 'controller': controller}
         try:
+            app.checkout(commit)
             progress['step'] = 'Installing dependencies'
             self.make('install', step=progress['step'])
             progress['step'] = f'Checking prerequisites for {target}'
@@ -327,15 +396,23 @@ class Updater:
                 self.make('upgrade-ledger', step=progress['step'])
                 progress['upgraded'] = ledger.commit()
             progress['step'] = 'Checking the installation'
-            self.make('update-checks', step=progress['step'])
+            if snapshot_dir:
+                self.sqlite_checks(ledger.root)
+            else:
+                self.make('update-checks', step=progress['step'])
             if service:
                 progress['step'] = 'Restarting the server'
                 self.say(f'\n==> {progress["step"]}')
-                self.service_factory(*service).restart()
+                (controller or self.service_factory(*service)).restart()
         except BaseException as exc:  # Including Ctrl-C: never leave a half-updated installation.
             reason = str(exc) if isinstance(exc, UpdateError) else ('Interrupted.' if isinstance(exc, KeyboardInterrupt) else f'{progress["step"]} failed: {exc}')
-            self.rollback(app, previous, ledger, checkpoint, progress, service, current, target, reason)
+            restored = self.rollback(app, previous, ledger, checkpoint, progress, service, current, target, reason)
+            if snapshot_dir and restored:
+                shutil.rmtree(snapshot_dir)
             return 1
+        if snapshot_dir:
+            (ledger.root / '.format3/update').unlink()
+            shutil.rmtree(snapshot_dir)
         format_line = f' Ledger format {ledger.format()}.' if ledger else ''
         self.say(f'\nAgentExpense updated from {current} to {target}.{format_line}'
                  + (' The server was restarted.' if service else ''))
@@ -362,6 +439,9 @@ class Updater:
                 problems.append(f'{description}: {exc}')
 
         def restore_ledger():
+            if 'snapshot' in checkpoint:
+                self.sqlite_tool('restore-update', checkpoint['snapshot'], ledger.root)
+                return
             from ledger.ledger_lock import ledger_lock
             now = ledger.commit()
             if now == checkpoint['commit']:
@@ -372,15 +452,26 @@ class Updater:
             with ledger_lock(ledger.root):
                 ledger.restore(checkpoint)
 
+        controller = progress.get('controller')
+        if checkpoint and 'snapshot' in checkpoint and service and progress['step'] == 'Restarting the server':
+            controller = controller or self.service_factory(*service)
+            attempt('server stopped for SQLite rollback', controller.stop)
         attempt(f'application returned to {current} ({previous["commit"][:12]}'
                 + (f', branch {previous["branch"]})' if previous['branch'] else ')'), lambda: app.restore(previous))
         if not problems:
             attempt(f'dependencies reinstalled for {current} where they differed', lambda: self.make('install', step='Reinstalling dependencies'))
             if ledger:
                 attempt(f'ledger restored to its checkpoint {checkpoint["commit"][:12]}', restore_ledger)
-                attempt('journal and dashboard rebuilt', lambda: self.make('ledger', 'build-dashboard', step='Rebuilding'))
-            if service:
-                attempt('server restarted on the previous release', lambda: self.service_factory(*service).restart())
+                if 'snapshot' in checkpoint:
+                    if not problems:
+                        attempt('journal and dashboard rebuilt', lambda: self.sqlite_checks(ledger.root))
+                    if not problems:
+                        (ledger.root / '.format3/update').unlink(missing_ok=True)
+                else:
+                    attempt('journal and dashboard rebuilt', lambda: self.make('ledger', 'build-dashboard', step='Rebuilding'))
+            if service and (not checkpoint or 'snapshot' not in checkpoint or not problems):
+                attempt('server restarted on the previous release',
+                        lambda: (controller or self.service_factory(*service)).restart())
         self.say(f'\nUpdate failed: {reason}')
         self.say(f'Nothing from {target} remains installed.' if not problems else
                  'Rollback was incomplete; see below and docs/RELEASING.md ("Going back").')
@@ -388,8 +479,9 @@ class Updater:
             self.say(f'  restored: {item}')
         for item in problems:
             self.say(f'  NOT restored: {item}')
-        if ledger and ledger.format() is not None:
+        if ledger and ledger.format() is not None and not (ledger.sqlite and problems):
             self.say(f'  ledger: format {ledger.format()} at {ledger.commit()[:12]}')
+        return not problems
 
 
 def main(argv=None):

@@ -78,6 +78,7 @@ class DualRun:
         self.case, self.core = case, core
         self.f2, self.f3, self.db = seed(source, workspace)
         self.output = workspace / 'exports'
+        self.native_audit = {}
         self.candidate = core.SqliteCandidate(self.db, self.f3, APPLICATION, Compatibility())
         self.settings = Settings(ledger=self.f2, dashboard_data=workspace / 'views',
                                  state_dir=workspace / 'state', ledger_check=False)
@@ -124,15 +125,27 @@ class DualRun:
         self.case.assertEqual({key: f2_result[key] for key in f3_result}, f3_result)
         export = Path(self.candidate.publish(self.output))
         self.case.assertEqual(export, Path(self.candidate.publish(self.output)))
+        state = json.loads((export / 'ledger-format3.json').read_bytes())['tables']
+        # Each layout keeps the bytes defined by its own audit identity.
+        active = state['ledger_state'][0]
+        for row in wire['audit']:
+            expected = dict(row)
+            expected.pop('change_id', None)
+            expected.pop('commit', None)
+            expected.update(incarnation=active['incarnation'], change_number=active['change_number'])
+            self.native_audit[row['id']] = audit.line_bytes(expected)
         for name in sorted(inventory(self.f2)):
-            self.case.assertEqual((self.f2 / name).read_bytes(), (export / name).read_bytes(), name)
+            f2, f3 = (self.f2 / name).read_bytes(), (export / name).read_bytes()
+            if name.startswith('data/additions/'):
+                f2 = b''.join(self.native_audit.get(json.loads(line)['id'], line)
+                              for line in f2.splitlines(keepends=True))
+            self.case.assertEqual(f2, f3, name)
         self.case.assertEqual(set(inventory(self.f2)), set(inventory(export)))
         journal = 'expense_ledger.ledger'
         self.case.assertEqual((self.f2 / journal).read_bytes(), (export / journal).read_bytes())
         hledger = find_hledger()
         self.case.assertIsNotNone(hledger)
         self.case.assertEqual(reports(hledger, self.f2), reports(hledger, export))
-        state = json.loads((export / 'ledger-format3.json').read_bytes())['tables']
         self.case.assertEqual(state['changes'][-1]['message'], wire['message'])
         self.case.assertEqual(state['changes'][-1]['operation_id'], context['operation_id'])
         self.case.assertEqual(self.candidate.apply(command, snapshot, context), f3_result)

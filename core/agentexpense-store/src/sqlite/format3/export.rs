@@ -4,7 +4,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use rusqlite::{Connection, types::ValueRef};
+use rusqlite::{Connection, OpenFlags, TransactionBehavior, backup::Backup, types::ValueRef};
 use serde_json::{Map, Value, json};
 
 use super::{Compatibility, Result, SCHEMA_VERSION, evidence, invalid, projection, state};
@@ -18,7 +18,7 @@ fn tables(db: &Connection) -> Result<Value> {
     let names = db
         .prepare(
             "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*'
-         AND name!='evidence_operations' ORDER BY name",
+         AND name NOT IN ('evidence_operations','review_blobs','backup_pins') ORDER BY name",
         )?
         .query_map([], |r| r.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -107,13 +107,51 @@ pub(super) fn publish(
     root: &Path,
     output: &Path,
     host: &impl Compatibility,
+    backup: bool,
 ) -> Result<PathBuf> {
-    let _guard = evidence::guard(root)?;
+    fs::create_dir_all(output)?;
+    let publisher = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .mode(0o600)
+        .open(evidence::checked_path(output, ".publish.lock")?)?;
+    publisher.try_lock()?;
+    for item in fs::read_dir(output)? {
+        let item = item?;
+        if item.file_name().as_encoded_bytes().starts_with(b".stage-") && item.file_type()?.is_dir()
+        {
+            fs::remove_dir_all(item.path())?;
+        }
+    }
+    let mut guard = Some(evidence::guard(root)?);
+    let mut writer = if backup {
+        evidence::prune_pins(db, root)?;
+        let path = db
+            .path()
+            .ok_or_else(|| invalid("Backup requires a database path"))?;
+        let writer = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        writer.busy_timeout(std::time::Duration::from_secs(2))?;
+        writer.pragma_update(None, "foreign_keys", true)?;
+        writer.pragma_update(None, "synchronous", "FULL")?;
+        Some(writer)
+    } else {
+        None
+    };
+    let mut anchor = writer
+        .as_mut()
+        .map(|writer| writer.transaction_with_behavior(TransactionBehavior::Immediate))
+        .transpose()?;
     let read = db.unchecked_transaction()?;
     let (_, incarnation, number) = state(&read)?;
-    fs::create_dir_all(output)?;
     let generation = evidence::checked_path(output, &format!("{incarnation}-{number:020}"))?;
     if generation.is_dir() {
+        if backup != generation.join("ledger.sqlite3").is_file() {
+            return Err(invalid(
+                "Backup and compatibility exports require separate outputs",
+            ));
+        }
         read.commit()?;
         return Ok(generation);
     }
@@ -130,12 +168,40 @@ pub(super) fn publish(
             Err(e) => return Err(e.into()),
         }
     };
+    let evidence_files = evidence::export_files(&read)?;
+    let pins = if let Some(anchor) = anchor.take() {
+        let pins = evidence::BackupPin::register(&anchor, root, &evidence_files)?;
+        anchor.commit()?;
+        drop(guard.take());
+        host.fault("backup_pinned")?;
+        Some(pins)
+    } else {
+        None
+    };
+    drop(anchor);
     let files = projection::files(&read)?;
     let table_data = tables(&read)?;
-    let evidence_files = evidence::export_files(&read)?;
+    if backup {
+        let path = stage.0.join(".backup-db");
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)?;
+        let mut copy = Connection::open(&path)?;
+        Backup::new(&read, &mut copy)?.step(-1)?;
+        let mode: String = copy.query_row("PRAGMA journal_mode=DELETE", [], |r| r.get(0))?;
+        let integrity: String = copy.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
+        if mode != "delete" || integrity != "ok" || state(&copy)? != state(&read)? {
+            return Err(invalid("SQLite backup failed verification"));
+        }
+    }
     read.commit()?;
     evidence::copy_export(evidence_files, root, &stage.0, host)?;
-    drop(_guard);
+    if let (Some(pins), Some(writer)) = (pins, writer) {
+        pins.release(&writer)?;
+    }
+    drop(guard);
     for (path, bytes) in files {
         if let Some(relative) = path.strip_prefix('@') {
             if path == super::super::BUILTIN
@@ -156,6 +222,9 @@ pub(super) fn publish(
         "ledger-format3.json",
         &serde_json::to_vec(&table_data)?,
     )?;
+    if backup {
+        fs::rename(stage.0.join(".backup-db"), stage.0.join("ledger.sqlite3"))?;
+    }
     sync(&stage.0)?;
     host.fault("export_staged")?;
     match fs::rename(&stage.0, &generation) {
@@ -163,5 +232,6 @@ pub(super) fn publish(
         Err(_) if generation.is_dir() => (),
         Err(error) => return Err(error.into()),
     }
+    host.fault("export_published")?;
     Ok(generation)
 }

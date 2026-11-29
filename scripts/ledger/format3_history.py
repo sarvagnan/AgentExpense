@@ -150,10 +150,7 @@ def import_audit(db, source, paths, events, encode):
             recorded_commit = row.get('commit') or ref.get('checkpoint')
             change = row.get('change_id') or ref.get('change_id')
             aliases = changes[change]
-            if len(aliases) == 1:
-                resolved = aliases[0]
-            else:
-                resolved = recorded_commit if recorded_commit in commits else None
+            resolved = recorded_commit if recorded_commit in commits else aliases[0] if len(aliases) == 1 else None
             db.execute(
                 'INSERT INTO audit_events(id,legacy_year,legacy_position,raw,body,change_number,resolved_revision) '
                 'VALUES (?,?,?,?,?,1,?)', (row['id'], year, position, raw, encode(row), resolved)

@@ -189,6 +189,9 @@ def jj(root: Path, *args: str) -> str:
 
 def committed(root: Path) -> str | None:
     """The commit the ledger's main bookmark names (or the working copy's parent), or None."""
+    from format3_store import revision as sqlite_revision
+    if revision := sqlite_revision(root):
+        return revision
     for revision in ('main', '@-'):
         try:
             value = jj(root, 'log', '-r', revision, '--no-graph', '-T', 'commit_id').strip()
@@ -298,6 +301,31 @@ def snapshot(root: Path, commit: str, base: str | None, hledger: str, work: Path
     return result
 
 
+def sqlite_snapshot(root, base, hledger):
+    from format3_store import publish
+    from store import entries, load
+    from time import perf_counter
+
+    start = perf_counter()
+    target = publish(root)
+    journal = target / JOURNAL
+    ok, output = run_hledger(hledger, journal)
+    result = dict(commit=target.name, ok=ok, output=output, seconds=round(perf_counter() - start, 3))
+    if not ok:
+        previous = target.parent / base if base and re.fullmatch(r'[0-9a-f-]{36}-[0-9]{20}', base) else None
+        changed = None
+        if previous and previous.is_dir():
+            before = {e['id']: e for e in entries(load(previous))}
+            changed = [dict(id=e['id'], date=e['date'], description=e['description'],
+                            accounts=sorted({p['account'] for p in e['postings']}), added=e['id'] not in before)
+                       for e in entries(load(target)) if before.get(e['id']) != e]
+            changed.sort(key=lambda e: (e['date'], e['id']), reverse=True)
+        reason = json_check(target)
+        result.update(finding=finding(output, journal.read_text(), str(journal)), json_check=reason,
+                      app_problem=reason is None, changed=changed, base_missing=base is not None and changed is None)
+    return result
+
+
 def main(argv: list[str] | None = None) -> int:
     import argparse
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
@@ -317,7 +345,11 @@ def main(argv: list[str] | None = None) -> int:
         from project_paths import ledger_root
         root = (args.root or ledger_root()).resolve()
         return verify(root, find_hledger({**os.environ, 'HLEDGER_BIN': args.hledger or os.environ.get('HLEDGER_BIN', '')}))
-    print(json.dumps(snapshot(args.root.resolve(), args.commit, args.base, args.hledger, args.work)))
+    from ledger_manifest import sqlite_identity
+    root = args.root.resolve()
+    result = (sqlite_snapshot(root, args.base, args.hledger) if sqlite_identity(root) else
+              snapshot(root, args.commit, args.base, args.hledger, args.work))
+    print(json.dumps(result))
     return 0
 
 

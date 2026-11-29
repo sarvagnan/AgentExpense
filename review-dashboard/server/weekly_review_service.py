@@ -73,7 +73,8 @@ class WeeklyReview:
         save(self.path, state)
 
     def published(self):
-        revision = identity(self.root, 'main')['commit']
+        from format3_store import revision as sqlite_revision
+        revision = sqlite_revision(self.root) or identity(self.root, 'main')['commit']
         cached = self.cached
         if cached and cached[0] == revision:
             return cached

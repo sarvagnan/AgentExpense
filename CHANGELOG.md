@@ -12,6 +12,7 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+- Add explicit format 3 activation and recovery for disposable rehearsals, sealed SQLite backups, and server publication from committed SQLite changes. Format 2 remains the default.
 - Add an isolated SQLite format 3 writer and compatibility exports for rehearsals. Format 2 remains active.
 
 - The optional Rust wheel plans ledger name and time-limit saves through the existing checked format 2 commit path. Set `EXPENSES_CORE=0` to use the Python planner.

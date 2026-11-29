@@ -19,6 +19,7 @@ sys.path.insert(0, str(APPLICATION / 'scripts/ledger'))
 from audit import records, reject_invisible
 from audit_changes import IDENTITY, bounded_read, read_jj, require_repository
 from store import entries, load
+import format3_review as archive
 from core_reads import PinnedCore, SqliteReads, prepare_review_shadow, sqlite_backend
 
 PAGE, HISTORY_BYTES, PIXELS = 24 * 1024, 16 * 1024 * 1024, 4_000_000
@@ -29,6 +30,7 @@ VISUAL_LIMIT = 20
 TEXT_EXTENSIONS = {'.md', '.txt'}
 WORKBOOK_EXTENSIONS = {'.xls', '.xlsx'}
 COMMIT = r'[0-9a-f]{40}'
+SQLITE_REVISION = r'[0-9a-fA-F-]{36}-[0-9]{20}'
 TOOLS = {
     'pending': ('List the selected audit lines, rule obligations and carry-over questions', None, 'limit'),
     'audit_line': ('Read a selected audit record', 'line_id', None),
@@ -59,6 +61,19 @@ def git(root, *args, limit=HISTORY_BYTES):
 
 def committed_snapshot(root, work, revision, *, audit_only=False):
     target = work / 'snapshot'
+    if archive.activated(root):
+        from format3_store import publish
+        from ledger_manifest import ACTIVATION
+        from shutil import copytree, ignore_patterns
+        if not re.fullmatch(SQLITE_REVISION, revision):
+            raise ValueError('invalid_revision')
+        sealed = root / ACTIVATION / 'exports' / revision
+        if not sealed.is_dir():
+            sealed = publish(root)
+        if sealed.name != revision:
+            raise ValueError('revision_unavailable')
+        copytree(sealed, target, ignore=ignore_patterns('Bills', 'trash-files', 'ledger-format3.json'))
+        return target
     info = read_jj(root, 'log', '-r', revision + ' & ::main', '--no-graph', '-T', 'commit_id', limit=256)
     if info != revision:
         raise ValueError('revision_unavailable')
@@ -99,7 +114,8 @@ class ReviewGrant:
 
 
 def issue_grant(root, work, revision, lines, evidence=None, *, rules=(), timeout=180, snapshot=None, documents=None):
-    if not re.fullmatch(COMMIT, revision):
+    if not re.fullmatch(COMMIT, revision) and not (archive.activated(root) and
+            re.fullmatch(SQLITE_REVISION, revision)):
         raise ValueError('invalid_revision')
     if max(len(lines), len(rules)) > 3:
         raise ValueError('batch_limit')
@@ -141,8 +157,17 @@ def issue_grant(root, work, revision, lines, evidence=None, *, rules=(), timeout
         source = evidence[previous]
         original = source.get('revision', revision)
         current = evidence[handle]['revision']
-        if original and (blob := git(root, 'ls-tree', '-z', original, '--', source['path'])) and blob == git(
-                root, 'ls-tree', '-z', current, '--', source['path']):
+        if archive.activated(root):
+            lookup = ReviewLookup(root, ReviewGrant(str(snapshot), revision, (), (), {}, expires, ''))
+            try:
+                blob = lookup.source(source['path'], original) if original else None
+                identical = blob is not None and blob == lookup.source(source['path'], current)
+            except (OSError, ValueError):
+                identical = False
+        else:
+            identical = original and (blob := git(root, 'ls-tree', '-z', original, '--', source['path'])) and blob == git(
+                root, 'ls-tree', '-z', current, '--', source['path'])
+        if identical:
             # Preserve the existing handle and visual order when the file is identical.
             if current == revision:
                 source['revision'] = current
@@ -152,10 +177,18 @@ def issue_grant(root, work, revision, lines, evidence=None, *, rules=(), timeout
 
 
 def validate_evidence(root, revision, sources):
+    active = archive.activated(root)
+    revisions = None
     for source in sources:
         evidence_path(source['path'])
         historical = source.get('revision', revision)
-        if historical and (not re.fullmatch(COMMIT, historical) or read_jj(
+        if active:
+            if historical and historical != revision:
+                if revisions is None:
+                    revisions = set(archive.revisions(root))
+                if historical not in revisions:
+                    raise ValueError('invalid_evidence_revision')
+        elif historical and (not re.fullmatch(COMMIT, historical) or read_jj(
                 root, 'log', '-r', f'{historical} & ::{revision}', '--no-graph', '-T', 'commit_id', limit=256) != historical):
             raise ValueError('invalid_evidence_revision')
 
@@ -532,18 +565,29 @@ class ReviewLookup:
             return {'status': 'revision_unavailable'}
         if not 0 <= parent_index < len(info['parents']):
             return {'status': 'invalid_parent'}
-        files = 'glob:data/** ~ glob:data/additions/** ~ glob:data/prices/** | glob:Bills/**'
-        if any(change['path'] == 'ledger.json' for change in line.get('paths', [])):
-            files += ' | ledger.json'
-        patch = read_jj(self.root, 'diff', '--from', info['parents'][parent_index], '--to', info['commit'],
-                        '--git', files, limit=HISTORY_BYTES)
+        if archive.activated(self.root):
+            patch = archive.parent_diff(self.root, line_id, parent_index)
+            if patch is None:
+                return {'status': 'revision_unavailable'}
+        else:
+            patch = read_jj(self.root, 'diff', '--from', info['parents'][parent_index], '--to', info['commit'],
+                            '--git', archive.diff_files(line), limit=HISTORY_BYTES)
         return self.page('revision', [line_id, parent_index], dict(info, diff=patch, paths=line.get('paths'),
                          entries=line.get('entries'), rules=line.get('rules'), moved=bool(line.get('commit') and line['commit'] != info['commit'])), cursor)
 
     def source(self, path, revision):
         relative = evidence_path(path)
+        root = self.root
+        if archive.activated(root):
+            if revision and re.fullmatch(COMMIT, revision):
+                return archive.source(root, revision, path)
+            if revision and revision != self.grant.revision:
+                raise ValueError('invalid_revision')
+            from ledger_manifest import ACTIVATION
+            root = root / ACTIVATION / 'exports' / self.grant.revision
+            revision = None
         if not revision:
-            directory = os.open(self.root, os.O_DIRECTORY | os.O_NOFOLLOW)
+            directory = os.open(root, os.O_DIRECTORY | os.O_NOFOLLOW)
             try:
                 for part in relative.parts[:-1]:
                     child = os.open(part, os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
@@ -737,6 +781,8 @@ class ReviewLookup:
 
 
 def recorded_revision(root, pinned, line):
+    if archive.activated(root):
+        return archive.revision_info(root, line['id'])
     for candidate, pattern in ((line.get('commit'), COMMIT), (line.get('change_id'), '[k-z]{32}')):
         if candidate and re.fullmatch(pattern, candidate):
             result = read_jj(root, 'log', '-r', f'{candidate} & ::{pinned}', '--no-graph', '-T', IDENTITY, limit=HISTORY_BYTES)

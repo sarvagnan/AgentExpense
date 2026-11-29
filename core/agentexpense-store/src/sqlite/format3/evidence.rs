@@ -2,6 +2,7 @@ use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::ErrorKind;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use agentexpense_core::commands::EvidenceOperation;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -62,6 +63,74 @@ pub(super) fn guard(root: &Path) -> Result<File> {
     file.try_lock()
         .map_err(|e| invalid(format!("Evidence files are busy: {e}")))?;
     Ok(file)
+}
+
+const BACKUP_LEASE: &str = "backup-pin-";
+
+pub(super) struct BackupPin {
+    path: PathBuf,
+    _lease: File,
+}
+
+impl BackupPin {
+    /// The caller holds the evidence guard and has anchored the read inside
+    /// a short writer transaction.
+    pub fn register(db: &Connection, root: &Path, files: &[(String, String, u64)]) -> Result<Self> {
+        static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+        let job = format!(
+            "{BACKUP_LEASE}{}-{}",
+            std::process::id(),
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        );
+        let path = checked_path(root, &format!("{PRIVATE}/{job}"))?;
+        let lease = OpenOptions::new()
+            .create_new(true)
+            .read(true)
+            .write(true)
+            .mode(0o600)
+            .open(&path)?;
+        lease.try_lock()?;
+        File::open(path.parent().expect("backup pin has a parent"))?.sync_all()?;
+        let mut insert = db.prepare_cached("INSERT INTO backup_pins VALUES (?,?,?)")?;
+        for (path, digest, _) in files {
+            insert.execute(params![job, path, digest])?;
+        }
+        Ok(Self {
+            path,
+            _lease: lease,
+        })
+    }
+
+    pub fn release(self, db: &Connection) -> Result<()> {
+        db.execute(
+            "DELETE FROM backup_pins WHERE job=?",
+            [self.path.file_name().and_then(|name| name.to_str())],
+        )?;
+        unlink(&self.path)
+    }
+}
+
+pub(super) fn prune_pins(db: &Connection, root: &Path) -> Result<()> {
+    for file in fs::read_dir(checked_path(root, PRIVATE)?)? {
+        let file = file?;
+        let job = file.file_name();
+        let Some(job) = job.to_str().filter(|name| name.starts_with(BACKUP_LEASE)) else {
+            continue;
+        };
+        if !file.file_type()?.is_file() {
+            return Err(invalid("Invalid backup pin lease"));
+        }
+        let lease = match OpenOptions::new().read(true).write(true).open(file.path()) {
+            Ok(lease) => lease,
+            Err(error) if error.kind() == ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+        };
+        if lease.try_lock().is_ok() {
+            db.execute("DELETE FROM backup_pins WHERE job=?", [job])?;
+            unlink(&file.path())?;
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn cite(
@@ -312,6 +381,7 @@ pub(super) fn recover(
     host: &impl Compatibility,
     retry: Option<&str>,
 ) -> Result<()> {
+    prune_pins(db, root)?;
     let mut query = db.prepare(
         "SELECT id,old_path,new_path,anticipated_sha256,byte_size,state
         FROM evidence_operations WHERE state IN ('intent','switched') ORDER BY id",
@@ -335,6 +405,15 @@ pub(super) fn recover(
         }
         let stage = checked_path(root, &format!("{PRIVATE}/{id}"))?;
         if let Some(path) = if switched { old } else { new } {
+            if switched
+                && db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM backup_pins WHERE path=? AND sha256=?)",
+                    params![path, digest],
+                    |row| row.get::<_, bool>(0),
+                )?
+            {
+                continue;
+            }
             let path = checked_path(root, &path)?;
             if path.exists() {
                 if switched {
@@ -377,6 +456,13 @@ pub(super) fn copy_export(
     Ok(())
 }
 
+pub(super) fn verify_export(db: &Connection, root: &Path, host: &impl Compatibility) -> Result<()> {
+    for (path, digest, size) in export_files(db)? {
+        verify(&checked_path(root, &path)?, &digest, size, host)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -407,6 +493,9 @@ mod tests {
             }
         }
         fn fault(&self, point: &str) -> Result<()> {
+            if self.0.get() == "exit after removal" && point == "evidence_removed" {
+                std::process::exit(91);
+            }
             if point == self.0.get() {
                 Err(invalid(point))
             } else {
@@ -454,6 +543,88 @@ mod tests {
         recover(&db, &root, &host, None).unwrap();
         assert!(root.join(old).exists());
         assert!(!root.join(new).exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn restart_finishes_cleanup_after_the_old_file_is_unlinked() {
+        const CHILD: &str = "AGENTEXPENSE_TEST_EVIDENCE_CLEANUP";
+        if let Some(root) = std::env::var_os(CHILD).map(PathBuf::from) {
+            let _guard = guard(&root).unwrap();
+            let db = Connection::open(root.join("test.sqlite")).unwrap();
+            recover(&db, &root, &Host(Cell::new("exit after removal")), None).unwrap();
+            panic!("Expected process death after unlink");
+        }
+
+        let root = std::env::temp_dir().join(format!("ae-evidence-cleanup-{}", std::process::id()));
+        let lease = guard(&root).unwrap();
+        let old = "Bills/example";
+        fs::create_dir(root.join("Bills")).unwrap();
+        fs::write(root.join(old), b"abc").unwrap();
+        let stage = root.join(PRIVATE).join("operation-0");
+        fs::write(&stage, b"abc").unwrap();
+        let host = Host(Cell::new(""));
+        let db = Connection::open(root.join("test.sqlite")).unwrap();
+        db.execute_batch(super::super::CREATE_SCHEMA).unwrap();
+        db.execute(
+            "INSERT INTO evidence_operations(id,old_path,anticipated_sha256,byte_size,state)
+             VALUES ('operation-0',?,?,3,'switched')",
+            params![old, host.file_sha256(&root.join(old)).unwrap()],
+        )
+        .unwrap();
+        drop(lease);
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "sqlite::format3::evidence::tests::restart_finishes_cleanup_after_the_old_file_is_unlinked",
+            ])
+            .env(CHILD, &root)
+            .output()
+            .unwrap();
+        assert_eq!(child.status.code(), Some(91));
+        assert!(!root.join(old).exists());
+        assert!(stage.exists());
+        let _guard = guard(&root).unwrap();
+        recover(&db, &root, &host, None).unwrap();
+        assert!(!stage.exists());
+        assert_eq!(
+            db.query_row("SELECT state FROM evidence_operations", [], |row| row
+                .get::<_, String>(0))
+                .unwrap(),
+            "finished"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn live_backup_pin_keeps_old_evidence_and_abandoned_pin_is_reaped() {
+        let root = std::env::temp_dir().join(format!("ae-backup-pin-{}", std::process::id()));
+        let _guard = guard(&root).unwrap();
+        let old = "Bills/example";
+        fs::create_dir(root.join("Bills")).unwrap();
+        fs::write(root.join(old), b"abc").unwrap();
+        let host = Host(Cell::new(""));
+        let digest = host.file_sha256(&root.join(old)).unwrap();
+        let db = Connection::open(root.join("test.sqlite")).unwrap();
+        db.execute_batch(super::super::CREATE_SCHEMA).unwrap();
+        db.execute(
+            "INSERT INTO evidence_operations(id,old_path,anticipated_sha256,byte_size,state)
+             VALUES ('operation-0',?,?,3,'switched')",
+            params![old, digest],
+        )
+        .unwrap();
+        let pin = BackupPin::register(&db, &root, &[(old.into(), digest, 3)]).unwrap();
+        recover(&db, &root, &host, None).unwrap();
+        assert!(root.join(old).is_file());
+        drop(pin);
+        recover(&db, &root, &host, None).unwrap();
+        assert!(!root.join(old).exists());
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM backup_pins", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
         fs::remove_dir_all(root).unwrap();
     }
 }

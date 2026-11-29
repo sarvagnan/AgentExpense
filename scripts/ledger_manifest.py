@@ -8,6 +8,58 @@ from datetime import date
 from project_paths import APPLICATION_ROOT, ledger_root
 
 CURRENT_FORMAT = 2
+SQLITE_DATABASE = 'ledger.sqlite3'
+SQLITE_APPLICATION_ID = 0x41455833
+SQLITE_SCHEMA_VERSION = 1
+ACTIVATION = '.format3'
+
+
+def sqlite_identity(root, *, maintenance=False, standalone=False):
+    """Discover an activated ledger without letting legacy readers open its files."""
+    from contextlib import closing
+    import sqlite3
+
+    root = Path(root)
+    private = root / ACTIVATION
+    pending = private / 'pending'
+    if private.is_symlink() or pending.is_symlink():
+        raise ValueError('Invalid SQLite maintenance directory.')
+    if pending.exists() and not maintenance:
+        raise ValueError('SQLite activation or restore is incomplete. Resume or roll it back before opening the ledger.')
+    marker = read_manifest(root, check_format=False)
+    database = root / SQLITE_DATABASE
+    if marker['format'] != 3:
+        if any(path.exists() or path.is_symlink() for path in (
+                database, root / (SQLITE_DATABASE + '-wal'), root / (SQLITE_DATABASE + '-shm'))):
+            raise ValueError('The ledger format marker and SQLite database disagree.')
+        return None
+    try:
+        if set(marker) != {'format', 'id'} or not database.is_file() or database.is_symlink():
+            raise ValueError('Invalid format 3 marker or database')
+        validate_manifest(marker['id'], {'type': 'string', 'format': 'uuid'})
+        if standalone:
+            # The release launcher uses stdlib Python in a separate process.
+            with closing(sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True)) as db:
+                header = tuple(db.execute(f'PRAGMA {key}').fetchone()[0]
+                               for key in ('application_id', 'user_version', 'journal_mode'))
+                if header != (SQLITE_APPLICATION_ID, SQLITE_SCHEMA_VERSION, 'wal'):
+                    raise ValueError('Invalid SQLite header')
+                state = db.execute('SELECT uuid,incarnation,change_number FROM ledger_state '
+                                   'WHERE singleton=1 AND format=3 AND schema_version=?',
+                                   (SQLITE_SCHEMA_VERSION,)).fetchone()
+        else:
+            # SQLite libraries track POSIX locks per process. Use the Rust
+            # adapter's library for every live connection in the server.
+            from agentexpense_core import format3_identity
+            state = format3_identity(database)
+        if not state or state[0] != marker['id']:
+            raise ValueError('SQLite header and ledger marker disagree')
+        validate_manifest(state[1], {'type': 'string', 'format': 'uuid'})
+        return state
+    except ImportError as exc:
+        raise ValueError('Format 3 needs the native store. Run make core.') from exc
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        raise ValueError('The ledger format marker and SQLite database disagree.') from exc
 
 
 def app_version():
@@ -102,6 +154,9 @@ def read_manifest(root=None, *, check_format=True):
     if type(version) is not int or version < 0:
         raise ValueError('Invalid ledger format.')
     if check_format:
+        if (root / ACTIVATION / 'pending').exists() or (
+                version != 3 and (root / SQLITE_DATABASE).exists()):
+            raise ValueError('SQLite activation is incomplete. Resume or roll it back before opening the ledger.')
         if version < CURRENT_FORMAT:
             raise ValueError(f'This ledger uses format {version}; run make upgrade-ledger.')
         if version > CURRENT_FORMAT:

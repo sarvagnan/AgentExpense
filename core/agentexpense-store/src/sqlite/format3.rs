@@ -76,6 +76,24 @@ fn state(db: &Connection) -> Result<(String, String, i64)> {
     )?)
 }
 
+fn check_header(db: &Connection) -> Result<()> {
+    let number = |name| db.pragma_query_value(None, name, |r| r.get::<_, i64>(0));
+    if number("application_id")? != APPLICATION_ID
+        || number("user_version")? != SCHEMA_VERSION
+        || db.pragma_query_value(None, "journal_mode", |r| r.get::<_, String>(0))? != "wal"
+    {
+        return Err(invalid("Expected a format 3 WAL database"));
+    }
+    Ok(())
+}
+
+pub fn identity(path: &Path) -> Result<(String, String, i64)> {
+    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    db.busy_timeout(Duration::from_secs(2))?;
+    check_header(&db)?;
+    state(&db)
+}
+
 fn versions(db: &Connection, keys: impl IntoIterator<Item = impl AsRef<str>>) -> Result<Versions> {
     let (uuid, incarnation, current) = state(db)?;
     let mut statement =
@@ -106,13 +124,7 @@ impl<H: Compatibility> Format3<H> {
         db.busy_timeout(Duration::from_secs(2))?;
         db.pragma_update(None, "foreign_keys", true)?;
         db.pragma_update(None, "synchronous", "FULL")?;
-        let header = |name| db.pragma_query_value(None, name, |r| r.get::<_, i64>(0));
-        if header("application_id")? != APPLICATION_ID
-            || header("user_version")? != SCHEMA_VERSION
-            || db.pragma_query_value(None, "journal_mode", |r| r.get::<_, String>(0))? != "wal"
-        {
-            return Err(invalid("Expected a format 3 WAL candidate"));
-        }
+        check_header(&db)?;
         versions(&db, DOMAINS)?;
         Ok(Self {
             db,
@@ -147,9 +159,85 @@ impl<H: Compatibility> Format3<H> {
         evidence::recover(&self.db, &self.root, &self.host, None)
     }
 
-    pub fn publish(&self, output: &Path) -> Result<PathBuf> {
-        export::publish(&self.db, &self.root, output, &self.host)
+    pub fn validate(&mut self) -> Result<()> {
+        let _guard = evidence::guard(&self.root)?;
+        let read = self.db.unchecked_transaction()?;
+        let integrity: String = read.pragma_query_value(None, "integrity_check", |r| r.get(0))?;
+        if integrity != "ok"
+            || read.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)",
+                [],
+                |row| row.get::<_, bool>(0),
+            )?
+        {
+            return Err(invalid("SQLite integrity check failed"));
+        }
+        let (_, incarnation, number) = state(&read)?;
+        let docs = projection::documents(&read)?;
+        let files = projection::other_files(&read, false)?;
+        let checked = verify::candidate(&docs, &files, &self.host, None)?;
+        evidence::verify_export(&read, &self.root, &self.host)?;
+        read.commit()?;
+        self.baseline = Some((incarnation, number, checked));
+        Ok(())
     }
+
+    pub fn receipts(&self, operation: &str) -> Result<Vec<(Value, Value)>> {
+        let mut query = self.db.prepare_cached(
+            "SELECT coalesce(e.body,'{}'),r.result FROM operation_receipts r
+             LEFT JOIN audit_events e ON r.audit_id=e.id WHERE r.operation_id=? ORDER BY r.kind",
+        )?;
+        let rows = query.query_map([operation], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        rows.map(|row| {
+            let (event, result) = row?;
+            Ok((
+                serde_json::from_str(&event)?,
+                serde_json::from_str(&result)?,
+            ))
+        })
+        .collect()
+    }
+
+    pub fn publish(&self, output: &Path) -> Result<PathBuf> {
+        export::publish(&self.db, &self.root, output, &self.host, false)
+    }
+
+    pub fn backup(&self, output: &Path) -> Result<PathBuf> {
+        export::publish(&self.db, &self.root, output, &self.host, true)
+    }
+
+    pub fn drain_writer(&mut self) -> Result<()> {
+        self.db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?
+            .commit()?;
+        Ok(())
+    }
+
+    pub fn review_revision(&self, audit_id: &str) -> Result<Option<Value>> {
+        history::review_revision(&self.db, audit_id)
+    }
+
+    pub fn review_diff(&self, audit_id: &str, position: i64) -> Result<Option<String>> {
+        history::review_diff(&self.db, audit_id, position)
+    }
+
+    pub fn review_source(&self, revision: &str, path: &str) -> Result<Option<Vec<u8>>> {
+        history::review_source(&self.db, revision, path, &self.host)
+    }
+
+    pub fn legacy_revisions(&self, unrecorded: bool) -> Result<Vec<String>> {
+        history::legacy_revisions(&self.db, unrecorded)
+    }
+}
+
+fn writable(root: &Path) -> Result<()> {
+    let private = root.join(".format3");
+    if private.join("pending").exists() || private.join("update").exists() {
+        return Err(invalid("The ledger is in format 3 maintenance"));
+    }
+    Ok(())
 }
 
 impl<H: Compatibility> WriteStore for &mut Format3<H> {
@@ -173,6 +261,7 @@ impl<H: Compatibility> Format3<H> {
             result.map_err(ApplyError::Backend)?
         }
         backend((|| {
+            writable(&self.root)?;
             let op = &plan.receipt.operation_id;
             if op.len() != 32
                 || !op
@@ -217,6 +306,7 @@ impl<H: Compatibility> Format3<H> {
             let tx = self
                 .db
                 .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            writable(&self.root)?;
             if let Some(receipt) = history::receipt(&tx, op, &hash)? {
                 return Ok(Ok(receipt));
             }

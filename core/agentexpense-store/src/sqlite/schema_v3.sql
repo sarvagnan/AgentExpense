@@ -306,6 +306,11 @@ CREATE TABLE evidence_operations (
         CHECK (state IN ('intent','switched','finished','cancelled')),
     change_number INTEGER REFERENCES changes
 ) STRICT;
+CREATE TABLE backup_pins (
+    job TEXT, path TEXT, sha256 TEXT,
+    PRIMARY KEY (job, path)
+) STRICT;
+CREATE INDEX backup_pin_lookup ON backup_pins(path, sha256);
 
 CREATE TABLE legacy_revisions (
     commit_id TEXT PRIMARY KEY, position INTEGER NOT NULL UNIQUE, change_id TEXT,
@@ -354,6 +359,19 @@ CREATE INDEX audit_verdict ON audit_events(verdict_for);
 CREATE INDEX audit_review ON audit_events(review_issue_id, legacy_year, legacy_position);
 CREATE INDEX audit_actor ON audit_events(actor, legacy_year, legacy_position);
 CREATE INDEX audit_operation ON audit_events(kind, operation_id);
+CREATE TABLE review_diffs (
+    audit_id TEXT REFERENCES audit_events, parent_position INTEGER, patch TEXT,
+    PRIMARY KEY (audit_id, parent_position)
+) STRICT;
+CREATE TABLE review_blobs (
+    sha256 TEXT PRIMARY KEY, bytes BLOB NOT NULL CHECK (length(bytes) <= 26214400)
+) STRICT;
+CREATE TABLE review_evidence (
+    revision TEXT REFERENCES legacy_revisions, path TEXT, sha256 TEXT REFERENCES review_blobs,
+    status TEXT NOT NULL CHECK (status IN ('available','oversized','unavailable')),
+    CHECK ((status='available') = (sha256 IS NOT NULL)),
+    PRIMARY KEY (revision, path)
+) STRICT;
 CREATE TABLE audit_subjects (
     audit_id TEXT REFERENCES audit_events, role TEXT, position INTEGER, subject TEXT NOT NULL,
     PRIMARY KEY (audit_id, role, position)

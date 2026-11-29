@@ -47,6 +47,7 @@ class Worker:
         self.clock = time.monotonic
         self.calls = []
         self.receipt_cancellations = {}
+        self.active_sqlite = False
         self.retry_interval = 30
         self.daily_refresh = DailyRefresh(settings)
         from agent_pause import AgentPause
@@ -92,18 +93,22 @@ class Worker:
         from corrections import recover_pending
         from review_decisions import owner_transaction, recover_owner
         try:
-            owner = owner_transaction(self.settings)
-            if owner.journal.exists():
-                with ledger_lock(owner.root):
-                    recover_owner(owner)
-            recover_pending(self.settings,self.drafts)
-            self.cleanup_added_journals()
-            self.weekly.sweep_workspaces()
+            from ledger_manifest import sqlite_identity
+            if bool(sqlite_identity(self.settings.ledger)) != self.active_sqlite:
+                raise ValueError('The ledger format changed. Restart the dashboard server.')
+            if not self.active_sqlite:
+                owner = owner_transaction(self.settings)
+                if owner.journal.exists():
+                    with ledger_lock(owner.root):
+                        recover_owner(owner)
+                recover_pending(self.settings,self.drafts)
+                self.cleanup_added_journals()
+                self.weekly.sweep_workspaces()
         except BaseException:
             self.lease.close()
             raise
         self.drafts.purge()
-        if getattr(self, "statements", None):
+        if not self.active_sqlite and getattr(self, "statements", None):
             self.statements.recover_work()
         for draft in self.drafts.all():
             if draft.pop('discard_requested',None):self.drafts.put(draft)
@@ -124,8 +129,16 @@ class Worker:
                         run.update(end=now(), outcome='interrupted', error='Server restarted during agent run')
                         agent_timeouts.reset(draft)
                 self.drafts.put(draft)
+        self.sqlite_ready = threading.Event() if self.active_sqlite else None
+        self.sqlite_error = None
         self.thread = threading.Thread(target=self.loop, name='expense-drafts', daemon=True)
         self.thread.start()
+        if self.sqlite_ready:
+            self.sqlite_ready.wait()
+            if self.sqlite_error:
+                self.thread.join()
+                self.lease.close()
+                raise self.sqlite_error
 
     def close(self):
         self.stop_event.set()
@@ -193,22 +206,35 @@ class Worker:
         return min(delays)
 
     def loop(self):
+        if self.active_sqlite:
+            try:
+                from format3_server import initialize
+                initialize(self.settings.ledger, self.drafts, retain=True)
+            except BaseException as exc:
+                self.sqlite_error = exc
+                return
+            finally:
+                self.sqlite_ready.set()
         next_maintenance = 0
         while not self.stop_event.is_set():
             # Clear before inspecting work. A producer setting the event during
             # inspection is retained through wait; no poll and no lost wakeup.
             self.wake.clear()
-            if (weekly := getattr(self, 'weekly', None)) and not weekly.recover():
+            weekly = None if self.active_sqlite else getattr(self, 'weekly', None)
+            if weekly and not weekly.recover():
                 self.wake.wait(.5)
                 continue
             maintenance = self.clock() >= next_maintenance
             if maintenance:
                 next_maintenance = self.clock() + 30
-                self.cleanup_added_journals()
-                self.sweep_retention()
-                self.daily_refresh.tick()
+                if not self.active_sqlite:
+                    self.cleanup_added_journals()
+                    self.sweep_retention()
                 from data_refresh import get as data_job
-                if data := data_job(self.settings.ledger):
+                data = data_job(self.settings.ledger)
+                if not self.active_sqlite or data:
+                    self.daily_refresh.tick()
+                if data:
                     try: data.tick()
                     except Exception:
                         import logging
@@ -226,20 +252,21 @@ class Worker:
             self.drafts.purge()
             from agent_gate import get_gate
             self.pause.tick(get_gate(self.settings))
-            self.flush_audits()
+            if not self.active_sqlite:
+                self.flush_audits()
             with self.drafts.mutex:
                 queued = sorted((d for d in self.drafts.all() if d['state'] == 'queued' and not d.get('claim') and not d.get('discard_requested') and (d.get('bill_request') or d.get('finished_by') or d.get('proposal') or not self.pause.blocked())),
                                 key=lambda d: (d['queued_at'], d['id']))
-                draft = queued[0] if queued else None
+                draft = queued[0] if queued and not self.active_sqlite else None
                 job = self.calls[0] if self.calls else None
                 if job and draft and draft['queued_at'] <= job['queued_at']: job=None
                 before=job['queued_at'] if job else draft['queued_at'] if draft else None
                 readings=sorted((d for d in self.drafts.all() if d.get('receipt_reading',{}).get('state') in ('queued','ready') and not self.pause.blocked()),key=lambda d:(d['receipt_reading']['queued_at'],d['id']))
-                reading=readings[0] if readings and (not before or readings[0]['receipt_reading']['queued_at']<before) else None
+                reading=readings[0] if readings and not self.active_sqlite and (not before or readings[0]['receipt_reading']['queued_at']<before) else None
                 if reading: before=reading['receipt_reading']['queued_at']
             # Statement extraction/apply can take time. Keep draft reads and
             # cancellation available while this single worker performs it.
-            if getattr(self, 'statements', None) and self.statements.work(self.stop_event, before=before):
+            if not self.active_sqlite and getattr(self, 'statements', None) and self.statements.work(self.stop_event, before=before):
                 continue
             if reading:
                 try:

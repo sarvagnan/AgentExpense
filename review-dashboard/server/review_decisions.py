@@ -211,7 +211,12 @@ def queue(settings, revision):
         rows = audit.records(snapshot)
         documents = load(snapshot)
         try:
-            history = unrecorded(root, rows, snapshot=snapshot, revision=revision)
+            import format3_review as archive
+            if archive.activated(root):
+                history = [dict(commit=commit, reason='No audit record at cutover')
+                           for commit in archive.revisions(root, unrecorded=True)]
+            else:
+                history = unrecorded(root, rows, snapshot=snapshot, revision=revision)
         except HistoryUnavailable as exc:
             history = [dict(commit='history', reason=str(exc))]
     by_id = {row['id']: row for row in rows}

@@ -274,3 +274,19 @@ locked verification, output comparison and rollback. Plain-git legacy upgrades
 remain a baseline, ready for later jj initialization. Initialization is optional
 format-2 metadata, not a format bump; old audit snapshots are never rewritten.
 The only additional dashboard difference is `meta.ledger.auditStart`.
+
+## Format 3 rehearsals
+
+Format 2 is still the default. To rehearse Format 3, build the native wheel
+with `make core` and select a quiesced disposable Format 2 copy that includes
+its own repository history. Run `make upgrade-ledger ARGS="--dry-run --to 3 --rehearsal"`
+to compare the candidate, journal, hledger reports and dashboard. Run
+`make upgrade-ledger ARGS="--to 3"` to test the switch on that copy.
+The switch keeps an independent Format 2 recovery copy in `.format3/recovery`.
+After an interruption, `ARGS="--to 3 --resume"` rebuilds from the restored
+Format 2 checkpoint and `ARGS="--to 3 --rollback"` restores the checkpoint.
+
+Use `scripts/ledger/format3_snapshot.py publish --root LEDGER --destination BACKUPS`
+in the locked server Python environment to publish a checked backup generation.
+`restore --root SNAPSHOT --destination NEW_LEDGER` verifies the hashes and
+opens the restored ledger with a fresh incarnation.

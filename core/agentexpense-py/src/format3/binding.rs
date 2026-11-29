@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use agentexpense_core::Decode;
 use agentexpense_core::commands::{self, plan};
 use agentexpense_core::documents::Posting;
-use agentexpense_store::sqlite::format3::{Compatibility, Format3, Result};
+use agentexpense_store::sqlite::format3::{Compatibility, Format3, Result, identity};
 use agentexpense_store::write::{ApplyError, WriteStore};
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
@@ -14,6 +14,11 @@ use crate::{encode_python, to_python, value_error};
 struct Host {
     application: PathBuf,
     callbacks: Py<PyAny>,
+}
+
+#[pyfunction]
+pub(crate) fn format3_identity(database: PathBuf) -> PyResult<(String, String, i64)> {
+    identity(&database).map_err(value_error)
 }
 
 impl Compatibility for Host {
@@ -151,7 +156,39 @@ impl SqliteCandidate {
         self.0.recover_evidence().map_err(value_error)
     }
 
+    fn validate(&mut self) -> PyResult<()> {
+        self.0.validate().map_err(value_error)
+    }
+
+    fn receipts<'py>(&self, py: Python<'py>, operation: &str) -> PyResult<Bound<'py, PyAny>> {
+        to_python(py, &self.0.receipts(operation).map_err(value_error)?)
+    }
+
     fn publish(&self, output: PathBuf) -> PyResult<PathBuf> {
         self.0.publish(&output).map_err(value_error)
+    }
+
+    fn backup(&self, output: PathBuf) -> PyResult<PathBuf> {
+        self.0.backup(&output).map_err(value_error)
+    }
+
+    fn drain_writer(&mut self) -> PyResult<()> {
+        self.0.drain_writer().map_err(value_error)
+    }
+
+    fn review_revision<'py>(&self, py: Python<'py>, audit_id: &str) -> PyResult<Bound<'py, PyAny>> {
+        to_python(py, &self.0.review_revision(audit_id).map_err(value_error)?)
+    }
+
+    fn review_diff(&self, audit_id: &str, position: i64) -> PyResult<Option<String>> {
+        self.0.review_diff(audit_id, position).map_err(value_error)
+    }
+
+    fn review_source<'py>(&self, py: Python<'py>, revision: &str, path: &str) -> PyResult<Option<Bound<'py, PyBytes>>> {
+        Ok(self.0.review_source(revision, path).map_err(value_error)?.map(|bytes| PyBytes::new(py, &bytes)))
+    }
+
+    fn legacy_revisions(&self, unrecorded: bool) -> PyResult<Vec<String>> {
+        self.0.legacy_revisions(unrecorded).map_err(value_error)
     }
 }

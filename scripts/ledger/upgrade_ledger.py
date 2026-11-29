@@ -378,7 +378,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', type=Path, default=ledger_root())
     parser.add_argument('--dry-run', action='store_true')
-    parser.add_argument('--to', type=int, choices=(3,), help='build a Format 3 candidate (dry run only)')
+    parser.add_argument('--to', type=int, choices=(3,), help='rehearse or explicitly activate Format 3')
+    recovery = parser.add_mutually_exclusive_group()
+    recovery.add_argument('--resume', action='store_true', help='rebuild and retry interrupted activation')
+    recovery.add_argument('--rollback', action='store_true', help='restore an interrupted activation checkpoint')
     parser.add_argument('--rehearsal', action='store_true', help='include private-safe timings and database size')
     parser.add_argument('--name', default='My ledger')
     parser.add_argument('--default-currency')
@@ -387,20 +390,32 @@ def main():
     parser.add_argument('--review-storage-key')
     parser.add_argument('--accounts', type=Path)
     args = parser.parse_args()
+    if (args.resume or args.rollback) and (args.to != 3 or args.dry_run):
+        parser.error('--resume and --rollback require --to 3 without --dry-run.')
+    if args.rehearsal and (args.to != 3 or not args.dry_run):
+        parser.error('--rehearsal requires --dry-run --to 3.')
     if args.to == 3:
-        if not args.dry_run:
-            parser.error('Format 3 requires --dry-run.')
         from format3_candidate import CandidateError, dry_run
         try:
-            dry_run(args.root.resolve(), private_rehearsal=args.rehearsal)
-        except CandidateError as exc:
+            if args.dry_run:
+                read_manifest(args.root)
+                dry_run(args.root.resolve(), private_rehearsal=args.rehearsal)
+            else:
+                from format3_activation import activate
+                activate(args.root, resume=args.resume, rollback=args.rollback)
+        except (CandidateError, ValueError) as exc:
             parser.exit(1, f'FAIL · {exc}\n')
         except OSError:
             parser.exit(1, 'FAIL · private candidate workspace\n')
         return
-    if args.rehearsal:
-        parser.error('--rehearsal requires --dry-run --to 3.')
+    from ledger_manifest import sqlite_identity
     try:
+        if sqlite_identity(args.root):
+            if not args.dry_run:
+                from format3_activation import smoke
+                smoke(args.root)
+            print('PASS · Ledger already uses format 3')
+            return
         upgrade(args.root.resolve(), args)
     except Exception as exc:
         parser.exit(1, f'Upgrade failed; checkpoint restored if migration began: {exc}\n')

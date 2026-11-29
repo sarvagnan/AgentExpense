@@ -146,7 +146,7 @@ def records(root=ROOT):
                         with memo.lock:
                             if len(memo.audit_lines) > 100000: memo.audit_lines.clear()
                             memo.audit_lines.add(key)
-                if record['kind'] == 'change':
+                if record['kind'] == 'change' and 'change_id' in record:
                     if record['change_id'] in changes or record['commit'] and record['commit'] in commits:
                         raise ValueError('Duplicate recorded change')
                     changes.add(record['change_id'])
