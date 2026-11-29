@@ -14,8 +14,6 @@ that fails and keep its output.
 
 - Extend the format 3 rehearsal to statement Apply and store historical review evidence as verified ledger-local files.
 - Refuse saves when their ledger inputs change during planning, recheck affected Queue items before saving shorter time limits, and roll back both audit rows when saving a paid bill crosses UTC New Year.
-- Preserve applied card and bank statements when journal cleanup fails, and retain their uploads until cleanup succeeds.
-- Review related changes to an expense together and show one readable Queue card per expense, with separate actions for existing findings.
 - The optional Rust wheel plans card and balance-style statement Apply, including first-run imports, and terminal statement preparation through the format 2 adapter.
 - The optional Rust wheel plans recurring payments, rule changes and saved bills through the existing checked format 2 transactions.
 - The optional Rust wheel plans Add, staged entry additions, Edit and receipt corrections through their existing format 2 writers.
@@ -23,18 +21,33 @@ that fails and keep its output.
 - The optional Rust wheel plans format 2 setup, settings, extensions, prices, formatting and hand-change audit writes through their existing staging and commit paths.
 - Add explicit format 3 activation and recovery for disposable rehearsals, sealed SQLite backups, and server publication from committed SQLite changes. Format 2 remains the default.
 - Add an isolated SQLite format 3 writer and compatibility exports for rehearsals. Format 2 remains active.
-
 - The optional Rust wheel plans ledger name and time-limit saves through the existing checked format 2 commit path. Set `EXPENSES_CORE=0` to use the Python planner.
 - The optional Rust wheel plans Review Resolve, Follow-up, Import, Separate and Merge through the checked format 2 transaction, preserving review version hashes and audit history.
 - The optional Rust wheel plans review acknowledgements, Keep, review messages, weekly verdicts and completion, audit attribution and terminal draft outcomes through the existing checked format 2 transactions.
-
 - Rehearse the Format 3 SQLite import with `make upgrade-ledger ARGS="--dry-run --to 3"` and compare the projected ledger, journal and hledger reports byte for byte.
-- Save Add, Usual, Edit, Review Keep and Settings with fewer repeated checks and report intake, queue, evidence and response timings in the server log.
-- The optional Rust wheel checks journal postings, confirmed balances, statement membership and price coverage during saves, with Python fallback when the wheel cannot run.
 
-- Rehearse a format 2 ledger in SQLite with `make rehearse-sqlite` and opt into indexed account, rule preview and Review entry reads with `EXPENSES_STORE_READS=sqlite`.
+## [0.2.6] - 2026-11-29
+
+### Added
+
+- The optional Rust wheel checks journal postings, confirmed balances, statement membership and price coverage during saves, with Python fallback when the wheel cannot run.
 - The optional Rust wheel returns JSON directly for account details, rule previews from an entry, and Review entry lookups over MCP. Set `EXPENSES_CORE=0` to use Python, or run `make bench-reads` to compare both paths.
 - The development Rust wheel can load format 2 snapshots, validate postings with exact decimal arithmetic, and project account, entry and rule data. Run `make bench-core` to compare the Python and Rust readers on fictional ledgers.
+- Rehearse a format 2 ledger in SQLite with `make rehearse-sqlite` and opt into indexed account, rule preview and Review entry reads with `EXPENSES_STORE_READS=sqlite`.
+
+### Changed
+
+- Save Add, Usual, Edit, Review Keep and Settings with fewer repeated checks and report intake, queue, evidence and response timings in the server log.
+- Review related changes to an expense together and show one readable Queue card per expense, with separate actions for existing findings.
+
+### Fixed
+
+- Preserve applied card and bank statements when journal cleanup fails, and retain their uploads until cleanup succeeds.
+- Keep a saved expense and its filed receipts when journal cleanup fails after the save, and keep its uploads until cleanup succeeds.
+
+### Upgrade notes
+
+1. None. `make update` installs it. Weekly-review findings about the same expense now appear together on one Queue card; decisions you already made are unchanged. The optional Rust wheel is not installed by `make update`.
 
 ## [0.2.5] - 2026-11-29
 
