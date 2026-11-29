@@ -7,6 +7,7 @@ an unfinished build on its next start.
 """
 from __future__ import annotations
 
+from contextlib import nullcontext
 import json
 import hashlib
 import logging
@@ -180,21 +181,21 @@ class DataRefresh:
         # Raw financial documents belong to the ledger, even when the generated
         # dashboard output root uses its application-directory default.
         source = self.snapshot_folder / identity
-        from format3_store import publish
+        from format3_store import pinned_export
         from ledger_manifest import sqlite_identity
-        sealed = publish(self.root) if sqlite_identity(self.root) else None
-        base = sealed or self.root
-        work.mkdir(parents=True)
-        source.mkdir(parents=True)
-        shutil.copyfile(base / 'ledger.json', source / 'ledger.json')
-        (source / 'data').mkdir()
-        for path in (base / 'data').glob('*.json'):
-            shutil.copyfile(path, source / 'data' / path.name)
-        for name in ('expenses', 'prices', 'additions'):
-            if (base / 'data' / name).exists():
-                shutil.copytree(base / 'data' / name, source / 'data' / name)
-        if (base / 'extensions').exists():
-            shutil.copytree(base / 'extensions', source / 'extensions')
+        active_sqlite = bool(sqlite_identity(self.root))
+        with (pinned_export(self.root) if active_sqlite else nullcontext(self.root)) as base:
+            work.mkdir(parents=True)
+            source.mkdir(parents=True)
+            shutil.copyfile(base / 'ledger.json', source / 'ledger.json')
+            (source / 'data').mkdir()
+            for path in (base / 'data').glob('*.json'):
+                shutil.copyfile(path, source / 'data' / path.name)
+            for name in ('expenses', 'prices', 'additions'):
+                if (base / 'data' / name).exists():
+                    shutil.copytree(base / 'data' / name, source / 'data' / name)
+            if (base / 'extensions').exists():
+                shutil.copytree(base / 'extensions', source / 'extensions')
         inputs = {str(path.relative_to(source)): hashlib.sha256(path.read_bytes()).hexdigest()
                   for path in source.rglob('*') if path.is_file()}
         changed = {name for name in inputs.keys() | previous_inputs.keys() if inputs.get(name) != previous_inputs.get(name)}
@@ -215,7 +216,7 @@ class DataRefresh:
             self.error = None
             self.stale = True
             self.write()  # durable before jj commit
-        return sealed.name if sealed else None
+        return base.name if active_sqlite else None
 
     def committed(self, identity, *, at=None):
         with self.condition:

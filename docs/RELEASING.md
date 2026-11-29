@@ -112,6 +112,11 @@ restores the checkpoint and dashboard pointer, then reopens the database with
 a fresh incarnation. Keep a failed update's checkpoint under `drafts/` until
 recovery succeeds. The fence at `.format3/update` records its relative path.
 
+The format switch-back command restores the activation checkpoint before
+format 3 has recorded any changes. Release rollback uses its own SQLite
+checkpoint and may reopen an activated ledger at a later change number. See
+[format 3 rehearsals](../migrations/README.md#format-3-rehearsals).
+
 ### Going back by hand
 
 `make update` never downgrades. To return to an earlier release after a successful

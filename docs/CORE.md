@@ -249,9 +249,13 @@ Terminal statement export and organization remain format 2 staging commands.
 
 Format 3 SQLite schema 2 keeps SHA-256 and size metadata in `review_objects`.
 Historical evidence bytes live at `.format3/review-evidence/<sha256>` and are
-verified on lookup and copied into validated exports, snapshots and activation
-checkpoints. Rebuild disposable schema 1 candidates from format 2 to rehearse
-with schema 2.
+verified on lookup and publication. Ledger-local compatibility generations
+hard-link verified filed and historical evidence on the same filesystem. App
+writers replace or remove evidence paths and treat the bytes as immutable.
+Readers hold a lease on their generation, and publication prunes older
+generations once their readers finish. Offline snapshots keep independent
+evidence bytes. Rebuild disposable schema 1 candidates from format 2 to
+rehearse with schema 2.
 
 ### Format 2 write inventory
 

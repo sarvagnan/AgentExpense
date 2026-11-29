@@ -128,6 +128,9 @@ test('manifest gates run before store reads and fill independent defaults', asyn
   await assert.rejects(loadExpenseStore(root), { message: 'This ledger uses format 0; run make upgrade-ledger.' });
   await writeFile(path.join(root, 'ledger.json'), JSON.stringify({ format: CURRENT_FORMAT + 1 }));
   await assert.rejects(loadExpenseStore(root), { message: `This app reads format ${CURRENT_FORMAT}; this ledger uses format ${CURRENT_FORMAT + 1}; a newer AgentExpense is needed.` });
+  await mkdir(path.join(root, '.format3'));
+  await writeFile(path.join(root, '.format3/pending'), 'switch-back-install\n');
+  await assert.rejects(readManifest(root), /SQLite switch-back is incomplete.*--to 2 --from-recovery/);
 });
 
 test('account metadata accepts any root and requires kind and currency outside Income, Expenses and Equity', async t => {

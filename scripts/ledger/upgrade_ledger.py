@@ -378,10 +378,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', type=Path, default=ledger_root())
     parser.add_argument('--dry-run', action='store_true')
-    parser.add_argument('--to', type=int, choices=(3,), help='rehearse or explicitly activate Format 3')
+    parser.add_argument('--to', type=int, choices=(2, 3), help='change the ledger storage format')
     recovery = parser.add_mutually_exclusive_group()
     recovery.add_argument('--resume', action='store_true', help='rebuild and retry interrupted activation')
     recovery.add_argument('--rollback', action='store_true', help='restore an interrupted activation checkpoint')
+    recovery.add_argument('--from-recovery', action='store_true', help='restore format 2 before any format 3 writes')
     parser.add_argument('--rehearsal', action='store_true', help='include private-safe timings and database size')
     parser.add_argument('--name', default='My ledger')
     parser.add_argument('--default-currency')
@@ -394,10 +395,15 @@ def main():
         parser.error('--resume and --rollback require --to 3 without --dry-run.')
     if args.rehearsal and (args.to != 3 or not args.dry_run):
         parser.error('--rehearsal requires --dry-run --to 3.')
-    if args.to == 3:
+    if (args.to == 2 or args.from_recovery) and (args.to != 2 or not args.from_recovery or args.dry_run):
+        parser.error('Use --to 2 --from-recovery together, without --dry-run.')
+    if args.to in (2, 3):
         from format3_candidate import CandidateError, dry_run
         try:
-            if args.dry_run:
+            if args.from_recovery:
+                from format3_activation import switch_back
+                switch_back(args.root)
+            elif args.dry_run:
                 read_manifest(args.root)
                 dry_run(args.root.resolve(), private_rehearsal=args.rehearsal)
             else:

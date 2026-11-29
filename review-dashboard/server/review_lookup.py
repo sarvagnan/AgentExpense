@@ -62,17 +62,12 @@ def git(root, *args, limit=HISTORY_BYTES):
 def committed_snapshot(root, work, revision, *, audit_only=False):
     target = work / 'snapshot'
     if archive.activated(root):
-        from format3_store import publish
-        from ledger_manifest import ACTIVATION
+        from format3_store import pinned_export
         from shutil import copytree, ignore_patterns
         if not re.fullmatch(SQLITE_REVISION, revision):
             raise ValueError('invalid_revision')
-        sealed = root / ACTIVATION / 'exports' / revision
-        if not sealed.is_dir():
-            sealed = publish(root)
-        if sealed.name != revision:
-            raise ValueError('revision_unavailable')
-        copytree(sealed, target, ignore=ignore_patterns('Bills', 'trash-files', 'ledger-format3.json'))
+        with pinned_export(root, revision) as sealed:
+            copytree(sealed, target, ignore=ignore_patterns('Bills', 'trash-files', 'ledger-format3.json'))
         return target
     info = read_jj(root, 'log', '-r', revision + ' & ::main', '--no-graph', '-T', 'commit_id', limit=256)
     if info != revision:

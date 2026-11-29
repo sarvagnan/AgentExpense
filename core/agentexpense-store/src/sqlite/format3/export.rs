@@ -198,12 +198,12 @@ pub(super) fn publish(
         }
     }
     read.commit()?;
-    evidence::copy_export(evidence_files, root, &stage.0, host)?;
+    evidence::copy_export(evidence_files, root, &stage.0, host, !backup)?;
     if let (Some(pins), Some(writer)) = (pins, writer) {
         pins.release(&writer)?;
     }
     drop(guard);
-    evidence::review_objects(review_objects, root, Some(&stage.0))?;
+    evidence::review_objects(review_objects, root, Some(&stage.0), !backup)?;
     for (path, bytes) in files {
         if let Some(relative) = path.strip_prefix('@') {
             if path == super::super::BUILTIN

@@ -181,6 +181,10 @@ impl SqliteCandidate {
         self.0.drain_writer().map_err(value_error)
     }
 
+    fn check_switch_back(&mut self, expected_uuid: &str) -> PyResult<()> {
+        self.0.check_switch_back(expected_uuid).map_err(value_error)
+    }
+
     fn review_revision<'py>(&self, py: Python<'py>, audit_id: &str) -> PyResult<Bound<'py, PyAny>> {
         to_python(py, &self.0.review_revision(audit_id).map_err(value_error)?)
     }

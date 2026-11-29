@@ -2,3 +2,10 @@
 /.lock
 /expense_ledger.ledger
 .DS_Store
+/.format3/
+/ledger.sqlite3*
+/.ledger.json.format3-tmp
+/.gitignore.format3-tmp
+/drafts/.activate-format3-*/
+/drafts/discard-format3-*/
+/drafts/.format3-switched-back/

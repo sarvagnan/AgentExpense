@@ -1,9 +1,10 @@
 """The server's explicit SQLite adapter and post-commit Queue projection."""
+from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 import secrets
 from threading import local
 
-from format3_store import connect, publish, revision
+from format3_store import connect, pinned_export, revision
 from ledger_lock import ledger_lock
 from ledger_manifest import ACTIVATION
 
@@ -27,8 +28,10 @@ def initialize(root, drafts, *, retain=False):
             _thread.backend = root, store
 
 
+@contextmanager
 def read_settings(settings):
-    return replace(settings, ledger=publish(settings.ledger))
+    with pinned_export(settings.ledger) as generation:
+        yield replace(settings, ledger=generation)
 
 
 def committed(settings):
@@ -88,17 +91,18 @@ def finish_drafts(store, drafts):
                 drafts.put(latest)
 
 
+@contextmanager
 def retention_reader(retention, settings):
     import json
     from retention_service import Retention
 
-    reader = read_settings(settings)
-    service = Retention(reader, retention.drafts, retention.clock)
-    service.statements = retention.statements
-    rows = json.loads((reader.ledger / 'ledger-format3.json').read_bytes())['tables']['entry_origins']
-    service.history.initial.update(row['entry_id'] for row in rows if row['first_root'])
-    service.history.times.update((row['entry_id'], row['addition_time']) for row in rows if row['addition_time'])
-    return service
+    with read_settings(settings) as reader:
+        service = Retention(reader, retention.drafts, retention.clock)
+        service.statements = retention.statements
+        rows = json.loads((reader.ledger / 'ledger-format3.json').read_bytes())['tables']['entry_origins']
+        service.history.initial.update(row['entry_id'] for row in rows if row['first_root'])
+        service.history.times.update((row['entry_id'], row['addition_time']) for row in rows if row['addition_time'])
+        yield service
 
 
 def set_time_limits(settings, retention, operation, body):
@@ -114,14 +118,14 @@ def set_time_limits(settings, retention, operation, body):
     request_hash = digest(body)
     when = utc(retention.clock).isoformat()
     local = client_context(body.get('client_time'), body.get('client_zone'))
-    with ledger_lock(settings.ledger):
+    with ledger_lock(settings.ledger), ExitStack() as reader_lease:
         store = write_store(settings.ledger)
         for event, result in store.receipts(operation):
             if event.get('retention_action') == 'settings-changed' and event.get('request_hash') == request_hash:
                 return {**result, 'replayed': True}
             raise ValueError('This operation id was used for a different action')
         versions, documents = store.snapshot()
-        reader = retention_reader(retention, settings)
+        reader = reader_lease.enter_context(retention_reader(retention, settings))
         key = versions['ledger'].split('/')
         if reader.settings.ledger.name != f'{key[1]}-{int(key[-1]):020}':
             raise ValueError('The ledger changed before the time limits could be applied.')

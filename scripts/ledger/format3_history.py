@@ -3,9 +3,11 @@ from collections import defaultdict
 from datetime import datetime, timezone
 import json
 import os
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 import re
+import shutil
 import subprocess
+import tempfile
 
 from audit import _older_audit_view
 from audit_changes import identities, unrecorded
@@ -18,10 +20,13 @@ TRASH = 'data/trash.json'
 OBJECT_ID = re.compile(r'[0-9a-f]{16}')
 
 
-def git(root, *args, binary=False):
+def git(root, *args, binary=False, index=None):
+    environment = {**os.environ, 'GIT_NO_LAZY_FETCH': '1'}
+    if index is not None:
+        environment['GIT_INDEX_FILE'] = str(index)
     return subprocess.check_output(
         ['git', '--no-optional-locks', '-C', str(root), *args],
-        stderr=subprocess.PIPE, text=not binary, env={**os.environ, 'GIT_NO_LAZY_FETCH': '1'},
+        stderr=subprocess.PIPE, text=not binary, env=environment,
     )
 
 
@@ -41,8 +46,14 @@ def checkpoint(root):
         commit = refs[0][0]['commit']
     else:
         commit = git(root, 'rev-parse', 'HEAD').strip()
-    if git(root, 'diff', '--no-ext-diff', '--no-textconv', '--name-only', commit, '--'):
-        raise ValueError('Expected a clean ledger checkpoint')
+    # Git diff can refresh and rewrite the index even with optional locks disabled.
+    original_index = root / git(root, 'rev-parse', '--git-path', 'index').strip()
+    with tempfile.TemporaryDirectory(prefix='agentexpense-checkpoint-index-') as folder:
+        index = Path(folder) / 'index'
+        if original_index.is_file():
+            shutil.copy2(original_index, index)
+        if git(root, 'diff', '--no-ext-diff', '--no-textconv', '--name-only', commit, '--', index=index):
+            raise ValueError('Expected a clean ledger checkpoint')
     untracked = git(root, 'ls-files', '--others', '--exclude-standard', '-z').split('\0')
     if any(path and path != '.lock' for path in untracked):
         raise ValueError('Expected a clean ledger checkpoint')

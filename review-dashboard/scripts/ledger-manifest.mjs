@@ -200,6 +200,12 @@ export function validate(value, schema, field = 'ledger.json', rootSchema = sche
   }
 }
 export async function readManifest(root = ledgerRoot()) {
+  try {
+    const pending = await readFile(path.join(root, '.format3/pending'), 'utf8');
+    if (pending.startsWith('switch-back-'))
+      throw new Error('SQLite switch-back is incomplete. Resume with make upgrade-ledger ARGS="--to 2 --from-recovery".');
+    throw new Error('SQLite activation or restore is incomplete. Resume or roll it back before opening the ledger.');
+  } catch (error) { if (error.code !== 'ENOENT') throw error; }
   let value;
   try { value = JSON.parse(await readFile(path.join(root, 'ledger.json'), 'utf8')); }
   catch (error) { if (error.code !== 'ENOENT') throw error; value = { format: 0 }; }

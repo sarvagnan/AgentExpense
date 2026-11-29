@@ -1,11 +1,18 @@
 """Shared host callbacks and selection of the activated SQLite adapter."""
+from contextlib import ExitStack, contextmanager
 from functools import lru_cache
 import fcntl
 from hashlib import file_digest
+import os
 from pathlib import Path
+import re
+import shutil
 
 from ledger_manifest import ACTIVATION, SQLITE_DATABASE, read_manifest, sqlite_identity
 from project_paths import APPLICATION_ROOT
+
+
+GENERATION = re.compile(r'[0-9a-f-]{36}-[0-9]{20}')
 
 
 class Compatibility:
@@ -53,22 +60,90 @@ def connect(root, *, maintenance=False, callbacks=None):
                            callbacks or Compatibility())
 
 
-def revision(root):
-    if state := sqlite_identity(root):
+def revision(root, *, maintenance=False):
+    if state := sqlite_identity(root, maintenance=maintenance):
         return f'{state[1]}-{state[2]:020}'
 
 
-def publish(root):
+@contextmanager
+def export_lock(root):
+    with (root / ACTIVATION / 'export.lock').open('a+b') as lease:
+        fcntl.flock(lease.fileno(), fcntl.LOCK_EX)
+        yield
+
+
+def generations(output):
+    return (path for path in output.iterdir()
+            if GENERATION.fullmatch(path.name) and path.is_dir() and not path.is_symlink())
+
+
+@contextmanager
+def generation_lock(path, operation):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, operation)
+        yield
+    finally:
+        os.close(fd)
+
+
+def require_idle_exports(output):
+    """Call under the publisher lock so no new readers can pin a generation."""
+    if output.is_dir():
+        for generation in generations(output):
+            try:
+                with generation_lock(generation, fcntl.LOCK_EX | fcntl.LOCK_NB):
+                    pass
+            except BlockingIOError:
+                raise ValueError('An export is in use. Retry after its reader finishes.') from None
+
+
+def prune_exports(output, current):
+    for old in generations(output):
+        if old.name == current:
+            continue
+        try:
+            with generation_lock(old, fcntl.LOCK_EX | fcntl.LOCK_NB):
+                shutil.rmtree(old)
+        except BlockingIOError:
+            continue
+
+
+@contextmanager
+def pinned_export(root, requested=None, *, maintenance=False):
+    """Keep the immutable projection available until its reader is finished."""
     root = Path(root)
     output = root / ACTIVATION / 'exports'
-    if version := revision(root):
-        generation = output / version
-        if generation.is_dir() and not generation.is_symlink():
-            return generation
-    # Dashboard, HTTP and the hledger subprocess can all need a newly
-    # committed generation. Queue the copy without taking a financial lock.
-    if version is None:
+    # Fail before opening the publication lock on an inactive or fenced ledger.
+    if not revision(root, maintenance=maintenance):
         raise ValueError('Expected an activated SQLite ledger')
-    with (output.parent / 'export.lock').open('a+b') as lease:
-        fcntl.flock(lease.fileno(), fcntl.LOCK_EX)
-        return Path(connect(root).publish(output))
+    if requested is not None and not GENERATION.fullmatch(requested):
+        raise ValueError('invalid_revision')
+    with ExitStack() as reader:
+        with export_lock(root):
+            current = revision(root, maintenance=maintenance)
+            if not current:
+                raise ValueError('Expected an activated SQLite ledger')
+            generation = output / (requested or current)
+            if not generation.is_dir() or generation.is_symlink():
+                if requested is not None and requested != current:
+                    raise ValueError('revision_unavailable')
+                generation = Path(connect(root, maintenance=maintenance).publish(output))
+                if requested is not None and generation.name != requested:
+                    raise ValueError('revision_unavailable')
+                current = generation.name
+            reader.enter_context(generation_lock(generation, fcntl.LOCK_SH))
+            if (output / current).is_dir():
+                prune_exports(output, current)
+        try:
+            yield generation
+        finally:
+            reader.close()
+            try:
+                with export_lock(root):
+                    if not (output.parent / 'pending').exists():
+                        current = revision(root)
+                        if current and current != generation.name and (output / current).is_dir():
+                            prune_exports(output, current)
+            except FileNotFoundError:
+                pass  # A completed switch-back removed the entire export tree.

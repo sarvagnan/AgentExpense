@@ -448,15 +448,33 @@ pub(super) fn copy_export(
     root: &Path,
     target: &Path,
     host: &impl Compatibility,
+    share: bool,
 ) -> Result<()> {
     for (path, digest, size) in files {
         let source = checked_path(root, &path)?;
         let output = checked_path(target, &path)?;
         dirs(output.parent().expect("evidence path has parent"))?;
-        fs::copy(source, &output)?;
+        if !share || !link_export(&source, &output)? {
+            fs::copy(source, &output)?;
+        }
         verify(&output, &digest, size, host)?;
     }
     Ok(())
+}
+
+fn link_export(source: &Path, output: &Path) -> Result<bool> {
+    match fs::hard_link(source, output) {
+        Ok(()) => Ok(true),
+        Err(error)
+            if matches!(
+                error.kind(),
+                ErrorKind::CrossesDevices | ErrorKind::Unsupported
+            ) =>
+        {
+            Ok(false)
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 pub(super) fn verify_export(db: &Connection, root: &Path, host: &impl Compatibility) -> Result<()> {
@@ -499,12 +517,17 @@ pub(super) fn review_objects(
     files: Vec<(String, u64)>,
     root: &Path,
     destination: Option<&Path>,
+    share: bool,
 ) -> Result<()> {
     for (digest, size) in files {
         let bytes = review_object(root, &digest, size)?;
         if let Some(destination) = destination {
-            let path = checked_path(destination, &format!("{REVIEW_OBJECTS}/{digest}"))?;
+            let name = format!("{REVIEW_OBJECTS}/{digest}");
+            let path = checked_path(destination, &name)?;
             dirs(path.parent().expect("review object path has a parent"))?;
+            if share && link_export(&checked_path(root, &name)?, &path)? {
+                continue;
+            }
             OpenOptions::new()
                 .write(true)
                 .create_new(true)

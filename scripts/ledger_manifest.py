@@ -15,6 +15,12 @@ ACTIVATION = '.format3'
 REVIEW_OBJECTS = ACTIVATION + '/review-evidence'
 
 
+def incomplete_format_change(pending):
+    if pending.is_file() and pending.read_text().startswith('switch-back-'):
+        return 'SQLite switch-back is incomplete. Resume with make upgrade-ledger ARGS="--to 2 --from-recovery".'
+    return 'SQLite activation or restore is incomplete. Resume or roll it back before opening the ledger.'
+
+
 def sqlite_identity(root, *, maintenance=False, standalone=False):
     """Discover an activated ledger without letting legacy readers open its files."""
     from contextlib import closing
@@ -26,7 +32,7 @@ def sqlite_identity(root, *, maintenance=False, standalone=False):
     if private.is_symlink() or pending.is_symlink():
         raise ValueError('Invalid SQLite maintenance directory.')
     if pending.exists() and not maintenance:
-        raise ValueError('SQLite activation or restore is incomplete. Resume or roll it back before opening the ledger.')
+        raise ValueError(incomplete_format_change(pending))
     marker = read_manifest(root, check_format=False)
     database = root / SQLITE_DATABASE
     if marker['format'] != 3:
@@ -155,9 +161,10 @@ def read_manifest(root=None, *, check_format=True):
     if type(version) is not int or version < 0:
         raise ValueError('Invalid ledger format.')
     if check_format:
-        if (root / ACTIVATION / 'pending').exists() or (
+        pending = root / ACTIVATION / 'pending'
+        if pending.exists() or (
                 version != 3 and (root / SQLITE_DATABASE).exists()):
-            raise ValueError('SQLite activation is incomplete. Resume or roll it back before opening the ledger.')
+            raise ValueError(incomplete_format_change(pending))
         if version < CURRENT_FORMAT:
             raise ValueError(f'This ledger uses format {version}; run make upgrade-ledger.')
         if version > CURRENT_FORMAT:

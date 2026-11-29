@@ -282,9 +282,39 @@ with `make core` and select a quiesced disposable Format 2 copy that includes
 its own repository history. Run `make upgrade-ledger ARGS="--dry-run --to 3 --rehearsal"`
 to compare the candidate, journal, hledger reports and dashboard. Run
 `make upgrade-ledger ARGS="--to 3"` to test the switch on that copy.
-The switch keeps an independent Format 2 recovery copy in `.format3/recovery`.
+The switch keeps the Format 2 tree and its repository in `.format3/recovery`.
+Matching historical evidence can share bytes inside `.format3/`. The recovery
+copy has its own bytes independent of live filed evidence.
 After an interruption, `ARGS="--to 3 --resume"` rebuilds from the restored
 Format 2 checkpoint and `ARGS="--to 3 --rollback"` restores the checkpoint.
+
+Before the first Format 3 write, stop the dashboard server and run
+`make upgrade-ledger ARGS="--to 2 --from-recovery"`. This restores the frozen
+tree, including the original ignore file and repository, and preserves
+`drafts/` and the ledger lock. Changes made by hand to the old working files
+while using Format 3 are outside the checkpoint, so save any you need first.
+Run the same command again if it is interrupted.
+
+Activation adds ignore rules for the database, its sidecars and private
+staging. You can inspect legacy history with `jj --ignore-working-copy log`
+or `git log` while the ledger uses Format 3. Use the app's SQLite writers for
+current ledger changes. The working files and repository still represent the
+old store, and checking out or restoring a legacy revision can overwrite the
+active format marker.
+
+Once Format 3 records any change, including audit-only work, switch-back
+refuses. To keep current financial data in Format 2, publish a verified
+snapshot as described below. Apply its Format 2 projection (the manifest,
+`data/`, extensions and filed evidence) to a separate checkout of the frozen
+repository. Leave its `data/additions/` in place so `make commit` can add the
+Format 2 audit record for the import. Keep the SQLite snapshot with the
+projected audit log, numbered history and historical review evidence.
+For disaster recovery, snapshot the current ledger first and list every
+post-activation change that would be discarded using
+`ledger-format3.json`'s `changes` and `change_items` tables. Include audit-only
+changes, evidence and out-of-store working files in that inventory. Restore
+the frozen tree to a separate location and verify it before selecting it
+as the active ledger.
 
 Use `scripts/ledger/format3_snapshot.py publish --root LEDGER --destination BACKUPS`
 in the locked server Python environment to publish a checked backup generation.

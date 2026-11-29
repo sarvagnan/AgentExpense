@@ -1,7 +1,7 @@
 """Disposable tests for the explicit SQLite cutover and its sealed recovery copies."""
 from argparse import Namespace
 from contextlib import closing
-from hashlib import sha256
+from hashlib import file_digest, sha256
 import io
 import json
 import os
@@ -16,10 +16,10 @@ from unittest.mock import patch
 
 from test_store_parity import APPLICATION, FIXTURES, generate_large, rust_module
 from audit import event, line_bytes, records
-from format3_activation import activate, CandidateError, quiesced
+from format3_activation import activate, CandidateError, quiesced, switch_back
 from format3_review import parent_diff, source as historical_source
 from format3_snapshot import publish_snapshot, verify_snapshot
-from format3_store import connect, publish, revision
+from format3_store import connect, pinned_export, revision
 from ledger_manifest import REVIEW_OBJECTS, read_manifest, sqlite_identity
 from settings import Settings
 from test_format3_writer import Compatibility as CrashHost, request_for, require_tools
@@ -36,6 +36,25 @@ def copy_fixture(name, root):
 
 def kill_at(point, action):
     action(lambda step: os._exit(91) if point == step else None)
+
+
+def fingerprint(root):
+    """Include the complete repository, empty directories, modes and file bytes."""
+    result = {}
+    for path in root.rglob('*'):
+        relative = path.relative_to(root)
+        if relative.parts[0] in ('drafts', '.lock'):
+            continue
+        mode = path.lstat().st_mode
+        if path.is_symlink():
+            data = os.readlink(path)
+        elif path.is_file():
+            with path.open('rb') as stream:
+                data = file_digest(stream, 'sha256').hexdigest()
+        else:
+            data = None
+        result[str(relative)] = (mode, data)
+    return result
 
 
 class Activation(unittest.TestCase):
@@ -57,19 +76,27 @@ class Activation(unittest.TestCase):
         roots.append(generate_large(['--dir', str(self.work / 'generated'), '--entries', '2000', '--no-repository']))
         for root in roots:
             with self.subTest(ledger=root.name):
+                original = fingerprint(root)
                 raw = (root / 'ledger.json').read_bytes()
                 activate(root)
                 before = sqlite_identity(root)
                 self.assertEqual(before[2], 1)
                 self.assertEqual((root / '.format3/recovery/ledger.json').read_bytes(), raw)
-                self.assertEqual(publish(root).name, revision(root))
+                with pinned_export(root) as generation:
+                    self.assertEqual(generation.name, revision(root))
                 activate(root)
                 self.assertEqual(sqlite_identity(root), before)
+                subprocess.run([sys.executable, str(APPLICATION / 'scripts/ledger/upgrade_ledger.py'),
+                                '--root', str(root), '--to', '2', '--from-recovery'],
+                               text=True, capture_output=True, check=True)
+                self.assertIsNone(sqlite_identity(root))
+                self.assertEqual(fingerprint(root), original)
 
     def test_process_death_and_activation_recovery(self):
-        for point in ('prepared', 'database', 'exports', 'marker', 'smoke', 'complete'):
+        for point in ('prepared', 'ignores', 'database', 'exports', 'marker', 'smoke', 'complete'):
             with self.subTest(point=point):
                 root = copy_fixture('empty', self.work / point)
+                original = fingerprint(root)
                 marker = (root / 'ledger.json').read_bytes()
                 self.child('activate', point, root)
                 if point == 'complete':
@@ -87,6 +114,7 @@ class Activation(unittest.TestCase):
                     self.assertEqual((root / 'ledger.json').read_bytes(), marker)
                     self.assertIsNone(sqlite_identity(root))
                     self.assertFalse((root / '.format3').exists())
+                    self.assertEqual(fingerprint(root), original)
 
     def test_process_death_during_rollback(self):
         for point in ('rollback_marker', 'rollback_database'):
@@ -98,6 +126,136 @@ class Activation(unittest.TestCase):
                     sqlite_identity(root)
                 activate(root, rollback=True)
                 self.assertEqual(read_manifest(root)['format'], 2)
+
+    def test_process_death_during_switch_back(self):
+        for step in ('fenced', 'checked', 'moving_live', 'removed', 'restoring',
+                     'restored', 'published', 'complete'):
+            with self.subTest(step=step):
+                root = copy_fixture('empty', self.work / step)
+                original = fingerprint(root)
+                activate(root)
+                self.child('switch_back', 'switch_back_' + step, root)
+                if step not in ('published', 'complete'):
+                    with self.assertRaisesRegex(ValueError, 'incomplete'):
+                        sqlite_identity(root)
+                switch_back(root)
+                self.assertEqual(fingerprint(root), original)
+                self.assertFalse((root / 'drafts/.format3-switched-back').exists())
+                self.assertIsNone(sqlite_identity(root))
+
+    def test_ignore_rules_and_switch_back_restore_the_repository(self):
+        from generate_large import init_repository
+
+        root = copy_fixture('empty', self.work / 'repository')
+        ignore = root / '.gitignore'
+        original_ignore = b'/drafts/\n/.lock\n/ledger.sqlite3*\n!/ledger.sqlite3\n# Original ignore file'
+        ignore.write_bytes(original_ignore)
+        init_repository(root)
+        original = fingerprint(root)
+        activate(root)
+        private = root / '.format3'
+        (private / 'large-fictional-evidence').write_bytes(b'x' * (1024 * 1024 + 1))
+        paths = ['.format3/large-fictional-evidence', 'ledger.sqlite3', 'ledger.sqlite3-wal',
+                 'ledger.sqlite3-shm', '.ledger.json.format3-tmp', '.gitignore.format3-tmp']
+        ignored = subprocess.check_output(['git', 'check-ignore', *paths], cwd=root, text=True)
+        self.assertEqual(ignored.splitlines(), paths)
+        state = subprocess.check_output(['jj', 'status'], cwd=root, text=True)
+        self.assertNotIn('ledger.sqlite3', state)
+        self.assertNotIn('.format3/', state)
+        self.assertEqual((private / 'recovery/.gitignore').read_bytes(), original_ignore)
+        switch_back(root)
+        restored = fingerprint(root)
+        self.assertEqual([path for path in sorted(original.keys() | restored.keys())
+                          if original.get(path) != restored.get(path)], [])
+
+    def test_switch_back_refuses_a_write_or_a_held_export(self):
+        from format3_server import change_name
+
+        root = copy_fixture('empty', self.work / 'written')
+        activate(root)
+        with patch('format3_activation.connect', return_value=object()):
+            with self.assertRaisesRegex(CandidateError, 'Run make core'):
+                switch_back(root)
+        with pinned_export(root):
+            with self.assertRaisesRegex(ValueError, 'export is in use'):
+                switch_back(root)
+        settings = Settings(ledger=root, dashboard_data=self.work / 'views')
+        change_name(settings, 'Fictional newer name')
+        state = sqlite_identity(root)
+        with self.assertRaisesRegex(ValueError, 'Export the current format 2 projection'):
+            switch_back(root)
+        self.assertEqual(sqlite_identity(root), state)
+        with pinned_export(root) as generation:
+            self.assertEqual(read_manifest(generation)['name'], 'Fictional newer name')
+
+    def test_activate_cleans_a_finished_switch_back_after_process_death(self):
+        root = copy_fixture('empty', self.work / 'activate-again')
+        activate(root)
+        self.child('switch_back', 'switch_back_published', root)
+        activate(root)
+        self.assertFalse((root / 'drafts/.format3-switched-back').exists())
+        switch_back(root)
+        self.assertIsNone(sqlite_identity(root))
+
+    def test_switch_back_invalidates_an_open_writer(self):
+        root = copy_fixture('empty', self.work / 'stale-store')
+        activate(root)
+        store = connect(root)
+        versions, _ = store.snapshot()
+        request = request_for(root / '.format3/recovery', versions)
+        switch_back(root)
+        with self.assertRaisesRegex(ValueError, 'database was replaced'):
+            store.apply(*request)
+
+    def test_compatibility_exports_share_evidence_and_prune_after_release(self):
+        from format3_server import change_name
+
+        root = copy_fixture('asha', self.work / 'shared')
+        activate(root)
+        evidence = next(path for path in (root / 'Bills').rglob('*') if path.is_file())
+        relative = evidence.relative_to(root)
+        recovery = root / '.format3/recovery' / relative
+        settings = Settings(ledger=root, dashboard_data=self.work / 'views')
+        with pinned_export(root) as first:
+            self.assertTrue(evidence.samefile(first / relative))
+            self.assertFalse(evidence.samefile(recovery))
+            change_name(settings, 'Fictional second revision')
+            with pinned_export(root) as second:
+                self.assertTrue(evidence.samefile(second / relative))
+                self.assertEqual((first / relative).read_bytes(), evidence.read_bytes())
+                change_name(settings, 'Fictional third revision')
+                with pinned_export(root) as latest:
+                    self.assertEqual({child.name for child in latest.parent.iterdir() if child.is_dir()},
+                                     {first.name, second.name, latest.name})
+                self.assertTrue(second.is_dir())
+            self.assertFalse(second.exists())
+            self.assertTrue(first.is_dir())
+        self.assertFalse(first.exists())
+        self.assertTrue(latest.is_dir())
+        backup = publish_snapshot(root, self.work / 'backup')
+        self.assertFalse(evidence.samefile(backup / relative))
+
+    def test_check_diffs_pruned_generations_using_history(self):
+        from second_check import sqlite_changed_entries
+
+        incarnation = '00000000-0000-4000-8000-000000000001'
+        target = self.work / f'{incarnation}-{4:020}'
+        target.mkdir()
+        new = dict(id='fictional', date='2026-11-29', description='Updated description',
+                   postings=[dict(account='Expenses:Supplies')])
+        old = {**new, 'description': 'Original description'}
+        rows = [dict(change_number=2, object_kind='trash', object_id=new['id'],
+                     before=dict(path='data/expenses/2026.json', value=old)),
+                dict(change_number=3, object_kind='entry', object_id=new['id'],
+                     before=dict(path='data/trash.json', value=old))]
+        (target / 'ledger-format3.json').write_text(json.dumps(
+            dict(tables=dict(entries=[dict(body=new)], change_items=rows))))
+        self.assertEqual(sqlite_changed_entries(target, f'{incarnation}-{1:020}'),
+                         [dict(id='fictional', date=new['date'], description=new['description'],
+                               accounts=['Expenses:Supplies'], added=False)])
+        self.assertTrue(sqlite_changed_entries(target, f'{incarnation}-{2:020}')[0]['added'])
+        self.assertEqual(sqlite_changed_entries(target, target.name), [])
+        self.assertIsNone(sqlite_changed_entries(target, f'{incarnation}-{5:020}'))
 
     def test_smoke_failure_restores_source(self):
         root = copy_fixture('asha', self.work / 'failed')
@@ -213,7 +371,12 @@ class Activation(unittest.TestCase):
             self.assertEqual(db.execute('SELECT count(*) FROM review_evidence WHERE sha256=?',
                                         (sha256(original).hexdigest(),)).fetchone(), (2,))
         relative = Path(REVIEW_OBJECTS) / sha256(original).hexdigest()
-        self.assertEqual((publish(root) / relative).read_bytes(), original)
+        with pinned_export(root) as generation:
+            self.assertEqual((generation / relative).read_bytes(), original)
+            self.assertTrue((generation / relative).samefile(root / relative))
+        frozen = root / '.format3/recovery/Bills/same-bytes.txt'
+        self.assertTrue(frozen.samefile(root / relative))
+        self.assertFalse(frozen.samefile(root / 'Bills/same-bytes.txt'))
         snapshot = publish_snapshot(root, self.work / 'archive-backup')
         self.assertEqual((snapshot / relative).read_bytes(), original)
         restored = self.work / 'archive-restored'
@@ -261,7 +424,8 @@ class Activation(unittest.TestCase):
         self.assertNotEqual(restored[1], before[1])
         self.assertEqual(evidence.read_bytes(), original)
         self.assertEqual(dashboard.read_text(), previous_view)
-        self.assertEqual(read_manifest(publish(root))['name'], read_manifest(root / '.format3/recovery')['name'])
+        with pinned_export(root) as generation:
+            self.assertEqual(read_manifest(generation)['name'], read_manifest(root / '.format3/recovery')['name'])
         corrupt = backup / evidence.relative_to(root)
         corrupt.write_bytes(b'wrong bytes')
         with self.assertRaisesRegex(CandidateError, 'hashes differ'):
@@ -285,7 +449,8 @@ class Activation(unittest.TestCase):
                        capture_output=True, text=True, check=True)
         self.assertEqual(sqlite_identity(new)[::2], sqlite_identity(root)[::2])
         self.assertNotEqual(sqlite_identity(new)[1], sqlite_identity(root)[1])
-        self.assertEqual(read_json(publish(new) / 'ledger.json'), documents['ledger.json'])
+        with pinned_export(new) as generation:
+            self.assertEqual(read_json(generation / 'ledger.json'), documents['ledger.json'])
 
     def test_saved_payment_and_receipt_projection_replay_once(self):
         from drafts import Drafts
@@ -341,7 +506,8 @@ class Activation(unittest.TestCase):
             self.assertEqual(client.get('/api/data-status').json()['ready'], revision(root))
             self.assertEqual(app.state.ledger_check.read()['commit'], revision(root))
             self.assertEqual(app.state.ledger_check.read()['outcome'], 'pass')
-            row = records(publish(root))[-1]
+            with pinned_export(root) as generation:
+                row = records(generation)[-1]
             self.assertEqual((row['incarnation'], row['change_number']), sqlite_identity(root)[1:])
             self.assertNotIn('change_id', row)
 
@@ -382,5 +548,7 @@ if __name__ == '__main__':
     root = Path(path)
     if mode in ('publish', 'backup'):
         getattr(connect(root, callbacks=CrashHost(point)), mode)(root / point)
+    elif mode == 'switch_back':
+        kill_at(point, lambda fault: switch_back(root, fault=fault))
     else:
         kill_at(point, lambda fault: activate(root, rollback=mode == 'rollback', fault=fault))

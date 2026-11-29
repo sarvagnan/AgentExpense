@@ -301,29 +301,52 @@ def snapshot(root: Path, commit: str, base: str | None, hledger: str, work: Path
     return result
 
 
+def sqlite_changed_entries(target, base):
+    from format3_store import GENERATION
+
+    if not base or not GENERATION.fullmatch(base):
+        return None
+    incarnation, _, number = base.rpartition('-')
+    current, _, latest = target.name.rpartition('-')
+    number = int(number)
+    if incarnation != current or not 1 <= number <= int(latest):
+        return None
+    tables = json.loads((target / 'ledger-format3.json').read_bytes())['tables']
+    before = {}
+    for change in tables['change_items']:
+        if change['change_number'] <= number or change['object_kind'] not in ('entry', 'trash'):
+            continue
+        original = change['before']
+        if original and original['path'].startswith('data/expenses/'):
+            before.setdefault(change['object_id'], original['value'])
+        else:
+            before.setdefault(change['object_id'], None)
+    changed = []
+    for row in tables['entries']:
+        entry = row['body']
+        identity = entry['id']
+        if identity in before and before[identity] != entry:
+            changed.append(dict(id=identity, date=entry['date'], description=entry['description'],
+                                accounts=sorted({p['account'] for p in entry['postings']}),
+                                added=before[identity] is None))
+    return sorted(changed, key=lambda e: (e['date'], e['id']), reverse=True)
+
+
 def sqlite_snapshot(root, base, hledger):
-    from format3_store import publish
-    from store import entries, load
+    from format3_store import pinned_export
     from time import perf_counter
 
     start = perf_counter()
-    target = publish(root)
-    journal = target / JOURNAL
-    ok, output = run_hledger(hledger, journal)
-    result = dict(commit=target.name, ok=ok, output=output, seconds=round(perf_counter() - start, 3))
-    if not ok:
-        previous = target.parent / base if base and re.fullmatch(r'[0-9a-f-]{36}-[0-9]{20}', base) else None
-        changed = None
-        if previous and previous.is_dir():
-            before = {e['id']: e for e in entries(load(previous))}
-            changed = [dict(id=e['id'], date=e['date'], description=e['description'],
-                            accounts=sorted({p['account'] for p in e['postings']}), added=e['id'] not in before)
-                       for e in entries(load(target)) if before.get(e['id']) != e]
-            changed.sort(key=lambda e: (e['date'], e['id']), reverse=True)
-        reason = json_check(target)
-        result.update(finding=finding(output, journal.read_text(), str(journal)), json_check=reason,
-                      app_problem=reason is None, changed=changed, base_missing=base is not None and changed is None)
-    return result
+    with pinned_export(root) as target:
+        journal = target / JOURNAL
+        ok, output = run_hledger(hledger, journal)
+        result = dict(commit=target.name, ok=ok, output=output, seconds=round(perf_counter() - start, 3))
+        if not ok:
+            changed = sqlite_changed_entries(target, base)
+            reason = json_check(target)
+            result.update(finding=finding(output, journal.read_text(), str(journal)), json_check=reason,
+                          app_problem=reason is None, changed=changed, base_missing=base is not None and changed is None)
+        return result
 
 
 def main(argv: list[str] | None = None) -> int:

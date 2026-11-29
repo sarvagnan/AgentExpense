@@ -13,6 +13,8 @@ mod rows;
 mod verify;
 
 use std::collections::BTreeSet;
+use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -70,6 +72,7 @@ pub trait Compatibility {
 
 pub struct Format3<H> {
     db: Connection,
+    database: (PathBuf, u64, u64),
     root: PathBuf,
     host: H,
     baseline: Option<(String, i64, verify::Checked)>,
@@ -127,6 +130,7 @@ fn versions(db: &Connection, keys: impl IntoIterator<Item = impl AsRef<str>>) ->
 impl<H: Compatibility> Format3<H> {
     /// Open an explicit candidate. This never discovers or activates a writer.
     pub fn open(database: &Path, root: &Path, host: H) -> Result<Self> {
+        let file = fs::metadata(database)?;
         let db = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         db.busy_timeout(Duration::from_secs(2))?;
         db.pragma_update(None, "foreign_keys", true)?;
@@ -135,6 +139,7 @@ impl<H: Compatibility> Format3<H> {
         versions(&db, DOMAINS)?;
         Ok(Self {
             db,
+            database: (database.canonicalize()?, file.dev(), file.ino()),
             root: root.canonicalize()?,
             host,
             baseline: None,
@@ -163,6 +168,7 @@ impl<H: Compatibility> Format3<H> {
 
     pub fn recover_evidence(&self) -> Result<()> {
         let _guard = evidence::guard(&self.root)?;
+        writable(&self.root, &self.database)?;
         evidence::recover(&self.db, &self.root, &self.host, None)
     }
 
@@ -186,7 +192,7 @@ impl<H: Compatibility> Format3<H> {
         evidence::verify_export(&read, &self.root, &self.host)?;
         let review_objects = evidence::review_index(&read)?;
         read.commit()?;
-        evidence::review_objects(review_objects, &self.root, None)?;
+        evidence::review_objects(review_objects, &self.root, None, false)?;
         self.baseline = Some((incarnation, number, checked));
         Ok(())
     }
@@ -224,6 +230,33 @@ impl<H: Compatibility> Format3<H> {
         Ok(())
     }
 
+    /// Called after fencing writes. Drain transactions and file operations before
+    /// comparing the current revision to the imported baseline.
+    pub fn check_switch_back(&mut self, expected_uuid: &str) -> Result<()> {
+        let _guard = evidence::guard(&self.root)?;
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (uuid, incarnation, number) = state(&tx)?;
+        if uuid != expected_uuid {
+            return Err(invalid(
+                "The format 2 recovery copy belongs to another ledger",
+            ));
+        }
+        let baseline: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM changes WHERE number=1 AND kind='baseline' AND incarnation=?)",
+            [incarnation],
+            |row| row.get(0),
+        )?;
+        if number != 1 || !baseline {
+            return Err(invalid(
+                "Format 3 has committed changes or was restored from a backup. Export the current format 2 projection as a new commit, or see migrations/README.md for disaster recovery and how to inventory what restoring the checkpoint would discard.",
+            ));
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn review_revision(&self, audit_id: &str) -> Result<Option<Value>> {
         history::review_revision(&self.db, audit_id)
     }
@@ -241,10 +274,16 @@ impl<H: Compatibility> Format3<H> {
     }
 }
 
-fn writable(root: &Path) -> Result<()> {
+fn writable(root: &Path, database: &(PathBuf, u64, u64)) -> Result<()> {
     let private = root.join(".format3");
     if private.join("pending").exists() || private.join("update").exists() {
         return Err(invalid("The ledger is in format 3 maintenance"));
+    }
+    let (path, dev, ino) = database;
+    if !fs::metadata(path).is_ok_and(|file| (file.dev(), file.ino()) == (*dev, *ino)) {
+        return Err(invalid(
+            "The format 3 database was replaced. Reopen the ledger.",
+        ));
     }
     Ok(())
 }
@@ -271,7 +310,7 @@ impl<H: Compatibility> Format3<H> {
         }
         let mut evidence_guard = None;
         let result = backend((|| {
-            writable(&self.root)?;
+            writable(&self.root, &self.database)?;
             let op = &plan.receipt.operation_id;
             if op.len() != 32
                 || !op
@@ -296,7 +335,9 @@ impl<H: Compatibility> Format3<H> {
 
             let mut prepared = None;
             if !plan.evidence.is_empty() {
-                evidence_guard = Some(evidence::guard(&self.root)?);
+                let guard = evidence::guard(&self.root)?;
+                writable(&self.root, &self.database)?;
+                evidence_guard = Some(guard);
                 evidence::recover(&self.db, &self.root, &self.host, Some(op))?;
                 if let Some(receipt) = history::receipt(&self.db, op, &hash)? {
                     return Ok(Ok(receipt));
@@ -313,7 +354,7 @@ impl<H: Compatibility> Format3<H> {
             let tx = self
                 .db
                 .transaction_with_behavior(TransactionBehavior::Immediate)?;
-            writable(&self.root)?;
+            writable(&self.root, &self.database)?;
             if let Some(receipt) = history::receipt(&tx, op, &hash)? {
                 return Ok(Ok(receipt));
             }
