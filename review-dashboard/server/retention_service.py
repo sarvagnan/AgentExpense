@@ -19,7 +19,7 @@ import format1
 from rules_service import policy, digest, rule_changes, ignored_entries
 from store import load, entries
 from transactions import Transaction, LedgerBusy, clean, refresh
-from write_commands import plan_settings
+from write_commands import WriteRefusal, plan_format2, plan_settings, versions
 # Server and ledger modules share a name, so load the small common contract explicitly.
 from importlib.util import spec_from_file_location, module_from_spec
 from settings import APPLICATION
@@ -74,6 +74,27 @@ def file_plan(documents, root, entry, reserved=()):
     return owned, kept
 
 
+def paid_bill(lines, entry_id):
+    return format1.bill(next((r['bill'] for r in reversed(lines)
+                             if r['kind']=='rule' and r.get('rule_action')=='bill-paid'
+                             and r.get('entry_id')==entry_id),None))
+
+
+def restore_index(rows, entry, index):
+    date=entry['date']
+    first=next((i for i,e in enumerate(rows) if e['date']>=date),len(rows))
+    last=next((i for i,e in enumerate(rows) if e['date']>date),len(rows))
+    return max(first,min(index,last))
+
+
+def path_error(check, *args):
+    try:
+        check(*args)
+    except ValueError as error:
+        return str(error)
+    return None
+
+
 class RetentionRecords(SettingsRecords):
     def __init__(self, root):
         super().__init__(root)
@@ -108,18 +129,20 @@ class Retention:
         link=entry.get('rule')
         rule=next((r for r in docs[root/'data/forecast.json'] if r['id']==(link or {}).get('id')),None)
         if rule and not any(e['id']!=entry['id'] and e.get('rule')==link for e in entries(docs)):
-            bill=format1.bill(next((r['bill'] for r in reversed(lines) if r['kind']=='rule' and r.get('rule_action')=='bill-paid' and r.get('entry_id')==entry['id']),None))
+            bill=paid_bill(lines,entry['id'])
             if bill: reserved=[s for s in bill['evidence'] if s not in (rule['bill'] or {}).get('evidence',[])]
         owned, kept=file_plan(docs, root, entry,reserved)
         return dict(entry_id=entry['id'],description=entry['description'],version=entry_hash(entry),offered=reason is None,reason=reason,lock='statement' if coverage(docs,root,entry) else 'clock',added_at=added,delete_until=until,restore_until=(utc(self.clock)+timedelta(days=settings['trash_days'])).isoformat(),limits=settings,files=owned,kept=kept,rule=entry.get('rule'))
 
-    def listing(self):
-        root=self.settings.ledger; settings=limits(read_manifest(root))
-        docs=load(root)
+    def listing(self, *, documents=None, settings=None, runtime=None):
+        root=self.settings.ledger; settings=settings if settings is not None else limits(read_manifest(root))
+        docs=documents if documents is not None else load(root)
+        if runtime is None:
+            runtime=(self.drafts.all(include_discarded=True), self.statements.all() if self.statements else [])
+        drafts,statements=runtime
         rows=[dict(id=item['id'],kind='entry',description=item['entry']['description'],removed_at=item['removed-at'],reason=item['reason'],owned_files=[f['original'] for f in item['files']],kept_files=[f['path'] for f in item['kept']],files=[f['original'] for f in item['files']]+[f['path'] for f in item['kept']],entry_id=item['entry']['id']) for item in docs.get(root/'data/trash.json', [])]
-        rows += [dict(id=d['id'],kind='queue',description=d['text'] or (d.get('correction') or {}).get('before',{}).get('description') or (d['files'][0]['original_name'] if d['files'] else 'Files only'),removed_at=d['trashed_at'],reason=d.get('trash_reason','Discarded'),files=[f['original_name'] for f in d['files']]) for d in self.drafts.all(include_discarded=True) if d.get('trashed_at')]
-        if self.statements:
-            rows += [dict(id=s['id'],kind='statement',description=s['original_name'],removed_at=s['trashed_at'],reason=s.get('trash_reason','Discarded'),files=[s['original_name']]) for s in self.statements.all() if s.get('trashed_at')]
+        rows += [dict(id=d['id'],kind='queue',description=d['text'] or (d.get('correction') or {}).get('before',{}).get('description') or (d['files'][0]['original_name'] if d['files'] else 'Files only'),removed_at=d['trashed_at'],reason=d.get('trash_reason','Discarded'),files=[f['original_name'] for f in d['files']]) for d in drafts if d.get('trashed_at')]
+        rows += [dict(id=s['id'],kind='statement',description=s['original_name'],removed_at=s['trashed_at'],reason=s.get('trash_reason','Discarded'),files=[s['original_name']]) for s in statements if s.get('trashed_at')]
         for row in rows: row['expires_at']=(datetime.fromisoformat(row['removed_at'])+timedelta(days=settings['trash_days'])).isoformat()
         return dict(items=sorted(rows,key=lambda x:(x['removed_at'],x['id']),reverse=True),limits=settings)
 
@@ -180,6 +203,183 @@ class Retention:
                     for key in change.get('remove_keys',[]): draft.pop(key,None)
                     draft.update(change['values']);self.drafts.put(draft)
 
+    def plan_write(self, docs, lines, body, context, now, hashed):
+        """Pin host facts, including ignored Queue records, before asking the core to plan."""
+        root=self.settings.ledger; action=body['action']; expired=[]
+        command=dict(action=action.replace('-','_'),reason=body.get('reason',''),request_hash=hashed)
+        if action=='delete':
+            command.update(entry_id=body.get('entry_id'),version=body.get('version'))
+        elif action=='remove':
+            command['items']=body.get('items')
+        else:
+            command['item_id']=body.get('item_id')
+
+        def read_draft(identity, remember):
+            draft=self.drafts.get(identity,include_discarded=True,release_expired_claim=False)
+            if draft.get('claim') and datetime.fromisoformat(draft['claim']['expires_at'])<=self.drafts.clock():
+                self.drafts.release_claim(draft)
+                if remember: expired.append(identity)
+            return draft
+
+        def read_runtime(remember=False):
+            with self.drafts.mutex:
+                if action.startswith('queue-'):
+                    identity=body.get('item_id','')
+                    try:
+                        return dict(kind='queue',record=read_draft(identity,remember))
+                    except FileNotFoundError:
+                        if self.statements:
+                            try:
+                                statement=self.statements.get(identity,include_discarded=True)
+                                # The published data view can decorate the receipt while
+                                # the session record itself is unchanged.
+                                statement.pop('result',None)
+                                return dict(kind='statement',record=statement)
+                            except FileNotFoundError:
+                                pass
+                    return None
+                drafts=[read_draft(path.parent.name,remember) for path in sorted(self.drafts.root.glob('*/draft.json'))]
+                if action=='delete':
+                    return [dict(id=d['id'],receipt_reading=d['receipt_reading']) for d in drafts
+                            if d.get('receipt_reading',{}).get('entry_id')==body.get('entry_id')]
+                selected=body['items']
+                return ([d for d in drafts if d['id'] in selected and d.get('trashed_at')],
+                        [s for s in self.statements.all() if s['id'] in selected and s.get('trashed_at')] if self.statements else [])
+
+        def read_versions(expected):
+            current=versions(root)
+            if 'retention_runtime' in expected:
+                current['retention_runtime']=digest(read_runtime())
+            return current
+
+        def pin_runtime(expected):
+            state=read_runtime(remember=True)
+            expected['retention_runtime']=digest(state)
+            return state
+
+        def snapshot():
+            expected=versions(root)
+            if action=='delete':
+                facts=self.delete_facts(docs,lines,body)
+                if facts.get('added_at') and not facts['expired'] and not facts['coverage'] and not any(facts['files'].values()):
+                    facts['receipt_readings']=pin_runtime(expected)
+            elif action=='restore':
+                facts=self.restore_facts(docs,lines,body)
+            elif action=='remove':
+                selected=body.get('items')
+                valid=isinstance(selected,list) and bool(selected) and len(set(selected))==len(selected)
+                state=pin_runtime(expected) if valid else None
+                facts=self.remove_facts(docs,body,limits(read_manifest(root)),state)
+            else:
+                days=limits(read_manifest(root))['trash_days']
+                facts=dict(kind='queue',item=pin_runtime(expected),statements_available=self.statements is not None,
+                           discard_until=(now+timedelta(days=days)).isoformat() if action=='queue-discard' else '')
+            documents={} if facts['kind']=='queue' else {str(path.relative_to(root)):value for path,value in docs.items()}
+            return dict(versions=expected,documents=documents,retention=facts)
+
+        def release_expired_claims():
+            # Draft reads lazily release old leases. Defer their writes until
+            # the selected backend has finished planning and checked its pins.
+            for identity in expired:
+                try: self.drafts.get(identity,include_discarded=True)
+                except FileNotFoundError: pass
+
+        try:
+            native=plan_format2('retention',command,snapshot,context,read_versions)
+        except WriteRefusal:
+            if action=='remove' or action.startswith('queue-'):
+                release_expired_claims()
+            raise
+        if native is None:
+            return None
+
+        def apply(persist):
+            def commit(plan):
+                release_expired_claims()
+                return persist(plan)
+            return native(commit)
+        return apply
+
+    def delete_facts(self, docs, lines, body):
+        root=self.settings.ledger
+        entry=next((e for e in entries(docs) if e['id']==body.get('entry_id')),None)
+        version=entry_hash(entry) if entry else None
+        facts=dict(kind='delete',current_version=version,expired=False,files={},receipt_readings=[])
+        if not entry or version!=body.get('version'):
+            return facts
+        self.history.refresh()
+        added=self.history.get(entry['id'],lines)
+        days=limits(read_manifest(root))['delete_days']
+        facts.update(added_at=added, coverage=coverage(docs,root,entry),
+                     expired=bool(added and utc(self.clock)>=datetime.fromisoformat(added)+timedelta(days=days)),
+                     files={source:path_error(safe_evidence,root,source) for source in entry['evidence'] if source.startswith('Bills/')})
+        if facts['coverage'] or not added or facts['expired'] or any(facts['files'].values()):
+            return facts
+        if entry['rule']:
+            candidate=[e for e in entries(docs) if e['id']!=entry['id']]
+            if not any(e['rule']==entry['rule'] for e in candidate):
+                facts['paid_bill']=paid_bill(lines,entry['id'])
+            facts['estimate']=self.estimate_facts(docs,lines,entry,candidate)
+        return facts
+
+    def restore_facts(self, docs, lines, body):
+        root=self.settings.ledger
+        item=next((i for i in docs[root/'data/trash.json'] if i['id']==body.get('item_id')),None)
+        facts=dict(kind='restore',files={})
+        if item is None:
+            return facts
+        entry=item['entry']
+        facts['coverage']=coverage(docs,root,entry,restoring=True)
+        if facts['coverage']:
+            return facts
+        for file in item['files']:
+            facts['files'][file['stored']]=path_error(self.trash_file,file['stored'])
+            target=root/file['original']
+            facts['files'][file['original']]=(
+                'The original evidence path is occupied; restore cannot replace it'
+                if target.exists() or target.is_symlink() else path_error(self.safe_target,target))
+        for file in item['kept']:
+            facts['files'][file['path']]=path_error(safe_evidence,root,file['path'])
+        if not any(facts['files'].values()) and entry['rule']:
+            path=root/f"data/expenses/{entry['date'][:4]}.json"
+            rows=list(docs.get(path,[])); rows.insert(restore_index(rows,entry,item['index']),entry)
+            facts['paid_bill']=paid_bill(lines,entry['id'])
+            facts['estimate']=self.estimate_facts({**docs,path:rows},lines,entry)
+        return facts
+
+    def estimate_facts(self, docs, lines, entry, candidate=None):
+        """Use the shared recurring-payment selector and exact decimal estimate."""
+        link=entry['rule'];root=self.settings.ledger
+        rule=next((r for r in docs[root/'data/forecast.json'] if link and r['id']==link['id']),None)
+        if not rule or rule['amount']!='varies':
+            return None
+        from recurring import recompute_estimate
+        projected=deepcopy(rule)
+        ignored=ignored_entries(lines)
+        actual=entries(docs) if candidate is None else candidate
+        recompute_estimate(projected,[e for e in actual if e['id'] not in ignored],docs[root/'data/accounts.json']['accounts'])
+        return dict(postings=[p['amount'] for p in projected['postings']])
+
+    def remove_facts(self, docs, body, settings, runtime):
+        facts=dict(kind='remove',selection_valid=runtime is not None,listing=[],trash_files={},bill_files=[])
+        if runtime is None:
+            return facts
+        root=self.settings.ledger; selected=body['items']
+        listing=self.listing(documents=docs,settings=settings,runtime=runtime)['items']
+        facts['listing']=[item for item in listing if item['id'] in selected]
+        listed={item['id']:item for item in facts['listing']}
+        if any(identity not in listed for identity in selected):
+            return facts
+        for item in docs[root/'data/trash.json']:
+            if item['id'] in selected:
+                for file in item['files']:
+                    facts['trash_files'][file['stored']]=path_error(self.trash_file,file['stored'])
+        removed_sources={source for identity in selected for source in listed[identity]['files']
+                         if listed[identity]['kind']=='entry' and source.startswith('Bills/')}
+        facts['bill_files']=[dict(path=source,error=path_error(safe_evidence,root,source))
+                             for source in removed_sources if (root/source).is_file()]
+        return facts
+
     def operate(self, op_id, body):
         if not re.fullmatch('[a-f0-9]{32}',op_id): raise ValueError('Use a unique operation id')
         if not isinstance(body,dict) or set(body)-{'action','entry_id','version','item_id','items','reason','limits','confirmation_token','client_time','client_zone'}: raise ValueError('Unknown retention field')
@@ -194,8 +394,15 @@ class Retention:
                 return {**prior['result'],'replayed':True}
             if not clean(root): raise LedgerBusy('Waiting for a clean ledger before changing retention')
             docs=load(root); before_rules=deepcopy(docs[root/'data/forecast.json']); trash=docs.setdefault(root/'data/trash.json',[]); selected=[]; details={}; result={}; title=''; event_action=action
-            native = None
-            if action=='delete':
+            def planning_context():
+                return dict(time=now.isoformat(), **context, actor='user', operation_id=op_id,
+                            audit_id=secrets.token_hex(16), saved_local=saved_local(dict(created_at=now.isoformat(), **context)))
+
+            native = self.plan_write(docs,lines,body,planning_context,now,hashed) if action in (
+                'delete','restore','remove','queue-discard','queue-restore') else None
+            if native:
+                pass  # The checked adapter applies the plan below.
+            elif action=='delete':
                 entry=next((e for e in entries(docs) if e['id']==body.get('entry_id')),None);require_version(entry,body.get('version'))
                 status=self.entry_status(docs,entry,lines)
                 if not status['offered']: raise ValueError(status['reason'])
@@ -207,7 +414,7 @@ class Retention:
                     if not others:
                         rule['date']=rule['schedule']['from']=min(rule['date'],link['occurrence'])
                         rule['date']=rule['schedule']['from']=occurrence(rule)
-                        bill=format1.bill(next((r['bill'] for r in reversed(lines) if r['kind']=='rule' and r.get('rule_action')=='bill-paid' and r.get('entry_id')==entry['id']),None))
+                        bill=paid_bill(lines,entry['id'])
                         if bill:
                             if rule['bill'] and rule['bill']!=bill: raise ValueError('A newer bill is saved; remove it before deleting this payment')
                             rule['bill']=deepcopy(bill);rule['date']=rule['schedule']['from']=bill['occurrence']
@@ -246,16 +453,15 @@ class Retention:
                     for f in item['kept']: safe_evidence(root,f['path'])
                     rows=docs.setdefault(root/f"data/expenses/{entry['date'][:4]}.json",[])
                     # Reinsert at its original same-day position, never after a closing assertion.
-                    first=next((i for i,e in enumerate(rows) if e['date']>=entry['date']),len(rows));last=next((i for i,e in enumerate(rows) if e['date']>entry['date']),len(rows))
-                    rows.insert(max(first,min(item['index'],last)),entry)
+                    rows.insert(restore_index(rows,entry,item['index']),entry)
                     for identity,links in item['duplicate-links'].items():
                         other=next((e for e in entries(docs) if e['id']==identity),None)
                         if other: other['possible-duplicate-of']=sorted({p['id']:p for p in [*other['possible-duplicate-of'],*links] if any(e['id']==p['id'] for e in entries(docs))}.values(),key=lambda p:p['id'])
                     if entry['rule']:
                         from recurring import advance
                         rule=next(r for r in docs[root/'data/forecast.json'] if r['id']==entry['rule']['id'])
-                        paid_bill=format1.bill(next((r['bill'] for r in reversed(lines) if r['kind']=='rule' and r.get('rule_action')=='bill-paid' and r.get('entry_id')==entry['id']),None))
-                        if paid_bill and rule['bill']==paid_bill: rule['bill']=None
+                        bill=paid_bill(lines,entry['id'])
+                        if bill and rule['bill']==bill: rule['bill']=None
                         through=max([entry['rule']['occurrence'],*[e['rule']['occurrence'] for e in entries(docs) if (e['rule'] or {}).get('id')==rule['id']]])
                         # An intervening rule edit or newer bill may already put
                         # its next occurrence beyond this restored payment.
@@ -324,8 +530,7 @@ class Retention:
                     root, 'retention',
                     dict(action='set_time_limits', limits=body['limits'], reason=reason, request_hash=hashed,
                          confirmation_token=body.get('confirmation_token')),
-                    lambda: dict(time=now.isoformat(), **context, actor='user', operation_id=op_id,
-                                 audit_id=secrets.token_hex(16), saved_local=saved_local(dict(created_at=now.isoformat(), **context))),
+                    planning_context,
                     lambda _: preview)
                 token=preview.pop('confirmation_token')
                 if not native:
@@ -336,7 +541,7 @@ class Retention:
             else: raise ValueError('Unknown retention action')
             # No empty trash file is introduced by record-only outcomes/settings.
             if not trash and not (root/'data/trash.json').exists(): docs.pop(root/'data/trash.json')
-            def persist(record, result, message):
+            def persist(record, result, message, *, moves, removals, runtime):
                 operation=dict(id=op_id,runtime_pending=runtime);store.put(operation);tx=Transaction(self.settings,store,operation)
                 result=tx.publish(docs,record,result,fd,message,moves=moves,removals=removals)
                 self.runtime(runtime);operation.pop('runtime_pending',None);store.put(operation)
@@ -344,8 +549,13 @@ class Retention:
 
             if native:
                 def apply(plan):
+                    if any(e['action'] not in ('move','remove') for e in plan['evidence']):
+                        raise RuntimeError('Unsupported retention evidence operation')
                     docs.update((root / path, value) for path, value in plan['documents'].items())
-                    return persist(plan['audit'][0], plan['receipt']['result'], plan['message'])
+                    moves=[(root / e['source'],root / e['target']) for e in plan['evidence'] if e['action']=='move']
+                    removals=[root / e['path'] for e in plan['evidence'] if e['action']=='remove']
+                    return persist(plan['audit'][0],plan['receipt']['result'],plan['message'],
+                                   moves=moves,removals=removals,runtime=plan.get('runtime',[]))
                 result = native(apply)
             else:
                 details.setdefault('reason',reason)
@@ -359,7 +569,7 @@ class Retention:
                 if action=='delete': msg+=['Files to Trash: '+(', '.join(f['original'] for f in details['files']) or 'none'),'Files kept: '+(', '.join(f['path'] for f in details['kept']) or 'none')]
                 if action=='restore': msg+=['Files restored: '+(', '.join(details.get('files_restored',[])) or 'none')]
                 msg += [f'Draft: {op_id}','Added-by: user (retention)']
-                result=persist(record,result,'\n'.join(msg))
+                result=persist(record,result,'\n'.join(msg),moves=moves,removals=removals,runtime=runtime)
         result=refresh(self.settings,result)
         if action=='settings' and (preview['move_to_trash'] or preview['remove_now']):
             self.sweep(force=True, approved=preview)

@@ -824,6 +824,12 @@ Identical retries replay; changed payloads are refused. Runtime changes recover
 from committed receipts after a restart. Historical payment reversal audit lines
 remain valid; the old operation and eligibility/countdown API are removed.
 
+With the optional Rust wheel enabled, the retention commands plan the store,
+evidence and Queue changes from facts collected under the ledger lock. The
+format 2 writer rechecks the ledger and relevant Queue records before applying
+the plan. Confirmed time-limit changes and periodic sweeps invoke those same
+commands. `EXPENSES_CORE=0` selects the Python planner.
+
 Operator commands use these same services, never a model:
 
 ```sh

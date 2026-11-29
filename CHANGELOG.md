@@ -12,6 +12,7 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+- The optional Rust wheel plans Delete, Trash restore and permanent removal, Queue discard and restore, and the writes triggered by expiry sweeps through the checked format 2 commit path.
 - The optional Rust wheel plans ledger name and time-limit saves through the existing checked format 2 commit path. Set `EXPENSES_CORE=0` to use the Python planner.
 - Save Add, Usual, Edit, Review Keep and Settings with fewer repeated checks and report intake, queue, evidence and response timings in the server log.
 - The optional Rust wheel checks journal postings, confirmed balances, statement membership and price coverage during saves, with Python fallback when the wheel cannot run.

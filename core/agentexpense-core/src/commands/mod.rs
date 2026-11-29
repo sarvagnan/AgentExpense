@@ -85,6 +85,8 @@ pub struct Plan {
     /// Staged CLI edits have no commit description.
     pub message: Option<String>,
     pub evidence: Vec<EvidenceOperation>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub runtime: Vec<retention::RuntimeOperation>,
     pub receipt: Receipt,
     pub actor: Actor,
     pub time: String,
@@ -168,6 +170,7 @@ fn settings_plan(
         audit: vec![Value::Object(audit)],
         message: Some(message),
         evidence: vec![],
+        runtime: vec![],
         receipt,
         actor: context.actor,
         time: context.time,
