@@ -32,8 +32,10 @@ a card. Each finding keeps its own question, evidence, conversation and actions.
 - **Keep as is** closes the finding and lets you record a note.
 - **Answer** sends text, a supporting file or both. The finding stays open for
   your decision and moves to **In progress** while the reviewer prepares a reply.
-- **Explain more** asks the reviewer for more detail. Use it to request a fresh
-  suggestion if the old one is out of date. Use **Retry** if that reply fails.
+- **Explain more** asks what the reviewer is unsure about, what evidence it
+  checked, what each choice would change and what it recommends. You can ask
+  about a specific point or request a fresh suggestion. If the reply couldn't
+  be used, choose **Retry**.
 
 A reviewer can send ten replies per finding in the server's local week. Ten
 rounds should be enough to clarify an expense. At that point, choose **Keep as

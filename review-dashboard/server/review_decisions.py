@@ -25,6 +25,31 @@ import audit
 QUESTION = {'kind': 'question-only'}
 STALE = 'Suggestion is out of date'
 REFUSALS = (ValueError, TypeError, KeyError, OSError, ArithmeticError, StopIteration)
+CHOICE_LENGTH = 60
+INTERNAL_PROSE = (
+    (r'\b(?:Bills|data)/|\b[\w-]+\.jsonl?\b', 'ledger file names or paths'),
+    (r'\b[a-z][\w-]*(?:\.[a-z][\w-]*)+\b', 'field paths'),
+    (r'''["'][\w-]+["']\s*:|\b(?:[a-z]+(?:_[a-z]+)+|order-id|original-amount|anchor-day|new-accounts)\b''',
+     'JSON keys'),
+    (r'\b(?:[a-f0-9]{16,64}|[k-z]{32}|(?=[a-f0-9]*[0-9])(?=[a-f0-9]*[a-f])[a-f0-9]{7,15})\b', 'record or change IDs'),
+    (r'\b(?:assertions?|postings?|revisions?|commits?|change IDs?)\b', 'internal ledger terms'),
+)
+
+
+class OwnerProseError(ValueError):
+    """A finding or reply needs to be rewritten in the owner's language."""
+
+
+def check_owner_prose(field, text):
+    if field == 'decide' and text.count('?') != 1:
+        raise OwnerProseError('decide must ask one question')
+    if field == 'text' and text.count('?') > 1:
+        raise OwnerProseError('text can ask at most one question')
+    if field == 'choices' and len(text) > CHOICE_LENGTH:
+        raise OwnerProseError(f'choices must be at most {CHOICE_LENGTH} characters each')
+    for pattern, constraint in INTERNAL_PROSE:
+        if re.search(pattern, text, re.IGNORECASE):
+            raise OwnerProseError(f'{field} must use owner language without {constraint}')
 
 
 @lru_cache(maxsize=4)

@@ -12,6 +12,7 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+- Weekly review replies use the requested schema, retry once with validation feedback, and show Retry if the reply still fails. New findings ask one plain question and describe each choice briefly.
 - Keep Add typing responsive by deferring suggestions and recovery writes and isolating the results list and navigation from keystrokes.
 - Install verified Rust release wheels on Linux x86_64 and macOS arm64 with `make install` or `make update`. Update rollback restores the previous wheel, and `make doctor` reports which backend is active.
 - Extend the format 3 rehearsal to statement Apply and store historical review evidence as verified ledger-local files.

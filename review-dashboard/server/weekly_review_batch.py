@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 import time
 
 from adapters.base import AdapterError, review_json
+from jsonschema.exceptions import best_match
 from transactions import Transaction
 
 import audit
@@ -18,7 +19,8 @@ import audit_changes
 from ledger_lock import ledger_lock
 from review_lookup import (ReviewLookup, committed_snapshot, encode, evidence_paths,
                            git, issue_grant, line_entry_ids, lookup_calls, recorded_revision, review_task)
-from review_decisions import QUESTION, check_suggestion, issue_target, rule_form_schema, suggestions_current
+from review_decisions import (CHOICE_LENGTH, QUESTION, OwnerProseError, check_owner_prose, check_suggestion,
+                              issue_target, rule_form_schema, suggestions_current)
 from store import entries, ledger_models, load, read_json
 from weekly_review_report import carry_answers, carry_events, carry_plan, carry_scope, reject_repeated_finding, CARRY_SCHEMA
 
@@ -190,7 +192,8 @@ LINE = object_schema(line=ID, verdict={'const': 'ok'}, note=TEXT)
 ISSUE = object_schema(line=ID, verdict={'const': 'issue'}, title=prose(60), decide=prose(140),
                       points=dict(type='array', items=prose(160), minItems=1, maxItems=3),
                       evidence=dict(type='array', items=ID, uniqueItems=True), suggestion=SUGGESTION,
-                      choices=dict(anyOf=[dict(type='array', items=TEXT, minItems=2, maxItems=2), {'type': 'null'}]))
+                      choices=dict(anyOf=[dict(type='array', items=prose(CHOICE_LENGTH), minItems=2, maxItems=2),
+                                          {'type': 'null'}]))
 ISSUE['required'].remove('choices')
 COVERED = object_schema(line=ID, verdict={'const': 'covered'}, issue_line=ID)
 SCHEMA = object_schema(lines=dict(type='array', items=dict(anyOf=[LINE, ISSUE, COVERED])),
@@ -224,15 +227,20 @@ def validate(raw, batch, review, needed, receipt_path, overflow):
     audit.reject_invisible(answer, error=lambda _: ValueError('Review text contains an invisible or control character'),
                            allow=audit.TEXT)
     carry = carry_answers(answer, batch.get('carry', []))
-    if not Draft202012Validator(SCHEMA).is_valid(answer):
+    if error := best_match(Draft202012Validator(SCHEMA).iter_errors(answer)):
+        path = list(error.absolute_path)
+        if len(path) >= 3 and path[0] == 'lines' and isinstance(error.instance, str):
+            if error.validator in ('not', 'maxLength') and path[2] in ('title', 'decide', 'points', 'choices'):
+                check_owner_prose(path[2], error.instance)
         raise ValueError('Use only the fields and verdicts in the review schema')
     findings = {item['line']: item for item in answer['lines'] if item['verdict'] == 'issue'}
     sources = {identity: {identity} for identity in findings}
     targets = {identity: issue_target(review.lines.get(identity, {}), item['suggestion'])
                for identity, item in findings.items()}
-    expenses = [target for target in targets.values() if target and target[0] == 'entry']
-    if len(expenses) != len(set(expenses)):
-        raise ValueError('Give one issue per expense and point related verdicts to it')
+    decisions = [(target, ' '.join(findings[line]['decide'].casefold().split()))
+                 for line, target in targets.items() if target]
+    if len(decisions) != len(set(decisions)):
+        raise ValueError('Give one finding per decision and point related verdicts to it')
     for item in answer['lines']:
         if item['verdict'] == 'covered':
             identity = item['issue_line']
@@ -260,6 +268,10 @@ def validate(raw, batch, review, needed, receipt_path, overflow):
                     raise ValueError('Both offered choices need text')
             identity = item[identifier]
             if item['verdict'] == 'issue':
+                for field, values in [('title', [item['title']]), ('decide', [item['decide']]),
+                                      ('choices', item.get('choices', [])), ('points', item['points'])]:
+                    for value in values:
+                        check_owner_prose(field, value)
                 item['points'] = [point.strip() for point in item['points']]
                 if not all(item['points']):
                     raise ValueError('Every finding point needs concrete text')
@@ -355,13 +367,14 @@ def _run_batch(settings, plan_path, batch_number, batch, one_turn, cancel, deadl
         missing = state.get('missing', {}) if error else {}
         if not state.get('answer'):
             failures = state.get('failures', 0) if error else 0
-            if failures >= 3:
+            prose_failures = state.get('prose_failures', 0) if error else 0
+            if failures >= 3 or prose_failures >= 2:
                 return dict(status='failed', error=error)
             for retry in range(1 if one_turn else 3):
                 with TemporaryDirectory(dir=work) as attempt:
                     attempt = Path(attempt)
                     state = dict(signature=signature, started=audit.stamp(), attempt=state.get('attempt', 0) + 1,
-                                 error=error, failures=failures, missing=missing)
+                                 error=error, failures=failures, prose_failures=prose_failures, missing=missing)
                     save(path, state)
                     if retry:
                         deadline = time.monotonic() + timeout
@@ -396,8 +409,8 @@ def _run_batch(settings, plan_path, batch_number, batch, one_turn, cancel, deadl
                               'For statement_export, use the filed statement without asking for a new file. '
                               'Give verdicts only for these line IDs and rule IDs: '
                               + encode([selected['lines'], list(rules)]) + '. Other source lines are context. '
-                              'Use one issue per expense. Use covered with issue_line pointing to its issue verdict for each '
-                              'additional affected line. Cite evidence for all lines covered by that issue. '
+                              'Use one issue per decision. Use covered with issue_line pointing to its issue verdict for '
+                              'each additional line supporting that same decision. Cite evidence for all covered lines. '
                               'For issues, propose a complete ready entry answer or a complete rule form '
                               '(description, date, status, postings, schedule, amount, notes) only for a target from that source. '
                               'Use question-only when unsure and report any unavailable source.')
@@ -439,8 +452,11 @@ def _run_batch(settings, plan_path, batch_number, batch, one_turn, cancel, deadl
                         error = str(exc) if checking and isinstance(exc, ValueError) else 'The reviewer did not return a valid answer.'
                         missing = exc.missing if isinstance(exc, CoverageError) else {}
                         failures += 1
-                        state.update(error=error, failures=failures, missing=missing)
+                        prose_failures += isinstance(exc, OwnerProseError)
+                        state.update(error=error, failures=failures, prose_failures=prose_failures, missing=missing)
                         save(path, state)
+                        if prose_failures >= 2:
+                            return dict(status='failed', error=error)
             else:
                 return dict(status='failed' if failures >= 3 else 'retry', error=error)
         try:

@@ -214,7 +214,29 @@ export async function runWeeklyReviewIssue({page,base,expect,go,control,refresh,
     if(item)item.decide='Review the cited record.';
     await route.fulfill({response,headers:withoutValidator(response.headers()),json:payload});
   },{fetch:request=>({headers:withoutValidator(request.headers())})});
+  const replyId='8'.repeat(32), replyError="The reviewer's reply couldn't be used";
+  const failedQueue = forward(page,async(response,route)=>{
+    const payload=await response.json();
+    const item=payload.review.items.find(row=>row.id===seed.id);
+    if(item)Object.assign(item,{followup:'failed',reply_id:replyId,reason:replyError});
+    await route.fulfill({response,headers:withoutValidator(response.headers()),json:payload});
+  },{fetch:request=>({headers:withoutValidator(request.headers())})});
+  const retryPath=`**/api/review/issues/${seed.id}/retry/${replyId}`;
+  const retryReply=route=>route.fulfill({json:{reply_id:replyId}});
   try {
+    await page.route(queue,failedQueue);
+    await page.route(retryPath,retryReply);
+    try {
+      await go(url);
+      await expect(issue.getByRole('status').filter({hasText:replyError})).toBeVisible();
+      const retried=page.waitForRequest(request=>request.url().endsWith(`/issues/${seed.id}/retry/${replyId}`));
+      await issue.getByRole('button',{name:'Retry',exact:true}).click();
+      assert.deepEqual((await retried).postDataJSON(),{});
+      record('weekly-review-failed-reply-offers-retry');
+    } finally {
+      await page.unroute(retryPath,retryReply);
+      await page.unroute(queue,failedQueue);
+    }
     await page.route(queue,cappedQueue);
     try{
       await go(url);

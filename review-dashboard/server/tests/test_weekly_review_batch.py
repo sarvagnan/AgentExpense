@@ -179,6 +179,40 @@ class WeeklyReviewBatchTests(Fixture):
         self.assertEqual(set(issue['properties']), set(issue['required']))
         self.assertEqual(issue['properties']['points'], dict(type='array', items=dict(type='string'), minItems=1))
 
+    def test_owner_questions_reject_internal_language_and_multiple_decisions(self):
+        from review_decisions import check_owner_prose
+
+        for field, text, constraint in (
+            ('decide', 'Should references.order-id change?', 'field paths'),
+            ('decide', 'Is "original-amount": missing?', 'JSON keys'),
+            ('decide', 'Should the order-id change?', 'JSON keys'),
+            ('decide', 'Was DA19A88F the payment reference?', 'IDs'),
+            ('decide', 'Does ledger.json have the date?', 'file names'),
+            ('decide', 'Is the assertion from your last edit?', 'ledger terms'),
+            ('decide', 'Was it paid? What date?', 'one question'),
+            ('choices', 'Move the payment to the first day printed on the card statement', '60'),
+        ):
+            with self.subTest(field=field, text=text), self.assertRaisesRegex(ValueError, constraint):
+                check_owner_prose(field, text)
+        check_owner_prose('decide', 'On the September card statement, what is the Value Date on the interest row?')
+        check_owner_prose('choices', 'Move both payments to 1 Oct')
+
+    def test_review_retries_unclear_owner_question_once(self):
+        from weekly_review_batch import freeze_run
+
+        line = self.add()
+        self.checkpoint('Fictional source for a question')
+        issue = dict(line=line, verdict='issue', title='Payment date unclear',
+                     points=['The receipt and the card statement show different dates.'],
+                     decide='What is the posting date? What about the next payment?',
+                     evidence=[], suggestion={'kind': 'question-only'})
+        adapter = self.reviewer(dict(lines=[issue], rules=[]))
+        result = self.run_batch(freeze_run(self.settings), adapter)
+        self.assertEqual(result, dict(status='failed', error='decide must ask one question'))
+        self.assertEqual(adapter.run.call_count, 2)
+        self.assertIn(result['error'], adapter.run.call_args.args[0].prompt)
+        self.assertNotIn(issue['decide'], adapter.run.call_args.args[0].prompt)
+
     def test_later_filed_entry_receipt_uses_batch_visual_limits(self):
         from review_lookup import ReviewLookup, issue_grant
 
