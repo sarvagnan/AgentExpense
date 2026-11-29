@@ -267,6 +267,37 @@ class WeeklyReviewDecisionTests(Fixture):
         self.assertEqual(path.read_text(), 'Unrelated fictional edit')
         self.assertEqual(self.jj('log', '-r', 'main', '--no-graph', '-T', 'commit_id'), before)
 
+    def test_keep_refuses_a_replaced_audit_prefix_before_the_snapshot(self):
+        from unittest.mock import patch
+        from review_decisions import keep, owner_transaction
+        from transactions import Transaction
+
+        self.add()  # An unrelated line that Keep must never drop.
+        source = self.add()
+        issue = audit.event('review', line_id=source, verdict='issue',
+                            note='Check the fictional record', reviewer='Offline reviewer')
+        audit.append(self.ledger, issue)
+        self.checkpoint('Prepare fictional Keep with prior audit rows')
+        path = audit.audit_path(self.ledger, issue)
+        original = path.read_bytes()
+        stale = original.split(b'\n', 1)[1]
+        before = self.jj('log', '-r', 'main', '--no-graph', '-T', 'commit_id')
+        operation = token_hex(16)
+        snapshot = Transaction.snapshot
+
+        def replace_prefix(transaction, targets):
+            path.write_bytes(stale)
+            return snapshot(transaction, targets)
+
+        with patch.object(Transaction, 'snapshot', replace_prefix), self.assertRaisesRegex(RuntimeError, 'before the audit append'):
+            keep(self.settings, issue['id'], operation, '')
+        self.assertEqual(path.read_bytes(), stale)
+        self.assertEqual(self.jj('log', '-r', 'main', '--no-graph', '-T', 'commit_id'), before)
+        path.write_bytes(original)
+        self.assertFalse(keep(self.settings, issue['id'], operation, '').get('replayed'))
+        self.assertFalse(owner_transaction(self.settings).journal.exists())
+        self.assertTrue(path.read_bytes().startswith(original))
+
     def test_review_attributes_a_missing_actor_once(self):
         from audit_changes import identity
         from store import read_json

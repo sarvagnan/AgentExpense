@@ -27,6 +27,8 @@ class Drafts:
         self.changed = threading.Condition(self.mutex)
         self.prepared_adds = OrderedDict()
         self.save_requests = {}
+        # Only the worker's ledger-locked Add cleanup uses these build candidates.
+        self.add_cleanup_candidates = {}
 
     def folder(self, identity):
         if not re.fullmatch('[0-9a-f]{32}', identity):
@@ -109,13 +111,14 @@ class Drafts:
                             shutil.rmtree(self.folder(draft['id']))
                     continue
                 if draft['state'] == 'added':
-                    if draft.get('statement_file'):
+                    folder = self.folder(draft['id'])
+                    if draft.get('statement_file') or (folder/'transaction.json').exists():
                         continue
                     retained = draft.get('audit_pending') or draft.get('receipt_reading',{}).get('state') in ('queued','reading','ready','question','failed')
                     if not retained and datetime.fromisoformat(draft['completed_at']) <= at - timedelta(hours=24):
-                        shutil.rmtree(self.folder(draft['id']))
-                    elif (folder := self.folder(draft['id']) / 'files').exists():
-                        uploads.append(folder)
+                        shutil.rmtree(folder)
+                    elif (folder/'files').exists():
+                        uploads.append(folder/'files')
         for folder in uploads:
             shutil.rmtree(folder, ignore_errors=True)
 

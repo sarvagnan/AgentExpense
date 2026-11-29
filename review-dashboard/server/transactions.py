@@ -6,6 +6,7 @@ import base64
 from datetime import date
 from decimal import Decimal
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -284,6 +285,8 @@ class Transaction:
                               (not on_main or self.baseline['parents'] == [self.baseline['main']]))
 
     def save_journal(self, journal):
+        if not journal.get('change_id'):
+            raise ValueError('Transaction journal requires the working change ID')
         tmp = self.journal.with_suffix('.tmp')
         with tmp.open('w') as handle:
             json.dump(journal, handle)
@@ -348,26 +351,50 @@ class Transaction:
         if data := data_job(self.root): data.rolled_back()
         self.journal.unlink()
 
-    def recover(self):
+    def journal_change_id(self, journal):
+        if change_id := journal.get('change_id'):
+            return change_id
+        if operation := journal.get('operation'):
+            from audit_changes import HistoryUnavailable, read_jj
+            try:
+                return read_jj(self.root, '--at-op='+operation, 'log', '-r', '@', '--no-graph', '-T', 'change_id').strip()
+            except HistoryUnavailable:
+                pass  # An expired operation may still have a durable commit receipt.
+        return None
+
+    def recover(self, *, add=False):
         if not self.journal.exists():
             return None
         journal = json.loads(self.journal.read_text())
-        revision = (f'description(substring:{json.dumps(self.marker)}) & ancestors(present(main))'
-                    f' & present(change_id({json.dumps(journal["change_id"])}))')
-        committed = jj(self.root, 'log', '-r', revision, '--no-graph', '-T', 'commit_id ++ "\n"').splitlines()
-        if journal['result'] and committed:
+        change_id = self.journal_change_id(journal)
+        receipt = self.draft.get('committed_result') or journal['result'] or {}
+        commit_id = receipt.get('commit_id')
+        committed = []
+        if journal['result'] and (change_id or commit_id):
+            pin = f'change_id({json.dumps(change_id)})' if change_id else f'commit_id({json.dumps(commit_id)})'
+            revision = f'description(substring:{json.dumps(self.marker)}) & ancestors(present(main)) & present({pin})'
+            committed = jj(self.root, 'log', '-r', revision, '--no-graph', '-T', 'commit_id ++ "\n"').splitlines()
+        if len(committed) == 1:
             result = {**journal['result'], 'commit_id': committed[0]}
             self.draft['committed_result'] = result
             self.drafts.put(self.draft)
-            self.journal.unlink()
+            if add:
+                self.finish_add()
+            else:
+                self.journal.unlink()
             return result
+        if add and self.draft.get('committed_result'):
+            raise RuntimeError('Saved Add is missing from main. Preserve transaction.json and reconcile manually.')
+        if not change_id or committed:
+            raise RuntimeError('Cannot identify the interrupted save. Preserve transaction.json and reconcile manually.')
         from audit_changes import identity
         parent = identity(self.root, '@-')
         original = journal['parent']
-        unpublished = (parent['change_id'] == journal['change_id'] and parent['parents'] == [original]
+        unpublished = (parent['change_id'] == change_id and parent['parents'] == [original]
                        and self.marker in parent['message'].splitlines())
         changed = jj(self.root, 'diff', '--from', original, '--to', '@', '--name-only').splitlines()
-        if (parent['commit'] != original and not unpublished) or set(changed) - journal['files'].keys():
+        if ((parent['commit'] != original and not unpublished) or set(changed) - journal['files'].keys() or
+                unpublished and jj(self.root, 'diff', '--summary')):
             raise RuntimeError('Interrupted transaction has later human changes; preserve transaction.json and reconcile manually')
         self.rollback(journal)
         return None
@@ -376,11 +403,12 @@ class Transaction:
         """Roll back append-only work after verifying that its bytes are still ours."""
         journal = json.loads(self.journal.read_text())
         refusal = 'Interrupted weekly review has conflicting ledger edits. Preserve transaction.json and reconcile manually.'
+        change_id = self.journal_change_id(journal)
         from audit_changes import identity
         working = identity(self.root, '@')
         parent = identity(self.root, '@-')
         if (main != journal['parent'] or
-                (working['change_id'] != journal['change_id'] and parent['change_id'] != journal['change_id']) or
+                (working['change_id'] != change_id and parent['change_id'] != change_id) or
                 set(jj(self.root, 'diff', '--from', main, '--to', '@', '--name-only').splitlines()) - journal['files'].keys()):
             raise RuntimeError(refusal)
         for rel, original in journal['files'].items():
@@ -412,6 +440,14 @@ class Transaction:
         if self.baseline is None and not self.clean():
             raise RuntimeError('Working copy changed before the audit append')
         journal = self.snapshot([self.root / path for path in suffix.keys() | files.keys()])
+        before = {self.root / rel: base64.b64decode(original['bytes']) if original else None
+                  for rel, original in journal['files'].items() if rel in suffix}
+        # Snapshot the current tree again before adopting the append prefixes.
+        if (jj(self.root, 'diff', '--from', self.baseline['commit'], '--to', '@', '--name-only') or
+                any(path.is_symlink() or (path.read_bytes() if path.exists() else None) != data
+                    for path, data in before.items())):
+            self.journal.unlink()
+            raise RuntimeError('Working copy changed before the audit append')
         journal['audit_suffix'] = suffix
         journal['audit_files'] = files
         self.save_journal(journal)
@@ -421,8 +457,6 @@ class Transaction:
             os.fsync(directory)
         finally:
             os.close(directory)
-        before = {self.root / rel: base64.b64decode(original['bytes']) if original else None
-                  for rel, original in journal['files'].items() if rel in suffix}
         try:
             staged = self.journal.with_suffix('.upload')
             for name, source in uploads.items():
@@ -462,6 +496,19 @@ class Transaction:
         from data_refresh import get
         if job := get(self.root):
             job.activate(getattr(completed, 'data_candidate', self.data_candidate))
+
+    def finish_add(self):
+        try:
+            self.journal.unlink(missing_ok=True)
+        except OSError:
+            if self.data_candidate is not None:
+                self.drafts.add_cleanup_candidates[self.draft['id']] = self.data_candidate
+            logging.getLogger(__name__).warning('Saved Add journal cleanup deferred', exc_info=True)
+            return
+        retry_candidate = self.drafts.add_cleanup_candidates.pop(self.draft['id'], None)
+        from data_refresh import get
+        if job := get(self.root):
+            job.activate(self.data_candidate or retry_candidate)
 
     def preview_stamp(self):
         from store import file_signature, store_signature
@@ -632,11 +679,12 @@ class Transaction:
             # Persist the receipt before the journal is removed.
             self.draft['committed_result'] = result
             self.drafts.put(self.draft)
-            self.finish_commit()
-            return result
         except BaseException:
+            self.draft.pop('committed_result', None)
             self.rollback(journal)
             raise
+        self.finish_add()
+        return result
 
 
 def refresh(settings, result):

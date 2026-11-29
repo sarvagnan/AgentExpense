@@ -357,6 +357,84 @@ class SafetyTests(Fixture):
             self.assertNotIn('committed_result', drafts.get(identity))
             self.assertFalse(tx.journal.exists())
 
+    def test_unpublished_add_preserves_later_edits_to_its_expense_year(self):
+        from store import dump, read_json
+        from support import entry, posting
+
+        with self.client(worker=False) as client:
+            drafts = client.app.state.drafts
+            tx = Transaction(self.settings, drafts, drafts.create())
+            path = self.ledger/'data/expenses/2026.json'
+            main = self.jj('log', '-r', 'main', '--no-graph', '-T', 'commit_id')
+            with ledger_lock(self.ledger):
+                self.assertTrue(tx.clean())
+                journal = tx.snapshot([path])
+                change = entry('a'*16, '2026-10-29', 'Unpublished fictional payment',
+                               [posting('Expenses:Food', '10.00'), posting('Assets:Cash', '-10.00')])
+                dump(path, [change])
+                journal['result'] = {'entry_id': change['id']}
+                tx.save_journal(journal)
+                self.jj('commit', '-m', tx.marker)
+                unpublished = self.jj('log', '-r', '@-', '--no-graph', '-T', 'commit_id')
+                later = {**change, 'description': 'Later fictional hand edit'}
+                dump(path, [later])
+                before = tx.journal.read_bytes()
+                with self.assertRaisesRegex(RuntimeError, 'later human changes.*reconcile manually'):
+                    tx.recover()
+            self.assertEqual(read_json(path), [later])
+            self.assertEqual(tx.journal.read_bytes(), before)
+            self.assertEqual(self.jj('log', '-r', '@-', '--no-graph', '-T', 'commit_id'), unpublished)
+            self.assertEqual(self.jj('log', '-r', 'main', '--no-graph', '-T', 'commit_id'), main)
+
+    def test_add_receipt_survives_journal_cleanup_failure_and_retries_cleanup(self):
+        from audit import records
+
+        with self.client(worker=False) as client:
+            identity = self.create(client)
+            self.save(client, identity)
+            drafts = client.app.state.drafts
+            worker = client.app.state.worker
+            draft = drafts.get(identity)
+            draft.update(state='working', proposal=ready())
+            drafts.put(draft)
+            folder = drafts.folder(identity)
+            journal = folder/'transaction.json'
+            upload = folder/'files'/draft['files'][0]['name']
+            main = self.jj('log', '-r', 'main', '--no-graph', '-T', 'commit_id')
+            unlink = Path.unlink
+            attempts = []
+
+            def fail_cleanup(path, *args, **kwargs):
+                if path == journal and not attempts:
+                    attempts.append(path)
+                    raise OSError('Injected Add journal cleanup failure')
+                return unlink(path, *args, **kwargs)
+
+            with patch.object(Path, 'unlink', fail_cleanup):
+                try:
+                    worker.process(draft)
+                except OSError:
+                    pass  # Check the persisted state even if cleanup escaped.
+                self.assertNotEqual(self.jj('log', '-r', 'main', '--no-graph', '-T', 'commit_id'), main)
+                saved = drafts.get(identity)
+                self.assertEqual(saved['state'], 'added')
+                self.assertEqual(saved['result']['commit_id'], self.jj('log', '-r', 'main', '--no-graph', '-T', 'commit_id'))
+                evidence = self.ledger/saved['result']['sources'][0]
+                self.assertTrue(evidence.is_file())
+                self.assertEqual(attempts, [journal])
+                self.assertTrue(journal.exists())
+                drafts.purge(datetime.now(timezone.utc) + timedelta(hours=25))
+                self.assertTrue(upload.is_file())
+                worker.cleanup_added_journals()
+                self.assertFalse(journal.exists())
+            drafts.purge()
+            self.assertFalse(upload.exists())
+            self.assertTrue(evidence.is_file())
+            self.assertEqual([r['entry_id'] for r in records(self.ledger) if r['kind']=='draft'], [saved['result']['entry_id']])
+            data = client.app.state.data_refresh
+            self.assertTrue(data.wait_idle(30))
+            self.assertFalse(data.status()['data_stale'])
+
     def test_interrupted_journal_preserves_later_human_work(self):
         with self.client(worker=False) as client:
             identity = self.create(client)

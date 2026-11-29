@@ -153,7 +153,8 @@ def apply(settings, entry_id, op_id, body, *, drafts=None, actor='user', trailer
         policy(settings)
         for folder in store.root.iterdir():
             if (folder/'transaction.json').exists():
-                record=json.loads((folder/'record.json').read_text());tx=Transaction(settings,store,record);tx.recover()
+                record = json.loads((folder/'record.json').read_text())
+                Transaction(settings, store, record).recover()
         lines=records(root)
         prior=next((r for r in lines if r['kind']=='correction' and r['operation_id']==op_id),None)
         if prior:

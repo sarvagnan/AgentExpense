@@ -1,5 +1,6 @@
 """One durable FIFO worker per ledger, independent of HTTP request lifetimes."""
 import fcntl
+import logging
 from pathlib import Path
 import subprocess
 import threading
@@ -96,6 +97,7 @@ class Worker:
                 with ledger_lock(owner.root):
                     recover_owner(owner)
             recover_pending(self.settings,self.drafts)
+            self.cleanup_added_journals()
             self.weekly.sweep_workspaces()
         except BaseException:
             self.lease.close()
@@ -153,6 +155,20 @@ class Worker:
         except Exception:
             logging.exception('Retention sweep deferred')
 
+    def cleanup_added_journals(self):
+        for journal in self.drafts.root.glob('*/transaction.json'):
+            try:
+                with ledger_lock(self.settings.ledger, blocking=False):
+                    draft = self.drafts.get(journal.parent.name)
+                    if draft['state'] == 'added' and draft.get('committed_result'):
+                        Transaction(self.settings, self.drafts, draft).recover(add=True)
+            except BlockingIOError:
+                return
+            except FileNotFoundError:
+                continue
+            except Exception:
+                logging.getLogger(__name__).exception('Saved Add journal recovery deferred')
+
     def idle_delay(self, next_maintenance):
         """Sleep until the earliest condition that has no queue producer event."""
         from datetime import datetime
@@ -188,6 +204,7 @@ class Worker:
             maintenance = self.clock() >= next_maintenance
             if maintenance:
                 next_maintenance = self.clock() + 30
+                self.cleanup_added_journals()
                 self.sweep_retention()
                 self.daily_refresh.tick()
                 from data_refresh import get as data_job
@@ -372,7 +389,7 @@ class Worker:
             return propose(self, draft)
         transaction = Transaction(self.settings, self.drafts, draft)
         with ledger_lock(self.settings.ledger):
-            recovered = transaction.recover()
+            recovered = transaction.recover(add=True)
         result = draft.get('committed_result') or recovered
         if result:
             self.drafts.completed(draft, refresh(self.settings, result))
