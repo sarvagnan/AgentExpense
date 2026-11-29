@@ -120,33 +120,39 @@ def snapshot(root, *, format_zero_settings=None):
             if run.returncode:
                 raise ValueError(f'Unable to generate {name} output.')
             result[name] = run.stdout
-        application = scratch / 'application'
-        for relative in ['scripts/project-paths.mjs', 'scripts/dashboard-data.mjs', 'schema/currency-minor-units.json', 'schema/ledger.schema.json',
-                         'schema/store.schema.json', 'schema/extension-types.json', 'schema/extension-definition.schema.json', 'schema/currencies.json', 'schema/recurring-locales.json',
-                         *(str(path.relative_to(APPLICATION_ROOT)) for path in sorted((APPLICATION_ROOT / 'extensions').glob('*.json')))]:
-            target = application / relative
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(APPLICATION_ROOT / relative, target)
-        scripts = application / 'review-dashboard/scripts'
-        shutil.copytree(APPLICATION_ROOT / 'review-dashboard/scripts', scripts)
-        # These builders read one immutable snapshot. Share a Node process and
-        # its imported modules instead of starting it four times per comparison.
-        builders = ['copy-fuel-log', 'build-dashboard-data', 'build-review-data', 'build-add-patterns']
-        urls = {name: (scripts / (name + '.mjs')).as_uri() for name in builders}
-        # A failure ends stderr with one marked JSON line naming the builder and
-        # the first line of its error message; builders' own output stays out.
-        code = ("for (const [name, url] of Object.entries(JSON.parse(process.argv[1]))) { try { await import(url); } catch (error) { "
-                "const message = String(error?.message ?? error).split('\\n')[0].trim(); "
-                "process.stderr.write('\\n' + process.argv[2] + JSON.stringify({name, message}) + '\\n'); process.exit(1); } }")
-        run = subprocess.run(['node', '--input-type=module', '-e', code, json.dumps(urls), BUILDER_FAILURE],
-                             env={**node_environment(), 'LEDGER_DIR': str(ledger), 'DASHBOARD_DATA_DIR': str(application / 'review-dashboard')}, capture_output=True)
-        if run.returncode:
-            raise ValueError(builder_failure(run.stderr.decode(errors='replace'), builders))
-        for file in sorted((application / 'review-dashboard/app/data').glob('*.json')):
-            if file.name.startswith('.'):
-                continue  # Private provenance is not a financial/browser output.
-            result['dashboard/' + file.name] = json.loads(file.read_text())
+        result.update(dashboard_outputs(ledger, scratch / 'application'))
         return result
+
+
+def dashboard_outputs(ledger, application, *, environment=None):
+    """Build the normal dashboard JSON in a fresh application scratch directory."""
+    for relative in ['scripts/project-paths.mjs', 'scripts/dashboard-data.mjs', 'schema/currency-minor-units.json', 'schema/ledger.schema.json',
+                     'schema/store.schema.json', 'schema/extension-types.json', 'schema/extension-definition.schema.json', 'schema/currencies.json', 'schema/recurring-locales.json',
+                     *(str(path.relative_to(APPLICATION_ROOT)) for path in sorted((APPLICATION_ROOT / 'extensions').glob('*.json')))]:
+        target = application / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(APPLICATION_ROOT / relative, target)
+    scripts = application / 'review-dashboard/scripts'
+    shutil.copytree(APPLICATION_ROOT / 'review-dashboard/scripts', scripts)
+    # These builders read one immutable snapshot. Share a Node process and
+    # its imported modules instead of starting it four times per comparison.
+    builders = ['copy-fuel-log', 'build-dashboard-data', 'build-review-data', 'build-add-patterns']
+    urls = {name: (scripts / (name + '.mjs')).as_uri() for name in builders}
+    # A failure ends stderr with one marked JSON line naming the builder and
+    # the first line of its error message; builders' own output stays out.
+    code = ("for (const [name, url] of Object.entries(JSON.parse(process.argv[1]))) { try { await import(url); } catch (error) { "
+            "const message = String(error?.message ?? error).split('\\n')[0].trim(); "
+            "process.stderr.write('\\n' + process.argv[2] + JSON.stringify({name, message}) + '\\n'); process.exit(1); } }")
+    run = subprocess.run(['node', '--input-type=module', '-e', code, json.dumps(urls), BUILDER_FAILURE],
+                         env={**node_environment(), **(environment or {}), 'LEDGER_DIR': str(ledger), 'DASHBOARD_DATA_DIR': str(application / 'review-dashboard')}, capture_output=True)
+    if run.returncode:
+        raise ValueError(builder_failure(run.stderr.decode(errors='replace'), builders))
+    result = {}
+    for file in sorted((application / 'review-dashboard/app/data').glob('*.json')):
+        if file.name.startswith('.'):
+            continue  # Private provenance is not a financial/browser output.
+        result['dashboard/' + file.name] = json.loads(file.read_text())
+    return result
 
 
 def remove_path(value, parts):
