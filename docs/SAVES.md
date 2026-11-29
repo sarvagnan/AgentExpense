@@ -88,8 +88,9 @@ apply instead of rereading them at each helper. The final gate still reads and
 checks the written candidate, including new audit lines; no verification is removed.
 Hand Add and Usual reuse a prepared form only when its attachments, proposal and
 validation inputs match under the lock. Edit writes only changed store documents.
-After Add stores its success receipt, journal cleanup can retry without rolling
-back the entry or discarding the draft uploads prematurely.
+Once Add or Statement Apply stores its success receipt, the worker keeps the
+commit and filed evidence and retries journal cleanup. It keeps the source uploads
+until the journal is removed.
 
 Statement Apply reuses its in-process document set when adding rows and applying
 recurring-rule effects. It validates the final batch of rule links, advances,

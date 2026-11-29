@@ -2,6 +2,7 @@
 from collections import Counter
 from copy import deepcopy
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import io
 import json
@@ -104,13 +105,101 @@ class StatementTests(Fixture):
             self.assertEqual(json.loads((self.ledger/'data/expenses/2026.json').read_text()),[])
 
 
-    def test_locked_example_pdf_is_checked_decided_filed_and_audited(self):
+    def setup_card(self):
         from store import dump
         declarations=load(self.ledger)[self.ledger/'data/accounts.json']
         declarations['accounts'].update({CARD: meta(kind='card', currency='INR', label='Test Card', statement=dict(reader='example-card-pdf', identifier='5678')), 'Assets:Bank:Savings Account': meta(kind='bank', currency='INR'), 'Equity:Opening Balances': {}})
         dump(self.ledger/'data/accounts.json', declarations)
         dump(self.ledger/'data/expenses/2026.json', [store_entry('a'*16, '2026-01-01', 'Example opening', [posting(CARD,'0.00'),posting('Equity:Opening Balances','0.00')])])
         self.checkpoint('Example card baseline')
+
+    def queue_card(self, sessions):
+        pdf = statement_pdf()
+        session = sessions.create(pdf, 'Example.pdf')
+        identity = session['id']
+        sessions.read(session)
+        sessions.decide(identity, 'EX-001', dict(action='account', account='Expenses:Food'))
+        sessions.decide(identity, 'EX-002', dict(action='account', account='Assets:Bank:Savings Account'))
+        sessions.queue_apply(identity)
+        return identity, pdf
+
+    def test_card_apply_receipt_survives_journal_cleanup_failure(self):
+        self.setup_card()
+        before = self.jj('log', '-r', 'main', '--no-graph', '-T', 'commit_id')
+        with self.client(worker=False) as client:
+            sessions = client.app.state.statements
+            identity, pdf = self.queue_card(sessions)
+            folder = sessions.folder(identity)
+            journal = folder / 'transaction.json'
+            filed_pdf = (folder / 'read.pdf').read_bytes()
+            unlink = Path.unlink
+
+            def fail_cleanup(path, *args, **kwargs):
+                if path == journal and sessions.get(identity).get('committed_result'):
+                    raise OSError('Injected statement journal cleanup failure')
+                return unlink(path, *args, **kwargs)
+
+            with patch.object(Path, 'unlink', fail_cleanup):
+                sessions.work(threading.Event())
+                commit = self.jj('log', '-r', 'main', '--no-graph', '-T', 'commit_id')
+                self.assertNotEqual(commit, before)
+                saved = sessions.get(identity)
+                self.assertEqual(saved['state'], 'applied', saved.get('error'))
+                self.assertEqual(saved['result']['commit_id'], commit)
+                evidence = self.ledger / saved['result']['source']
+                self.assertEqual(evidence.read_bytes(), filed_pdf)
+                with patch('statements.datetime', wraps=datetime) as clock:
+                    clock.now.return_value = datetime.now(timezone.utc) + timedelta(hours=25)
+                    sessions.purge()
+                self.assertEqual((folder / 'original.pdf').read_bytes(), pdf)
+                self.assertEqual((folder / 'read.pdf').read_bytes(), filed_pdf)
+                self.assertTrue(journal.exists())
+
+            client.app.state.worker.cleanup_saved_journals()
+            self.assertFalse(journal.exists())
+            self.assertFalse((folder / 'original.pdf').exists())
+            self.assertFalse((folder / 'read.pdf').exists())
+            self.assertEqual(evidence.read_bytes(), filed_pdf)
+            self.assertEqual(self.jj('log', '-r', 'main', '--no-graph', '-T', 'commit_id'), commit)
+            self.assertEqual([r['id'] for r in records(self.ledger)], [saved['result']['audit_id']])
+            data = client.app.state.data_refresh
+            self.assertTrue(data.wait_idle(30))
+            self.assertFalse(data.status()['data_stale'])
+
+    def test_card_apply_receipt_write_failure_rolls_back_and_can_retry(self):
+        self.setup_card()
+        sessions = Statements(self.settings)
+        identity, pdf = self.queue_card(sessions)
+        before = self.bytes()
+        main = self.jj('log', '-r', 'main', '--no-graph', '-T', 'commit_id')
+        put = sessions.put
+
+        def fail_receipt(session, **kwargs):
+            if session.get('committed_result') and session['state'] == 'applying':
+                raise OSError('Injected statement receipt write failure')
+            return put(session, **kwargs)
+
+        with patch.object(sessions, 'put', fail_receipt):
+            sessions.work(threading.Event())
+        saved = sessions.get(identity)
+        self.assertEqual(saved['state'], 'failed')
+        self.assertIn('Injected statement receipt write failure', saved['error'])
+        self.assertNotIn('committed_result', saved)
+        self.assertEqual(self.jj('log', '-r', 'main', '--no-graph', '-T', 'commit_id'), main)
+        self.assertEqual(self.bytes(), before)
+        self.assertTrue(clean(self.ledger))
+        self.assertEqual((sessions.folder(identity) / 'original.pdf').read_bytes(), pdf)
+        self.assertFalse((sessions.folder(identity) / 'transaction.json').exists())
+
+        sessions.queue_apply(identity)
+        sessions.work(threading.Event())
+        saved = sessions.get(identity)
+        self.assertEqual(saved['state'], 'applied', saved.get('error'))
+        self.assertEqual(saved['result']['commit_id'], self.jj('log', '-r', 'main', '--no-graph', '-T', 'commit_id'))
+        self.assertEqual([r['id'] for r in records(self.ledger)], [saved['result']['audit_id']])
+
+    def test_locked_example_pdf_is_checked_decided_filed_and_audited(self):
+        self.setup_card()
         sessions=Statements(self.settings)
         pdf=statement_pdf(password='invented-test-password')
         s=sessions.create(pdf, 'CardStatement-2026-01-28.pdf')

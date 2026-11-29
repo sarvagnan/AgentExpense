@@ -97,7 +97,7 @@ class Worker:
                 with ledger_lock(owner.root):
                     recover_owner(owner)
             recover_pending(self.settings,self.drafts)
-            self.cleanup_added_journals()
+            self.cleanup_saved_journals()
             self.weekly.sweep_workspaces()
         except BaseException:
             self.lease.close()
@@ -155,19 +155,26 @@ class Worker:
         except Exception:
             logging.exception('Retention sweep deferred')
 
-    def cleanup_added_journals(self):
-        for journal in self.drafts.root.glob('*/transaction.json'):
-            try:
-                with ledger_lock(self.settings.ledger, blocking=False):
-                    draft = self.drafts.get(journal.parent.name)
-                    if draft['state'] == 'added' and draft.get('committed_result'):
-                        Transaction(self.settings, self.drafts, draft).recover(add=True)
-            except BlockingIOError:
-                return
-            except FileNotFoundError:
-                continue
-            except Exception:
-                logging.getLogger(__name__).exception('Saved Add journal recovery deferred')
+    def cleanup_saved_journals(self):
+        stores = [(self.drafts, 'added')]
+        statements = getattr(self, 'statements', None)
+        if statements:
+            stores.append((statements, 'applied'))
+        for store, state in stores:
+            for journal in store.root.glob('*/transaction.json'):
+                try:
+                    with ledger_lock(self.settings.ledger, blocking=False):
+                        draft = store.get(journal.parent.name)
+                        if draft['state'] == state and draft.get('committed_result'):
+                            Transaction(self.settings, store, draft).finish_saved()
+                            if store is statements:
+                                statements.remove_files(draft)
+                except BlockingIOError:
+                    return
+                except FileNotFoundError:
+                    continue
+                except Exception:
+                    logging.getLogger(__name__).exception('Saved transaction journal recovery deferred')
 
     def idle_delay(self, next_maintenance):
         """Sleep until the earliest condition that has no queue producer event."""
@@ -204,7 +211,7 @@ class Worker:
             maintenance = self.clock() >= next_maintenance
             if maintenance:
                 next_maintenance = self.clock() + 30
-                self.cleanup_added_journals()
+                self.cleanup_saved_journals()
                 self.sweep_retention()
                 self.daily_refresh.tick()
                 from data_refresh import get as data_job
@@ -389,7 +396,7 @@ class Worker:
             return propose(self, draft)
         transaction = Transaction(self.settings, self.drafts, draft)
         with ledger_lock(self.settings.ledger):
-            recovered = transaction.recover(add=True)
+            recovered = transaction.recover(defer_cleanup=True)
         result = draft.get('committed_result') or recovered
         if result:
             self.drafts.completed(draft, refresh(self.settings, result))

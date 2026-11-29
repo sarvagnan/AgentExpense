@@ -82,6 +82,7 @@ class Statements:
         self.mutex = threading.RLock()
         self.changed = threading.Condition(self.mutex)
         self.in_flight = set()
+        self.cleanup_candidates = {}
 
     def folder(self, identity):
         if not re.fullmatch('[a-f0-9]{32}', identity):
@@ -136,7 +137,9 @@ class Statements:
                 discarded = s.get('discarded_until') and datetime.fromisoformat(s['discarded_until']) <= datetime.now(timezone.utc)
                 if s.get('trashed_at') or s.get('audit_pending'): continue
                 if s['id'] not in self.in_flight and (completed or discarded):
-                    shutil.rmtree(self.folder(s['id']))
+                    folder = self.folder(s['id'])
+                    if not (folder / 'transaction.json').exists():
+                        shutil.rmtree(folder)
 
     def create(self, data, original_name, upload_id=None, *, client_time=None, client_zone=None):
         context = client_context(client_time, client_zone)
@@ -171,9 +174,12 @@ class Statements:
         return session
 
     def remove_files(self, session):
+        folder = self.folder(session['id'])
+        if (folder / 'transaction.json').exists():
+            return
         suffix = session.get('file_suffix','.pdf')
         for prefix in ('original','read'):
-            (self.folder(session['id'])/(prefix+suffix)).unlink(missing_ok=True)
+            (folder/(prefix+suffix)).unlink(missing_ok=True)
 
     def upload_marker(self, token):
         if not re.fullmatch('[a-f0-9]{32}', token):
@@ -755,7 +761,7 @@ class Statements:
                             return True
                         s = latest
                     transaction = StatementTransaction(self.settings, self, s)
-                    recovered = s.get('committed_result') or transaction.recover()
+                    recovered = transaction.recover(defer_cleanup=True) or s.get('committed_result')
                     check = getattr(self, 'ledger_check', None)
                     refused, pending = (None, False) if recovered or not check else check.apply_guard((s.get('statement') or {}).get('account'))
                     if recovered:
@@ -969,10 +975,9 @@ class StatementTransaction(Transaction):
             if completed.returncode:
                 raise RuntimeError('The checked statement change failed; nothing was applied. '+(completed.stdout+completed.stderr)[-4000:])
             result['commit_id']=completed.stdout.strip()
-            s['committed_result']=result
-            self.drafts.put(s)
-            self.finish_commit(completed)
-            return result
+            self.save_result(result)
         except BaseException:
             self.rollback(journal)
             raise
+        self.finish_saved(completed)
+        return result

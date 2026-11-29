@@ -7,6 +7,7 @@ import io
 import json
 from pathlib import Path
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 import sys
@@ -168,15 +169,57 @@ class BankApply(Fixture):
         self.assertEqual(session['state'],'found',session.get('error'))
         return session
 
-    def apply_bank(self,sessions,session):
-        import threading
+    def queue_bank(self,sessions,session):
         for item in session['plan']['items']:
             if item['needs_user'] and not item['decision']:sessions.decide(session['id'],item['row']['serial'],dict(action='pending'))
-        sessions.queue_apply(session['id']);sessions.work(threading.Event())
+        sessions.queue_apply(session['id'])
+
+    def apply_bank(self,sessions,session):
+        self.queue_bank(sessions,session)
+        sessions.work(threading.Event())
         applied=sessions.get(session['id'])
         self.assertEqual(applied['state'],'applied',applied.get('error'))
         self.assertTrue(clean(self.ledger))
         return applied
+
+    def test_bank_apply_recovers_receipt_after_interrupted_completion(self):
+        sessions = self.setup_bank()
+        session = self.read_bank(sessions)
+        self.queue_bank(sessions, session)
+        identity = session['id']
+        folder = sessions.folder(identity)
+        journal = folder / 'transaction.json'
+        main = self.jj('log', '-r', 'main', '--no-graph', '-T', 'commit_id')
+        unlink = Path.unlink
+
+        def fail_cleanup(path, *args, **kwargs):
+            if path == journal and sessions.get(identity).get('committed_result'):
+                raise OSError('Injected bank journal cleanup failure')
+            return unlink(path, *args, **kwargs)
+
+        with patch.object(Path, 'unlink', fail_cleanup), patch('statements.refresh', side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                sessions.work(threading.Event())
+        saved = sessions.get(identity)
+        self.assertEqual(saved['state'], 'applying')
+        commit = saved['committed_result']['commit_id']
+        self.assertNotEqual(commit, main)
+        self.assertEqual(commit, self.jj('log', '-r', 'main', '--no-graph', '-T', 'commit_id'))
+        self.assertTrue(journal.exists())
+        self.assertEqual((folder / 'original.csv').read_bytes(), CSV)
+
+        restarted = Statements(self.settings)
+        restarted.recover_work()
+        self.assertTrue(restarted.work(threading.Event()))
+        self.assertFalse(restarted.work(threading.Event()))
+        saved = restarted.get(identity)
+        self.assertEqual(saved['state'], 'applied', saved.get('error'))
+        self.assertEqual(saved['result']['commit_id'], commit)
+        self.assertEqual(commit, self.jj('log', '-r', 'main', '--no-graph', '-T', 'commit_id'))
+        self.assertEqual((self.ledger / saved['result']['source']).read_bytes(), CSV)
+        self.assertFalse(journal.exists())
+        self.assertFalse((folder / 'original.csv').exists())
+        self.assertEqual([r['id'] for r in records(self.ledger)], [saved['result']['audit_id']])
 
     def test_bank_apply_summary_membership_assertion_evidence_audit_commit(self):
         sessions=self.setup_bank();session=self.read_bank(sessions)

@@ -350,22 +350,21 @@ class Transaction:
         if data := data_job(self.root): data.rolled_back()
         self.journal.unlink()
 
-    def recover(self, *, add=False):
+    def recover(self, *, defer_cleanup=False):
         if not self.journal.exists():
             return None
-        # An Add with a durable receipt only needs journal cleanup.
-        if add and (result := self.draft.get('committed_result')):
-            self.finish_add()
+        # A durable receipt only needs journal cleanup.
+        if defer_cleanup and (result := self.draft.get('committed_result')):
+            self.finish_saved()
             return result
         journal = json.loads(self.journal.read_text())
         revision = 'description(substring:' + json.dumps(self.marker) + ') & ancestors(@)'
         committed = jj(self.root, 'log', '-r', revision, '--no-graph', '-T', 'commit_id ++ "\n"').splitlines()
         if journal['result'] and committed:
             result = {**journal['result'], 'commit_id': committed[0]}
-            self.draft['committed_result'] = result
-            self.drafts.put(self.draft)
-            if add:
-                self.finish_add()
+            self.save_result(result)
+            if defer_cleanup:
+                self.finish_saved()
             else:
                 self.journal.unlink()
             return result
@@ -473,18 +472,27 @@ class Transaction:
         if job := get(self.root):
             job.activate(getattr(completed, 'data_candidate', self.data_candidate))
 
-    def finish_add(self):
+    def save_result(self, result):
+        self.draft['committed_result'] = result
+        try:
+            self.drafts.put(self.draft)
+        except BaseException:
+            self.draft.pop('committed_result', None)
+            raise
+
+    def finish_saved(self, completed=None):
+        candidate = getattr(completed, 'data_candidate', self.data_candidate)
         try:
             self.journal.unlink(missing_ok=True)
         except OSError:
-            if self.data_candidate is not None:
-                self.drafts.add_cleanup_candidates[self.draft['id']] = self.data_candidate
-            logging.getLogger(__name__).warning('Saved Add journal cleanup deferred', exc_info=True)
+            if candidate is not None:
+                self.drafts.cleanup_candidates[self.draft['id']] = candidate
+            logging.getLogger(__name__).warning('Saved transaction journal cleanup deferred', exc_info=True)
             return
-        retry_candidate = self.drafts.add_cleanup_candidates.pop(self.draft['id'], None)
+        retry_candidate = self.drafts.cleanup_candidates.pop(self.draft['id'], None)
         from data_refresh import get
         if job := get(self.root):
-            job.activate(self.data_candidate or retry_candidate)
+            job.activate(candidate or retry_candidate)
 
     def preview_stamp(self):
         from store import file_signature, store_signature
@@ -653,13 +661,11 @@ class Transaction:
             self.save_journal(journal)
             result['commit_id'] = self.verified_commit(lock_fd, message_for(self.settings, self.draft, entry, new, answer, accounts=declarations['accounts']))
             # Persist the receipt before the journal is removed.
-            self.draft['committed_result'] = result
-            self.drafts.put(self.draft)
+            self.save_result(result)
         except BaseException:
-            self.draft.pop('committed_result', None)
             self.rollback(journal)
             raise
-        self.finish_add()
+        self.finish_saved()
         return result
 
 

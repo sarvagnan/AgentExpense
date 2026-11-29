@@ -27,8 +27,8 @@ class Drafts:
         self.changed = threading.Condition(self.mutex)
         self.prepared_adds = OrderedDict()
         self.save_requests = {}
-        # Only the worker's ledger-locked Add cleanup uses these build candidates.
-        self.add_cleanup_candidates = {}
+        # The ledger lock protects build candidates awaiting journal cleanup.
+        self.cleanup_candidates = {}
 
     def folder(self, identity):
         if not re.fullmatch('[0-9a-f]{32}', identity):

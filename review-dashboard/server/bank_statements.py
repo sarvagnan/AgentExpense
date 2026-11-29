@@ -160,10 +160,9 @@ def apply_bank(transaction, documents, lock_fd):
         if completed.returncode:
             raise RuntimeError('The checked statement change failed; nothing was applied. '+(completed.stdout+completed.stderr)[-4000:])
         result['commit_id'] = completed.stdout.strip()
-        session['committed_result'] = result
-        t.drafts.put(session)
-        t.finish_commit(completed)
-        return result
+        t.save_result(result)
     except BaseException:
         t.rollback(journal)
         raise
+    t.finish_saved(completed)
+    return result

@@ -373,7 +373,7 @@ class SafetyTests(Fixture):
                 self.assertTrue(journal.exists())
                 drafts.purge(datetime.now(timezone.utc) + timedelta(hours=25))
                 self.assertTrue(upload.is_file())
-                worker.cleanup_added_journals()
+                worker.cleanup_saved_journals()
                 self.assertFalse(journal.exists())
             drafts.purge()
             self.assertFalse(upload.exists())
