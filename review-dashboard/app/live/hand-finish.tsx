@@ -2,7 +2,7 @@ import {discardEdit} from './edit-recovery';
 import {subscribeWrites,writeSnapshot,dismissWrite} from './direct-writes';
 import {useRetainedState,clearRetained,retainedSnapshot} from './retained-state';
 import {ActionFeedback} from './pending-actions';
-import {useEffect,useRef,useState} from 'react';
+import {useEffect,useMemo,useRef,useState} from 'react';
 import {BalanceNotice,balanceSource,type BalanceRefusal} from './balance-refusal';
 import {formatCalendarDate} from '../date-time';
 import {ApiError} from './api';
@@ -24,11 +24,12 @@ function AccountField({value,readOnly,onChange}:{value:string;readOnly:boolean;o
   const known=useRef<Set<string>>(null as unknown as Set<string>);known.current??=knownAccounts();
   const [typing,setTyping]=useState(()=>!!value&&!known.current.has(value));
   const meta=dashboard.meta.accounts;
+  const options=useMemo(()=>readOnly||typing?null:accountGroups(known.current).filter(([,list])=>list.length).map(([name,list])=><optgroup key={name} label={name}>{list.map(a=><option key={a} value={a}>{accountFieldLabel(a,meta)}{meta[a]?.kind&&meta[a]?.currency?` · ${meta[a].currency}`:''}</option>)}</optgroup>),[meta,readOnly,typing]);
   if(readOnly)return <label>Account<input readOnly className="field" value={value&&known.current.has(value)?accountFieldLabel(value,meta):value} title={value}/></label>;
   if(typing)return <label>Account<span className="account-path-field"><input className="field" value={value} placeholder="Expenses:Category:Name" spellCheck={false} autoComplete="off" onChange={e=>onChange(e.target.value)} required/><button type="button" className="button plain" onClick={()=>{setTyping(false);if(!known.current.has(value))onChange('');}}>Choose from list</button></span><small className="live-hint">A new account: its exact ledger path.</small></label>;
   return <label>Account<select className="field" value={value} title={value} onChange={e=>{if(e.target.value===NEW){setTyping(true);onChange('');}else onChange(e.target.value);}} required>
     <option value="">Choose an account</option>
-    {accountGroups(known.current).filter(([,list])=>list.length).map(([name,list])=><optgroup key={name} label={name}>{list.map(a=><option key={a} value={a}>{accountFieldLabel(a,meta)}{meta[a]?.kind&&meta[a]?.currency?` · ${meta[a].currency}`:''}</option>)}</optgroup>)}
+    {options}
     <option value={NEW}>New account…</option>
   </select></label>;
 }
@@ -50,8 +51,8 @@ export default function HandFinish({draft,onDone,backLabel='Back to Queue',onCor
   const [confirmCancel,setConfirmCancel]=useState(false);
   const [refusal,setRefusal]=useState<BalanceRefusal|undefined>(undefined);
   const recovery=`hand-${draft.id}`;
-  const [sources,setSources]=useRetainedState(recovery+'-sources',correction?.sources||[]),[reason,setReason]=useRetainedState(recovery+'-reason',correction?.reason||'');
-  const [baseVersion,setBaseVersion]=useRetainedState<string|null>(recovery+'-version',correction?.version||null);
+  const [sources,setSources]=useRetainedState(recovery+'-sources',correction?.sources||[]),[reason,setReason]=useRetainedState(recovery+'-reason',correction?.reason||'',true);
+  const [baseVersion,setBaseVersion]=useRetainedState<string|null>(recovery+'-version',correction?.version||null,true);
   const staleRecovery=!!correction&&!!baseVersion&&baseVersion!==correction.version;
   const remoteForm=useRef<Proposal|null>(null);
   const latestExtras=useRef('');latestExtras.current=JSON.stringify({sources,reason});
@@ -65,7 +66,7 @@ export default function HandFinish({draft,onDone,backLabel='Back to Queue',onCor
   useEffect(()=>subscribeWrites(()=>{setDirectBusy(pendingSave());setUnknownWrite(unknownSave());}),[writePath]);
   const [files,setFiles]=useState(draft.files);
   const picker=useRef<HTMLInputElement>(null);
-  const [form,setForm,initializeForm]=useRetainedState<Proposal|null>(recovery+'-form',null),[checks,setChecks]=useState<HandChecks|null>(null),[ticks,setTicks]=useState<string[]>([]),[error,setError]=useState(''),[busy,setBusy]=useState(false);
+  const [form,setForm,initializeForm]=useRetainedState<Proposal|null>(recovery+'-form',null,true),[checks,setChecks]=useState<HandChecks|null>(null),[ticks,setTicks]=useState<string[]>([]),[error,setError]=useState(''),[busy,setBusy]=useState(false);
   const [notesText,setNotesText]=useState<string|null>(null);
   // Capture native Notes before a pending controlled render can write back its old value.
   const capturedNotes=useRef<string|null>(null);
@@ -121,7 +122,10 @@ export default function HandFinish({draft,onDone,backLabel='Back to Queue',onCor
         await api.cancelEdit(draft.id,token.current);
       }
       saved.current=true;
-      if(ownsGeneration()&&Object.entries(retained).every(([name,value])=>{try{return sessionStorage.getItem(name)===value;}catch{return false;}}))clearRetained(names);
+      if(ownsGeneration()){
+        const currentRetained=retainedSnapshot(names);
+        if(Object.entries(retained).every(([key,value])=>currentRetained[key]===value))clearRetained(names);
+      }
       clearClaim();
       if(active.current){setConfirmCancel(false);await onDone();}
     }catch(e){cancelling.current=false;departing.current=false;if(active.current){setError((e as Error).message);setBusy(false);}}

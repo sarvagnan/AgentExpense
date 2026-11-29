@@ -25,6 +25,7 @@ import {runConfirmedBalances} from './confirmed-balances.mjs';
 import {runLedgerCheck} from './ledger-check.mjs';
 import {runLightSave} from './light-save.mjs';
 import {runAdd} from './add.mjs';
+import {runAddTyping} from './add-timing.mjs';
 import {runAttachments} from './attachments.mjs';
 import {runAddPolish} from './add-polish.mjs';
 import {runCorrections} from './corrections.mjs';
@@ -254,6 +255,11 @@ export async function runSuite({browser,engine,stage,expect,results,capture,chec
         await runAttachments({page,base,persona,expect,control,go,record,quiesce,resetDrafts,snap,queueOnly:process.env.BROWSER_FOCUS==='attachments-queue',timeoutOnly:process.env.BROWSER_FOCUS==='attachments-deadlines'});
         await directObserver.close();assert.deepEqual(errors,[]);
         await context.tracing.stop({path:join(stage.root,`${engine}-${theme}-${width}.zip`)});await context.close();await checkpoint();continue;
+      }
+      if(process.env.BROWSER_FOCUS==='add-typing') {
+        await runAddTyping({page,base,stage,expect,control,go,refresh,record,quiesce});
+        await directObserver.close();assert.deepEqual(errors,[]);
+        await context.tracing.stop();await context.close();await checkpoint();continue;
       }
       if(process.env.BROWSER_FOCUS==='add') {
         await runAttachments({page,base,persona,expect,control,go,record,quiesce,resetDrafts,snap});

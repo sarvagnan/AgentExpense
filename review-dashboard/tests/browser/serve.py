@@ -639,6 +639,15 @@ def finish_controls(body: dict):
     app.state.drafts.put(draft)
     return dict(id=draft['id'])
 
+def fixture_rules(rules):
+    if os.environ.get('BROWSER_LARGE') != '1':
+        return rules
+    # The generated history already links payments to its rules.
+    existing = read_json(settings.ledger/'data/forecast.json')
+    fixture_ids = {rule['id'] for rule in rules}
+    return [*(rule for rule in existing if rule['id'] not in fixture_ids), *rules]
+
+
 @app.post('/__test/rules')
 def recurring_controls(body: dict):
     from copy import deepcopy
@@ -685,7 +694,8 @@ def recurring_controls(body: dict):
     # A rule made automatically with an outstanding review proposal.
     automatic=rules[8];automatic['origin']=origin('subscription-words','annual cover subscription')
     proposal=event('rule-review',rule_id=automatic['id'],rule_verdict='propose-removal',reason='The owner should check whether this cover is still needed.',reviewer='Offline fixture reviewer')
-    changes={settings.ledger/'data/accounts.json':declarations,settings.ledger/'data/forecast.json':rules,path:rows}
+    forecast=settings.ledger/'data/forecast.json'
+    changes={settings.ledger/'data/accounts.json':declarations,forecast:fixture_rules(rules),path:rows}
     update_settings(settings,lambda:changes,dict(rules=True),'Fictional recurring browser rules',events=[proposal])
     # Configure only the existing offline fake, with a complete balanced payment.
     mode=body.get('agent','automatic')
@@ -765,7 +775,7 @@ def confirmed_balances(body: dict):
              'members':[bank_member(date=paid['date'],serial='1',description=paid['description'],amount='100.00',direction='Debit',citation=dict(sheet='CSV',row=2),disposition='recorded',**{'entry-id':paid['id']})],'assertion-id':closing['id'],'reader':'generic-csv'}
     rows=read_json(settings.ledger/'data/expenses/2026.json')+[opening,paid,closing];rows.sort(key=lambda e:e['date'])
     rule=store_rule('2026-11-29','Cedar tutoring',deepcopy(paid['postings']),id='f00000000000b001')
-    changes={settings.ledger/'data/accounts.json':declarations,settings.ledger/'data/expenses/2026.json':rows,settings.ledger/'data/card-statements.json':read_json(settings.ledger/'data/card-statements.json')+[summary],settings.ledger/'data/forecast.json':[rule]}
+    changes={settings.ledger/'data/accounts.json':declarations,settings.ledger/'data/expenses/2026.json':rows,settings.ledger/'data/card-statements.json':read_json(settings.ledger/'data/card-statements.json')+[summary],settings.ledger/'data/forecast.json':fixture_rules([rule])}
     update_settings(settings,lambda:changes,dict(confirmed=True),'Fictional monthly bank statement',
                     files={settings.ledger/source:b'Date,Description,Amount\n2026-10-29,Cedar learning payment,-100.00\n'})
     from corrections import wire_entry

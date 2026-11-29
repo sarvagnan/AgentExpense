@@ -10,7 +10,7 @@ test('Discard suppresses later result GETs and stale list rows',async()=>{
  const exports={};let fetched=0;
  const d={id:'a'.repeat(32),text:'Fictional item',state:'editing',questions:[],trashed_at:'2026-11-04T00:00:00Z'};
  const run=removed=>{
-  vm.runInNewContext(compile('../app/live/add-results.tsx'),{exports,window:{addEventListener(){},removeEventListener(){}},require:name=>name==='react'?{useState:init=>[typeof init==='function'?init():init,()=>{}],useRef:v=>({current:v}),useEffect:fn=>fn()}:name==='./api'?{isRemoved:()=>removed,api:{get:async()=>{fetched++;throw Error('GET 404 after Discard');}}}:name==='./add-visit'?{readVisit:()=>[{id:d.id,type:'draft'}],forgetResult(){}}:{} });
+  vm.runInNewContext(compile('../app/live/add-results.tsx'),{exports,window:{addEventListener(){},removeEventListener(){}},require:name=>name==='react'?{useState:init=>[typeof init==='function'?init():init,()=>{}],useRef:v=>({current:v}),useEffect:fn=>fn(),useMemo:fn=>fn(),memo:component=>component}:name==='./api'?{isRemoved:()=>removed,api:{get:async()=>{fetched++;throw Error('GET 404 after Discard');}}}:name==='./add-visit'?{readVisit:()=>[{id:d.id,type:'draft'}],forgetResult(){}}:{} });
   return exports.useAddResults({drafts:[removed?{...d,trashed_at:null}:d],statements:[]});
  };
  assert.equal(run(false).length,0);assert.equal(run(true).length,0);
@@ -36,7 +36,7 @@ test('Discard fences late reads and autosaves at the API boundary',async()=>{
 test('Just added follows the actual ledger after Delete and Restore',()=>{
  const run=transactions=>{
   const exports={},id='e'.repeat(32),entryId='a'.repeat(16),d={id,state:'added',text:'Fictional payment',questions:[],result:{outcome:'ready',entry_id:entryId}};
-  vm.runInNewContext(compile('../app/live/add-results.tsx'),{exports,window:{addEventListener(){},removeEventListener(){}},require:name=>name==='react'?{useState:init=>[typeof init==='function'?init():init,()=>{}],useRef:v=>({current:v}),useEffect:fn=>fn()}:name==='../data'?{dashboard:{transactions}}:name==='./api'?{isRemoved:()=>false,api:{get:async()=>d}}:name==='./add-visit'?{readVisit:()=>[{id,type:'draft'}]}:{} });
+  vm.runInNewContext(compile('../app/live/add-results.tsx'),{exports,window:{addEventListener(){},removeEventListener(){}},require:name=>name==='react'?{useState:init=>[typeof init==='function'?init():init,()=>{}],useRef:v=>({current:v}),useEffect:fn=>fn(),useMemo:fn=>fn(),memo:component=>component}:name==='../data'?{dashboard:{transactions}}:name==='./api'?{isRemoved:()=>false,api:{get:async()=>d}}:name==='./add-visit'?{readVisit:()=>[{id,type:'draft'}]}:{} });
   return exports.useAddResults({drafts:[d],statements:[]});
  };
  assert.equal(run([]).length,0,'A retained completion cannot display a removed ledger entry');

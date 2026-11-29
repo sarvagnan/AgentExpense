@@ -94,7 +94,7 @@ function ruleGuessHarness(instant){
   'react/jsx-runtime':{jsx:element,jsxs:element,Fragment:'fragment'},
  });
  const nodes=node=>!node||typeof node!=='object'?[]:Array.isArray(node)?node.flatMap(nodes):[node,...nodes(node.props?.children)];
- const render=()=>h.render(m=>m.RuleGuess({composer,online:true}));
+ const render=()=>h.render(m=>m.RuleGuess({composer:{...composer,previewText:composer.form.text},online:true}));
  return {h,requests,updates,composer,render,button:text=>nodes(h.current).find(n=>n.type==='button'&&n.props.children===text)};
 }
 
@@ -159,6 +159,10 @@ for(const correction of [false,true])test(`Native Notes survive controlled write
   const input={value:'Native Notes before the claim reply'},event={target:input,currentTarget:input};
   notes().props.onInputCapture?.(event);input.value=''; // A controlled render writes back before bubbling.
   (notes().props.onInput||notes().props.onChange)(event);await g.h.settle();
+  const recoveryKey='ledger-form-fixture-hand-'+ 'd'.repeat(32)+'-form';
+  assert.deepEqual(JSON.parse(stored.get(recoveryKey)).entry.notes,[]);
+  await g.h.advance(0);
+  assert.deepEqual(JSON.parse(stored.get(recoveryKey)).entry.notes,['Native Notes before the claim reply']);
   g.holds.claim[0].resolve({claim_token:g.calls[0][2],form:g.form,original_form:g.form});await g.h.settle();
   await g.h.advance(499);assert.equal(saved.length,0,'The existing autosave waits 500 ms');await g.h.advance(1);
   assert.deepEqual(saved,[['Native Notes before the claim reply']]);assert.equal(notes().props.value,'Native Notes before the claim reply');

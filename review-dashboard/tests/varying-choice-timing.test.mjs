@@ -12,6 +12,7 @@ const js=ts.transpileModule(source.replace('function VaryingRuleChoice','export 
 test('Varying bill selection survives an amount edit and a late passive effect',()=>{
  const slots=[],effects=[];let index=0,dirty=false,tree;
  const react={
+  useMemo:fn=>fn(),
   useState(initial){const i=index++;slots[i]??={value:typeof initial==='function'?initial():initial};return [slots[i].value,value=>{const next=typeof value==='function'?value(slots[i].value):value;if(!Object.is(next,slots[i].value)){slots[i].value=next;dirty=true;}}];},
   useEffect(fn,deps){const i=index++;if(!slots[i]||deps.some((v,j)=>v!==slots[i].deps[j])){slots[i]={deps};effects.push(fn);}},
  };
