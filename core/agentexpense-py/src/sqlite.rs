@@ -38,10 +38,15 @@ impl RuleInput {
 }
 
 #[pyfunction]
-#[pyo3(signature = (root, *, sealed = false))]
-pub fn sqlite_read(py: Python<'_>, root: PathBuf, sealed: bool) -> PyResult<Option<SqliteRead>> {
+#[pyo3(signature = (root, *, sealed = false, projections_only = false))]
+pub fn sqlite_read(
+    py: Python<'_>,
+    root: PathBuf,
+    sealed: bool,
+    projections_only: bool,
+) -> PyResult<Option<SqliteRead>> {
     let application: PathBuf = py.import("store")?.getattr("APPLICATION_ROOT")?.extract()?;
-    py.allow_threads(|| Read::current(&root, &application, sealed))
+    py.allow_threads(|| Read::current(&root, &application, sealed, projections_only))
         .map_err(value_error)
         .map(|view| view.map(|v| SqliteRead(Mutex::new(Some(v)))))
 }

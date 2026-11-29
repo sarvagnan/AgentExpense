@@ -180,7 +180,8 @@ def check_review_file(root, file, cache=None):
         cache[target] = stamp
 
 
-def _check(root: Path, *, loaded=None, strict_checker=None, membership_checker=None, canonical_cache=None, emit=print) -> None:
+def _check(root: Path, *, loaded=None, strict_checker=None, membership_checker=None, price_checker=None, evidence_checker=None,
+           canonical_cache=None, emit=print) -> None:
     print = emit
     from step_timings import timed
     with timed("schema"):
@@ -214,6 +215,9 @@ def _check(root: Path, *, loaded=None, strict_checker=None, membership_checker=N
             raise ValueError(f"{path.relative_to(root)} is not canonical; run make format")
         if canonical_cache is not None:
             canonical_cache[path] = verdict
+        if evidence_checker is not None:
+            evidence.update(evidence_checker(documents, root, path))
+            continue
         if path.name in ("accounts.json", "recurring-settings.json"):
             continue
         if path.name == 'trash.json':
@@ -240,7 +244,7 @@ def _check(root: Path, *, loaded=None, strict_checker=None, membership_checker=N
     print(f"Unbilled card entries through latest statement end: {len(membership['unbilled'])}")
     for entry in membership["unbilled"]:
         print(f"  unbilled {entry['date']} {entry['id']} {entry['amount']} {entry['currency']} — {entry['description']}")
-    check_price_coverage(documents, root)
+    (price_checker or check_price_coverage)(documents, root)
     from strict_check import check as strict_check
     with timed("strict_check"):
         (strict_checker or strict_check)(documents, root)

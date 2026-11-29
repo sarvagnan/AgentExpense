@@ -299,8 +299,13 @@ private-checks:
 .PHONY: bench-save
 bench-save:
 	@scripts/test-run.sh $(MAKE) --no-print-directory bench-save-inside
+ifeq ($(BENCH_COMPARE_CHECKS),1)
+bench-save-inside:
+	uv run --locked --offline --project review-dashboard/server python scripts/bench/bench_reads.py --save-only $(ARGS)
+else
 bench-save-inside: node-modules
 	uv run --locked --directory review-dashboard/server python bench_save.py
+endif
 
 # After listing, changing or removing an extension: bring every entry in line, in one verified commit.
 .PHONY: extension-update

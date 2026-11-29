@@ -486,7 +486,8 @@ the store renders (hledger's manual, "check"):
 | forecasts (`--forecast`) | Every rule, active or not, and every forecast transaction it renders (a saved bill's included): it balances exactly, its accounts and commodities are declared, and its period is one hledger generates on its start date. |
 
 `check_store.py` (so `make verify-data`, `make verify` and `make commit`) and the
-server's previews and saves run it as the gate. hledger, when installed, is the second
+server's previews and saves run it as the gate. The optional Rust wheel runs the
+commit gate described in [CORE.md](CORE.md#save-checks). hledger, when installed, is the second
 check: `make verify-data` and `make verify` run by hand run its strict check of the whole
 journal at once, while `make commit` (so every save) sets `EXPENSES_HLEDGER_CHECK=background`
 and the server checks each commit afterwards (see "The second check" below). The

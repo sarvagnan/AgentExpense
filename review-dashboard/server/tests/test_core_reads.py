@@ -221,8 +221,14 @@ class CoreReadsTests(unittest.TestCase):
                     uuid, before = old.version(domains)
                     with path.open('ab') as price:
                         price.write(b'P 2026-11-01 "DEMOFUND" 106.0000 INR\n')
-                    self.assertEqual(client.get(account).content, original.content)
-                    self.assertEqual(client.get(rule).status_code, 200)
+                    with ThreadPoolExecutor() as pool, ledger_lock(root):
+                        self.assertEqual(pool.submit(client.get, account).result(timeout=5).content, original.content)
+                        self.assertEqual(pool.submit(client.get, rule).result(timeout=5).status_code, 200)
+                        self.assertIsNone(sqlite_read(root))
+                        with closing(sqlite_read(root, projections_only=True)) as projected:
+                            self.assertEqual(projected.version(domains), (uuid, before))
+                    with ledger_lock(root):
+                        sqlite_refresh(root)
                     with closing(sqlite_read(root)) as refreshed:
                         changed_uuid, after = refreshed.version(domains)
                     self.assertEqual(old.version(domains), (uuid, before))

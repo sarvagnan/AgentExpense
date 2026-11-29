@@ -78,7 +78,8 @@ class SqliteReads:
         from ledger_lock import ledger_lock
 
         def query():
-            view = backend.sqlite_read(self.root, sealed=sealed)
+            view = (backend.sqlite_read(self.root, sealed=True) if sealed else
+                    backend.sqlite_read(self.root, projections_only=True))
             if view is None and not sealed:
                 with ledger_lock(self.root):
                     backend.sqlite_refresh(self.root, inventory=False)

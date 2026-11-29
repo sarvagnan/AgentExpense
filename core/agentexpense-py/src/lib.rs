@@ -1,6 +1,7 @@
 //! Python bindings for the shared ledger logic.
 
 mod response;
+mod save;
 mod snapshot;
 mod sqlite;
 
@@ -52,6 +53,9 @@ fn agentexpense_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(sqlite::sqlite_read, module)?)?;
     module.add_function(wrap_pyfunction!(sqlite::sqlite_refresh, module)?)?;
     module.add_function(wrap_pyfunction!(snapshot::review_reply, module)?)?;
+    module.add_function(wrap_pyfunction!(save::save_documents, module)?)?;
+    module.add_class::<save::SaveDocuments>()?;
+    module.add_class::<save::SaveHistory>()?;
     module.add_class::<snapshot::Snapshot>()?;
     module.add_class::<sqlite::SqliteRead>()?;
     module.add_class::<sqlite::RuleInput>()

@@ -70,8 +70,10 @@ Assertions recompute only changed account/currency histories from their identica
 prefix onward, including same-day posting order and assertions in another commodity.
 Statement checking projects affected bank/card accounts, falling back to the full
 shared checker when a transfer needs more context or the manifest's `startDate`
-changes. Evidence, audit, canonical
-bytes, price coverage and other store checks retain their shared implementations.
+changes. The shared gate also checks evidence paths, audit, canonical bytes and
+price coverage. With the Rust wheel enabled, the financial checks and document
+evidence checks use the native candidate. The Python gate is available through
+`EXPENSES_CORE=0` and handles saves after a native adapter error.
 
 The index advances only after commit. Rollback restores its previous checkpoint
 and invalidates its source stamp. Incremental refusals run through the full strict

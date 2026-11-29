@@ -482,7 +482,12 @@ fn database_id(path: &Path) -> std::io::Result<(u64, u64)> {
 impl Read {
     /// Check format 2 file identities against the same database snapshot used for the query.
     /// Evidence file bytes are never queried by these three projections.
-    pub fn current(root: &Path, application: &Path, sealed: bool) -> Result<Option<Self>> {
+    pub fn current(
+        root: &Path,
+        application: &Path,
+        sealed: bool,
+        projections_only: bool,
+    ) -> Result<Option<Self>> {
         let file = database(root);
         let identity = match database_id(&file) {
             Ok(identity) => identity,
@@ -515,9 +520,18 @@ impl Read {
             return Ok(None);
         }
         check_version(&c)?;
-        Ok((database_id(&file).ok() == Some(identity)
-            && stored(&c, false)? == signatures(root, application, false)?)
-        .then_some(Self(c, identity)))
+        let database_files = stored(&c, false)?;
+        let source_files = signatures(root, application, false)?;
+        let current = if projections_only && !sealed {
+            // Today's live indexed projections do not read prices. Exports and
+            // sealed readers still require an exact signature for every domain.
+            changes(&source_files, &database_files)
+                .iter()
+                .all(|path| domain(path) == "prices")
+        } else {
+            database_files == source_files
+        };
+        Ok((database_id(&file).ok() == Some(identity) && current).then_some(Self(c, identity)))
     }
 
     pub fn version(&self, domains: &[String]) -> Result<(String, Vec<i64>)> {

@@ -79,7 +79,8 @@ def running(rows, prefix=(), previous=()):
 
 
 class LedgerIndex:
-    def __init__(self, documents, root, *, previous=None):
+    def __init__(self, documents, root, *, previous=None, native=None):
+        self.native = native
         self.root = root
         self.documents = documents
         self.start_date = read_manifest(root).get('startDate')
@@ -92,16 +93,23 @@ class LedgerIndex:
         for row in entries(documents):
             if row['statement'] and row['statement']['end']:
                 self.membership[row['id']].add(row['statement']['end'])
-        self.histories = histories(documents)
-        self.balances = {}
-        for key, rows in self.histories.items():
-            old = previous.histories.get(key, ()) if previous else ()
-            if previous and rows == old:
-                self.balances[key] = previous.balances[key]
-            else:
-                self.balances[key] = running(rows, old, previous.balances.get(key, ()) if previous else ())
+        self.histories = self.balances = None
         self.checked_entries = 0
         self.checked_postings = 0
+        if self.native is None:
+            self._prepare_histories(previous)
+
+    def _prepare_histories(self, previous=None):
+        if self.histories is not None:
+            return
+        previous = previous if previous and previous.histories is not None else None
+        current = histories(self.documents)
+        balances = {}
+        for key, rows in current.items():
+            old = previous.histories.get(key, ()) if previous else ()
+            prior = previous.balances.get(key, ()) if previous else ()
+            balances[key] = prior if rows == old else running(rows, old, prior)
+        self.histories, self.balances = current, balances
 
     def check_membership(self, documents, root):
         from check_store import check_card_statements
@@ -164,6 +172,7 @@ class LedgerIndex:
             if documents[root / 'data/forecast.json'] != self.documents[root / 'data/forecast.json']:
                 strict_check.check_forecast(documents[root / 'data/forecast.json'], accounts, declared)
             strict_check.check_prices(root, declared)
+            self._prepare_histories()
             current = histories(documents)
             self.checked_postings = 0
             for key, rows in current.items():

@@ -7,6 +7,7 @@ mod scalars;
 pub use extensions::{ExtensionDefinition, ExtensionGroups};
 pub use manifest::Manifest;
 pub use scalars::*;
+pub(crate) use scalars::{day_parts, month_len};
 
 use indexmap::{IndexMap, IndexSet};
 use serde::Serialize;

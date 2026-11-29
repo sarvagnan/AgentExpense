@@ -9,7 +9,7 @@ from pathlib import Path
 from ledger_lock import ledger_lock
 from incremental_check import LedgerIndex, fingerprint
 import store
-from check_store import _check
+from save_checks import SaveChecks
 
 _active = {}
 
@@ -47,8 +47,9 @@ class SaveService:
 
     def full_check(self):
         loaded = store.load_parsed(self.root)
-        _check(self.root, loaded=loaded, canonical_cache=self.canonical, emit=lambda *args: None)
-        self.index = LedgerIndex(loaded[0], self.root)
+        checks = SaveChecks()
+        checks.run(self.root, loaded, self.canonical, lambda *args: None)
+        self.index = LedgerIndex(loaded[0], self.root, native=checks.validated)
         self.stamp = fingerprint(self.root)
         self.full_checks += 1
 
@@ -71,8 +72,8 @@ class SaveService:
             import logging
             logging.getLogger(__name__).warning('Full startup/external ledger check failed; saves require a full check')
 
-    def accepted(self, identity, documents):
-        self.index = LedgerIndex(documents, self.root, previous=self.index)
+    def accepted(self, identity, documents, native=None):
+        self.index = LedgerIndex(documents, self.root, previous=self.index, native=native)
         self.stamp = fingerprint(self.root)
         self.incremental_checks += 1
 

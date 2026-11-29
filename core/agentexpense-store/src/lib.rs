@@ -13,7 +13,10 @@ use agentexpense_core::{Decode, Definitions, FieldError, parse_json};
 use indexmap::IndexMap;
 use serde_json::Value;
 
+mod evidence;
 pub mod sqlite;
+
+pub use evidence::check_evidence;
 
 /// Read and validate the selected directory. Callers coordinate with writers
 /// before publishing the resulting immutable snapshot under a revision key.
@@ -292,4 +295,19 @@ fn typed<T: Decode>(
 
 fn io_error(path: &str, error: std::io::Error) -> DocumentError {
     DocumentError::new(path, FieldError::new(error.to_string()))
+}
+
+/// Decode the same candidate documents that the save checked in Python.
+/// Neither the shadow nor a later reread of the candidate is an input here.
+pub fn save_documents(
+    root: &Path,
+    application: &Path,
+    raw: serde_json::Map<String, Value>,
+    start_date: Option<String>,
+    previous: Option<&agentexpense_core::save::Documents>,
+) -> Result<agentexpense_core::save::Documents, DocumentError> {
+    let manifest = typed(MANIFEST, read(root, MANIFEST)?, &Definitions::new())?;
+    let extensions = load_extensions(root, application, &manifest)?;
+    agentexpense_core::save::Documents::decode(raw, &extensions, start_date, previous)
+        .map_err(|error| DocumentError::new("Save candidate", error))
 }

@@ -536,7 +536,9 @@ class MixedSaveAgreementTests(unittest.TestCase):
         from compare_outputs import snapshot, normalize
         from store import _model_memos
         checked, stores = [], []
+        from save_checks import SaveChecks, _core
         original = LedgerIndex.check
+        run_checks = SaveChecks.run
         case = self
         def verdict(function):
             try: function(); return None
@@ -556,6 +558,14 @@ class MixedSaveAgreementTests(unittest.TestCase):
             stores.append(1)
             checked.append(1)
             if full is not None: strict_check.check(documents, root)
+        def compare_checks(checks, root, loaded, canonical_cache, emit):
+            if checks.index is not None:
+                agreement(checks.index, loaded[0], root)
+            result = run_checks(checks, root, loaded, canonical_cache, emit)
+            if _core() is not None:
+                case.assertIsNotNone(checks.validated)
+            return result
+
         class CheckedBench(Bench):
             def record(self, *args, **kwargs):
                 result = super().record(*args, **kwargs)
@@ -589,7 +599,7 @@ class MixedSaveAgreementTests(unittest.TestCase):
                         case.assertEqual(actual, expected, key)
                 return result
         with tempfile.TemporaryDirectory(prefix='mixed-save-',dir=os.environ['EXPENSES_TEST_TMP']) as temp, patch.dict(os.environ):
-            with patch.object(LedgerIndex, 'check', agreement):
+            with patch.object(SaveChecks, 'run', compare_checks):
                 bench = CheckedBench(Path(temp),None,1,7)
                 bench.run()
                 self.assertEqual(len(bench.samples),9)

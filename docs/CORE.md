@@ -23,8 +23,8 @@ Compare accepted values to the Python values and compare rejections at the
 same field, or containing record for model-level checks. Historical quirks,
 including manifest normalization and extension definition parsing, follow
 Python. The native JSON reader rejects lone surrogate escapes and non-finite
-constants that Python accepts in some settings. Journal and assertion
-verification remain with the existing verifiers.
+constants that Python accepts in some settings. Snapshot loading ends after
+document and cross-document validation.
 
 Monetary values use a signed integer coefficient and explicit decimal scale.
 The coefficient grows with the input. Stored text is preserved, including
@@ -139,6 +139,8 @@ Format 2 remains authoritative. With the development wheel installed, set
 Rule from entry and Review entry over MCP. `make doctor` reports the selected
 read source. The shadow is stored under `drafts/format2-shadow-v1.sqlite3`.
 Live reads compare file identities before refreshing under the ledger lock.
+The live account and rule projections can reuse a current shadow after a
+price-only change. Exact exports and sealed grants require current price rows.
 Review grants use a sealed shadow that the server prepares for the read-only
 lookup process. Cache keys include the database identity and only the change
 numbers the projected result depends on.
@@ -148,4 +150,22 @@ check the database, export the documents and compare their bytes. The command
 prints counts and timings. `make bench-reads` reports the shadow build time and
 size, and compares cold, warm, price-only and held-save reads across the three
 sources. The cold comparison includes separate timings for a live shadow
-refresh and a first request against an already current shadow.
+refresh and a first request against an already current shadow. It also times
+the first account-details read after a checked edit and after a price-only
+change. Use `BENCH_COMPARE_CHECKS=1 make bench-save` for the Python and Rust
+checked-edit comparison alone. Both accept `ARGS="--fixture both --entries 4500 --repeats 20"`.
+
+## Save checks
+
+The shared commit gate uses the wheel for exact posting and balance assertion
+checks, forecast validation, card and bank membership, and price coverage.
+The candidate goes through the same Python model, audit and canonical-byte
+checks, with Rust checking the store document evidence and Trash paths. Rust validates the forecast templates from the same
+calendar expansion the journal uses. Save errors keep their existing Python
+exception types, messages and refusal payloads.
+
+A current baseline lets Rust check changed postings, affected statement
+accounts and changed balance suffixes. The server advances the baseline only
+at commit and invalidates its signature on rollback. If the wheel cannot run
+the gate, one log line identifies the error class and that save uses the
+Python checkers. The optional hledger check keeps its existing schedule.

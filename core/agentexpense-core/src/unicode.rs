@@ -147,6 +147,13 @@ const LETTER: &[(u32, u32)] = &[
     (0x2EBF0, 0x2EE5D), (0x2F800, 0x2FA1D), (0x30000, 0x3134A), (0x31350, 0x33479),
 ];
 
+pub(crate) fn decimal_value(ch: char) -> Option<u32> {
+    let code = ch as u32;
+    let index = DECIMAL_DIGIT.partition_point(|&(_, end)| end < code);
+    let (start, _) = *DECIMAL_DIGIT.get(index)?;
+    (code >= start).then(|| (code - start) % 10)
+}
+
 pub(crate) fn decimal_digit(ch: char) -> bool {
     contains(DECIMAL_DIGIT, ch)
 }

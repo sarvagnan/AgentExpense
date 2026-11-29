@@ -23,7 +23,7 @@ from ledger_lock import ledger_lock
 from lookups import LookupStore
 from review_lookup import ReviewLookup, probe_grant
 from settings import Settings
-from store import ModelMemo, _model_memos, entries, load
+from store import ModelMemo, _model_memos, dump, entries, load
 
 
 def timings(setup, repeats, phase, before, save):
@@ -121,6 +121,94 @@ def replace_document(path, extra=b''):
     staged.replace(path)
 
 
+def checked_saves(root, work, args):
+    """Time the shared checked commit and the first Account details read after it."""
+    from agentexpense_core import sqlite_refresh
+    from commit import commit
+    from generate_large import init_repository
+    from save_checks import SaveChecks
+    from save_service import SaveService
+    import step_timings
+
+    if not (root/'.gitignore').exists():
+        shutil.copyfile(APPLICATION/'templates/ledger/.gitignore', root/'.gitignore')
+    init_repository(root)
+    settings = Settings(ledger=root, dev=True, ledger_check=False, state_dir=work/'checked-state',
+                        dashboard_data=work/'checked-dashboard')
+    documents = load(root)
+    account = next(name for name, metadata in documents[root/'data/accounts.json']['accounts'].items()
+                   if metadata.get('kind') == 'bank')
+    path, position = next((path, index) for path, rows in documents.items() if path.parent.name == 'expenses'
+                          for index, row in enumerate(rows) if not row['statement'])
+    original = documents[path][position]['description']
+    prices = root/'data/prices/mutual-funds.prices'
+    print(f'\n{root.name} checked edit and first Account details read, p50/p95 ms')
+    print(f'{"Backend":<12} {"Store gate":>20} {"Commit":>20} {"After save":>20} {"After price":>20}')
+    for core, mode in (('0', 'snapshot'), ('1', 'snapshot'), ('1', 'sqlite')):
+        if args.save_only and mode == 'sqlite':
+            continue
+        os.environ.update(EXPENSES_CORE=core, EXPENSES_STORE_READS=mode)
+        client = TestClient(create_app(settings, start_worker=False))
+        sample = {kind: [] for kind in ('store_check', 'commit', 'after save', 'after price')}
+        service = SaveService(settings)
+        service.start()
+
+        def read_account():
+            response = client.get('/api/accounts/details', params={'account': account})
+            response.raise_for_status()
+            return response.content
+
+        try:
+            for rep in range(args.repeats + 1):
+                if mode == 'sqlite':
+                    with ledger_lock(root):
+                        sqlite_refresh(root)
+                if not args.save_only:
+                    read_account()
+                measured = {}
+                observer = step_timings.observer.set(measured.__setitem__)
+                try:
+                    with ledger_lock(root) as lock:
+                        service.before()
+                        rows = load(root)[path]
+                        rows[position]['description'] = f'{original} (timed {core}/{mode}/{rep})'
+                        dump(path, rows)
+                        checks = SaveChecks(service.index)
+                        started = time.perf_counter()
+                        commit(root, 'Time a fictional correction', actor='user', lock_fd=lock,
+                               emit=lambda *args: None, hledger_mode='background', save_checks=checks,
+                               canonical_cache=service.canonical,
+                               after_commit=lambda identity, docs: service.accepted(identity, docs, checks.validated))
+                        measured['commit'] = time.perf_counter() - started
+                        if core == '1' and checks.validated is None:
+                            raise RuntimeError('The native benchmark fell back to Python')
+                finally:
+                    step_timings.observer.reset(observer)
+                if not args.save_only:
+                    started = time.perf_counter()
+                    fresh = read_account()
+                    measured['after save'] = time.perf_counter() - started
+                    with ledger_lock(root):
+                        replace_document(prices, b'; Benchmark price book update\n')
+                    started = time.perf_counter()
+                    priced = read_account()
+                    measured['after price'] = time.perf_counter() - started
+                    if fresh != priced:
+                        raise RuntimeError('A price change altered the account projection')
+                if rep:
+                    for key, seconds in measured.items():
+                        if key in sample:
+                            sample[key].append(seconds * 1000)
+        finally:
+            service.close()
+
+        def cell(samples):
+            return f'{median(samples):.3f}/{sorted(samples)[ceil(.95 * len(samples)) - 1]:.3f}' if samples else '–'
+
+        backend = 'Python' if core == '0' else mode.title()
+        print(f'{backend:<12} ' + ' '.join(f'{cell(values):>20}' for values in sample.values()), flush=True)
+
+
 def describe(root, work, args):
     from agentexpense_core import sqlite_refresh
 
@@ -168,6 +256,7 @@ def main():
     parser.add_argument('--fixture', choices=('asha', 'large', 'both'), default='both')
     parser.add_argument('--entries', type=int, default=DEFAULT_ENTRIES)
     parser.add_argument('--repeats', type=int, default=20)
+    parser.add_argument('--save-only', action='store_true', help='time only the checked save in both gate backends')
     parser.add_argument('--hold-ms', type=float, default=30)
     args = parser.parse_args()
     if args.repeats < 2 or args.hold_ms <= 0:
@@ -183,7 +272,9 @@ def main():
                 shutil.copytree(APPLICATION/'fixtures/ledgers/asha', root, ignore=shutil.ignore_patterns('.lock', 'drafts'))
             else:
                 generate_large(['--dir', str(root), '--entries', str(args.entries), '--no-repository'])
-            describe(root, work, args)
+            if not args.save_only:
+                describe(root, work, args)
+            checked_saves(root.resolve(), work, args)
 
 
 if __name__ == '__main__':

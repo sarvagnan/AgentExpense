@@ -17,9 +17,9 @@ def jj(root, *args):
     return result
 
 
-def verify(root, *, index=None, canonical_cache=None, emit=print, hledger_mode=None):
+def verify(root, *, index=None, canonical_cache=None, emit=print, hledger_mode=None, save_checks=None):
     """One implementation for CLI and long-lived server; no make/uv/Python starts."""
-    from check_store import _check
+    from save_checks import SaveChecks
     from store import load_parsed
     from generate_ledger import render
     from second_check import verify as second_check, find_hledger
@@ -27,9 +27,7 @@ def verify(root, *, index=None, canonical_cache=None, emit=print, hledger_mode=N
         with timed('store_check'):
             with timed('schema'):
                 documents, parsed = load_parsed(root)
-            _check(root, loaded=(documents, parsed), strict_checker=index.check if index else None,
-                   membership_checker=index.check_membership if index else None,
-                   canonical_cache=canonical_cache, emit=emit)
+            (save_checks or SaveChecks(index)).run(root, (documents, parsed), canonical_cache, emit)
         with timed('journal'):
             path = root / 'expense_ledger.ledger'
             temporary = path.with_suffix('.ledger.tmp')
@@ -74,7 +72,7 @@ def rollback_commit(root, operation):
 
 
 def commit(root, message, *, lock_fd=None, rollback_operation=None, index=None, canonical_cache=None,
-           emit=print, hledger_mode=None, before_commit=None, after_commit=None,
+           emit=print, hledger_mode=None, before_commit=None, after_commit=None, save_checks=None,
            actor=None, carries_audit=False, audit_receipts=(), snapshot=None, audit_before=None, audit_only=False):
     import json
     from audit import append, audit_path as log_path, reset_appends, validate_appends
@@ -90,7 +88,7 @@ def commit(root, message, *, lock_fd=None, rollback_operation=None, index=None, 
         with ledger_lock(root) as fd:
             return commit(root, message, lock_fd=fd, rollback_operation=rollback_operation, index=index,
                           canonical_cache=canonical_cache, emit=emit, hledger_mode=hledger_mode,
-                          before_commit=before_commit, after_commit=after_commit,
+                          before_commit=before_commit, after_commit=after_commit, save_checks=save_checks,
                           actor=actor, carries_audit=carries_audit, audit_receipts=audit_receipts,
                           snapshot=snapshot, audit_before=audit_before, audit_only=audit_only)
     read_manifest(root)
@@ -145,7 +143,7 @@ def commit(root, message, *, lock_fd=None, rollback_operation=None, index=None, 
         if additions:
             reset_appends(root, operation)
             receipts_for_commit = (append(root, additions),)
-        documents = verify(root, index=index, canonical_cache=canonical_cache, emit=emit, hledger_mode=hledger_mode)
+        documents = verify(root, index=index, canonical_cache=canonical_cache, emit=emit, hledger_mode=hledger_mode, save_checks=save_checks)
         if before_commit:
             before_commit()
         if receipts_for_commit:

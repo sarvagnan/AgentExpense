@@ -136,9 +136,11 @@ def _make_commit(application, env, lock_fd, **audit_options):
     from pathlib import Path
     import commit as ledger_commit
     from save_service import get
+    from save_checks import SaveChecks
     from data_refresh import get as data_job
     root = Path(env['LEDGER_DIR']).resolve()
     service, data = get(root), data_job(root)
+    checks = SaveChecks(service.index if service else None)
     output = []
     token = step_timings.observer.set(record)
     started, boundary, candidate = time.perf_counter(), None, None
@@ -148,7 +150,7 @@ def _make_commit(application, env, lock_fd, **audit_options):
         boundary = at
         if timing := _current.get(): timing.committed = at - timing.start
         if service:
-            with step('index'): service.accepted(identity, documents)
+            with step('index'): service.accepted(identity, documents, checks.validated)
         if data: candidate = data.committed(identity, at=at)
     def prepare_data():
         if data:
@@ -161,7 +163,7 @@ def _make_commit(application, env, lock_fd, **audit_options):
         rollback = service.rollback_operation if service else receipts[0].operation if receipts else None
         identity = ledger_commit.commit(root, env['EXPENSES_COMMIT_MESSAGE'], lock_fd=lock_fd,
             rollback_operation=rollback,
-            index=service.index if service else None, canonical_cache=service.canonical if service else None,
+            save_checks=checks, canonical_cache=service.canonical if service else None,
             emit=lambda *args: output.append(' '.join(map(str, args))),
             hledger_mode=env.get('EXPENSES_HLEDGER_CHECK'),
             before_commit=prepare_data if data else None,

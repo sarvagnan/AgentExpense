@@ -318,6 +318,18 @@ impl Decode for Positive {
     }
 }
 
+impl std::fmt::Display for Positive {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.0.fmt(f)
+    }
+}
+
+impl Positive {
+    pub(crate) fn matches_count(&self, count: usize) -> bool {
+        self.0.0.as_u64() == u64::try_from(count).ok()
+    }
+}
+
 #[derive(Debug, Serialize)]
 #[serde(transparent)]
 pub struct AnchorDay(pub u32);

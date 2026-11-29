@@ -99,6 +99,17 @@ impl Decimal {
         }
     }
 
+    pub(crate) fn equals(&self, other: &Self) -> bool {
+        self.is_negative() == other.is_negative() && self.magnitude(other) == Ordering::Equal
+    }
+
+    // Unary minus in the Python decimal context rounds, and normalizes signed zero.
+    pub(crate) fn minus(&self, precision: usize) -> Self {
+        let mut value = self.clone().rounded(precision);
+        value.negative = !value.negative && !value.is_zero();
+        value
+    }
+
     pub fn add(&self, other: &Self) -> Self {
         let scale = self.scale.max(other.scale);
         let mut result = Self {
