@@ -12,15 +12,13 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+## [0.2.7] - 2026-11-30
+
+### Added
+
 - Add a resumable switch-back to format 2 before the first format 3 change, ignore SQLite files in jj and Git, and share verified evidence across leased exports.
-- Check hand-entered expenses and corrections on Save, show errors at the fields, and ask for approval before creating new accounts.
-- Keep Add typing responsive by deferring suggestions and recovery writes and isolating the results list and navigation from keystrokes.
-- Weekly review replies use the requested schema, retry once with validation feedback, and show Retry if the reply still fails. New findings ask one plain question and describe each choice briefly.
-- Queue shows what weekly review suggestions change, lets you apply them directly or edit first, and adds one-tap answers, optional follow-up questions, Keep all as is and links to filed statement rows.
-- Discover the configured service's ledger during updates, rebuild the frontend even without a ledger, and check that the build matches the release. When updating from an older release, export the service's `LEDGER_DIR` first.
 - Install verified Rust release wheels on Linux x86_64 and macOS arm64 with `make install` or `make update`. Update rollback restores the previous wheel, and `make doctor` reports which backend is active.
 - Extend the format 3 rehearsal to statement Apply and store historical review evidence as verified ledger-local files.
-- Refuse saves when their ledger inputs change during planning, recheck affected Queue items before saving shorter time limits, and roll back both audit rows when saving a paid bill crosses UTC New Year.
 - The optional Rust wheel plans card and balance-style statement Apply, including first-run imports, and terminal statement preparation through the format 2 adapter.
 - The optional Rust wheel plans recurring payments, rule changes and saved bills through the existing checked format 2 transactions.
 - The optional Rust wheel plans Add, staged entry additions, Edit and receipt corrections through their existing format 2 writers.
@@ -32,7 +30,27 @@ that fails and keep its output.
 - The optional Rust wheel plans Review Resolve, Follow-up, Import, Separate and Merge through the checked format 2 transaction, preserving review version hashes and audit history.
 - The optional Rust wheel plans review acknowledgements, Keep, review messages, weekly verdicts and completion, audit attribution and terminal draft outcomes through the existing checked format 2 transactions.
 - Rehearse the Format 3 SQLite import with `make upgrade-ledger ARGS="--dry-run --to 3"` and compare the projected ledger, journal and hledger reports byte for byte.
-- Upgrade note. Statements ask less by settling unique same-account, same-currency amounts within two days. Reopen a pending checklist to see the new matches with saved choices kept.
+
+### Changed
+
+- Check hand-entered expenses and corrections on Save, show errors at the fields, and ask for approval before creating new accounts.
+- Keep Add typing responsive by deferring suggestions and recovery writes and isolating the results list and navigation from keystrokes.
+- Weekly review replies use the requested schema, retry once with validation feedback, and show Retry if the reply still fails. New findings ask one plain question and describe each choice briefly.
+- Queue shows what weekly review suggestions change, lets you apply them directly or edit first, and adds one-tap answers, optional follow-up questions, Keep all as is and links to filed statement rows.
+- Discover the configured service's ledger during updates, rebuild the frontend even without a ledger, and check that the build matches the release. When updating from an older release, export the service's `LEDGER_DIR` first.
+- Refuse saves when their ledger inputs change during planning, recheck affected Queue items before saving shorter time limits, and roll back both audit rows when saving a paid bill crosses UTC New Year.
+
+### Fixed
+
+- Rebuild the dashboard frontend on every update; an update that could not find the ledger kept an old frontend whose Review page went blank.
+- Stop statements from asking about every row: a unique same-amount entry on the same account within two days settles automatically, and rows with a candidate are asked as matches, never as new purchases.
+
+### Upgrade notes
+
+1. Update from 0.2.6 with the ledger selected, because the 0.2.6 updater does not yet read it from the service: `LEDGER_DIR=/path/to/ledger make update ARGS="--yes"`. Later updates find it themselves.
+2. `make update` installs the Rust core for your platform when the release provides it; if that fails, the app keeps working in Python. `make doctor` shows which is in use.
+3. A statement checklist that was waiting re-plans under the new matching rule when you open it; choices you already saved are kept.
+4. Your ledger stays in format 2. SQLite format 3 is only for rehearsals until you choose to switch.
 
 ## [0.2.6] - 2026-11-29
 
