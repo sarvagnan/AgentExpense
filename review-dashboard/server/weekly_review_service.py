@@ -16,6 +16,7 @@ from daily_refresh import local_today
 from ledger_lock import ledger_lock
 from ledger_manifest import read_manifest
 from review_lookup import committed_snapshot
+from review_write import audit_key, plan_review
 from store import read_json
 from transactions import Transaction, clean
 from weekly_review_batch import freeze_run, period, run_batch, save
@@ -242,7 +243,12 @@ class WeeklyReview:
             fields = {key: run[key] for key in ('run_id', 'trigger', 'slot', 'started', *self.reviewer)}
             marker = audit.event('weekly-review-run', **fields, **summary, ended=audit.stamp(), status=status)
             events = [] if report is None else [audit.event('weekly-review-summary', run_id=run['run_id'], report=report)]
-            tx.publish_audit([*events, marker], 'Finish weekly review', fd)
+            command = dict(action='finish', marker=dict(**fields, **summary, ended=marker['ended'], status=status),
+                           summary=dict(key=audit_key(events[0]), report=report) if events else None)
+            if planned := plan_review(tx.root, command, key=audit_key(marker), operation=run['run_id']):
+                planned(lambda plan: tx.publish_audit(plan['audit'], plan['message'], fd))
+            else:
+                tx.publish_audit([*events, marker], 'Finish weekly review', fd)
         return True
 
     def report_turn(self, state, run, rows, revision, verdicts, decisions):

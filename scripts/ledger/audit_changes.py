@@ -155,6 +155,10 @@ def item_changes(before, after, actions):
 
 def change_line(root, revision, actor, *, message=None, recorded=False, note=None):
     from audit import event
+    return event('change', **change_fields(root, revision, actor, message=message, recorded=recorded, note=note))
+
+
+def change_fields(root, revision, actor, *, message=None, recorded=False, note=None):
     if actor not in ('user', 'agent'):
         raise ValueError('Use make commit m="what changed" by=user or by=agent.')
     info = identity(root, revision)
@@ -176,7 +180,7 @@ def change_line(root, revision, actor, *, message=None, recorded=False, note=Non
             if row['status'] != 'removed' and predicate(row['path']):
                 new.add(row['path'])
         groups.append(item_changes(snapshots(root, info['parents'][0], old), snapshots(root, info['commit'], new), actions))
-    return event('change', actor=actor, message=info['message'].rstrip('\n') if message is None else message,
+    return dict(actor=actor, message=info['message'].rstrip('\n') if message is None else message,
                  change_id=info['change_id'], commit=info['commit'] if recorded else None,
                  entries=groups[0], rules=groups[1], paths=[row for row in changed if not touches(row, audit_path)],
                  **({'note': note} if note is not None else {}))

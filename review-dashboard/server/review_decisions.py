@@ -323,6 +323,8 @@ def keep(settings, issue_id, operation_id, note):
     reject_invisible(note, allow='\n')
     note = note.strip()
     tx = owner_transaction(settings)
+    from review_write import audit_key, plan_review
+
     with ledger_lock(settings.ledger) as fd:
         rows = owner_records(tx)
         for row in rows:
@@ -330,10 +332,18 @@ def keep(settings, issue_id, operation_id, note):
                 if (row['review_issue_id'], row.get('note', '')) != (issue_id, note):
                     raise ValueError('This operation id was used for a different payload')
                 return dict(audit_id=row['id'], replayed=True)
-        if issue_id not in open_issues(rows):
-            raise ValueError('This review issue is already closed or unavailable')
+        opened = issue_id in open_issues(rows)
         row = audit.event('review-resolution', operation_id=operation_id, review_issue_id=issue_id, actor='user',
                           **({'note': note} if note else {}))
+        command = dict(action='keep', issue=issue_id, note=note)
+        if planned := plan_review(tx.root, command, key=audit_key(row), state=lambda: dict(open=opened),
+                                  operation=operation_id, actor='user'):
+            def publish(plan):
+                tx.publish_audit(plan['audit'], plan['message'], fd, lines=rows)
+                return plan['receipt']['result']
+            return planned(publish)
+        if not opened:
+            raise ValueError('This review issue is already closed or unavailable')
         tx.publish_audit([row], 'Keep as is after weekly review', fd, lines=rows)
         return dict(audit_id=row['id'])
 

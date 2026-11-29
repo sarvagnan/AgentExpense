@@ -5,7 +5,6 @@ import logging
 import os
 
 from store import read_json
-from transactions import working_copy
 
 log = logging.getLogger(__name__)
 
@@ -18,6 +17,8 @@ class WriteRefusal(ValueError):
 
 
 def versions(root, revision=None):
+    from transactions import working_copy
+
     revision = revision or working_copy(root)
     return {'working_copy': revision['commit'], 'main': revision['main'] or '',
             'ledger.json': sha256((root / 'ledger.json').read_bytes()).hexdigest()}
