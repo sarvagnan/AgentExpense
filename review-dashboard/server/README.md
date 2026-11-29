@@ -593,8 +593,9 @@ Weekly review takes idle FIFO turns. A readiness check, one reviewer attempt and
 publication each take separate turns. The worker services runnable Add,
 statement, receipt, ledger-check fix and human save jobs between those turns.
 Review has its own provider pause. Preparation and inference share a 180-second
-deadline or the configured timeout when lower. A deadline splits a multi-line
-batch into single lines, which get up to three consecutive deadline attempts.
+deadline or the configured timeout when lower. A deadline splits independent
+work into smaller batches. Related entry lines stay together and can retry up
+to three consecutive times.
 Publication waits for a clean ledger and takes the writer lock nonblocking.
 
 The reviewer reads source files up to 25 MiB, the same cap as receipt and
@@ -619,8 +620,10 @@ the model request.
   weekday, allows manual starts and leaves active work running.
 - `GET /api/drafts?include_review=true` returns `drafts` and `review`. Use the
   committed `review.revision`, `review.items` and `review.needs_you` for the
-  Queue list and badge. Each finding has a committed audit source at its
-  `source_href` (`GET /api/review/sources/{id}`).
+  Queue list and badge. Findings with the same `target` share a card and
+  retain their individual IDs. Each finding has a committed audit source at
+  its `source_href` (`GET /api/review/sources/{id}`) and may have related
+  sources covered by the same finding.
 - `GET /api/review/issues/{issue_id}/suggestion/{suggestion_id}` returns the checked
   prefill, target version and saved baseline. For entries, the existing
   correction-form POST accepts both IDs and opens the prefilled draft. Pass

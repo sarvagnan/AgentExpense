@@ -1,7 +1,7 @@
 import type {Rule} from '../live/rules-api';
 import {request, type AgentPause, type Proposal} from '../live/api';
 
-export type Evidence = {path:string;href?:string};
+export type Evidence = {id?:string;path:string;href?:string};
 export type ReviewEvent = {
   id:string; kind:string; time:string; actor?:string; text?:string; note?:string; reason?:string;
   decide?:string; entry_id?:string; rule_id?:string; message_evidence?:Evidence[];
@@ -23,10 +23,13 @@ export type WeeklyStatus = {enabled:boolean; day:string; active:ActiveRun|null; 
   next_offset:number|null; gate:{state:string; reason?:string}; agent_pause:AgentPause|null};
 export type ReviewLink = {review_issue_id:string; review_suggestion_id:string};
 export type Suggestion<T> = {kind:'entry'|'rule'; id:string; target:string; form:T; version:string; baseline:T};
+type RecordLink = {kind:string; id:string; href:string; label?:string};
 export type ReviewItem = {
   id:string; kind:'review-issue'|'rule-removal'|'history-diagnostic'|'missing-actor'; note:string; title?:string;
   time?:string; first_raised?:string; decide?:string; choices?:string[]; evidence?:Evidence[];
-  links?:{kind:string; id:string; href:string}[]; href?:string; source_href?:string; rule_id?:string;
+  links?:RecordLink[]; href?:string; source_href?:string; rule_id?:string;
+  target?:string; heading?:RecordLink; entry?:{date:string;totals:Record<string,string>;accounts:string[]};
+  finding_title?:string; points?:string[]; related_sources?:{id:string;href:string}[];
   suggestion?:{kind:'question-only';reason?:string}|{kind:'entry';id:string;target:string;form:Proposal}|{kind:'rule';id:string;target:string;form:Rule};
   followup?:'waiting'|'failed'|'capped'; reply_id?:string; reason?:string;
 };

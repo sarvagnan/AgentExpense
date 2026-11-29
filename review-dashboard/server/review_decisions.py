@@ -61,7 +61,7 @@ def display_event(row, base):
 
 
 def issue_history(rows, issues, offset=0, limit=20, *, base=None):
-    history = [r for r in rows if r.get('review_issue_id') in issues]
+    history = [r for r in rows if r['kind'] != 'review' and r.get('review_issue_id') in issues]
     end = offset + limit
     page = history[offset:end]
     return dict(items=[display_event(row, base) for row in page] if base else page,
@@ -72,7 +72,8 @@ def entry_issues(rows):
     issues, by_id = {}, {r['id']: r for r in rows}
     for r in rows:
         if r['kind'] == 'review' and r['verdict'] == 'issue':
-            for entry in targets(by_id.get(r['line_id'], {}))[0]:
+            related = {r['entry_id']} if r.get('entry_id') else targets(by_id.get(r['line_id'], {}))[0]
+            for entry in related:
                 issues.setdefault(entry, set()).add(r['id'])
     return issues
 
@@ -117,6 +118,18 @@ def targets(source):
     rule_ids = {source.get('rule_id'), *(change['id'] for change in source.get('rule_changes', [])),
                 *(change['id'] for change in source.get('rules', []))}
     return entry_ids - {None}, rule_ids - {None}
+
+
+def issue_target(source, suggestion):
+    entry_ids, rule_ids = targets(source)
+    for kind, identities in [('entry', entry_ids), ('rule', rule_ids)]:
+        if suggestion['kind'] == kind and suggestion['target'] in identities:
+            return kind, suggestion['target']
+        if len(identities) == 1:
+            return kind, next(iter(identities))
+        if identities:
+            return None
+    return None
 
 
 def preview(settings, kind, target, form, *, check_source=safe_evidence):
@@ -205,6 +218,7 @@ def suggestions_current(settings, review, answer):
 def queue(settings, revision):
     from review_lookup import committed_snapshot, evidence_paths, statement_matches
     from rules_service import review_proposals
+    from transactions import payment_details
     root, base = settings.ledger, settings.base_path
     with TemporaryDirectory() as work:
         snapshot = committed_snapshot(root, Path(work), revision)
@@ -215,15 +229,18 @@ def queue(settings, revision):
         except HistoryUnavailable as exc:
             history = [dict(commit='history', reason=str(exc))]
     by_id = {row['id']: row for row in rows}
-    questions, carried = {}, set()
+    questions, carried, covered = {}, set(), {}
     for row in rows:
         if row['kind'] == 'review-carry-over':
             questions[row['review_issue_id']] = row['decide']
             carried.add(row['review_issue_id'])
         elif row['kind'] == 'review-message' and row['actor'] == 'reviewer':
             questions.pop(row['review_issue_id'], None)
+        elif row.get('verdict') == 'covered':
+            covered.setdefault(row['review_issue_id'], []).append(row['line_id'])
     rules = {r['id']: r for r in documents[snapshot / 'data/forecast.json'] if r['lifecycle'] != 'removed'}
     actual = {e['id']: e for e in entries(documents)}
+    accounts = documents[snapshot / 'data/accounts.json']['accounts']
     statements = documents[snapshot / 'data/card-statements.json']
     items = []
     for row in open_issues(rows).values():
@@ -231,19 +248,33 @@ def queue(settings, revision):
         source = by_id.get(source_id, {'kind': 'unknown'})
         entry_ids, rule_ids = targets(source)
         links = [dict(href=base + 'explorer/?' + urlencode(dict(month=actual[i]['date'][:7], entry=i)),
-                      kind='entry', id=i) for i in sorted(entry_ids & actual.keys())]
-        links.extend(dict(href=base + 'forecast/?section=rules#rule-' + i, kind='rule', id=i) for i in sorted(rule_ids & rules.keys()))
+                      kind='entry', id=i, label=actual[i]['description']) for i in sorted(entry_ids & actual.keys())]
+        links.extend(dict(href=base + 'forecast/?section=rules#rule-' + i, kind='rule', id=i,
+                          label=rules[i]['description']) for i in sorted(rule_ids & rules.keys()))
         links.extend(dict(href=base + 'queue/?' + urlencode(dict(filed=s['end'], account=s['account'])),
                           kind='statement', id=s['id']) for s in statements if statement_matches(source, s))
         evidence = row.get('evidence_refs', [dict(path=p) for p in sorted(evidence_paths(source))])
-        title = next((actual[i]['description'] for i in sorted(entry_ids & actual.keys())), None)
-        title = title or next((rules[i]['description'] for i in sorted(rule_ids & rules.keys())), None)
+        target = ('entry', row['entry_id']) if row.get('entry_id') else issue_target(
+            source, by_id[row['id']].get('suggestion', QUESTION))
+        primary = next((link for link in links if (link['kind'], link['id']) == target), None)
+        details = {}
+        if primary:
+            details['heading'] = primary
+            if primary['kind'] == 'entry':
+                entry = actual[primary['id']]
+                totals, used = payment_details(entry, accounts)
+                details['entry'] = dict(date=entry['date'], totals={code: str(value) for code, value in totals.items()},
+                                        accounts=used)
         items.append(dict(id=row['id'], kind='review-issue', time=row['time'], note=row['note'],
-                          title=title or source_title(source), first_raised=row['time'] if row['id'] in carried else None,
+                          title=(primary and primary['label']) or source_title(source), finding_title=row.get('title'),
+                          points=row.get('points'), target=':'.join(target) if target else None,
+                          first_raised=row['time'] if row['id'] in carried else None,
                           decide=questions.get(row['id'], row.get('decide', 'Review the cited record.')),
                           choices=None if row['id'] in questions else row.get('choices'),
                           suggestion=row.get('suggestion', QUESTION), evidence=display_evidence(evidence, base), links=links,
-                          source_href=base + 'api/review/sources/' + source_id))
+                          source_href=base + 'api/review/sources/' + source_id,
+                          related_sources=[dict(id=i, href=base + 'api/review/sources/' + i)
+                                           for i in covered.get(row['id'], [])], **details))
     reviews, _ = review_proposals(rows)
     items.extend(dict(id=row['id'], kind='rule-removal', time=row['time'], rule_id=rule, note=row['reason'],
                       title=rules[rule]['description'],

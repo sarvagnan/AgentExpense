@@ -409,20 +409,31 @@ def review(root, verdicts, reviewer, message, *, clean=ledger_clean, commit=make
             additions.append(event('rule-review',rule_id=rule_id,rule_verdict=item['verdict'],reason=item['reason'],reviewer=reviewer,
                                **(dict(rule_sources=rule_sources[rule_id]) if marker else {}), **linkage))
             continue
-        details = {k: item[k] for k in ('decide', 'evidence', 'evidence_refs', 'choices', 'suggestion')
+        details = {k: item[k] for k in ('decide', 'evidence', 'evidence_refs', 'choices', 'suggestion',
+                                      'title', 'points', 'entry_id')
                    if marker and isinstance(item, dict) and k in item}
-        if not isinstance(item, dict) or item.keys() - details.keys() != {'line', 'verdict', 'note'}:
+        covered = marker and isinstance(item, dict) and item.get('verdict') == 'covered'
+        if not isinstance(item, dict) or item.keys() - details.keys() != {'line', 'verdict', 'issue_line' if covered else 'note'}:
             raise ValueError('Each outcome verdict needs exactly line, verdict and note; a rule verdict needs rule, verdict and reason')
         if not isinstance(item['line'], str) or item['line'] not in sources:
             raise ValueError('--line must identify a draft or statement audit line, or a rule operation: ' + str(item['line']))
         if item['line'] in seen:
             raise ValueError('A line has a verdict more than once: ' + item['line'])
-        if item['verdict'] not in ('ok', 'issue'):
+        if not covered and item['verdict'] not in ('ok', 'issue'):
             raise ValueError('A verdict must be ok or issue')
-        if not isinstance(item['note'], str) or not item['note'].strip():
+        if not covered and (not isinstance(item['note'], str) or not item['note'].strip()):
             raise ValueError('Each verdict needs a note')
         seen.add(item['line'])
-        additions.append(event('review', line_id=item['line'], verdict=item['verdict'], note=item['note'], reviewer=reviewer, **details, **linkage))
+        note = 'Covered by the linked review issue.' if covered else item['note']
+        additions.append(event('review', line_id=item['line'], verdict=item['verdict'], note=note, reviewer=reviewer,
+                               **details, **linkage, **({'issue_line': item['issue_line']} if covered else {})))
+    issues = {row['line_id']: row['id'] for row in additions if row.get('verdict') == 'issue'}
+    for row in additions:
+        if row.get('verdict') == 'covered':
+            target = row.pop('issue_line')
+            if target not in issues:
+                raise ValueError('A covered verdict needs a linked issue in the same batch')
+            row['review_issue_id'] = issues[target]
     if not clean(root):
         from audit_changes import audit_restore_hint
         raise ValueError('The ledger has uncommitted changes; review requires a clean working copy.' + audit_restore_hint(root))

@@ -13,8 +13,15 @@ same profile as Add. For a separate profile, set `reviewAgent` in the server’s
 
 ## Needs you
 
-Open a finding in **Queue › Needs you** to see the concern, its source and what
-the reviewer is asking you to decide.
+Open an expense in **Queue › Needs you** to see what the reviewer is asking you
+to decide. The heading links to the ledger entry and shows its date, amount and
+payment account. Reviews of rules link to the rule by name.
+
+When a run includes a save and later changes to the same expense, the reviewer
+checks them together, records a verdict for each change and combines concerns
+into one finding.
+If earlier runs left several findings for the same expense or rule, they share
+a card. Each finding keeps its own question, evidence, conversation and actions.
 
 - **Apply suggestion** opens the normal entry or rule editor with the proposed
   changes. You can edit them first. The finding closes when you save a change.
@@ -22,7 +29,7 @@ the reviewer is asking you to decide.
 - **Answer** sends text, a supporting file or both. The finding stays open for
   your decision and moves to **In progress** while the reviewer prepares a reply.
 - **Explain more** asks the reviewer for more detail. Use it to request a fresh
-  suggestion if the old one is out of date.
+  suggestion if the old one is out of date. Use **Retry** if that reply fails.
 
 A reviewer can send ten replies per finding in the server's local week. Ten
 rounds should be enough to clarify an expense. At that point, choose **Keep as

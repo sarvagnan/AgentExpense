@@ -118,7 +118,8 @@ class WeeklyReviewReportTests(Fixture):
                     self.assertEqual(task.lookups.call(call['tool'], call['arguments'])['status'], 'available')
                 matched.append(item)
                 if len(matched) == 1:
-                    verdict = dict(line=linked, verdict='issue', note=issue['note'], decide=question, evidence=item['evidence_ids'],
+                    verdict = dict(line=linked, verdict='issue', title=issue['title'], points=issue['points'],
+                                   decide=question, evidence=item['evidence_ids'],
                                    suggestion={'kind': 'question-only'})
                 else:
                     verdict = dict(line=linked, verdict='ok', note='Checked the linked line')
@@ -160,7 +161,8 @@ class WeeklyReviewReportTests(Fixture):
                     task.lookups.call('review_audit_line', {'line_id': row['id']})
                 return Result(dict(lines=[
                     dict(line=ok, verdict='ok', note='Checked the first record'),
-                    dict(line=finding, verdict='issue', note='Amount needs context', decide='Was this for two sessions?',
+                    dict(line=finding, verdict='issue', title='Amount needs context',
+                         points=['The receipt lists two sessions.'], decide='Was this for two sessions?',
                          evidence=[], suggestion={'kind': 'question-only'}),
                     dict(line=second_ok, verdict='ok', note='Checked the second record')],
                     rules=[dict(rule=recurring['id'], verdict='propose-removal', reason='Review the renewal')]))
