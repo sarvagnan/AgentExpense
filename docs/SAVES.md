@@ -89,6 +89,11 @@ checks the written candidate, including new audit lines; no verification is remo
 Hand Add and Usual reuse a prepared form only when its attachments, proposal and
 validation inputs match under the lock. Edit writes only changed store documents.
 Recovery acknowledges an interrupted save only when its commit is reachable from main.
+Before publication, the rollback journal records the candidate digest or absence of
+each managed file. Recovery restores before-images only after all of those paths
+match and the working tree has no other changes from the saved base. A mismatch
+keeps the journal and files for manual reconciliation. Weekly Review persists its
+append journal only after validating the audit prefixes against the clean baseline.
 
 Statement Apply reuses its in-process document set when adding rows and applying
 recurring-rule effects. It validates the final batch of rule links, advances,

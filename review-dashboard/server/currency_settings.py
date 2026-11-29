@@ -12,7 +12,7 @@ from ledger_lock import ledger_lock, LOCK_FD_ENV
 sys.path.insert(0, str(APPLICATION / 'scripts/ledger'))
 # The shared module uses a distinct name to avoid importing this API module again.
 from account_currency import currency_changes
-from store import commodities, commodity_directive, dump, read_json
+from store import commodities, commodity_directive, read_json
 
 
 class SettingsRecords:
@@ -147,16 +147,15 @@ def _update_settings(settings, get_changes, result, description, operation_id=No
         journal = transaction.snapshot([*changes, settings.ledger / 'expense_ledger.ledger',
                                         audit_path(settings.ledger, {'time': audit_time})])
         try:
-            for path, value in changes.items():
-                dump(path, value)
+            transaction.write_documents(changes)
             journal['result'] = result
-            transaction.save_journal(journal)
             message = f"{description}\n\n{transaction.marker}"
             from audit_changes import document_change
-            from audit import append
-            append(settings.ledger, document_change(settings.ledger, changes, journal, message, audit_time))
+            transaction.append_audit(document_change(settings.ledger, changes, journal, message, audit_time))
+            transaction.seal_journal(journal, tracked=True)
             from save_timing import make_commit
-            run = make_commit(settings.application, {**os.environ, 'LEDGER_DIR': str(settings.ledger), LOCK_FD_ENV: str(fd), 'EXPENSES_COMMIT_MESSAGE': message}, fd)
+            run = make_commit(settings.application, {**os.environ, 'LEDGER_DIR': str(settings.ledger), LOCK_FD_ENV: str(fd), 'EXPENSES_COMMIT_MESSAGE': message}, fd,
+                              rendered=transaction.record_rendered)
             if run.returncode:
                 raise RuntimeError('Settings change failed verification: ' + (run.stdout + run.stderr)[-4000:])
             result['commit_id'] = run.stdout.strip()

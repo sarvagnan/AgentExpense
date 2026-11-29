@@ -36,8 +36,7 @@ class OutcomeTransaction(Transaction):
 
     def recover_record(self):
         if self.journal.exists():
-            journal = __import__('json').loads(self.journal.read_text())
-            committed = jj(self.root, 'log', '-r', 'description(' + __import__('json').dumps(self.marker) + ') & ancestors(@)', '--no-graph', '-T', 'commit_id')
+            committed = jj(self.root, 'log', '-r', 'description(' + __import__('json').dumps(self.marker) + ') & ancestors(present(main))', '--no-graph', '-T', 'commit_id')
             if committed:
                 self.journal.unlink()
                 return
@@ -50,11 +49,12 @@ class OutcomeTransaction(Transaction):
             return
         journal = self.snapshot([audit_path(self.root, self.record), self.root / 'expense_ledger.ledger'])
         try:
-            append(self.root, self.record)
+            self.append_audit(self.record)
+            self.seal_journal(journal, tracked=True)
             message = f"Record dashboard draft outcome: {self.record['outcome']}\n\n{self.marker}\nDraft: {self.draft['id']}\nAdded-by: dashboard audit recorder"
             env = {**os.environ, 'LEDGER_DIR': str(self.root), LOCK_FD_ENV: str(lock_fd), 'EXPENSES_COMMIT_MESSAGE': message}
             from save_timing import make_commit
-            result = make_commit(self.settings.application, env, lock_fd)
+            result = make_commit(self.settings.application, env, lock_fd, rendered=self.record_rendered)
             if result.returncode:
                 raise RuntimeError('Could not commit the audit record: ' + (result.stdout + result.stderr)[-3000:])
             self.finish_commit(result)

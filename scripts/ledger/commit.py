@@ -18,7 +18,7 @@ def jj(root, *args):
     return result
 
 
-def verify(root, *, index=None, canonical_cache=None, emit=print, hledger_mode=None, save_checks=None):
+def verify(root, *, index=None, canonical_cache=None, emit=print, hledger_mode=None, save_checks=None, rendered=None):
     """One implementation for CLI and long-lived server; no make/uv/Python starts."""
     from save_checks import SaveChecks
     from store import load_parsed
@@ -36,6 +36,8 @@ def verify(root, *, index=None, canonical_cache=None, emit=print, hledger_mode=N
                 data = render(documents, root)
                 temporary.write_text(data, encoding='utf-8')
                 temporary.replace(path)
+                if rendered:
+                    rendered(data)
             finally:
                 temporary.unlink(missing_ok=True)
         mode = hledger_mode or os.environ.get('EXPENSES_HLEDGER_CHECK') or 'background'
@@ -74,7 +76,7 @@ def rollback_commit(root, operation):
 
 
 def commit(root, message, *, lock_fd=None, rollback_operation=None, index=None, canonical_cache=None,
-           emit=print, hledger_mode=None, before_commit=None, after_commit=None, save_checks=None,
+           emit=print, hledger_mode=None, before_commit=None, after_commit=None, save_checks=None, rendered=None,
            actor=None, carries_audit=False, audit_receipts=(), snapshot=None, audit_before=None, audit_only=False):
     import json
     from audit import append, audit_path as log_path, reset_appends, validate_appends
@@ -90,7 +92,7 @@ def commit(root, message, *, lock_fd=None, rollback_operation=None, index=None, 
         with ledger_lock(root) as fd:
             return commit(root, message, lock_fd=fd, rollback_operation=rollback_operation, index=index,
                           canonical_cache=canonical_cache, emit=emit, hledger_mode=hledger_mode,
-                          before_commit=before_commit, after_commit=after_commit, save_checks=save_checks,
+                          before_commit=before_commit, after_commit=after_commit, save_checks=save_checks, rendered=rendered,
                           actor=actor, carries_audit=carries_audit, audit_receipts=audit_receipts,
                           snapshot=snapshot, audit_before=audit_before, audit_only=audit_only)
     preflight = perf_counter()
@@ -147,7 +149,8 @@ def commit(root, message, *, lock_fd=None, rollback_operation=None, index=None, 
             reset_appends(root, operation)
             receipts_for_commit = (append(root, additions),)
         record('commit_preflight', perf_counter() - preflight)
-        documents = verify(root, index=index, canonical_cache=canonical_cache, emit=emit, hledger_mode=hledger_mode, save_checks=save_checks)
+        documents = verify(root, index=index, canonical_cache=canonical_cache, emit=emit, hledger_mode=hledger_mode,
+                           save_checks=save_checks, **({'rendered': rendered} if rendered else {}))
         if before_commit:
             before_commit()
         if receipts_for_commit:
@@ -235,8 +238,9 @@ def commit(root, message, *, lock_fd=None, rollback_operation=None, index=None, 
         for path, before in (() if audit_only else audit_before.items()):
             if before is None: path.unlink(missing_ok=True)
             else: path.write_bytes(before)
-        if journal_before is None: journal.unlink(missing_ok=True)
-        else: journal.write_bytes(journal_before)
+        if not rendered:  # The server's transaction owns this before-image.
+            if journal_before is None: journal.unlink(missing_ok=True)
+            else: journal.write_bytes(journal_before)
         raise
 
 

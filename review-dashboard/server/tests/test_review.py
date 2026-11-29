@@ -367,6 +367,8 @@ class ReviewTests(Fixture):
             apply(self.settings, body)
         saved = json.loads(journal.read_text())
         self.assertTrue(saved.pop('change_id'))  # The shared writer records it on new journals.
+        self.assertEqual(saved['written'].keys(), saved['files'].keys())
+        saved.pop('written')  # Before-images and the operation were retained by older versions.
         journal.write_text(json.dumps(saved))
         self.assertEqual(self.jj('log', '-r', 'main', '--no-graph', '-T', 'commit_id'), main)
         self.assertNotEqual(self.jj('log', '-r', '@-', '--no-graph', '-T', 'commit_id'), main)

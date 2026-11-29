@@ -248,18 +248,20 @@ def write_text(path: Path, text: str) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def dump(path: Path, value: Any, root: Path | None = None) -> None:
-    """Validate a whole document against its model and write it canonically."""
+def dump(path: Path, value: Any, root: Path | None = None) -> bytes | None:
+    """Write a validated document and return the exact bytes, or None if unchanged."""
     path = Path(path)
     memo = _model_memos.get((root or ledger_of(path)).resolve()) if kind_of(path) else None
     if memo and memo.unchanged(path, value, root=root):
         return  # already validated, canonical and byte-identical; no write
     text = serialize(path, value, root)
     write_text(path, text)
+    data = text.encode('utf-8')
     if memo is not None:
         # serialize validated this whole document and produced its canonical
         # bytes. Reuse that exact verdict; external byte changes still miss it.
-        memo.canonical_cache[path] = (canonical_model(path, root), text.encode('utf-8'))
+        memo.canonical_cache[path] = (canonical_model(path, root), data)
+    return data
 
 
 def store_paths(root: Path = ROOT) -> list[Path]:

@@ -961,11 +961,11 @@ class StatementTransaction(Transaction):
             append(self.root,record,lines=audit_lines)
             result=dict(entry_ids=record['entry_ids'],changed=len(changed),added=len(added),converted=sum(i['rule']=='foreign_currency' and (not i['decision'] or i['decision']['action']=='conversion') for i in checklist),source=source,end=statement['periodEnd'],audit_id=record['id'])
             journal['result']=result
-            self.save_journal(journal)
+            self.seal_journal(journal)
             message=(f"Reconcile {label} statement ending {statement['periodEnd']}\n\nMatched {len(changed)} entries; converted {result['converted']}; added {len(added)}.\nSource: {source}\n{self.marker}\nAdded-by: dashboard statements ({s['extraction']})")
             env={**os.environ,'LEDGER_DIR':str(self.root),LOCK_FD_ENV:str(lock_fd),'EXPENSES_COMMIT_MESSAGE':message}
             from save_timing import make_commit
-            completed=make_commit(self.settings.application,env,lock_fd)
+            completed=make_commit(self.settings.application,env,lock_fd,rendered=self.record_rendered)
             if completed.returncode:
                 raise RuntimeError('The checked statement change failed; nothing was applied. '+(completed.stdout+completed.stderr)[-4000:])
             result['commit_id']=completed.stdout.strip()

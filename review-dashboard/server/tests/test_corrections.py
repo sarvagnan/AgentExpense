@@ -60,7 +60,7 @@ class CorrectionTests(Fixture):
             journal = tx.snapshot([path])
             dump(path, [{**first, 'description': 'Unpublished edit'}, second])
             journal['result'] = {'entry_id': first['id']}
-            tx.save_journal(journal)
+            tx.seal_journal(journal)
             self.jj('commit', '-m', tx.marker)
 
         body = self.body(second)
