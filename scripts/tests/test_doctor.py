@@ -57,7 +57,10 @@ class DoctorFixture(unittest.TestCase):
                                         '[[package]]\nname = "expense-dashboard-server"\nversion = "0.3.0"\nsource = { virtual = "." }\n')
         (server / '.venv/bin').mkdir(parents=True)
         self.server_python = server / '.venv/bin/python'
-        executable(self.server_python, 'echo "Python ${SERVER_PYTHON_STUB_VERSION-3.14.7}"\n')
+        executable(self.server_python, 'case "$1" in\n'
+                   '  --version) echo "Python ${SERVER_PYTHON_STUB_VERSION-3.14.7}";;\n'
+                   '  -c) printf "%s\\n" "${CORE_STATUS_STUB:-[false,null,\"python\",\"wheel unavailable\"]}";;\n'
+                   'esac\n')
         (server / 'adapters/__init__.py').write_text(PACKAGES)
         self.tools = self.base / 'tools'
         self.node = self.base / 'node-bin'
@@ -106,7 +109,7 @@ class DoctorTests(DoctorFixture):
         self.assertEqual({name: row.status for name, row in rows.items()}, {
             'AgentExpense': 'ok', 'Python': 'ok', 'fnm': 'ok', 'Node': 'ok', 'Node pin': 'ok', 'npm': 'ok', 'uv': 'ok',
             'hledger': 'ok', 'jpegtran': 'ok', 'oxipng': 'ok', 'jj / git': 'ok', 'Ledger': 'info',
-            'npm packages': 'ok', 'Python packages': 'ok', 'Rust reads': 'info', 'Agent adapter': 'ok'})
+            'npm packages': 'ok', 'Python packages': 'ok', 'Rust core': 'info', 'Agent adapter': 'ok'})
         self.assertEqual(rows['Ledger'].detail, 'no ledger selected (tests use fixtures/ledgers/asha)')
         self.assertIn('3.11.1', rows['Python'].detail)
         self.assertIn('3.14.7', rows['Python packages'].detail)
@@ -298,6 +301,17 @@ class VersionCheckTests(DoctorFixture):
     def test_agreeing_versions(self):
         self.assertEqual(check_version.problems(self.app), [])
         self.assertEqual(self.rows()['AgentExpense'].detail, '0.3.0')
+
+    def test_core_version_match_and_mismatch(self):
+        for matches, installed, source, expected in ((True, '0.3.0', 'snapshot', 'ok'),
+                                                     (False, '0.2.0', 'snapshot', 'warn'),
+                                                     (False, None, 'python', 'info'),
+                                                     (False, None, 'unavailable', 'FAIL')):
+            with self.subTest(installed=installed):
+                environ = {'CORE_STATUS_STUB': json.dumps([matches, installed, source, 'reported backend'])}
+                row = doctor.check_core(self.app, environ)
+                self.assertEqual(row.status, expected)
+                self.assertEqual(row.detail, 'reported backend')
 
     def test_python_pin_must_match_the_project_minimum(self):
         pin = self.app / 'review-dashboard/server/.python-version'

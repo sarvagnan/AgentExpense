@@ -6,6 +6,7 @@ from hashlib import sha256
 import re
 import io
 import json
+import logging
 import os
 from pathlib import Path
 import secrets
@@ -30,7 +31,7 @@ from drafts import Drafts
 from run_events import read_events
 from settings import Settings, UPLOAD_FILE_BYTES
 from dashboard_data import public_data
-from ledger_manifest import read_manifest, sqlite_identity
+from ledger_manifest import app_version, read_manifest, sqlite_identity
 from worker import Worker
 from transactions import BalanceRefusal, ledger_lock
 from statements import Statements
@@ -223,7 +224,7 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
     ledger_check.on_finished = lambda: worker.wake.set()
     from save_service import SaveService
     from data_refresh import DataRefresh
-    from core_reads import SqliteReads, read_live, sqlite_backend
+    from core_reads import SqliteReads, core_status, read_live, sqlite_backend
     from read_cache import ReadCache, audit_signature, ledger_signature
     saves, data_refresh = SaveService(settings), DataRefresh(settings)
     rules_cache = ReadCache(settings.ledger, signature=ledger_signature)
@@ -239,6 +240,8 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
     @asynccontextmanager
     async def lifespan(app):
         from corrections import recover_pending
+        *_, status = core_status(app_version(), active_sqlite=active_sqlite)
+        logging.getLogger('uvicorn.error').info('Rust core %s', status)
         if active_sqlite and start_worker:
             worker.start()
         elif active_sqlite:

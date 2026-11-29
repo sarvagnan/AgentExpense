@@ -18,7 +18,8 @@ means and what a change to it asks of you.
 
 `VERSION` holds one [semantic version](https://semver.org/). The dashboard's
 `review-dashboard/package.json` (and its lock file) and the server's
-`review-dashboard/server/pyproject.toml` (and `uv.lock`) carry the same number.
+`review-dashboard/server/pyproject.toml` (and `uv.lock`) carry the same number
+as the Rust workspace and its three local packages in `core/Cargo.lock`.
 `make check-version` checks these files, the Node pin against `package.json`
 `engines.node`, and the server Python pin against `pyproject.toml` `requires-python`.
 `make test` and `make doctor` include these checks.

@@ -62,7 +62,8 @@ core:
 	wheel="core/target/wheels/$${1##*/}"; \
 	mv "$$1" "$$wheel"; \
 	uv pip install --offline --no-cache --no-deps --reinstall --python "$$python" --target "$$site/agentexpense-core-dev" "$$wheel"; \
-	printf '%s\n' agentexpense-core-dev > "$$site/agentexpense_core_dev.pth"
+	printf '%s\n' agentexpense-core-dev > "$$site/agentexpense_core_dev.pth"; \
+	rm -f "$$site/agentexpense_core_release.pth"
 
 test-core:
 	cargo test --locked --offline --workspace --manifest-path core/Cargo.toml
@@ -86,7 +87,7 @@ test-add-policy:
 node-modules:
 	@python3 scripts/dependencies.py npm
 
-# npm and Python dependencies, each reinstalled only when it differs from its lockfile.
+# Locked dependencies and the matching optional wheel on a release checkout.
 install:
 	@python3 scripts/dependencies.py install
 

@@ -2,9 +2,9 @@
 
 `python3 scripts/dependencies.py npm` runs `npm ci` when the installed packages differ
 from `review-dashboard/package-lock.json`; `uv` runs `uv sync --locked` when the server
-environment differs from `uv.lock`; `install` does both. The comparison reads package
-versions, so a release that only changes the application's own version reinstalls
-nothing. Run it through make, which puts the project's Node first on PATH.
+environment differs from `uv.lock`; `install` does both and installs the optional
+wheel on tagged releases. The comparisons read installed package versions.
+Run it through make, which puts the project's Node first on PATH.
 Standard library only.
 """
 from __future__ import annotations
@@ -89,6 +89,9 @@ def main(argv=None):
             install_npm()
         if argv[0] in ('uv', 'install'):
             install_python()
+        if argv[0] == 'install':
+            import core_wheel
+            core_wheel.install()
     except subprocess.CalledProcessError as exc:
         sys.exit(f'{exc.cmd[0]} failed with exit status {exc.returncode}.')
     return 0

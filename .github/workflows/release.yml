@@ -1,5 +1,4 @@
-# On a version tag: check that VERSION and the changelog match it, then publish a GitHub release
-# whose notes are that version's changelog section. See docs/RELEASING.md.
+# Build and test both wheels before publishing the version's immutable release.
 name: Release
 
 on:
@@ -8,13 +7,104 @@ on:
       - "v*"
 
 permissions:
-  contents: write
+  contents: read
+
+env:
+  PYTHONDONTWRITEBYTECODE: "1"
+  npm_config_update_notifier: "false"
 
 jobs:
+  wheels:
+    name: Release wheel (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, macos-15]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Read the uv pin
+        id: pins
+        run: echo "uv=$(python3 scripts/python_upgrade.py pins | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          version: ${{ steps.pins.outputs.uv }}
+      - name: Provision toolchains and locked dependencies
+        run: |
+          pin=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$pin" --profile minimal --component clippy --component rustfmt
+          cargo fetch --locked --manifest-path core/Cargo.toml
+          UV_PYTHON_DOWNLOADS=automatic uv sync --locked --project review-dashboard/server
+          uv tool install --python "$PWD/review-dashboard/server/.venv/bin/python" maturin==1.16.0
+          uv tool dir --bin >> "$GITHUB_PATH"
+      - name: Pinned hledger and jj for the Linux parity and activation tests
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/setup
+        with:
+          install-python: "false"
+      - name: Build the Linux x86_64 wheel
+        if: runner.os == 'Linux'
+        run: |
+          test "$(uname -m)" = x86_64
+          image=quay.io/pypa/manylinux_2_28_x86_64:2026.05.07-2
+          docker pull "$image"
+          mkdir -p core/target "$RUNNER_TEMP/wheels"
+          docker run --rm --network none --user "$(id -u):$(id -g)" --entrypoint /bin/bash \
+            -e HOME=/tmp -e CARGO_HOME=/cargo -e RUSTUP_HOME=/rustup \
+            -e CARGO_TARGET_DIR=/work/core/target/manylinux -e PYO3_USE_ABI3_FORWARD_COMPATIBILITY=1 \
+            -v "$HOME/.cargo:/cargo" -v "$HOME/.rustup:/rustup:ro" \
+            -v "$(realpath "$(command -v maturin)"):/usr/local/bin/maturin:ro" \
+            -v "$PWD:/work" -v "$RUNNER_TEMP/wheels:/wheels" -w /work "$image" -euc '
+              export PATH="/cargo/bin:$PATH"
+              maturin build --release --locked --offline --manifest-path core/agentexpense-py/Cargo.toml \
+                --interpreter /opt/python/cp315-cp315/bin/python --compatibility manylinux_2_28 \
+                --auditwheel check --out /wheels
+            '
+      - name: Build the macOS arm64 wheel
+        if: runner.os == 'macOS'
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+          PYO3_USE_ABI3_FORWARD_COMPATIBILITY: "1"
+        run: |
+          test "$(uname -m)" = arm64
+          maturin build --release --locked --offline --manifest-path core/agentexpense-py/Cargo.toml \
+            --interpreter "$PWD/review-dashboard/server/.venv/bin/python" --out "$RUNNER_TEMP/wheels"
+      - name: Install and test the built wheel offline
+        env:
+          AGENTEXPENSE_REQUIRE_CORE: "1"
+          AGENTEXPENSE_REQUIRE_TOOLS: ${{ runner.os == 'Linux' && '1' || '0' }}
+          PYO3_USE_ABI3_FORWARD_COMPATIBILITY: "1"
+          UV_NO_SYNC: "1"
+          UV_OFFLINE: "1"
+          npm_config_offline: "true"
+        run: |
+          test "$GITHUB_REF_NAME" = "v$(cat VERSION)"
+          make check-version
+          set -- "$RUNNER_TEMP"/wheels/*.whl
+          test "$#" -eq 1 && test -f "$1"
+          expected=$(PYTHONPATH=scripts python3 -c 'from core_wheel import wheel_name, read_version; print(wheel_name(read_version()))')
+          test "${1##*/}" = "$expected"
+          (cd "$RUNNER_TEMP/wheels" && shasum -a 256 -- "$expected" > SHA256SUMS)
+          CORE_WHEEL="$1" UV_OFFLINE=1 python3 scripts/core_wheel.py
+          export PYO3_PYTHON="$PWD/review-dashboard/server/.venv/bin/python"
+          "$PYO3_PYTHON" -c 'from importlib.metadata import version; print(version("agentexpense-core"))'
+          make test-core
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: core-wheel-${{ matrix.runner }}
+          path: ${{ runner.temp }}/wheels/*.whl
+          if-no-files-found: error
+
   release:
     name: Publish ${{ github.ref_name }}
+    needs: wheels
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # The uv pin lives in tools/browser-box/browser_box.py, which the upgrade job may rewrite;
@@ -46,11 +136,25 @@ jobs:
           fi
       - name: Release notes from the changelog
         run: uv run --no-sync --project review-dashboard/server python scripts/releases.py notes "$VERSION_NUMBER" > "$RUNNER_TEMP/notes.md"
-      - name: Create the GitHub release
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: core-wheel-*
+          path: ${{ runner.temp }}/wheels
+          merge-multiple: true
+      - name: Publish the GitHub release with both wheels
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           flags=()
           case "$VERSION_NUMBER" in *-*) flags+=(--prerelease) ;; esac
-          gh release create "$GITHUB_REF_NAME" --verify-tag --title "AgentExpense $VERSION_NUMBER" \
-            --notes-file "$RUNNER_TEMP/notes.md" "${flags[@]}"
+          cd "$RUNNER_TEMP/wheels"
+          set -- *.whl
+          test "$#" -eq 2
+          sha256sum -- "$@" > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+            --title "AgentExpense $VERSION_NUMBER" --notes-file "$RUNNER_TEMP/notes.md" "${flags[@]}" "$@" SHA256SUMS
+          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false
+          if ! gh api "repos/$GITHUB_REPOSITORY/releases/tags/$GITHUB_REF_NAME" --jq '.immutable' | grep -qx true; then
+            echo "Enable immutable releases in the repository before publishing release wheels." >&2
+            exit 1
+          fi

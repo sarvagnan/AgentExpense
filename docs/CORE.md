@@ -6,7 +6,7 @@
 - `core/agentexpense-store` reads a format 2 directory and the application's
   built-in definitions and currency catalog. It builds a snapshot after the
   document and cross-document checks pass and provides the write adapter.
-- `core/agentexpense-py` builds the development wheel with PyO3 and maturin.
+- `core/agentexpense-py` builds the wheel with PyO3 and maturin.
   CI exercises it on macOS arm64 and Linux x86_64.
 
 ## Format 2 parity
@@ -63,7 +63,8 @@ overlays and cursor and receipt rules. The direct adapters retain their
 Python object caches for tool callers. A store revision change during a native
 load falls back to Python silently. Other native read errors log their
 exception class before falling back.
-`make doctor` reports whether the optional wheel is enabled.
+`make doctor` and the server startup log report the installed core version,
+whether it matches the app and which backend the server uses.
 
 ## Build and test
 
@@ -125,12 +126,39 @@ shared Mac under load. Large warm return values can spend more time
 materializing Python objects than the Python reference takes to reuse
 existing objects.
 
-## Release distribution decision
+## Release wheels
 
-When the server starts using the core, prefer CI-built stable-ABI wheels
-attached to the release for macOS arm64 and Linux x86_64. CI can test the exact
-artifacts that owners install, keeping build tools off servers. Release
-packaging is deferred.
+`make install` and `make update` install the wheel on a matching release
+checkout for macOS arm64 or Linux x86_64 with glibc 2.28 or newer. The release
+workflow runs `make test-core` against each wheel before publishing it. Rust
+and maturin are needed only to build a development wheel.
+
+The installer looks up the checked-out tag on the configured GitHub remote.
+It requires a published immutable release that resolves to the same commit,
+checks the downloaded files against the GitHub asset digests, then checks the
+wheel against `SHA256SUMS`. GitHub locks the tag and assets together when
+the draft is published. This lets CI calculate the checksums after building
+from the tag. Private GitHub releases can use a read-only `GH_TOKEN` supplied in
+the environment, or the local wheel method.
+
+For an offline install, get the wheel and the matching `SHA256SUMS` from the
+trusted immutable release and keep them in the same folder. Preserve the
+original wheel filename. The offline installer checks the wheel against that
+local manifest, so keep the manifest from the verified release.
+
+```sh
+UV_OFFLINE=1 npm_config_offline=true \
+  CORE_WHEEL=/absolute/path/to/agentexpense_core-X.Y.Z-cp314-abi3-macosx_11_0_arm64.whl \
+  make install
+```
+
+Use the same variables with `make update`. An offline update also needs a local
+Git remote with the release tags. Install or cache the locked dependencies
+before going offline.
+
+Format 2 uses Python if no wheel can be installed. A failed update restores
+the prior native installation from disk. On a development checkout, use
+`make core` to select the development wheel.
 
 ## SQLite rehearsal
 

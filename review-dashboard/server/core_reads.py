@@ -1,6 +1,7 @@
 """Optional native projections for live and revision-pinned ledger reads."""
 from collections import OrderedDict
 from contextlib import closing, nullcontext
+from importlib.metadata import PackageNotFoundError, version
 import logging
 import os
 import sys
@@ -32,6 +33,34 @@ def sqlite_backend(configured=None):
 
 def read_source():
     return 'sqlite' if sqlite_backend() else 'snapshot' if core_loader() else 'python'
+
+
+def core_status(application_version, *, active_sqlite=False):
+    """Describe the wheel and the backend selected by this server interpreter."""
+    from check_version import wheel_version
+
+    try:
+        installed = version('agentexpense-core')
+    except PackageNotFoundError:
+        installed = None
+    matches = installed == wheel_version(application_version)
+    edition = (f'{installed} matches app {application_version}' if matches else
+               f'{installed} differs from app {application_version}' if installed else
+               f'wheel unavailable for app {application_version}')
+    if active_sqlite:
+        try:
+            from agentexpense_core import format3_identity  # noqa: F401
+        except ImportError:
+            source = 'unavailable'
+        else:
+            source = 'format 3 store'
+    else:
+        source = read_source()
+    mode = {'sqlite': 'Rust SQLite shadow', 'snapshot': 'Rust format 2 snapshot',
+            'format 3 store': 'Rust format 3 store', 'python': 'Python', 'unavailable': 'no backend for format 3'}[source]
+    if os.environ.get('EXPENSES_CORE') == '0' and source == 'python':
+        mode += ' (EXPENSES_CORE=0)'
+    return matches, installed, source, f'{edition}. Server uses {mode}.'
 
 
 def prepare_review_shadow(root):

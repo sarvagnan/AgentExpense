@@ -253,15 +253,27 @@ def check_python_packages(application, environ):
 
 
 def check_core(application, environ):
-    if environ.get('EXPENSES_CORE') == '0':
-        return Row('Rust reads', INFO, 'using Python (EXPENSES_CORE=0)')
     server = application / 'review-dashboard/server'
-    probe = 'from core_reads import read_source; print(read_source())'
-    mode = run([str(server / '.venv/bin/python'), '-c', probe], environ, cwd=server)
-    if mode in ('snapshot', 'sqlite'):
-        description = 'SQLite shadow (opt-in)' if mode == 'sqlite' else 'format 2 snapshot'
-        return Row('Rust reads', OK, f'using {description} in the server interpreter')
-    return Row('Rust reads', INFO, 'optional wheel unavailable; using Python')
+    try:
+        version = check_version.read_version(application)
+    except (OSError, ValueError):
+        return Row('Rust core', INFO, 'unknown app version')
+    try:
+        marker = json.loads((selected_ledger(application, environ) / 'ledger.json').read_text())
+        active_sqlite = isinstance(marker, dict) and set(marker) == {'format', 'id'} and marker['format'] == 3
+    except (OSError, ValueError):
+        active_sqlite = False
+    probe = ('import json, sys; sys.path.insert(0, sys.argv[3]); from core_reads import core_status; '
+             'print(json.dumps(core_status(sys.argv[1], active_sqlite=sys.argv[2] == "True")))')
+    result = run([str(server / '.venv/bin/python'), '-c', probe, version, str(active_sqlite), str(application / 'scripts')],
+                 environ, cwd=server)
+    try:
+        matches, installed, source, detail = json.loads(result or '')
+    except (ValueError, TypeError):
+        return Row('Rust core', INFO, 'server interpreter could not report its core status')
+    status = FAIL if source == 'unavailable' else OK if matches else WARN if installed else INFO
+    fix = 'Run make install on a release or make core in development.' if status in (FAIL, WARN) else ''
+    return Row('Rust core', status, detail, fix)
 
 
 def adapter_packages(application):

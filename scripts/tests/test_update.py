@@ -11,12 +11,14 @@ would contain into a disposable source repository under the test root and tags:
   has been committed;
 - the third minor's rc.1: a pre-release, which make update ignores without --pre.
 
-It pushes them to a bare repository, clones it (plain git and jj-colocated), links the
-installed dependencies read-only, makes a fictional ledger repository from the asha
-fixture and runs the real `make update` in each clone. A fake systemctl or launchctl
+It pushes them to a bare repository, clones it (plain git and jj-colocated), gives each
+clone a separate server environment, makes a fictional ledger from the asha fixture and
+runs the real `make update` with locally built wheels. A fake systemctl or launchctl
 stands in for the service manager; no real service is touched.
 The test migration lives only in the disposable repository, never in migrations/.
 """
+from base64 import urlsafe_b64encode
+from hashlib import sha256
 import json
 import os
 import sys
@@ -26,6 +28,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from zipfile import ZipFile
 
 from test_fresh_clone import INHERITED, committed_files
 
@@ -36,6 +39,8 @@ REASON = 'slow: builds and updates disposable clones; run make test-update'
 # The test release raises the current format by one, whatever it is (AGENTS.md: tests use the constant).
 sys.path.insert(0, str(APPLICATION / 'scripts'))
 from ledger_manifest import CURRENT_FORMAT  # noqa: E402
+from check_version import CORE_PACKAGES  # noqa: E402
+from core_wheel import SUMS, digest, wheel_name  # noqa: E402
 
 NEXT_FORMAT = CURRENT_FORMAT + 1
 # The export is the installed release; the test releases are the next minors after it.
@@ -108,7 +113,35 @@ def bump_version(root, old, new, changes):
     replace_once(root / 'review-dashboard/server/pyproject.toml', f'version = "{old}"', f'version = "{new}"')
     replace_once(root / 'review-dashboard/server/uv.lock', f'name = "expense-dashboard-server"\nversion = "{old}"',
                  f'name = "expense-dashboard-server"\nversion = "{new}"')
+    replace_once(root / 'core/Cargo.toml', f'version = "{old}"', f'version = "{new}"')
+    for name in CORE_PACKAGES:
+        replace_once(root / 'core/Cargo.lock', f'name = "{name}"\nversion = "{old}"', f'name = "{name}"\nversion = "{new}"')
     replace_once(root / 'CHANGELOG.md', '## [Unreleased]\n', f'## [Unreleased]\n\n## [{new}] - 2026-11-05\n\n{changes}\n')
+
+
+def make_fixture_wheel(directory, version):
+    """Build a minimal wheel using the release's platform tag and real checksums."""
+    directory.mkdir()
+    wheel = directory / wheel_name(version)
+    metadata = f'agentexpense_core-{version}.dist-info'
+    files = {
+        'agentexpense_core/__init__.py': (
+            f'RELEASE = {version!r}\n'
+            'def load_snapshot(*args):\n    raise AssertionError("fictional wheel must never read")\n'
+            'def plan_write(*args):\n    raise AssertionError("fictional wheel must never write")\n'),
+        f'{metadata}/METADATA': f'Metadata-Version: 2.1\nName: agentexpense-core\nVersion: {version}\n',
+        f'{metadata}/WHEEL': f'Wheel-Version: 1.0\nRoot-Is-Purelib: false\nTag: {wheel.stem.split("-", 2)[2]}\n',
+    }
+    with ZipFile(wheel, 'w') as archive:
+        records = []
+        for name, source in files.items():
+            data = source.encode()
+            archive.writestr(name, data)
+            encoded = urlsafe_b64encode(sha256(data).digest()).decode().rstrip('=')
+            records.append(f'{name},sha256={encoded},{len(data)}\n')
+        archive.writestr(f'{metadata}/RECORD', ''.join(records) + f'{metadata}/RECORD,,\n')
+    (directory / SUMS).write_text(f'{digest(wheel)}  {wheel.name}\n')
+    return wheel
 
 
 def release_020(root):
@@ -152,7 +185,8 @@ def setUpModule():
         (fake / name).chmod(0o755)
     environ.update(GIT_CONFIG_GLOBAL=str(base / 'gitconfig'), GIT_CONFIG_NOSYSTEM='1', JJ_CONFIG=str(base / 'jj.toml'),
                    XDG_CONFIG_HOME=str(base / 'config'),
-                   PATH=str(fake) + os.pathsep + environ['PATH'], GIT_TERMINAL_PROMPT='0')
+                   PATH=str(fake) + os.pathsep + environ['PATH'], GIT_TERMINAL_PROMPT='0',
+                   UV_OFFLINE='1', UV_NO_SYNC='1', npm_config_offline='true', EXPENSES_CORE='0')
     source, remote = base / 'source', base / 'remote.git'
     for name in committed_files():
         target = source / name
@@ -177,7 +211,8 @@ def setUpModule():
     release(FAILING, f'AgentExpense {FAILING}: injected failure')
     run(['git', 'tag', '-a', f'v{PRE}-rc.1', '-m', 'Pre-release'], source, environ)
     run(['git', 'push', '--quiet', str(remote), '--tags'], source, environ)
-    state.update(base=base, environ=environ, remote=remote, commits=commits, fake_log=base / 'service.log')
+    wheels = {version: str(make_fixture_wheel(base / version, version)) for version in commits}
+    state.update(base=base, environ=environ, remote=remote, commits=commits, wheels=wheels, fake_log=base / 'service.log')
 
 
 def tearDownModule():
@@ -186,13 +221,14 @@ def tearDownModule():
 
 
 def install(clone):
-    """Read-only links to installed dependencies, as the fresh-clone test does."""
+    """Keep each fixture wheel installation separate from the host and other clones."""
     modules = clone / 'review-dashboard/node_modules'
     modules.mkdir()
     for entry in (APPLICATION / 'review-dashboard/node_modules').iterdir():
         if not entry.name.startswith('.vite'):
             (modules / entry.name).symlink_to(entry)
-    (clone / 'review-dashboard/server/.venv').symlink_to(APPLICATION / 'review-dashboard/server/.venv')
+    shutil.copytree(APPLICATION / 'review-dashboard/server/.venv', clone / 'review-dashboard/server/.venv',
+                    symlinks=True, ignore=shutil.ignore_patterns('agentexpense-core-*', 'agentexpense_core_*.pth'))
 
 
 def make_ledger(clone, target, kind, environ):
@@ -225,15 +261,15 @@ class UpdateScenario(unittest.TestCase):
             run(['jj', 'git', 'clone', '--colocate', str(state['remote']), str(cls.clone)], base, environ)
         else:
             run(['git', 'clone', '--quiet', str(state['remote']), str(cls.clone)], base, environ)
-        # The linked environment is a symlink, which .gitignore's directory pattern doesn't
-        # match. Exclude it before any jj snapshot can see it.
-        with (cls.clone / '.git/info/exclude').open('a') as exclude:
-            exclude.write('/review-dashboard/server/.venv\n')
         install(cls.clone)
         (cls.clone / 'local.json').write_text(json.dumps({'service': dict([cls.service])}))
         make_ledger(cls.clone, cls.ledger, cls.kind, environ)
         environ.update(LEDGER_DIR=str(cls.ledger), FAKE_SERVICE_LOG=str(state['fake_log']))
         cls.environ = environ
+        installed = run(['make', '--no-print-directory', 'install'], cls.clone,
+                        dict(environ, CORE_WHEEL=state['wheels'][INSTALLED]))
+        if f'Installed Rust core {INSTALLED}' not in installed:
+            raise AssertionError(installed)
         cls.initial = cls.app_commit()
         cls.checkpoint = cls.ledger_commit()
 
@@ -249,12 +285,13 @@ class UpdateScenario(unittest.TestCase):
             return run(['jj', 'log', '-r', '@-', '--no-graph', '-T', 'commit_id'], cls.ledger, cls.environ)
         return run(['git', 'rev-parse', 'HEAD'], cls.ledger, cls.environ)
 
-    def update(self, *arguments, answer=None):
+    def update(self, *arguments, answer=None, wheel=FAILING):
         # make reports any failing recipe as status 2; the output says which outcome it was.
         state['fake_log'].unlink(missing_ok=True)
         command = ['make', '--no-print-directory', 'update'] + (['ARGS=' + ' '.join(arguments)] if arguments else [])
         try:
-            result = subprocess.run(command, cwd=self.clone, env=self.environ, input=answer, text=True,
+            result = subprocess.run(command, cwd=self.clone, env=dict(self.environ, CORE_WHEEL=state['wheels'][wheel]),
+                                    input=answer, text=True,
                                     stdin=None if answer is not None else subprocess.DEVNULL,
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=2400)
         except subprocess.TimeoutExpired as exc:
@@ -292,9 +329,14 @@ class UpdateScenario(unittest.TestCase):
     def manifest(self):
         return json.loads((self.ledger / 'ledger.json').read_text())
 
+    def wheel_version(self):
+        return run([str(self.clone / 'review-dashboard/server/.venv/bin/python'), '-I', '-c',
+                    'import agentexpense_core; print(agentexpense_core.RELEASE)'], self.clone, self.environ)
+
     def assert_previous_release_intact(self, output):
         self.assertEqual((self.clone / 'VERSION').read_text().strip(), INSTALLED, output[-4000:])
         self.assertEqual(self.app_commit(), self.initial)
+        self.assertEqual(self.wheel_version(), INSTALLED)
         self.assertTrue(self.clean(self.clone), output[-4000:])
         if self.kind == 'git':
             self.assertEqual(run(['git', 'symbolic-ref', '--short', 'HEAD'], self.clone, self.environ), 'main')
@@ -309,12 +351,14 @@ class UpdateScenario(unittest.TestCase):
         self.assertNotIn('[y/N]', output)
         # The failure came after the ledger migration had been committed.
         self.assertIn('Upgrading the ledger: make upgrade-ledger', output)
+        self.assertIn(f'Installed Rust core {FAILING}', output)
         self.assertIn(f'Upgraded ledger to format {NEXT_FORMAT}.', output)
         self.assertIn('Injected failure: this test release must roll back.', output)
         self.assertIn(f'Update to {FAILING} failed during "Checking the installation"', output)
         self.assertIn(f'Nothing from {FAILING} remains installed.', output)
         self.assertIn(f'restored: ledger restored to its checkpoint {self.checkpoint[:12]}', output)
         self.assertIn('restored: journal and dashboard rebuilt', output)
+        self.assertIn(f'restored: Rust core installation restored for {INSTALLED}', output)
         self.assertNotIn('NOT restored', output)
         self.assert_previous_release_intact(output)
         # The previous release still works against the restored ledger and its rebuilt outputs.
@@ -328,13 +372,15 @@ class UpdateScenario(unittest.TestCase):
 
     def check_update_to_020(self, *, prompt):
         arguments = ['--to', f'v{NEXT}'] if prompt else ['--yes', '--to', f'v{NEXT}']
-        code, output = self.update(*arguments, answer='y\n' if prompt else None)
+        code, output = self.update(*arguments, answer='y\n' if prompt else None, wheel=NEXT)
         self.assertEqual(code, 0, update_output_excerpt(output))
         self.assertEqual(f'Update AgentExpense {INSTALLED} to {NEXT}? [y/N]' in output, prompt)
         self.assertIn(f'AgentExpense updated from {INSTALLED} to {NEXT}. Ledger format {NEXT_FORMAT}. The server was restarted.', output)
         self.assertIn(f'## [{NEXT}] - 2026-11-05', output)
         self.assertNotIn(f'## [{FAILING}]', output)
         self.assertEqual((self.clone / 'VERSION').read_text().strip(), NEXT)
+        self.assertIn(f'Installed Rust core {NEXT}', output)
+        self.assertEqual(self.wheel_version(), NEXT)
         self.assertEqual(self.app_commit(), state['commits'][NEXT])
         self.assertTrue(self.clean(self.clone))
         self.assertEqual(self.manifest()['format'], NEXT_FORMAT)
@@ -347,6 +393,7 @@ class UpdateScenario(unittest.TestCase):
         self.assertTrue(self.service_calls(), 'the configured service is restarted')
         doctor = self.make('doctor')
         self.assertEqual(doctor.returncode, 0, doctor.stdout)
+        self.assertIn(f'{NEXT} matches app {NEXT}. Server uses Python (EXPENSES_CORE=0).', doctor.stdout)
         # The upgraded format reads as current. A git-only ledger also gets doctor's
         # non-blocking warning that saves need jj, which is true of this fixture.
         expected = (rf'(?m)^Ledger +ok +format {NEXT_FORMAT} at \S+, jj repository$' if self.kind == 'jj' else

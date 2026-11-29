@@ -51,7 +51,10 @@ make install                         # dashboard and server packages and the pin
 
 `make install` installs missing or changed packages from the lockfiles. uv uses
 `review-dashboard/server/.python-version` and can download that managed Python
-if needed during installation. Install missing tools (system Python, uv, jj, and
+if needed during installation. On a release checkout it also installs the
+verified Rust wheel for macOS arm64 or Linux x86_64. Format 2 uses Python when
+the wheel is unavailable. See [release wheels](docs/CORE.md#release-wheels)
+for the local wheel option. Install missing tools (system Python, uv, jj, and
 hledger if they want it) with the person's usual package manager. Jujutsu (jj) is
 required even when git is installed: `make commit`
 and the dashboard save through it. hledger is optional: AgentExpense's own JSON strict
@@ -321,9 +324,11 @@ For `make update` to restart a service after an update, name it in `local.json`:
 
 ## 9. Updates
 
-`make update` moves the application to the newest release and checks version agreement.
+`make update` moves the application to the newest release, checks version agreement
+and installs the matching verified Rust wheel on supported platforms.
 When a ledger is selected, it upgrades the format if needed, verifies the ledger and
-builds the dashboard. It rolls everything back if a step fails after checkout.
+builds the dashboard. It rolls everything back, including the prior wheel, if a
+step fails after checkout.
 The dashboard can also show when a newer release exists, but that contacts GitHub
 once a day, so it is off unless `local.json` turns it on
 (`{"updates": {"notice": true}}`). See [docs/RELEASING.md](docs/RELEASING.md).

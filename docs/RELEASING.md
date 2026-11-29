@@ -13,7 +13,9 @@ agree. Installations update between release tags with `make update`.
 3. Put the number in `VERSION`, `review-dashboard/package.json`,
    `review-dashboard/package-lock.json` (both `version` fields at the top),
    `review-dashboard/server/pyproject.toml` and the `expense-dashboard-server` entry in
-   `review-dashboard/server/uv.lock`. Run `make check-version`.
+   `review-dashboard/server/uv.lock`. Update `workspace.package.version` in
+   `core/Cargo.toml` and the three corresponding workspace package entries in
+   `core/Cargo.lock`. Run `make check-version`.
 4. In `CHANGELOG.md`, rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD` and start a
    new empty `## [Unreleased]` above it. The section must have **Upgrade notes**: numbered
    steps an agent can follow. A release that raises the ledger format says so there.
@@ -30,11 +32,15 @@ agree. Installations update between release tags with `make update`.
 6. Run `make personas`, `make test-update` and `make doctor`, and run **Browsers and update**
    by hand on the release branch (`gh workflow run browsers.yml --ref <branch>`); it must pass
    before tagging. Then commit "Release X.Y.Z" on `main`.
-7. Tag and push: `git tag -a vX.Y.Z -m "AgentExpense X.Y.Z"` (an annotated tag; in a jj
+7. Enable immutable releases in the GitHub repository settings before the first wheel release. Tag and push:
+   `git tag -a vX.Y.Z -m "AgentExpense X.Y.Z"` (an annotated tag; in a jj
    repository run it with git, which is colocated), then push `main` and the tag.
-8. The **Release** workflow checks that the tag matches `VERSION`, that the versions agree
-   and that the changelog section is dated, then publishes a GitHub release whose notes
-   are that section (`uv run --no-sync --project review-dashboard/server python scripts/releases.py notes X.Y.Z`).
+   [GitHub immutable release documentation](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)
+8. The **Release** workflow builds and tests CPython stable ABI wheels for Linux x86_64
+   (manylinux with glibc 2.28+) and macOS arm64 (macOS 11+). It checks the tag, version
+   files and dated changelog section, then uploads both tested wheels and `SHA256SUMS`
+   to a draft, publishes it and checks that GitHub made the release immutable.
+   The notes come from the version's changelog section.
 
 A pre-release is tagged `vX.Y.Z-rc.N` with the same steps; `make update` ignores it
 unless run with `--pre`, and the GitHub release is marked as a pre-release.
@@ -67,7 +73,8 @@ one), `--pre` includes pre-releases, `--remote NAME` reads tags from another rem
    `git switch --detach <tag>` in a git clone. Detached checkouts work the same in both
    and never move a branch you keep;
 6. runs `make install` to bring the installed dependencies and the server Python
-   interpreter in line with the release's lockfiles and interpreter pin;
+   interpreter in line with the release's lockfiles and interpreter pin, and to
+   install the verified Rust wheel for this release and platform;
 7. runs the release's `make doctor`, then `make upgrade-ledger` for the selected ledger;
 8. runs `make update-checks` to check version agreement (`make check-version`).
    With a selected ledger, it runs `make verify-data` (journal generation, strict
@@ -86,10 +93,17 @@ one), `--pre` includes pre-releases, `--remote NAME` reads tags from another rem
 
 If any step after the checkout fails, or you press Ctrl-C, `make update` rolls back: it
 returns the checkout to where it was (your branch, if you were on one), reinstalls that
-release's dependencies where they differ, restores the ledger to its checkpoint
+release's dependencies where they differ, restores the prior Rust installation from
+its local checkpoint, restores the ledger to its checkpoint
 (`jj op restore` or `git reset --keep`) if nothing else has committed since the upgrade,
 rebuilds the journal and dashboard, and restarts a configured service. It then prints
 the step that failed and each part it restored, or each part it couldn't.
+
+Format 2 can continue with Python if the optional wheel is unavailable or fails
+verification. Retry `make install` once the GitHub release is published or use the
+local wheel method in [CORE.md](CORE.md#release-wheels). With a local Git remote that
+has the release tags and cached or installed dependencies, that method also works
+for an offline update.
 
 For an explicitly activated format 3 rehearsal, the updater stops the configured
 service, fences SQLite writes and seals a database and evidence checkpoint before

@@ -11,6 +11,7 @@ import sys
 APPLICATION = Path(__file__).resolve().parents[1]
 SEMVER = re.compile(r'(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?')
 SERVER_PACKAGE = 'expense-dashboard-server'
+CORE_PACKAGES = ('agentexpense-core', 'agentexpense-py', 'agentexpense-store')
 
 
 def read_version(application=APPLICATION):
@@ -18,6 +19,11 @@ def read_version(application=APPLICATION):
     if not SEMVER.fullmatch(value):
         raise ValueError(f'VERSION is not a semantic version: {value!r}')
     return value
+
+
+def wheel_version(version):
+    """Python wheel spelling of the release versions we publish."""
+    return re.sub(r'-rc\.(\d+)$', r'rc\1', version)
 
 
 def python_pin(server):
@@ -68,7 +74,9 @@ def _toml_version(text, *, table=None, package=None):
     if tomllib:
         document = tomllib.loads(text)
         if table:
-            return document.get(table, {}).get('version')
+            for part in table.split('.'):
+                document = document.get(part, {})
+            return document.get('version')
         return next((item.get('version') for item in document.get('package', []) if item.get('name') == package), None)
     blocks = re.split(r'(?m)^\[', text)
     for block in blocks:
@@ -100,6 +108,13 @@ def problems(application=APPLICATION):
     project = (server / 'pyproject.toml').read_text()
     expect('review-dashboard/server/pyproject.toml', _toml_version(project, table='project'))
     expect('review-dashboard/server/uv.lock', _toml_version((server / 'uv.lock').read_text(), package=SERVER_PACKAGE))
+    core = application / 'core'
+    if core.is_dir():
+        workspace = (core / 'Cargo.toml').read_text()
+        lock = (core / 'Cargo.lock').read_text()
+        expect('core/Cargo.toml (workspace package)', _toml_version(workspace, table='workspace.package'))
+        for name in CORE_PACKAGES:
+            expect(f'core/Cargo.lock ({name})', _toml_version(lock, package=name))
     pin = python_pin(server)
     requirement = re.search(r"""(?m)^requires-python\s*=\s*["']([^"']+)["']""", project)
     if not re.fullmatch(r'\d+\.\d+', pin) or not requirement or requirement[1] != '>=' + pin:

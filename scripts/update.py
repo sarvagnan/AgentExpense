@@ -16,12 +16,12 @@
    `make verify-data` and `make build-dashboard`.
 8. Restart the server when local.json names a service, and wait until it stays up.
 9. On any failure after checkout: return to the previous checkout, reinstall its
-   dependencies, restore the ledger to its checkpoint (op restore or reset --keep),
+   dependencies and native wheel, restore the ledger to its checkpoint (op restore or reset --keep),
    rebuild the journal and dashboard, restart a configured service, and say exactly
    what failed and what state everything is in.
 
-This module never contacts anything but the configured git remote, which `git fetch`
-reads; dependency installs use the package managers' own sources.
+Git fetch reads the configured remote. Dependency installation can also fetch
+the release wheel and packages from their usual sources.
 """
 from __future__ import annotations
 import argparse
@@ -38,6 +38,7 @@ APPLICATION = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(APPLICATION / 'scripts'))
 import local_settings  # noqa: E402
 import releases  # noqa: E402
+import core_wheel  # noqa: E402
 
 CUSTOMISATIONS = ('Customisations belong in your ledger (its AGENTS.md, rules and settings) or in the '
                   "application's ignored local.json, not in application files.")
@@ -364,6 +365,15 @@ class Updater:
         if not self.confirm(current, target):
             self.say('Update cancelled; nothing changed.')
             return 1
+        with tempfile.TemporaryDirectory(prefix='agentexpense-update-core-') as folder:
+            wheel_checkpoint = Path(folder)
+            try:
+                core_wheel.checkpoint(self.application, wheel_checkpoint, self.environ)
+            except (OSError, subprocess.SubprocessError) as exc:
+                raise Refusal(f'Could not preserve the current Rust core installation ({exc}).') from exc
+            return self.apply_release(app, commit, ledger, service, current, target, remote, wheel_checkpoint)
+
+    def apply_release(self, app, commit, ledger, service, current, target, remote, wheel_checkpoint):
         previous = app.state()
         checkpoint = ledger.checkpoint() if ledger and not ledger.sqlite else None
         snapshot_dir = None
@@ -384,11 +394,12 @@ class Updater:
         if ledger:
             self.say(f'Ledger checkpoint: {checkpoint["commit"]}')
         self.say(f'\n==> Checking out {target.tag}')
-        progress = {'step': f'Checking out {target.tag}', 'upgraded': None, 'controller': controller}
+        progress = {'step': f'Checking out {target.tag}', 'upgraded': None, 'controller': controller,
+                    'wheel_checkpoint': wheel_checkpoint}
         try:
             app.checkout(commit)
             progress['step'] = 'Installing dependencies'
-            self.make('install', step=progress['step'])
+            self.make('install', step=progress['step'], environ=dict(self.environ, AGENTEXPENSE_CORE_REMOTE=remote))
             progress['step'] = f'Checking prerequisites for {target}'
             self.make('doctor', step=progress['step'])
             if ledger:
@@ -459,7 +470,12 @@ class Updater:
         attempt(f'application returned to {current} ({previous["commit"][:12]}'
                 + (f', branch {previous["branch"]})' if previous['branch'] else ')'), lambda: app.restore(previous))
         if not problems:
-            attempt(f'dependencies reinstalled for {current} where they differed', lambda: self.make('install', step='Reinstalling dependencies'))
+            attempt(f'dependencies reinstalled for {current} where they differed',
+                    lambda: self.make('install', step='Reinstalling dependencies',
+                                      environ=dict(self.environ, AGENTEXPENSE_RESTORE_CORE='1')))
+            if wheel_checkpoint := progress.get('wheel_checkpoint'):
+                attempt(f'Rust core installation restored for {current}',
+                        lambda: core_wheel.restore(self.application, wheel_checkpoint, self.environ))
             if ledger:
                 attempt(f'ledger restored to its checkpoint {checkpoint["commit"][:12]}', restore_ledger)
                 if 'snapshot' in checkpoint:
