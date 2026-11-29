@@ -1,5 +1,6 @@
 """Optional native projections for live and revision-pinned ledger reads."""
-from contextlib import nullcontext
+from collections import OrderedDict
+from contextlib import closing, nullcontext
 import logging
 import os
 import sys
@@ -17,6 +18,81 @@ def core_loader():
             return None
         return load_snapshot
     return None
+
+
+def sqlite_backend(configured=None):
+    if configured is None:
+        configured = os.environ.get('EXPENSES_STORE_READS') == 'sqlite'
+    if configured and core_loader():
+        import agentexpense_core
+        if hasattr(agentexpense_core, 'sqlite_read'):
+            return agentexpense_core
+    return None
+
+
+def read_source():
+    return 'sqlite' if sqlite_backend() else 'snapshot' if core_loader() else 'python'
+
+
+def prepare_review_shadow(root):
+    if backend := sqlite_backend():
+        # Grant directories are sealed by the server before the MCP process opens them.
+        attempt(lambda: backend.sqlite_refresh(root))
+
+
+class SqliteReads:
+    """Bounded projection cache. Always read the dependencies in the query transaction."""
+
+    def __init__(self, root):
+        self.root = root
+        self.values = OrderedDict()
+        self.lock = Lock()
+
+    def cached(self, view, domains, kind, key, fetch):
+        ledger, changes = view.version(domains)
+        address = ledger, tuple(changes), kind, key
+        with self.lock:
+            if address in self.values:
+                self.values.move_to_end(address)
+                return self.values[address]
+        value = fetch()
+        with self.lock:
+            self.values[address] = value
+            if len(self.values) > 128:
+                self.values.popitem(last=False)
+        return value
+
+    def account(self, view, account):
+        return self.cached(view, ['accounts', 'entries', 'rules', 'statements'], 'account', account,
+                           lambda: view.account_details_json(account))
+
+    def rule(self, view, identity, allocated, today):
+        value = self.cached(view, ['accounts', 'entries'], 'rule', identity, lambda: view.rule_input(identity))
+        return None if value is None else value.body(identity, allocated, today)
+
+    def review(self, view, identity):
+        return self.cached(view, ['accounts', 'entries', 'statements'], 'review', identity,
+                           lambda: view.review_data(identity))
+
+    def read(self, backend, project, fallback, *, sealed=False):
+        from ledger_lock import ledger_lock
+
+        def query():
+            view = backend.sqlite_read(self.root, sealed=sealed)
+            if view is None and not sealed:
+                with ledger_lock(self.root):
+                    backend.sqlite_refresh(self.root, inventory=False)
+                    view = backend.sqlite_read(self.root)
+            if view is not None:
+                with closing(view):
+                    return project(view)
+            return _FAILED
+
+        result = attempt(query)
+        if result is not _FAILED and result is not None:
+            return result
+        with nullcontext() if sealed else ledger_lock(self.root):
+            return fallback()
 
 
 def attempt(query):

@@ -1,4 +1,4 @@
-"""Time live HTTP and lookup reads on fictional ledgers with and without Rust."""
+"""Time live HTTP and lookup reads on fictional ledgers with Python, Rust snapshots and the SQLite shadow."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -18,7 +18,7 @@ from fastapi.testclient import TestClient
 
 from app import create_app
 from audit import records
-from core_reads import core_loader
+from core_reads import sqlite_backend
 from ledger_lock import ledger_lock
 from lookups import LookupStore
 from review_lookup import ReviewLookup, probe_grant
@@ -26,12 +26,13 @@ from settings import Settings
 from store import ModelMemo, _model_memos, entries, load
 
 
-def timings(setup, repeats, warm, save):
+def timings(setup, repeats, phase, before, save):
     samples = []
     for _ in range(repeats):
         request = setup()
-        if warm:
+        if phase in ('warm', 'price only', 'save warm'):
             request()
+        before()
         start = time.perf_counter()
         if save:
             samples.append(save(request))
@@ -114,20 +115,49 @@ def cases(root, pinned, work):
     }
 
 
+def replace_document(path, extra=b''):
+    staged = path.with_suffix('.bench')
+    staged.write_bytes(path.read_bytes() + extra)
+    staged.replace(path)
+
+
 def describe(root, work, args):
+    from agentexpense_core import sqlite_refresh
+
     pinned = shutil.copytree(root, work/'pinned', ignore=shutil.ignore_patterns('.lock', 'drafts'))
     size, reads = cases(root, pinned, work)
     print(f'\n{root.name} · {size} entries · {args.repeats} repetitions · {args.hold_ms:g} ms writer hold', flush=True)
-    print('Each cell is p50/p95 ms. Lookup timings use the in-process tool transport.')
-    phases = [('cold', False, False), ('warm', True, False), ('save cold', False, True), ('save warm', True, True)]
-    for label, warm, held in phases:
-        print(f'\n{label:<24} {"Core off":>18} {"Core on":>18}', flush=True)
+    start = time.perf_counter()
+    sqlite_refresh(root)
+    build_ms = (time.perf_counter() - start) * 1000
+    database = root/'drafts/format2-shadow-v1.sqlite3'
+    print(f'SQLite build {build_ms:.1f} ms · {database.stat().st_size} bytes')
+    sqlite_refresh(pinned)
+    print('Each cell is p50/p95 ms. Review uses the in-process transport with a sealed grant.')
+    for phase in ('cold changed', 'cold indexed', 'warm', 'price only', 'save cold', 'save warm'):
+        print(f'\n{phase:<24} {"Python":>18} {"Snapshot":>18} {"SQLite":>18}', flush=True)
         for endpoint, setup in reads.items():
             reported = []
-            for mode in ('0', '1'):
-                os.environ['EXPENSES_CORE'] = mode
-                save = (lambda read: locked_read(root, read, args.hold_ms / 1000)) if held else None
-                p50, p95 = timings(setup, args.repeats, warm, save)
+            review = endpoint.startswith('Review')
+            source = pinned if review else root
+            for core, mode in (('0', 'snapshot'), ('1', 'snapshot'), ('1', 'sqlite')):
+                os.environ.update(EXPENSES_CORE=core, EXPENSES_STORE_READS=mode)
+                if mode == 'sqlite' and phase != 'cold changed':
+                    sqlite_refresh(source)
+
+                def before():
+                    if mode == 'sqlite' and not review and phase.startswith('save '):
+                        sqlite_refresh(root)
+                    if phase == 'cold changed':
+                        replace_document(source/'data/accounts.json')
+                    elif phase == 'price only':
+                        replace_document(source/'data/prices/mutual-funds.prices', b'; Benchmark price book update\n')
+                    # Production seals the Review shadow on grant issuance, before the lookup.
+                    if review and mode == 'sqlite' and phase in ('cold changed', 'price only'):
+                        sqlite_refresh(pinned)
+
+                save = (lambda read: locked_read(root, read, args.hold_ms / 1000)) if phase.startswith('save ') else None
+                p50, p95 = timings(setup, args.repeats, phase, before, save)
                 reported.append(f'{p50:8.3f}/{p95:<8.3f}')
             print(f'{endpoint:<24} ' + ' '.join(reported), flush=True)
     _model_memos.pop(root.resolve(), None)
@@ -142,8 +172,8 @@ def main():
     args = parser.parse_args()
     if args.repeats < 2 or args.hold_ms <= 0:
         parser.error('Use at least two repeats and a positive writer hold.')
-    os.environ['EXPENSES_CORE'] = '1'
-    if not core_loader():
+    os.environ.update(EXPENSES_CORE='1', EXPENSES_STORE_READS='sqlite')
+    if not sqlite_backend():
         parser.error('The comparison needs the development wheel. Run make core.')
     for name in ('asha', 'large') if args.fixture == 'both' else (args.fixture,):
         with TemporaryDirectory(prefix='agentexpense-bench-reads-') as temp:

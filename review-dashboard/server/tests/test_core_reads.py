@@ -1,5 +1,6 @@
 """Compare wire responses with and without the optional Rust reader."""
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
+from contextlib import closing
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from importlib.util import find_spec
@@ -44,12 +45,12 @@ class CoreReadsTests(unittest.TestCase):
                             dev=True, ledger_check=False)
         return TestClient(create_app(settings, start_worker=False, agent_clock=lambda: NOW))
 
-    def mcp(self, root, enabled, options, calls):
+    def mcp(self, root, enabled, options, calls, source='snapshot'):
         requests = ''.join(json.dumps(dict(id=i, method='tools/call', params=dict(name=name, arguments=args))) + '\n'
                            for i, (name, args) in enumerate(calls))
         process = subprocess.run([sys.executable, str(APPLICATION/'review-dashboard/server/lookup_server.py'),
                                   '--ledger', str(root), *options], input=requests.encode(),
-                                 capture_output=True, check=True, env={**os.environ, 'EXPENSES_CORE': enabled})
+                                 capture_output=True, check=True, env={**os.environ, 'EXPENSES_CORE': enabled, 'EXPENSES_STORE_READS': source})
         self.assertEqual(process.stderr, b'')
         self.assertTrue(all(not json.loads(line)['result']['isError'] for line in process.stdout.splitlines()))
         return process.stdout
@@ -63,11 +64,13 @@ class CoreReadsTests(unittest.TestCase):
                 documents = load(root)
                 accounts = documents[root/'data/accounts.json']['accounts']
                 actual = entries(documents)
+                points = {meta['currency'] for meta in accounts.values() if meta.get('kind') == 'points'}
                 sample = [entry for entry in actual if entry.get('statement')][:1] + actual[:2]
+                sample += [entry for entry in actual if any(p['commodity'] in points for p in entry['postings'])]
                 ids = list(dict.fromkeys([*(entry['id'] for entry in sample), '0'*16]))
                 results = []
-                for enabled in ('0', '1'):
-                    with patch.dict(os.environ, EXPENSES_CORE=enabled), patch(
+                for enabled, mode in (('0', 'snapshot'), ('1', 'snapshot'), ('1', 'sqlite')):
+                    with patch.dict(os.environ, EXPENSES_CORE=enabled, EXPENSES_STORE_READS=mode), patch(
                             'rules_service.today', return_value=NOW.date().isoformat()), patch(
                             'store.secrets.token_hex', side_effect=lambda n: 'e'*(n*2)):
                         client = self.client(root)
@@ -77,6 +80,7 @@ class CoreReadsTests(unittest.TestCase):
                         responses += [client.get('/api/rules/from-entry/' + identity) for identity in ids]
                         results.append([(response.status_code, response.content) for response in responses])
                 self.assertEqual(results[0], results[1])
+                self.assertEqual(results[0], results[2])
 
                 scope = ['--cutoff', actual[0]['date'], '--exclude', actual[0]['id']] if actual else []
                 calls = [('list_accounts', {}), ('list_accounts', {'contains': 'cash', 'limit': -1})]
@@ -91,7 +95,10 @@ class CoreReadsTests(unittest.TestCase):
                               ('review_entry', {'entry_id': actual[0]['id']})]
                 calls += [('review_entry', {'entry_id': '0'*16})]
                 options = ['--review-grant', str(config)]
+                from agentexpense_core import sqlite_refresh
+                sqlite_refresh(pinned)
                 reply = self.mcp(root, '1', options, calls)
+                self.assertEqual(reply, self.mcp(root, '1', options, calls, 'sqlite'))
                 self.assertEqual(self.mcp(root, '0', options, calls), reply)
                 if actual:
                     response = json.loads(reply.splitlines()[-2])['result']['content'][0]['text']
@@ -103,13 +110,16 @@ class CoreReadsTests(unittest.TestCase):
                     next(row for row in rows if row['id'] == identity)['notes'] = ['Fictional note 🧾 ' * 1200]
                     year.write_text(json.dumps(rows, ensure_ascii=False))
                     call = ('review_entry', {'entry_id': identity})
+                    sqlite_refresh(pinned)
                     first = self.mcp(root, '1', options, [call])
+                    self.assertEqual(first, self.mcp(root, '1', options, [call], 'sqlite'))
                     self.assertEqual(first, self.mcp(root, '0', options, [call]))
                     cursor = json.loads(json.loads(first)['result']['content'][0]['text'])['next']
                     self.assertTrue(cursor)
                     second = [('review_entry', {'entry_id': identity, 'cursor': cursor})]
                     self.assertEqual(self.mcp(root, '1', options, second), self.mcp(root, '0', options, second))
-                    with patch.dict(os.environ, EXPENSES_CORE='1'):
+                    self.assertEqual(self.mcp(root, '1', options, second), self.mcp(root, '1', options, second, 'sqlite'))
+                    with patch.dict(os.environ, EXPENSES_CORE='1', EXPENSES_STORE_READS='snapshot'):
                         lookup = LookupStore(root, review=ReviewLookup(root, grant))
                         self.assertIsInstance(lookup.call('review_entry', call[1], wire_id='0'), bytes)
 
@@ -119,7 +129,7 @@ class CoreReadsTests(unittest.TestCase):
         account = '/api/accounts/details?account=Assets:Cash'
         rule = '/api/rules/from-entry/0000000000000003'
         declarations = root/'data/accounts.json'
-        with patch.dict(os.environ, EXPENSES_CORE='1'), patch('agentexpense_core.load_snapshot', wraps=load_snapshot) as build:
+        with patch.dict(os.environ, EXPENSES_CORE='1', EXPENSES_STORE_READS='snapshot'), patch('agentexpense_core.load_snapshot', wraps=load_snapshot) as build:
             client = self.client(root)
             with patch('currency_settings.account_details', side_effect=AssertionError('Python response')):
                 self.assertEqual(client.get(account).status_code, 200)
@@ -143,7 +153,7 @@ class CoreReadsTests(unittest.TestCase):
                 self.assertEqual(cold.result(timeout=5).json()['label'], 'Pocket cash')
             self.assertEqual(build.call_count, 2)
 
-        with patch.dict(os.environ, EXPENSES_CORE='1'), patch('agentexpense_core.load_snapshot', side_effect=ValueError('fixture refusal')):
+        with patch.dict(os.environ, EXPENSES_CORE='1', EXPENSES_STORE_READS='snapshot'), patch('agentexpense_core.load_snapshot', side_effect=ValueError('fixture refusal')):
             with self.assertLogs('core_reads', level='WARNING') as logged:
                 fallback = self.client(root).get(account)
             self.assertEqual(len(logged.records), 1)
@@ -155,7 +165,7 @@ class CoreReadsTests(unittest.TestCase):
     def test_signature_change_during_native_load_falls_back_quietly(self):
         from store import store_signature
         for replacement in ('valid', 'unreadable by Rust', 'invalid manifest'):
-            with self.subTest(replacement=replacement), patch.dict(os.environ, EXPENSES_CORE='1'):
+            with self.subTest(replacement=replacement), patch.dict(os.environ, EXPENSES_CORE='1', EXPENSES_STORE_READS='snapshot'):
                 root = self.copy(ASHA, replacement)
                 destination = root/('ledger.json' if replacement == 'invalid manifest' else 'data/accounts.json')
                 staged = destination.with_suffix('.new')
@@ -178,7 +188,7 @@ class CoreReadsTests(unittest.TestCase):
 
     def test_aliases_use_python_and_keep_the_scope_captured_before_a_save(self):
         root = self.copy(ASHA)
-        with patch.dict(os.environ, EXPENSES_CORE='1'), patch('agentexpense_core.load_snapshot') as build:
+        with patch.dict(os.environ, EXPENSES_CORE='1', EXPENSES_STORE_READS='snapshot'), patch('agentexpense_core.load_snapshot') as build:
             lookup = LookupStore(root)
             declarations = root/'data/accounts.json'
             declarations.write_text(declarations.read_text().replace('"label": "Cash"', '"label": "Pocket cash 🧾"'))
@@ -192,3 +202,72 @@ class CoreReadsTests(unittest.TestCase):
             build.assert_not_called()
             request = [('list_accounts', call)]
             self.assertEqual(self.mcp(root, '0', [], request), self.mcp(root, '1', [], request))
+
+    def test_sqlite_price_refresh_preserves_projection_versions_and_reads_a_held_save(self):
+        from agentexpense_core import sqlite_read, sqlite_refresh
+        root = self.copy(ASHA)
+        account = '/api/accounts/details?account=Assets:Cash'
+        rule = '/api/rules/from-entry/0000000000000003'
+        domains = ['accounts', 'extensions', 'entries', 'rules', 'statements', 'audit', 'prices', 'evidence']
+        path = root/'data/prices/mutual-funds.prices'
+        with patch.dict(os.environ, EXPENSES_CORE='1', EXPENSES_STORE_READS='sqlite'):
+            client = self.client(root)
+            with patch('currency_settings.account_details', side_effect=AssertionError('Python fallback')), patch(
+                    'rules_service.from_entry', side_effect=AssertionError('Python fallback')):
+                original = client.get(account)
+                self.assertEqual(original.status_code, 200)
+                self.assertEqual(client.get(rule).status_code, 200)
+                with closing(sqlite_read(root)) as old:
+                    uuid, before = old.version(domains)
+                    with path.open('ab') as price:
+                        price.write(b'P 2026-11-01 "DEMOFUND" 106.0000 INR\n')
+                    self.assertEqual(client.get(account).content, original.content)
+                    self.assertEqual(client.get(rule).status_code, 200)
+                    with closing(sqlite_read(root)) as refreshed:
+                        changed_uuid, after = refreshed.version(domains)
+                    self.assertEqual(old.version(domains), (uuid, before))
+                self.assertEqual(changed_uuid, uuid)
+                self.assertEqual(after, [before[0]] * 6 + [before[6] + 1, before[7]])
+                self.assertTrue(all(change == before[0] for change in before))
+                with ThreadPoolExecutor() as pool:
+                    with ledger_lock(root):
+                        self.assertEqual(pool.submit(client.get, account).result(timeout=5).content, original.content)
+                        self.assertEqual(pool.submit(client.get, rule).result(timeout=5).status_code, 200)
+                        declarations = root/'data/accounts.json'
+                        declarations.write_text(declarations.read_text().replace('"label": "Cash"', '"label": "Pocket cash"'))
+                        started = Event()
+
+                        def read():
+                            started.set()
+                            return client.get(account)
+
+                        changed = pool.submit(read)
+                        self.assertTrue(started.wait(5))
+                        with self.assertRaises(TimeoutError):
+                            changed.result(timeout=.05)
+                    self.assertEqual(changed.result(timeout=5).json()['label'], 'Pocket cash')
+
+            # A verified sealed grant reads the index without Python's entry list.
+            audit = records(root)
+            grant = replace(probe_grant(root), lines=(audit[0]['id'],))
+            sqlite_refresh(root)
+            with patch.object(ReviewLookup, 'entry', side_effect=AssertionError('Python fallback')), patch.object(
+                    LookupStore, 'ALL', new=property(lambda _: self.fail('Whole-store entry read'))):
+                lookup = LookupStore(root, review=ReviewLookup(root, grant))
+                call = ('review_entry', {'entry_id': audit[0]['entry_id']})
+                reply = lookup.call(*call, wire_id='1')
+                self.assertIsInstance(reply, bytes)
+
+    def test_sqlite_refused_refresh_keeps_previous_transaction(self):
+        from agentexpense_core import sqlite_read, sqlite_refresh
+
+        root = self.copy(ASHA)
+        sqlite_refresh(root)
+        path = root/'data/accounts.json'
+        with closing(sqlite_read(root)) as view:
+            original = view.account_details_json('Assets:Cash')
+            path.write_text('{}')
+            with self.assertRaises(ValueError):
+                sqlite_refresh(root)
+            self.assertIsNone(sqlite_read(root))
+            self.assertEqual(view.account_details_json('Assets:Cash'), original)

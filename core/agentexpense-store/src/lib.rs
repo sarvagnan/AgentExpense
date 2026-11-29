@@ -13,6 +13,8 @@ use agentexpense_core::{Decode, Definitions, FieldError, parse_json};
 use indexmap::IndexMap;
 use serde_json::Value;
 
+pub mod sqlite;
+
 /// Read and validate the selected directory. Callers coordinate with writers
 /// before publishing the resulting immutable snapshot under a revision key.
 pub fn load(root: &Path, application: &Path) -> Result<Snapshot, DocumentError> {
@@ -63,6 +65,12 @@ fn load_inner(
     }
     keep(FORECAST, &forecast);
     keep(STATEMENTS, &statements);
+    if let Some(value) = &settings {
+        keep(SETTINGS, value);
+    }
+    if let Some(value) = &trash {
+        keep(TRASH, value);
+    }
     let accounts = typed(ACCOUNTS, accounts, &extensions)?;
     let years = years
         .into_iter()

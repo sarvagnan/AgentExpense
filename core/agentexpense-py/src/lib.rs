@@ -2,6 +2,7 @@
 
 mod response;
 mod snapshot;
+mod sqlite;
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -48,5 +49,10 @@ fn agentexpense_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
         "SnapshotChanged",
         module.py().get_type::<snapshot::SnapshotChanged>(),
     )?;
-    module.add_class::<snapshot::Snapshot>()
+    module.add_function(wrap_pyfunction!(sqlite::sqlite_read, module)?)?;
+    module.add_function(wrap_pyfunction!(sqlite::sqlite_refresh, module)?)?;
+    module.add_function(wrap_pyfunction!(snapshot::review_reply, module)?)?;
+    module.add_class::<snapshot::Snapshot>()?;
+    module.add_class::<sqlite::SqliteRead>()?;
+    module.add_class::<sqlite::RuleInput>()
 }

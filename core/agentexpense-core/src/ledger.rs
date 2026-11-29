@@ -444,7 +444,7 @@ fn problem(path: &str, field: impl Into<String>, reason: impl Into<String>) -> D
     )
 }
 
-fn commodity_symbol(directive: &str) -> Option<&str> {
+pub fn commodity_symbol(directive: &str) -> Option<&str> {
     if directive.contains(['\r', '\n']) {
         return None;
     }

@@ -69,6 +69,56 @@ pub struct RuleSummary<'a> {
     next_due: &'a Day,
 }
 
+/// The recurring preview's monetary posting positions and next monthly date.
+pub fn rule_preview<'a>(
+    postings: &[Posting],
+    date: &str,
+    points: &HashSet<&str>,
+    account: impl Fn(&str) -> Option<&'a Account>,
+) -> Option<(Vec<usize>, u32, String)> {
+    let money = postings
+        .iter()
+        .enumerate()
+        .filter(|(_, posting)| !points.contains(&*posting.commodity))
+        .map(|(index, _)| index)
+        .collect::<Vec<_>>();
+    if money.len() != postings.len() {
+        let mut paid = 0;
+        for posting in postings {
+            match account(&posting.account) {
+                Some(Account::Points(_)) if posting.cost.is_some() => return None,
+                Some(Account::Balance(meta))
+                    if matches!(
+                        meta.kind,
+                        BalanceKind::Bank
+                            | BalanceKind::Card
+                            | BalanceKind::Cash
+                            | BalanceKind::Wallet
+                    ) && posting.amount.value.is_negative() =>
+                {
+                    paid += 1
+                }
+                _ => (),
+            }
+        }
+        if money.is_empty() || paid != 1 {
+            return None;
+        }
+    }
+    let (year, month, anchor) = day_parts(date)?;
+    let next_year = year + u32::from(month == 12);
+    if next_year > 9999 {
+        return None;
+    }
+    let next_month = month % 12 + 1;
+    let day = anchor.min(month_len(next_year, next_month));
+    Some((
+        money,
+        anchor,
+        format!("{next_year:04}-{next_month:02}-{day:02}"),
+    ))
+}
+
 impl Snapshot {
     /// Build indexes over a ledger that has passed format 2 validation.
     pub fn new(ledger: Ledger) -> Self {
@@ -248,49 +298,9 @@ impl Snapshot {
                 _ => None,
             })
             .collect::<HashSet<_>>();
-        let money = entry
-            .postings
-            .0
-            .iter()
-            .enumerate()
-            .filter(|(_, posting)| !points.contains(&*posting.commodity))
-            .map(|(index, _)| index)
-            .collect::<Vec<_>>();
-        if money.len() != entry.postings.0.len() {
-            let mut paid = 0;
-            for posting in &entry.postings.0 {
-                match self.account_metadata(&posting.account) {
-                    Some(Account::Points(_)) if posting.cost.is_some() => return None,
-                    Some(Account::Balance(meta))
-                        if matches!(
-                            meta.kind,
-                            BalanceKind::Bank
-                                | BalanceKind::Card
-                                | BalanceKind::Cash
-                                | BalanceKind::Wallet
-                        ) && posting.amount.value.is_negative() =>
-                    {
-                        paid += 1
-                    }
-                    _ => (),
-                }
-            }
-            if money.is_empty() || paid != 1 {
-                return None;
-            }
-        }
-        let (year, month, anchor) = day_parts(&entry.date)?;
-        let next_year = year + u32::from(month == 12);
-        if next_year > 9999 {
-            return None;
-        }
-        let next_month = month % 12 + 1;
-        let day = anchor.min(month_len(next_year, next_month));
-        Some((
-            money,
-            anchor,
-            format!("{next_year:04}-{next_month:02}-{day:02}"),
-        ))
+        rule_preview(&entry.postings.0, &entry.date, &points, |name| {
+            self.account_metadata(name)
+        })
     }
 
     pub fn entries(&self) -> Vec<&Entry> {

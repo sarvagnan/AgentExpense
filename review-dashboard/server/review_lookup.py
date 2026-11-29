@@ -19,7 +19,7 @@ sys.path.insert(0, str(APPLICATION / 'scripts/ledger'))
 from audit import records, reject_invisible
 from audit_changes import IDENTITY, bounded_read, read_jj, require_repository
 from store import entries, load
-from core_reads import PinnedCore
+from core_reads import PinnedCore, SqliteReads, prepare_review_shadow, sqlite_backend
 
 PAGE, HISTORY_BYTES, PIXELS = 24 * 1024, 16 * 1024 * 1024, 4_000_000
 SOURCE = UPLOAD_FILE_BYTES
@@ -147,6 +147,7 @@ def issue_grant(root, work, revision, lines, evidence=None, *, rules=(), timeout
             if current == revision:
                 source['revision'] = current
             del evidence[handle]
+    prepare_review_shadow(snapshot)
     return ReviewGrant(str(snapshot), revision, tuple(lines), tuple(rules), evidence, expires, secrets.token_hex(32))
 
 
@@ -202,7 +203,7 @@ def identifiers(value, key, *, many=False):
 
 
 class ReviewLookup:
-    def __init__(self, root, grant, visuals=None, receipts=None, *, omitted=None):
+    def __init__(self, root, grant, visuals=None, receipts=None, *, omitted=None, sqlite_enabled=None):
         self.root, self.grant = root, grant
         self.ledger = Path(grant.snapshot)
         self.visuals = visuals or {}
@@ -210,10 +211,18 @@ class ReviewLookup:
         self.discovered = set()
         self.receipts = receipts
         self.version = None
+        self.sqlite_enabled = sqlite_enabled
+
+    def uses_sqlite(self):
+        return sqlite_backend(self.sqlite_enabled) is not None
 
     @cached_property
     def core(self):
         return PinnedCore(self.ledger)
+
+    @cached_property
+    def sqlite(self):
+        return SqliteReads(self.ledger)
 
     @cached_property
     def lines(self):
@@ -446,6 +455,16 @@ class ReviewLookup:
         changes = self.entry_changes(entry_id)
         if changes is None:
             return None
+        if backend := sqlite_backend(self.sqlite_enabled):
+            def sqlite_query(view):
+                raw, statements, accounts = self.sqlite.review(view, entry_id)
+                handles = self.evidence_handles_text(entry_id if raw is not None else None, raw or '{}')
+                body = (f'{{"entry":{raw or "null"},"changes":{encode(changes)},'
+                        f'"statements":{statements},"evidence":{encode(handles)},"accounts":{accounts}}}')
+                page = self.page_slice('entry', [entry_id], body, cursor)
+                return backend.review_reply(wire_id, *(page or (None, None)))
+            return self.sqlite.read(backend, sqlite_query, lambda: None, sealed=True)
+
         def query(snapshot):
             raw = snapshot.entry_text(entry_id)
             handles = self.evidence_handles_text(entry_id if raw is not None else None, raw or '{}')

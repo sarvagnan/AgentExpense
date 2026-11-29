@@ -1,5 +1,6 @@
 """Differential checks against the current Python format 2 reader."""
 
+from contextlib import closing
 from copy import deepcopy
 from decimal import InvalidOperation
 import json
@@ -207,16 +208,21 @@ class StoreParityTests(unittest.TestCase):
         workbook = bank_statement()
         workbook.update(id='a' * 16, **{'source-balance-style': None, 'assertion-id': 'b' * 16})
         workbook['members'][0]['citation'] = {'sheet': 'Summary', 'row': 2}
-        write(statements, [*store.read_json(statements), bank, workbook])
+        store.dump(statements, [*store.read_json(statements), bank, workbook], root)
         trash = root / 'data/trash.json'
         item = sample_trash(root)
         item['added-at'] = '9999-12-31T24:00:00.000+00:00'
         item['entry']['extensions']['fuel'] = {key: None for key in next(iter(store.extensions_of(root))).definition.fields}
         field = next(iter(item['entry']['extensions']['fuel']))
         item['entry']['extensions']['fuel'][field] = '0.00'
-        write(trash, [item])
+        store.dump(trash, [item], root)
         snapshot = self.rust.load_snapshot(root)
         self.assertEqual(snapshot.documents(), {str(path.relative_to(root)): content for path, content in store.load(root).items()})
+        self.rust.sqlite_refresh(root)
+        with closing(self.rust.sqlite_read(root)) as view:
+            exported = view.export()
+        for path in (statements, trash):
+            self.assertEqual(exported[str(path.relative_to(root))], path.read_bytes())
 
     def test_snapshot_isolated_from_callers_and_replacements(self):
         root = self.work / 'snapshot'

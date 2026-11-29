@@ -216,7 +216,7 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
     ledger_check.on_finished = lambda: worker.wake.set()
     from save_service import SaveService
     from data_refresh import DataRefresh
-    from core_reads import read_live
+    from core_reads import SqliteReads, read_live, sqlite_backend
     from read_cache import ReadCache, audit_signature, ledger_signature
     saves, data_refresh = SaveService(settings), DataRefresh(settings)
     rules_cache = ReadCache(settings.ledger, signature=ledger_signature)
@@ -225,6 +225,7 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
     rule_match_cache = ReadCache(settings.ledger)
     account_details_cache = ReadCache(settings.ledger)
     core_cache = ReadCache(settings.ledger)
+    sqlite_reads = SqliteReads(settings.ledger)
     setup_cache = ReadCache(settings.ledger)
     statement_metadata_cache = ReadCache(settings.ledger)
 
@@ -400,14 +401,20 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
     def rule_from_entry(identity: str):
         from rules_service import from_entry, today, new_id
 
-        def query(snapshot):
+        def allocate(view):
             allocated = new_id(set())
-            while snapshot.contains_id(allocated):
+            while view.contains_id(allocated):
                 allocated = new_id(set())
-            return snapshot.rule_from_entry_json(identity, allocated, today())
+            return allocated
 
         try:
-            result = read_live(core_cache, query, lambda: from_entry(settings, identity))
+            if backend := sqlite_backend():
+                result = sqlite_reads.read(
+                    backend, lambda view: sqlite_reads.rule(view, identity, allocate(view), today()),
+                    lambda: from_entry(settings, identity))
+            else:
+                result = read_live(core_cache, lambda view: view.rule_from_entry_json(identity, allocate(view), today()),
+                                   lambda: from_entry(settings, identity))
             return Response(result, media_type='application/json') if isinstance(result, bytes) else result
         except ValueError as exc: raise HTTPException(404, str(exc)) from exc
 
@@ -586,7 +593,11 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
                              lambda: account_details(settings, account), locked=True)
 
         try:
-            result = account_details_cache.get(build, key=account)
+            if backend := sqlite_backend():
+                result = sqlite_reads.read(backend, lambda view: sqlite_reads.account(view, account),
+                                           lambda: account_details(settings, account))
+            else:
+                result = account_details_cache.get(build, key=account)
             return Response(result, media_type='application/json') if isinstance(result, bytes) else result
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc

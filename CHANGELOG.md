@@ -12,6 +12,7 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+- Rehearse a format 2 ledger in SQLite with `make rehearse-sqlite` and opt into indexed account, rule preview and Review entry reads with `EXPENSES_STORE_READS=sqlite`.
 - The optional Rust wheel returns JSON directly for account details, rule previews from an entry, and Review entry lookups over MCP. Set `EXPENSES_CORE=0` to use Python, or run `make bench-reads` to compare both paths.
 - The development Rust wheel can load format 2 snapshots, validate postings with exact decimal arithmetic, and project account, entry and rule data. Run `make bench-core` to compare the Python and Rust readers on fictional ledgers.
 

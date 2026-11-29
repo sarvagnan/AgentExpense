@@ -104,18 +104,11 @@ impl Snapshot {
         let Some(currency) = metadata["currency"].as_str() else {
             return Ok(None);
         };
-        response::exact(metadata)?;
         let reason = self.inner.currency_reason(account, currency);
         let balance = reason
             .is_none()
             .then(|| self.inner.account_balance(account, currency));
-        let mut body = Map::new();
-        body.insert("account".into(), json!(account));
-        body.extend(metadata.as_object().expect("validated metadata").clone());
-        body.insert("currencyEditable".into(), json!(reason.is_none()));
-        body.insert("reason".into(), json!(reason));
-        body.insert("openingBalance".into(), json!(balance));
-        response::bytes(py, &body).map(Some)
+        account_json(py, account, metadata, reason, balance).map(Some)
     }
 
     fn rule_from_entry_json<'py>(
@@ -129,26 +122,7 @@ impl Snapshot {
             return Ok(None);
         };
         let raw = self.raw_entry(id).expect("indexed entry");
-        let postings: Vec<_> = money
-            .iter()
-            .map(|&position| {
-                let mut posting = raw["postings"][position].clone();
-                posting["assert"] = Value::Null;
-                posting
-            })
-            .collect();
-        response::bytes(py, &json!({
-            "rule": {
-                "id": new_id, "date": due, "status": raw["status"], "description": raw["description"],
-                "schedule": {"every": "month", "from": due, "interval": 1, "anchor-day": anchor},
-                "amount": "fixed", "lifecycle": "active",
-                "origin": {"kind": "owner", "words": null, "entry-ids": [id], "came-back": false},
-                "created": today, "removal": null, "bill": null, "evidence": [],
-                "references": null, "classification": null, "original-amount": null, "reimbursement": null,
-                "excluded-from-estimate": null, "notes": raw["notes"], "postings": postings,
-            },
-            "entry_id": id
-        })).map(Some)
+        rule_json(py, raw, &money, anchor, &due, id, new_id, today).map(Some)
     }
 
     fn entry_text(&self, id: &str) -> PyResult<Option<String>> {
@@ -217,12 +191,7 @@ impl Snapshot {
         data: Option<&str>,
         next: Option<&str>,
     ) -> PyResult<Bound<'py, PyBytes>> {
-        let page = match data {
-            Some(data) => json!({"status": "available", "data": data, "next": next}),
-            None => json!({"status": "invalid_cursor"}),
-        };
-        let text = String::from_utf8(response::tool_json(&page, false)?).map_err(value_error)?;
-        response::mcp(py, id_json, &text)
+        review_reply(py, id_json, data, next)
     }
 
     #[pyo3(signature = (contains="", limit=150, *, cutoff="9999-12-31", exclude=None))]
@@ -294,6 +263,75 @@ impl Snapshot {
             .entry_location(id)
             .map(|(path, row)| &self.wire[path][row])
     }
+}
+
+pub(crate) fn account_json<'py>(
+    py: Python<'py>,
+    account: &str,
+    metadata: &Value,
+    reason: Option<String>,
+    balance: Option<String>,
+) -> PyResult<Bound<'py, PyBytes>> {
+    response::exact(metadata)?;
+    let mut body = Map::new();
+    body.insert("account".into(), json!(account));
+    body.extend(metadata.as_object().expect("validated metadata").clone());
+    body.insert("currencyEditable".into(), json!(reason.is_none()));
+    body.insert("reason".into(), json!(reason));
+    body.insert("openingBalance".into(), json!(balance));
+    response::bytes(py, &body)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn rule_json<'py>(
+    py: Python<'py>,
+    raw: &Value,
+    money: &[usize],
+    anchor: u32,
+    due: &str,
+    id: &str,
+    new_id: &str,
+    today: &str,
+) -> PyResult<Bound<'py, PyBytes>> {
+    let postings: Vec<_> = money
+        .iter()
+        .map(|&position| {
+            let mut posting = raw["postings"][position].clone();
+            posting["assert"] = Value::Null;
+            posting
+        })
+        .collect();
+    response::bytes(
+        py,
+        &json!({
+            "rule": {
+                "id": new_id, "date": due, "status": raw["status"], "description": raw["description"],
+                "schedule": {"every": "month", "from": due, "interval": 1, "anchor-day": anchor},
+                "amount": "fixed", "lifecycle": "active",
+                "origin": {"kind": "owner", "words": null, "entry-ids": [id], "came-back": false},
+                "created": today, "removal": null, "bill": null, "evidence": [],
+                "references": null, "classification": null, "original-amount": null, "reimbursement": null,
+                "excluded-from-estimate": null, "notes": raw["notes"], "postings": postings,
+            },
+            "entry_id": id
+        }),
+    )
+}
+
+#[pyfunction]
+#[pyo3(signature = (id_json, data, next))]
+pub(crate) fn review_reply<'py>(
+    py: Python<'py>,
+    id_json: &str,
+    data: Option<&str>,
+    next: Option<&str>,
+) -> PyResult<Bound<'py, PyBytes>> {
+    let page = match data {
+        Some(data) => json!({"status": "available", "data": data, "next": next}),
+        None => json!({"status": "invalid_cursor"}),
+    };
+    let text = String::from_utf8(response::tool_json(&page, false)?).map_err(value_error)?;
+    response::mcp(py, id_json, &text)
 }
 
 #[derive(Deserialize)]

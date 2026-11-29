@@ -57,7 +57,7 @@ def fingerprint(settings, version):
     if settings.role == 'review':
         from adapters.base import LookupTools
         from bookkeeping_policy import GENERAL, REVIEW
-        from core_reads import core_loader
+        from core_reads import core_loader, read_source
         lookup = LookupTools.for_settings(settings, probe=True)
         sources = [settings.application / path for path in (GENERAL, REVIEW)]
         sources.extend(Path(__file__).with_name(name) for name in
@@ -67,7 +67,7 @@ def fingerprint(settings, version):
             with open(sys.modules[loader.__module__].__file__, 'rb') as binary:
                 core_digest = hashlib.file_digest(binary, 'sha256').hexdigest()
         values.update(role='review', review_inventory=list(lookup.definitions),
-                      review_python=lookup.command[0], review_core=core_digest,
+                      review_python=lookup.command[0], review_core=core_digest, review_read_source=read_source(),
                       review_policy=hashlib.sha256(b''.join(path.read_bytes() for path in sources)).hexdigest())
     return values
 

@@ -254,11 +254,13 @@ def check_python_packages(application, environ):
 
 def check_core(application, environ):
     if environ.get('EXPENSES_CORE') == '0':
-        return Row('Rust reads', INFO, 'disabled by EXPENSES_CORE=0')
+        return Row('Rust reads', INFO, 'using Python (EXPENSES_CORE=0)')
     server = application / 'review-dashboard/server'
-    probe = 'from core_reads import core_loader; print(bool(core_loader()))'
-    if run([str(server / '.venv/bin/python'), '-c', probe], environ, cwd=server) == 'True':
-        return Row('Rust reads', OK, 'enabled in the server interpreter')
+    probe = 'from core_reads import read_source; print(read_source())'
+    mode = run([str(server / '.venv/bin/python'), '-c', probe], environ, cwd=server)
+    if mode in ('snapshot', 'sqlite'):
+        description = 'SQLite shadow (opt-in)' if mode == 'sqlite' else 'format 2 snapshot'
+        return Row('Rust reads', OK, f'using {description} in the server interpreter')
     return Row('Rust reads', INFO, 'optional wheel unavailable; using Python')
 
 

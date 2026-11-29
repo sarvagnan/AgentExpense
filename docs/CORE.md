@@ -95,10 +95,9 @@ it. The ordinary server suite exercises both backends when the wheel is installe
 ## Benchmark
 
 `make bench-reads ARGS="--fixture both --entries 4500 --repeats 20"` compares
-the HTTP requests and in-process lookup tool calls. It reports cold, warm and
-writer-lock timings in milliseconds. The writer holds the real ledger lock
-for a controlled interval before atomically replacing an unchanged document.
-The account alias rows use Python in both modes.
+HTTP requests and in-process lookup tool calls in milliseconds. The writer
+holds the real ledger lock for a controlled interval before atomically
+replacing an unchanged document. Account alias rows use Python.
 
 ```sh
 make core
@@ -132,3 +131,21 @@ When the server starts using the core, prefer CI-built stable-ABI wheels
 attached to the release for macOS arm64 and Linux x86_64. CI can test the exact
 artifacts that owners install, keeping build tools off servers. Release
 packaging is deferred.
+
+## SQLite rehearsal
+
+Format 2 remains authoritative. With the development wheel installed, set
+`EXPENSES_STORE_READS=sqlite` to use the SQLite shadow for Account details,
+Rule from entry and Review entry over MCP. `make doctor` reports the selected
+read source. The shadow is stored under `drafts/format2-shadow-v1.sqlite3`.
+Live reads compare file identities before refreshing under the ledger lock.
+Review grants use a sealed shadow that the server prepares for the read-only
+lookup process. Cache keys include the database identity and only the change
+numbers the projected result depends on.
+
+On a disposable copy, run `make rehearse-sqlite LEDGER_DIR=/path/to/copy` to
+check the database, export the documents and compare their bytes. The command
+prints counts and timings. `make bench-reads` reports the shadow build time and
+size, and compares cold, warm, price-only and held-save reads across the three
+sources. The cold comparison includes separate timings for a live shadow
+refresh and a first request against an already current shadow.

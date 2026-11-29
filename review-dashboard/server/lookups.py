@@ -2,6 +2,7 @@
 import json
 import re
 from datetime import date, timedelta
+from functools import cached_property
 from pathlib import Path
 from ledger_manifest import read_manifest, old_ledger_path
 
@@ -12,15 +13,11 @@ class LookupStore:
         self.ledger = review.ledger if review else ledger
         self.manifest = read_manifest(self.ledger)
         self.old_path = old if review else old_ledger_path(ledger, fallback=old)
-        self.ALL = [e for f in sorted((self.ledger / 'data/expenses').glob('*.json')) for e in json.loads(f.read_text())]
-        self.VISIBLE = [e for e in self.ALL if (e['date'] < cutoff or e['date'] == cutoff) and e['id'] not in exclude]
-        self.USED_ANYWHERE = {p['account'] for e in self.ALL for p in e['postings']}
-        self.USED_VISIBLE = {p['account'] for e in self.VISIBLE for p in e['postings']}
-        for rule in json.loads((self.ledger / 'data/forecast.json').read_text()):
-            self.USED_VISIBLE.update(p['account'] for p in rule.get('postings', []))
-        self.DECLARED = json.loads((self.ledger / 'data/accounts.json').read_text())['accounts']
+        self.cutoff, self.excluded = cutoff, tuple(exclude)
+        if review is None or not review.uses_sqlite():
+            # Add and the format 2 reader capture the scope at construction.
+            _ = self.ACCOUNTS
         self.AGENT_FIELDS = self.agent_fields()
-        self.ACCOUNTS = [a for a in self.DECLARED if a in self.USED_VISIBLE or a not in self.USED_ANYWHERE]
         try:
             self.OLD = self.old_path.read_text().splitlines() if self.old_path else []
         except OSError:
@@ -40,6 +37,26 @@ class LookupStore:
             del self.tools['search_old_ledger']
         if review:
             self.tools.update(review.registry())
+
+    @cached_property
+    def ALL(self):
+        return [e for f in sorted((self.ledger / 'data/expenses').glob('*.json')) for e in json.loads(f.read_text())]
+
+    @cached_property
+    def VISIBLE(self):
+        return [e for e in self.ALL if e['date'] <= self.cutoff and e['id'] not in self.excluded]
+
+    @cached_property
+    def DECLARED(self):
+        return json.loads((self.ledger / 'data/accounts.json').read_text())['accounts']
+
+    @cached_property
+    def ACCOUNTS(self):
+        used = {p['account'] for e in self.ALL for p in e['postings']}
+        visible = {p['account'] for e in self.VISIBLE for p in e['postings']}
+        for rule in json.loads((self.ledger / 'data/forecast.json').read_text()):
+            visible.update(p['account'] for p in rule.get('postings', []))
+        return [a for a in self.DECLARED if a in visible or a not in used]
 
     def agent_fields(self):
         """The agent's fields of each extension ledger.json asks for (lookups show only those)."""
