@@ -11,6 +11,10 @@ Settings shows the reviewer’s adapter, model and effort. By default it uses th
 same profile as Add. For a separate profile, set `reviewAgent` in the server’s
 `local.json` and restart. For setup and sign-in, see the [adapter guide](../../docs/ADAPTERS.md#weekly-reviewer-profile).
 
+With the optional Rust wheel enabled, review decisions such as **Keep as is**,
+review messages, batch verdicts and completion records are planned by Rust and
+committed through the checked format 2 writer. For development comparisons, set `EXPENSES_CORE=0` to use Python.
+
 ## Needs you
 
 Open an expense in **Queue › Needs you** to see what the reviewer is asking you

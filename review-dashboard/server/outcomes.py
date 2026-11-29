@@ -7,6 +7,7 @@ from transactions import Transaction, jj
 from audit import append, audit_path, event, records
 from ledger_lock import LOCK_FD_ENV
 from draft_time import ensure_context
+from review_write import audit_key, plan_review
 
 
 def draft_event(draft, outcome, result=None):
@@ -48,10 +49,18 @@ class OutcomeTransaction(Transaction):
         if any(r['id'] == self.record['id'] for r in records(self.root)):
             append(self.root, self.record)  # check equality without rewriting
             return
-        journal = self.snapshot([audit_path(self.root, self.record), self.root / 'expense_ledger.ledger'])
+        outcome = self.record['outcome']
+        command = dict(action='outcome', draft=self.draft['id'], outcome=outcome, record=self.record)
+        if planned := plan_review(self.root, command, key=audit_key(self.record),
+                                  operation=self.draft['id'], actor='agent'):
+            return planned(lambda plan: self.commit_record(lock_fd, plan['audit'][0], plan['message']))
+        message = f"Record dashboard draft outcome: {outcome}\n\n{self.marker}\nDraft: {self.draft['id']}\nAdded-by: dashboard audit recorder"
+        return self.commit_record(lock_fd, self.record, message)
+
+    def commit_record(self, lock_fd, record, message):
+        journal = self.snapshot([audit_path(self.root, record), self.root / 'expense_ledger.ledger'])
         try:
-            append(self.root, self.record)
-            message = f"Record dashboard draft outcome: {self.record['outcome']}\n\n{self.marker}\nDraft: {self.draft['id']}\nAdded-by: dashboard audit recorder"
+            append(self.root, record)
             env = {**os.environ, 'LEDGER_DIR': str(self.root), LOCK_FD_ENV: str(lock_fd), 'EXPENSES_COMMIT_MESSAGE': message}
             from save_timing import make_commit
             result = make_commit(self.settings.application, env, lock_fd)

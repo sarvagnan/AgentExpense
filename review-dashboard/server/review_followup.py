@@ -14,6 +14,7 @@ from audit_changes import HistoryUnavailable, identity, read_deadline
 from check_store import review_file_digest
 from jsonschema import Draft202012Validator
 from ledger_lock import ledger_lock
+from review_write import audit_key, plan_review
 from review_decisions import check_suggestion, issue_history, open_issues, owner_records, owner_transaction, published
 from rules_service import digest
 from transactions import LedgerBusy, reject_invisible
@@ -62,6 +63,7 @@ def owner_message(settings, drafts, issue_id, operation, action, text, draft_id)
                           actor='user', reply_to=thread[-1]['id'] if thread else issue_id, text=text,
                           request_hash=request)
         uploads = {}
+        input_files = []
         if draft_id:
             draft = drafts.get(draft_id)
             folder = drafts.folder(draft_id) / 'files'
@@ -73,14 +75,27 @@ def owner_message(settings, drafts, issue_id, operation, action, text, draft_id)
                 if source.is_symlink() or not source.is_file():
                     raise ValueError('Uploaded evidence is unavailable')
                 path = f"Bills/Reviews/{issue_id}/{row['id']}/{file['name']}"
-                row['message_evidence'].append(dict(path=path, size=source.stat().st_size, digest=review_file_digest(source)))
+                metadata = dict(size=source.stat().st_size, digest=review_file_digest(source))
+                row['message_evidence'].append(dict(path=path, **metadata))
                 uploads[path] = source
+                input_files.append(dict(name=file['name'], source=str(source.relative_to(tx.root)), **metadata))
+
+        def publish(additions, message, files, result):
+            tx.publish_audit(additions, message, fd, uploads=files)
+            if draft_id:
+                drafts.completed(draft, result)
+            return result
+
+        command = dict(action='owner_message', issue=issue_id, reply_to=row['reply_to'], text=text,
+                       request_hash=request, draft=draft_id or None, uploads=input_files)
+        if planned := plan_review(tx.root, command, key=audit_key(row), state=lambda: dict(open=True),
+                                  operation=operation, actor='user'):
+            return planned(lambda plan: publish(
+                plan['audit'], plan['message'], {op['target']: tx.root / op['upload'] for op in plan['evidence']},
+                plan['receipt']['result']))
         if not text and not uploads:
             raise ValueError('Supply an answer or an attachment')
-        tx.publish_audit([row], 'Record owner message for weekly review', fd, uploads=uploads)
-        if draft_id:
-            drafts.completed(draft, dict(audit_id=row['id']))
-        return dict(audit_id=row['id'])
+        return publish([row], 'Record owner message for weekly review', uploads, dict(audit_id=row['id']))
 
 
 def pending(rows):
@@ -212,7 +227,12 @@ def turn(weekly, state, revision, rows, owner):
                                       operation_id=job['id'], reply_to=owner['id'], text=answer['text'].strip(),
                                       **({'suggestion': answer['suggestion']} if answer['suggestion'] else {}))
                     row['id'] = job['id']
-                    tx.publish_audit([row], 'Record weekly reviewer reply', fd)
+                    command = dict(action='reviewer_reply', issue=issue, reply_to=owner['id'],
+                                   text=row['text'], suggestion=answer['suggestion'] or None)
+                    if planned := plan_review(tx.root, command, key=audit_key(row), operation=job['id']):
+                        planned(lambda plan: tx.publish_audit(plan['audit'], plan['message'], fd))
+                    else:
+                        tx.publish_audit([row], 'Record weekly reviewer reply', fd)
             state['followups'].pop(issue)
         except (BlockingIOError, LedgerBusy):
             weekly.waiting = 'Waiting for a clean ledger'

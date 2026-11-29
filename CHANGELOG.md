@@ -18,6 +18,9 @@ that fails and keep its output.
 - The optional Rust wheel plans Add, staged entry additions, Edit and receipt corrections through their existing format 2 writers.
 - The optional Rust wheel plans Delete, Trash restore and permanent removal, Queue discard and restore, and the writes triggered by expiry sweeps through the checked format 2 commit path.
 - The optional Rust wheel plans ledger name and time-limit saves through the existing checked format 2 commit path. Set `EXPENSES_CORE=0` to use the Python planner.
+- The optional Rust wheel plans review acknowledgements, Keep, review messages, weekly verdicts and completion, audit attribution and terminal draft outcomes through the existing checked format 2 transactions.
+
+- Rehearse the Format 3 SQLite import with `make upgrade-ledger ARGS="--dry-run --to 3"` and compare the projected ledger, journal and hledger reports byte for byte.
 - Save Add, Usual, Edit, Review Keep and Settings with fewer repeated checks and report intake, queue, evidence and response timings in the server log.
 - The optional Rust wheel checks journal postings, confirmed balances, statement membership and price coverage during saves, with Python fallback when the wheel cannot run.
 

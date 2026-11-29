@@ -2,11 +2,12 @@
 from hashlib import sha256
 
 from store import read_json
-from transactions import working_copy
 from write_plan import WriteRefusal, log, plan_format2
 
 
 def versions(root, revision=None):
+    from transactions import working_copy
+
     revision = revision or working_copy(root)
     return {'working_copy': revision['commit'], 'main': revision['main'] or '',
             'ledger.json': sha256((root / 'ledger.json').read_bytes()).hexdigest()}

@@ -323,7 +323,8 @@ def require_lock(root, fd):
 def record(root, changes, *, commit=make_commit, lock_fd=None, publish=None):
     """Backfill one or more ancestors of main as one atomic, record-only commit."""
     from contextlib import nullcontext
-    from audit_changes import identity, main_history, change_line, own_lines, audit_restore_hint
+    from audit_changes import identity, main_history, change_fields, own_lines, audit_restore_hint
+    from review_write import audit_key, plan_review
     with (ledger_lock(root) if lock_fd is None else nullcontext(lock_fd)) as fd:
         if lock_fd is not None:
             require_lock(root, fd)
@@ -336,7 +337,7 @@ def record(root, changes, *, commit=make_commit, lock_fd=None, publish=None):
         order = {row['commit']: position for position, row in enumerate(history)}
         known_changes = {r['change_id'] for r in lines if r['kind'] == 'change'}
         known_commits = {r['commit'] for r in lines if r['kind'] == 'change' and r['commit']}
-        additions = []
+        candidates = []
         for item in changes:
             if (not isinstance(item, dict) or not {'commit', 'actor'} <= item.keys() or
                     item.keys() - {'commit', 'actor', 'note'} or
@@ -351,13 +352,21 @@ def record(root, changes, *, commit=make_commit, lock_fd=None, publish=None):
                 raise ValueError('The change is already recorded (or repeated in this request).')
             if len(info['parents']) == 1 and own_lines(root, info):
                 raise ValueError('The commit already carries its own audit line.')
-            line = change_line(root, info['commit'], item['actor'], recorded=True, note=item.get('note'))
-            additions.append(line)
+            fields = change_fields(root, info['commit'], item['actor'], recorded=True, note=item.get('note'))
+            candidates.append(dict(key=audit_key(event('change')), position=order[info['commit']], fields=fields))
             known_changes.add(info['change_id']); known_commits.add(info['commit'])
-        additions.sort(key=lambda r: order[r['commit']])
-        if publish:
-            return publish(additions, 'Record earlier hand changes in the audit log', fd)
-        return _append_commit(root, additions, 'Record earlier hand changes in the audit log', fd, commit)
+        command = dict(action='record', changes=[
+            dict(key=item['key'], position=item['position'], **item['fields']) for item in candidates
+        ])
+
+        def apply(lines, message):
+            return publish(lines, message, fd) if publish else _append_commit(root, lines, message, fd, commit)
+
+        if planned := plan_review(root, command, key=candidates[0]['key'], actor=changes[0]['actor']):
+            return planned(lambda plan: apply(plan['audit'], plan['message']))
+        additions = [dict(version=1, id=item['key']['id'], kind='change', time=item['key']['time'], **item['fields'])
+                     for item in sorted(candidates, key=lambda item: item['position'])]
+        return apply(additions, 'Record earlier hand changes in the audit log')
 
 
 def warn_unrecorded(root, lines):
@@ -395,8 +404,51 @@ def review(root, verdicts, reviewer, message, *, clean=ledger_clean, commit=make
         raise ValueError('The reviewer must be named')
     lines = records(root)
     sources = {r['id'] for r in lines if r['kind'] not in REVIEW_INTERNAL}
+    def publish_verdicts(additions, description, seen):
+        if not clean(root):
+            from audit_changes import audit_restore_hint
+            raise ValueError('The ledger has uncommitted changes; review requires a clean working copy.' + audit_restore_hint(root))
+        if any(row['kind'] == 'review' and row['line_id'] in seen for row in lines):
+            raise ValueError('The audit line already has a verdict')
+        if marker:
+            return publish(additions, description, lock_fd)
+        return _append_commit(root, additions, description, lock_fd, commit)
+
+    from review_write import audit_key, plan_review
+    keys = []
+    if os.environ.get('EXPENSES_CORE') != '0' and (root / '.jj').is_dir():
+        # Preserve the original verdict order and reuse allocated IDs if planning fails.
+        keys = [audit_key(event('review')) for item in verdicts]
+        command = dict(action='verdicts', reviewer=reviewer, message=message, verdicts=[
+            dict(item=item, line_display=str(item.get('line')) if isinstance(item, dict) else '', key=key)
+            for item, key in zip(verdicts, keys)
+        ])
+        if marker:
+            command['batch'] = dict(
+                **{k: v for k, v in marker.items() if k not in ('version', 'id', 'kind', 'time', 'status')},
+                carry=[dict(key=audit_key(row), review_issue_id=row['review_issue_id'],
+                            decide=row['decide'], prior_turns=row['prior_turns']) for row in carry],
+                rule_sources=rule_sources or {})
+        first_key = audit_key(marker) if marker else keys[0]
+
+        def state():
+            candidates = {item['rule'] for item in verdicts if isinstance(item, dict)
+                          and set(item) == {'rule', 'verdict', 'reason'} and isinstance(item['rule'], str)
+                          and re.fullmatch('[0-9a-f]{16}', item['rule'])}
+            rules = ([r['id'] for r in read_json(root / 'data/forecast.json') if r['id'] in candidates]
+                     if candidates else [])
+            return dict(sources=list(sources), rules=rules)
+
+        if planned := plan_review(root, command, key=first_key, state=state):
+            return planned(lambda plan: publish_verdicts(
+                plan['audit'], plan['message'], {row['line_id'] for row in plan['audit'] if row['kind'] == 'review'}))
+
     additions, seen = [], set()
     linkage = {key: marker[key] for key in ('run_id', 'batch')} if marker else {}
+    def verdict_event(kind, **fields):
+        key = keys[len(additions)] if keys else None
+        return dict(version=1, id=key['id'], kind=kind, time=key['time'], **fields) if key else event(kind, **fields)
+
     for item in verdicts:
         if isinstance(item,dict) and set(item)=={'rule','verdict','reason'}:
             rule_id=item['rule']
@@ -406,7 +458,7 @@ def review(root, verdicts, reviewer, message, *, clean=ledger_clean, commit=make
             if item['verdict'] not in ('confirm','propose-removal'): raise ValueError('A rule verdict must be confirm or propose-removal')
             if not isinstance(item['reason'],str) or not item['reason'].strip(): raise ValueError('A rule verdict needs a concrete reason')
             seen.add(('rule',rule_id))
-            additions.append(event('rule-review',rule_id=rule_id,rule_verdict=item['verdict'],reason=item['reason'],reviewer=reviewer,
+            additions.append(verdict_event('rule-review',rule_id=rule_id,rule_verdict=item['verdict'],reason=item['reason'],reviewer=reviewer,
                                **(dict(rule_sources=rule_sources[rule_id]) if marker else {}), **linkage))
             continue
         details = {k: item[k] for k in ('decide', 'evidence', 'evidence_refs', 'choices', 'suggestion',
@@ -425,7 +477,7 @@ def review(root, verdicts, reviewer, message, *, clean=ledger_clean, commit=make
             raise ValueError('Each verdict needs a note')
         seen.add(item['line'])
         note = 'Covered by the linked review issue.' if covered else item['note']
-        additions.append(event('review', line_id=item['line'], verdict=item['verdict'], note=note, reviewer=reviewer,
+        additions.append(verdict_event('review', line_id=item['line'], verdict=item['verdict'], note=note, reviewer=reviewer,
                                **details, **linkage, **({'issue_line': item['issue_line']} if covered else {})))
     issues = {row['line_id']: row['id'] for row in additions if row.get('verdict') == 'issue'}
     for row in additions:
@@ -434,14 +486,7 @@ def review(root, verdicts, reviewer, message, *, clean=ledger_clean, commit=make
             if target not in issues:
                 raise ValueError('A covered verdict needs a linked issue in the same batch')
             row['review_issue_id'] = issues[target]
-    if not clean(root):
-        from audit_changes import audit_restore_hint
-        raise ValueError('The ledger has uncommitted changes; review requires a clean working copy.' + audit_restore_hint(root))
-    if any(row['kind'] == 'review' and row['line_id'] in seen for row in lines):
-        raise ValueError('The audit line already has a verdict')
-    if marker:
-        return publish([*additions, *carry, marker], message, lock_fd)
-    return _append_commit(root, additions, message, lock_fd, commit)
+    return publish_verdicts([*additions, *carry, marker] if marker else additions, message, seen)
 
 
 def since_time(value, at=None):

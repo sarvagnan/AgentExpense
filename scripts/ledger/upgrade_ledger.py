@@ -378,6 +378,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', type=Path, default=ledger_root())
     parser.add_argument('--dry-run', action='store_true')
+    parser.add_argument('--to', type=int, choices=(3,), help='build a Format 3 candidate (dry run only)')
+    parser.add_argument('--rehearsal', action='store_true', help='include private-safe timings and database size')
     parser.add_argument('--name', default='My ledger')
     parser.add_argument('--default-currency')
     parser.add_argument('--locale')
@@ -385,6 +387,19 @@ def main():
     parser.add_argument('--review-storage-key')
     parser.add_argument('--accounts', type=Path)
     args = parser.parse_args()
+    if args.to == 3:
+        if not args.dry_run:
+            parser.error('Format 3 requires --dry-run.')
+        from format3_candidate import CandidateError, dry_run
+        try:
+            dry_run(args.root.resolve(), private_rehearsal=args.rehearsal)
+        except CandidateError as exc:
+            parser.exit(1, f'FAIL · {exc}\n')
+        except OSError:
+            parser.exit(1, 'FAIL · private candidate workspace\n')
+        return
+    if args.rehearsal:
+        parser.error('--rehearsal requires --dry-run --to 3.')
     try:
         upgrade(args.root.resolve(), args)
     except Exception as exc:

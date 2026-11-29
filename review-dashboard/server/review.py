@@ -265,7 +265,42 @@ class ReviewRecords(SettingsRecords):
         self.root.mkdir(parents=True, exist_ok=True)
 
 
+def plan_acknowledgement(root, body, documents, state, actual, expected, identity, request_hash, time, key):
+    from review_write import plan_review
+
+    entry_id = body.get('entry_id')
+    statement_id = body.get('statement_id') or None
+    statements_path = 'data/card-statements.json'
+    entries_path = None
+    facts = {}
+    if entry_id in actual:
+        entry = actual[entry_id]
+        entries_path = f"data/expenses/{entry['date'][:4]}.json"
+        after = entry
+        # Preserve the established hash used by Review reads and exported decisions.
+        if statement_id:
+            statement = next((row for row in documents[root / statements_path] if row['id'] == statement_id), None)
+            if statement and statement['source'] not in entry['evidence']:
+                after = {**entry, 'evidence': [*entry['evidence'], statement['source']]}
+        original = state['entries'][entry_id]
+        facts['acknowledgement'] = dict(
+            document=entries_path, original=original, before_version=original['version'],
+            after_version=version(after, {entry_id: key['id']}),
+            waiting=any(item['kind'] == 'doubt' and item['id'] == entry_id for item in state['items']))
+    paths = ([entries_path] if entries_path else []) + ([statements_path] if statement_id else [])
+    return plan_review(
+        root, dict(action='acknowledge', entry_id=entry_id, expected=expected.get(entry_id),
+                   statement_id=statement_id, serial=body.get('row_serial'), request_hash=request_hash, updated_at=time),
+        key=key, state=lambda: facts, documents={path: documents[root / path] for path in paths},
+        operation=identity, actor='user')
+
+
 def apply(settings, body, *, clock=None):
+    result = _apply(settings, body, clock)
+    return result if result.get('replayed') else refresh(settings, result)
+
+
+def _apply(settings, body, clock):
     if not isinstance(body, dict) or not re.fullmatch('[0-9a-f]{32}', str(body.get('request_id', ''))):
         raise ValueError('Use a unique request id for this action')
     root = settings.ledger
@@ -299,6 +334,30 @@ def apply(settings, body, *, clock=None):
         expected = deepcopy(body.get('versions', {}))
         if not isinstance(expected, dict):
             raise ValueError('Reload Review before applying this decision')
+
+        def publish(planned_documents, record, result, message, moves=()):
+            draft = dict(id=identity)
+            store.put(draft)
+            transaction = Transaction(settings, store, draft)
+            transaction.marker = 'Review: ' + identity
+            transaction.publish(planned_documents, record, result, fd, message, moves=moves, audit_lines=lines)
+
+        acknowledgement_key = None
+        acknowledged_at = None
+        if action == 'acknowledge' and os.environ.get('EXPENSES_CORE') != '0':
+            from review_write import audit_key
+            acknowledged_at = datetime.now(timezone.utc).isoformat()
+            acknowledgement_key = audit_key(event('review-action'))
+            planned = plan_acknowledgement(root, body, documents, state, actual, expected,
+                                           identity, request_hash, acknowledged_at, acknowledgement_key)
+            if planned:
+                def persist(plan):
+                    documents.update({root / path: value for path, value in plan['documents'].items()})
+                    validate(documents, root)
+                    result = plan['receipt']['result']
+                    publish(documents, plan['audit'][0], result, plan['message'])
+                    return result
+                return planned(persist)
 
         def require(entry_id):
             if entry_id not in actual or expected.get(entry_id) != state['entries'][entry_id]['version']:
@@ -360,7 +419,7 @@ def apply(settings, body, *, clock=None):
             elif not any(i['kind'] == 'doubt' and i['id'] == entry['id'] for i in state['items']):
                 raise ValueError('This doubt is no longer waiting for review')
             if not body.get('statement_id'):
-                changes.append(dict(entry_id=entry['id'], before_version=state['entries'][entry['id']]['version'], after_version=digest(entry), decision=dict(status='resolved', account=state['entries'][entry['id']]['currentAccount'] or entry['postings'][0]['account'], label='', notes='', updatedAt=datetime.now(timezone.utc).isoformat()), original=state['entries'][entry['id']]))
+                changes.append(dict(entry_id=entry['id'], before_version=state['entries'][entry['id']]['version'], after_version=digest(entry), decision=dict(status='resolved', account=state['entries'][entry['id']]['currentAccount'] or entry['postings'][0]['account'], label='', notes='', updatedAt=acknowledged_at or datetime.now(timezone.utc).isoformat()), original=state['entries'][entry['id']]))
         elif action == 'import':
             preview = import_preview(root, body.get('payload'), clock=clock)
             if body.get('preview_token') != preview['token']:
@@ -425,7 +484,10 @@ def apply(settings, body, *, clock=None):
         else:
             raise ValueError('Unknown review action')
         validate(documents, root)
-        record = event('review-action', action=action, request_id=identity, request_hash=request_hash, changes=changes)
+        fields = dict(action=action, request_id=identity, request_hash=request_hash, changes=changes)
+        record = (dict(version=1, id=acknowledgement_key['id'], kind='review-action',
+                       time=acknowledgement_key['time'], **fields) if acknowledgement_key
+                  else event('review-action', **fields))
         from rules_service import rule_changes
         recurring_changes = rule_changes(rules_before, documents[root / 'data/forecast.json'])
         if recurring_changes:
@@ -442,15 +504,11 @@ def apply(settings, body, *, clock=None):
                 change['after_version'] = digest([version(one, touched) if one else None, version(two, touched) if two else None])
             else:
                 change['after_version'] = version(one, touched)
-        draft = dict(id=identity)
-        store.put(draft)
-        transaction = Transaction(settings, store, draft)
-        transaction.marker = 'Review: ' + identity
         result = dict(audit_id=record['id'], action=action, changes=changes)
-        transaction.publish(documents, record, result, fd,
-                            f'Review: {action}\n\n{transaction.marker}\nAudit: {record["id"]}\nDecisions: {len(changes)}',
-                            moves=evidence_moves, audit_lines=lines)
-    return refresh(settings, result)
+        publish(documents, record, result,
+                f'Review: {action}\n\nReview: {identity}\nAudit: {record["id"]}\nDecisions: {len(changes)}',
+                moves=evidence_moves)
+        return result
 
 
 def merge_order(first, second, lines, root=None, *, documents=None):
