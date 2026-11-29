@@ -1,5 +1,6 @@
 //! Disposable SQLite shadow of a format 2 ledger. Financial writers still use format 2.
 
+pub mod format3;
 mod projection;
 pub use projection::{Details, ReviewEntry, RulePreview};
 
