@@ -19,6 +19,7 @@ import format1
 from rules_service import policy, digest, rule_changes, ignored_entries
 from store import load, entries
 from transactions import Transaction, LedgerBusy, clean, refresh
+from write_commands import plan_settings
 # Server and ledger modules share a name, so load the small common contract explicitly.
 from importlib.util import spec_from_file_location, module_from_spec
 from settings import APPLICATION
@@ -193,6 +194,7 @@ class Retention:
                 return {**prior['result'],'replayed':True}
             if not clean(root): raise LedgerBusy('Waiting for a clean ledger before changing retention')
             docs=load(root); before_rules=deepcopy(docs[root/'data/forecast.json']); trash=docs.setdefault(root/'data/trash.json',[]); selected=[]; details={}; result={}; title=''; event_action=action
+            native = None
             if action=='delete':
                 entry=next((e for e in entries(docs) if e['id']==body.get('entry_id')),None);require_version(entry,body.get('version'))
                 status=self.entry_status(docs,entry,lines)
@@ -318,28 +320,46 @@ class Retention:
                 runtime=[dict(id=i,kind=listed[i]['kind'],remove=True) for i in selected if listed[i]['kind']!='entry'];event_action='removed-for-good';title=f'Remove {len(selected)} entries for good via dashboard';result=dict(removed=selected)
             elif action=='settings':
                 preview=self.preview(body.get('limits'))
+                native=plan_settings(
+                    root, 'retention',
+                    dict(action='set_time_limits', limits=body['limits'], reason=reason, request_hash=hashed,
+                         confirmation_token=body.get('confirmation_token')),
+                    lambda: dict(time=now.isoformat(), **context, actor='user', operation_id=op_id,
+                                 audit_id=secrets.token_hex(16), saved_local=saved_local(dict(created_at=now.isoformat(), **context))),
+                    lambda _: preview)
                 token=preview.pop('confirmation_token')
-                if token and body.get('confirmation_token')!=token:
-                    raise ValueError('Confirm the items affected by these time limits before saving.')
-                manifest=__import__('store').read_json(root/'ledger.json');manifest['retention']=body['limits'];docs[root/'ledger.json']=manifest
-                selected=[];details=preview;event_action='settings-changed';title='Change time limits via dashboard';result=dict(limits=body['limits'])
+                if not native:
+                    if token and body.get('confirmation_token')!=token:
+                        raise ValueError('Confirm the items affected by these time limits before saving.')
+                    manifest=__import__('store').read_json(root/'ledger.json');manifest['retention']=body['limits'];docs[root/'ledger.json']=manifest
+                    details=preview;event_action='settings-changed';title='Change time limits via dashboard';result=dict(limits=body['limits'])
             else: raise ValueError('Unknown retention action')
-            details.setdefault('reason',reason)
-            record=event('retention',retention_action=event_action,operation_id=op_id,request_hash=hashed,selected=selected,details=details,result=deepcopy(result),**context)
-            record['time']=now.isoformat()
             # No empty trash file is introduced by record-only outcomes/settings.
             if not trash and not (root/'data/trash.json').exists(): docs.pop(root/'data/trash.json')
-            local=dict(created_at=now.isoformat(),**context)
-            msg=[title,'','Saved: '+saved_local(local),'Entry: '+(result.get('entry_id') or ', '.join(selected) or 'none'),'Reason: '+json.dumps(reason,ensure_ascii=False)]
-            if action in ('delete','restore'):
-                rule=next((r for r in docs[root/'data/forecast.json'] if r['id']==(entry.get('rule') or {}).get('id')),None)
-                msg+=['Rule: '+(rule['date'] if rule else 'none')]
-            if action=='delete': msg+=['Files to Trash: '+(', '.join(f['original'] for f in details['files']) or 'none'),'Files kept: '+(', '.join(f['path'] for f in details['kept']) or 'none')]
-            if action=='restore': msg+=['Files restored: '+(', '.join(details.get('files_restored',[])) or 'none')]
-            msg += [f'Draft: {op_id}','Added-by: user (retention)']
-            operation=dict(id=op_id,runtime_pending=runtime);store.put(operation);tx=Transaction(self.settings,store,operation)
-            result=tx.publish(docs,record,result,fd,'\n'.join(msg),moves=moves,removals=removals)
-            self.runtime(runtime);operation.pop('runtime_pending',None);store.put(operation)
+            def persist(record, result, message):
+                operation=dict(id=op_id,runtime_pending=runtime);store.put(operation);tx=Transaction(self.settings,store,operation)
+                result=tx.publish(docs,record,result,fd,message,moves=moves,removals=removals)
+                self.runtime(runtime);operation.pop('runtime_pending',None);store.put(operation)
+                return result
+
+            if native:
+                def apply(plan):
+                    docs.update((root / path, value) for path, value in plan['documents'].items())
+                    return persist(plan['audit'][0], plan['receipt']['result'], plan['message'])
+                result = native(apply)
+            else:
+                details.setdefault('reason',reason)
+                record=event('retention',retention_action=event_action,operation_id=op_id,request_hash=hashed,selected=selected,details=details,result=deepcopy(result),**context)
+                record['time']=now.isoformat()
+                local=dict(created_at=now.isoformat(),**context)
+                msg=[title,'','Saved: '+saved_local(local),'Entry: '+(result.get('entry_id') or ', '.join(selected) or 'none'),'Reason: '+json.dumps(reason,ensure_ascii=False)]
+                if action in ('delete','restore'):
+                    rule=next((r for r in docs[root/'data/forecast.json'] if r['id']==(entry.get('rule') or {}).get('id')),None)
+                    msg+=['Rule: '+(rule['date'] if rule else 'none')]
+                if action=='delete': msg+=['Files to Trash: '+(', '.join(f['original'] for f in details['files']) or 'none'),'Files kept: '+(', '.join(f['path'] for f in details['kept']) or 'none')]
+                if action=='restore': msg+=['Files restored: '+(', '.join(details.get('files_restored',[])) or 'none')]
+                msg += [f'Draft: {op_id}','Added-by: user (retention)']
+                result=persist(record,result,'\n'.join(msg))
         result=refresh(self.settings,result)
         if action=='settings' and (preview['move_to_trash'] or preview['remove_now']):
             self.sweep(force=True, approved=preview)

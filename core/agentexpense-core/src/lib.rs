@@ -4,6 +4,7 @@ mod canonical;
 
 pub use canonical::{InvalidJson, canonical_text};
 
+pub mod commands;
 mod decoding;
 pub mod documents;
 pub mod ledger;

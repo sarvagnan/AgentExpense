@@ -2,7 +2,7 @@
 
 mod extensions;
 mod manifest;
-mod scalars;
+pub(crate) mod scalars;
 
 pub use extensions::{ExtensionDefinition, ExtensionGroups};
 pub use manifest::Manifest;
