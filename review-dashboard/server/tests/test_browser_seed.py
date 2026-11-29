@@ -106,11 +106,13 @@ class BrowserSeedTests(Fixture):
         path = self.ledger / 'Bills/Fictional-undeclared-note.txt'
         main = self.jj('log', '-r', 'main', '--no-graph', '-T', 'commit_id')
         manifest = read_json(self.ledger / 'ledger.json'); manifest['name'] = 'Must refuse'
-        def install():
+        def install(_inputs=None):
             path.parent.mkdir(exist_ok=True)
             path.write_bytes(b'Keep this undeclared file\n')
             return {self.ledger / 'ledger.json': manifest}
-        with self.assertRaisesRegex(RuntimeError, 'unexpected or changed: Bills/Fictional-undeclared-note.txt'):
+        # The stale-input check refuses before anything is committed, whether the
+        # planner (WriteConflict) or the checked commit (path list) notices first.
+        with self.assertRaisesRegex((RuntimeError, ValueError), 'ledger changed before the write|unexpected or changed: Bills/Fictional-undeclared-note.txt'):
             update_settings(self.settings, install, {}, 'Refused undeclared fixture path')
         self.assertEqual(path.read_bytes(), b'Keep this undeclared file\n')
         self.assertEqual(self.jj('log', '-r', 'main', '--no-graph', '-T', 'commit_id'), main)

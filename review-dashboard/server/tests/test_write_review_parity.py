@@ -24,6 +24,8 @@ from transactions import Transaction
 from weekly_review_service import WeeklyReview
 from write_parity import CLIENT, NOW, OPERATION, WriteParity, files
 
+PERSONA_SENSITIVE = True
+
 
 class ReviewWriteParity(WriteParity):
     def setUp(self):

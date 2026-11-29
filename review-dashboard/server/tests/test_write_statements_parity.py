@@ -31,6 +31,8 @@ END = '2027-01-28'
 CSV = b'Date,Description,Amount,Balance,Reference\n2027-01-02,Juniper Supply,-10.00,90.00,W3-1\n'
 PERSONAS = ('asha', 'empty', 'jordan', 'sam')
 
+PERSONA_SENSITIVE = True
+
 
 class StatementParity(WriteParity):
     def case(self, family, persona='empty', *, bill=False):

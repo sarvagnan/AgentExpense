@@ -22,6 +22,8 @@ from ledger_lock import ledger_lock
 from transactions import Transaction, jj
 from write_commands import versions
 
+PERSONA_SENSITIVE = True
+
 
 class NameWriteParity(WriteParity):
     def test_name_and_audit_bytes(self):
