@@ -162,7 +162,7 @@ export async function runWeeklyReviewIssue({page,base,expect,go,control,refresh,
   record('weekly-review-requires-the-editor-for-a-change-with-unshown-evidence-effects');
   await quiesce();
   await control('reset-review',{});
-  const stale = await control('weekly-review-issue',{notes_only:true});
+  const stale = await control('weekly-review-issue',{carried:true,notes_only:true});
   await go('queue/?review_issue_id='+stale.id);
   const stalePath=`**/api/entries/${stale.entry_id}/corrections/*`;
   const concurrentEdit=async route=>{
@@ -187,7 +187,6 @@ export async function runWeeklyReviewIssue({page,base,expect,go,control,refresh,
   await expect(ask).toBeEnabled();
   await question.fill('Will the date affect the statement balance?');
   const queue = '**/api/drafts?include_added=true&include_review=true';
-  const replyId='e'.repeat(32),failure='The fictional reviewer timed out.';
   const heldReply=await hold(page,queue,{transform:body=>body});
   const explained=page.waitForResponse(res=>res.url().includes(`/issues/${stale.id}/explain/`)&&res.ok());
   void explained.catch(()=>{});
@@ -198,24 +197,40 @@ export async function runWeeklyReviewIssue({page,base,expect,go,control,refresh,
     await expect(directCard.getByText('Waiting for the reviewer',{exact:true})).toBeVisible();
     await expect(question).toHaveCount(0);
   } finally {await heldReply.release();}
-  const retryPath=`**/api/review/issues/${stale.id}/retry/${replyId}`;
-  const retryReply=route=>route.fulfill({json:{reply_id:replyId}});
+  const replyError="The reviewer's reply couldn't be used";
+  let replyId, failure=replyError;
   const failedReply=forward(page,async(response,route)=>{
     const data=await response.json(),item=data.review.items.find(item=>item.id===stale.id);
-    Object.assign(item,{followup:'failed',reply_id:replyId,reason:failure});
+    replyId=item.reply_id;
+    if(failure)Object.assign(item,{followup:'failed',reason:failure});
     await route.fulfill({response,headers:withoutValidator(response.headers()),json:data});
   },{fetch:request=>({headers:withoutValidator(request.headers())})});
-  await page.route(retryPath,retryReply);
   await page.route(queue,failedReply);
   try {
     await refresh();
-    await expect(directCard.getByText('Reviewer follow-up failed. '+failure)).toBeVisible();
-    const retried=page.waitForRequest(request=>request.url().endsWith('/retry/'+replyId));
+    await expect(directCard.getByText(replyError+'.',{exact:true})).toBeVisible();
+    await expect(page.locator(`a.draft-row[href$="?review_issue_id=${stale.id}"]`)).toContainText(replyError+'.');
+    failure='The fictional reviewer timed out.';
+    await refresh();
+    await expect(directCard.getByText(`${replyError}. ${failure}`,{exact:true})).toBeVisible();
+    assert.match(replyId,/^[a-f0-9]{32}$/);
+    const retryPath=`/api/review/issues/${stale.id}/retry/${replyId}`;
+    const resumeReply=route=>{failure=undefined;return route.continue();};
+    await page.route('**'+retryPath,resumeReply);
+    const retried=page.waitForResponse(response=>response.url().endsWith(retryPath));
     void retried.catch(()=>{});
-    await directCard.getByRole('button',{name:'Retry',exact:true}).click();
-    assert.deepEqual((await retried).postDataJSON(),{});
-  } finally {await page.unroute(queue,failedReply);await page.unroute(retryPath,retryReply);}
-  record('weekly-review-stale-apply-refuses-and-explain-more-sends-the-question');
+    try {
+      const retry=directCard.getByRole('button',{name:'Retry',exact:true});
+      await expect(retry).toHaveCount(1);
+      await retry.click();
+      const response=await retried;
+      assert.deepEqual(response.request().postDataJSON(),{});
+      assert.ok(response.ok(),await response.text());
+      await expect(directCard.getByText('Waiting for the reviewer',{exact:true})).toBeVisible();
+      await expect(retry).toHaveCount(0);
+    } finally {await page.unroute('**'+retryPath,resumeReply);}
+  } finally {await page.unroute(queue,failedReply);}
+  record('weekly-review-stale-apply-explain-more-and-failed-reply-retry');
   await quiesce();
   await control('reset-review',{});
   const grouped = await control('weekly-review-issue',{duplicate:true,with_notes:true});
@@ -377,29 +392,7 @@ export async function runWeeklyReviewIssue({page,base,expect,go,control,refresh,
     if(item)item.decide='Review the cited record.';
     await route.fulfill({response,headers:withoutValidator(response.headers()),json:payload});
   },{fetch:request=>({headers:withoutValidator(request.headers())})});
-  const replyId='8'.repeat(32), replyError="The reviewer's reply couldn't be used";
-  const failedQueue = forward(page,async(response,route)=>{
-    const payload=await response.json();
-    const item=payload.review.items.find(row=>row.id===seed.id);
-    if(item)Object.assign(item,{followup:'failed',reply_id:replyId,reason:replyError});
-    await route.fulfill({response,headers:withoutValidator(response.headers()),json:payload});
-  },{fetch:request=>({headers:withoutValidator(request.headers())})});
-  const retryPath=`**/api/review/issues/${seed.id}/retry/${replyId}`;
-  const retryReply=route=>route.fulfill({json:{reply_id:replyId}});
   try {
-    await page.route(queue,failedQueue);
-    await page.route(retryPath,retryReply);
-    try {
-      await go(url);
-      await expect(issue.getByRole('status').filter({hasText:replyError})).toBeVisible();
-      const retried=page.waitForRequest(request=>request.url().endsWith(`/issues/${seed.id}/retry/${replyId}`));
-      await issue.getByRole('button',{name:'Retry',exact:true}).click();
-      assert.deepEqual((await retried).postDataJSON(),{});
-      record('weekly-review-failed-reply-offers-retry');
-    } finally {
-      await page.unroute(retryPath,retryReply);
-      await page.unroute(queue,failedQueue);
-    }
     await page.route(queue,cappedQueue);
     try{
       await go(url);
@@ -410,6 +403,7 @@ export async function runWeeklyReviewIssue({page,base,expect,go,control,refresh,
       await expect(issue.getByRole('button',{name:'Answer',exact:true})).toBeDisabled();
       await expect(issue.getByRole('button',{name:'Explain more',exact:true})).toBeDisabled();
       await expect(issue.getByRole('button',{name:'Keep as is',exact:true})).toBeEnabled();
+      await expect(issue.getByRole('button',{name:'Retry',exact:true})).toHaveCount(0);
       await snap('weekly-review-reply-cap');
       record('weekly reply cap explains the choices and leaves Keep as is available');
     }finally{await page.unroute(queue,cappedQueue);}

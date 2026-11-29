@@ -14,6 +14,7 @@ import {issueHref,reviewPost,suggestionPath,type ReviewItem,type ReviewLink,type
 const titles={ 'review-issue':'Weekly review issue','rule-removal':'Remove this rule?',
   'history-diagnostic':'History needs checking','missing-actor':'Who made this change?' };
 export const reviewItemTitle = (item:ReviewItem) => item.title||titles[item.kind];
+export const REVIEW_REPLY_FAILED = "The reviewer's reply couldn't be used.";
 
 export const reviewItemKey = (item:ReviewItem) => item.target || item.id;
 export function reviewEntryDetails(item:ReviewItem) {
@@ -293,6 +294,7 @@ function ReviewFinding({id,item,previous,revision,position,nextId,bulkBusy,onWor
   const needsEditor=!!editable?.direct_limit||!!write?.reason?.includes('Open Edit first');
   const canApply=diff?.complete&&!needsEditor;
   const open=!!item, waiting=replySent||current.followup==='waiting', capped=current.followup==='capped';
+  const replyReason=current.reason?.trim();
   const decide=current?.decide?.trim();
   const question=decide==='Review the cited record.'?undefined:decide;
   const points=current.points||Array.from(sentences.segment(current.note),part=>part.segment.trim()).filter(Boolean);
@@ -317,9 +319,12 @@ function ReviewFinding({id,item,previous,revision,position,nextId,bulkBusy,onWor
         {question&&<p><FindingText text={question} item={current}/></p>}
         {!!current.choices?.length&&<div className="review-action-row">{current.choices.map((choice,i)=><button key={i} className="button" disabled={blocked||waiting||capped||!!form}
           onClick={()=>void act('answer',undefined,choice)}><FindingText text={choice} item={current} links={false}/></button>)}</div>}</section>}
-      {waiting&&<p className="live-hint" role="status">Waiting for the reviewer{current?.reason&&` · ${current.reason}`}</p>}
+      {waiting&&<p className="live-hint" role="status">Waiting for the reviewer{current.followup==='waiting'&&replyReason&&` · ${replyReason}`}</p>}
       {capped&&<p className="live-hint" role="status">After ten replies this week, this conversation is going round in circles. Choose Keep as is, edit the entry, or wait for next week to continue.</p>}
-      {!replySent&&current.followup==='failed'&&<div role="status"><p>Reviewer follow-up failed. {current.reason}</p><button className="button" disabled={blocked||!!form} onClick={()=>void act('retry')}>Retry</button></div>}
+      {!waiting&&current.followup==='failed'&&<div role="status">
+        <p>{REVIEW_REPLY_FAILED}{replyReason&&`${replyReason.replace(/\.$/,'')}.`!==REVIEW_REPLY_FAILED&&` ${replyReason}`}</p>
+        <button className="button" disabled={blocked||!!form} onClick={()=>void act('retry')}>Retry</button>
+      </div>}
       {!finding&&<section><h3>{current.kind==='missing-actor'?'Change awaiting attribution':'Concern'}</h3><p>{current.note}</p></section>}
       {current.source_href&&<section className="weekly-sources"><h4>Evidence</h4><ReviewEvidence files={current.evidence} descriptive/>
         <a href={current.source_href}>Audit line</a>

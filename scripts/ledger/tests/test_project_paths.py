@@ -81,9 +81,16 @@ class SeparateLedgerTests(Fixture):
         self.assertEqual(node_root, python_root)
 
     def test_make_exports_absolute_ledger_before_npm_changes_directory(self):
-        result = subprocess.run(['make', '--no-print-directory', '-f', str(APPLICATION_ROOT / 'Makefile'),
-                                 '-f', '-', 'print-selected-ledger'],
-                                input='print-selected-ledger:\n\t@printenv LEDGER_DIR\n',
-                                cwd=self.root, env={**os.environ, 'LEDGER_DIR': '.'},
-                                text=True, capture_output=True, check=True)
-        self.assertEqual(result.stdout.strip(), str(self.root.resolve()))
+        root = self.root.resolve()
+        for selected, expected in [
+            ('.', root),
+            ("./unused/../Owner's ledger//", root / "Owner's ledger"),
+            (f'/{root}/unused/../Fictional ledger/', root / 'Fictional ledger'),
+        ]:
+            with self.subTest(selected=selected):
+                result = subprocess.run(['make', '--no-print-directory', '-f', str(APPLICATION_ROOT / 'Makefile'),
+                                         '-f', '-', 'print-selected-ledger'],
+                                        input='print-selected-ledger:\n\t@printenv LEDGER_DIR\n',
+                                        cwd=self.root, env={**os.environ, 'LEDGER_DIR': selected},
+                                        text=True, capture_output=True, check=True)
+                self.assertEqual(result.stdout.strip(), str(expected))

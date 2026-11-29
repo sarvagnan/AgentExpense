@@ -23,11 +23,10 @@ ifneq ($(MAKECMDGOALS),update)
 LEDGER ?= ledger
 endif
 LEDGER_DIR ?= $(LEDGER)
-# Normalize before npm changes directory into review-dashboard.
+# Normalize before npm changes directory into review-dashboard. Make's abspath splits on spaces.
 ifneq ($(strip $(LEDGER_DIR)),)
-ifeq ($(filter /%,$(firstword $(LEDGER_DIR))),)
-override LEDGER_DIR := $(CURDIR)/$(LEDGER_DIR)
-endif
+override LEDGER_DIR := $(shell python3 -c 'import os, sys; print("/" + os.path.abspath(sys.argv[1]).lstrip("/"))' \
+	'$(subst ','"'"',$(LEDGER_DIR))')
 endif
 export LEDGER_DIR
 ifneq ($(strip $(DASHBOARD_DATA_DIR)),)
