@@ -71,8 +71,12 @@ legacy month-card filenames remain readable.
    previous statement's period; they are not overlap. The row's own date still
    determines whether the ledger's opening balances cover it before `startDate`.
 3. Only after all checks pass does `statement_rules.py` propose matches and
-   classifications. The user decides unresolved rows. A restricted second
-   reading may recover extraction failures but must pass the same totals checks.
+   classifications. After serials, a unique signed amount in the same account
+   and currency settles within two days if no other row competes. Checklists ask
+   about competing, farther-away and foreign-currency matches, and ask for an
+   account for a new row that has neither a candidate nor a known classification.
+   A restricted second reading may recover extraction failures and must pass
+   the same totals checks.
 4. Apply files the PDF under `Bills/<period-end>/`, writes membership, summary and
    reconciliation rows, appends an audit event and commits under the ledger lock.
    The optional Rust planner builds the whole change from the locked checklist
@@ -86,6 +90,17 @@ legacy month-card filenames remain readable.
 `parse_text(text, expected_last4='')` is useful for adapting and testing a reader
 without a PDF. Run the offline tests with `make test-server`; the tests create
 fictional text PDFs in memory, including encrypted and multipage examples.
+
+To rehearse a pending statement on a private ledger copy, use its session ID
+from Queue. The command reads the saved rows and prints only counts of settled
+rows, match questions and new-entry questions. Saved choices count as settled.
+It does not change the copy or start the server.
+
+```sh
+PYTHONPATH=scripts:scripts/ledger:review-dashboard/server \
+  uv run --locked --offline --project review-dashboard/server python -m statement_rules \
+  --root /path/to/ledger-copy --session SESSION_ID
+```
 
 For batch text extraction, the stable Node entry point delegates to the same
 Python reader and validates totals before writing any export:

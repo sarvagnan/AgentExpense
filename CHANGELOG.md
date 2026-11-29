@@ -27,6 +27,7 @@ that fails and keep its output.
 - The optional Rust wheel plans Review Resolve, Follow-up, Import, Separate and Merge through the checked format 2 transaction, preserving review version hashes and audit history.
 - The optional Rust wheel plans review acknowledgements, Keep, review messages, weekly verdicts and completion, audit attribution and terminal draft outcomes through the existing checked format 2 transactions.
 - Rehearse the Format 3 SQLite import with `make upgrade-ledger ARGS="--dry-run --to 3"` and compare the projected ledger, journal and hledger reports byte for byte.
+- Upgrade note. Statements ask less by settling unique same-account, same-currency amounts within two days. Reopen a pending checklist to see the new matches with saved choices kept.
 
 ## [0.2.6] - 2026-11-29
 

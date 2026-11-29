@@ -373,6 +373,12 @@ First-run replanning publishes its final applying/terminal snapshot from a priva
 copy, never a transient found state. Hint reads return a blank hint during rollback
 read/parse errors; locked save validation is unchanged.
 
+Pending statement checklists from the earlier matching rule are rebuilt at
+startup or when opened, under the ledger lock. Saved row choices and their
+history are kept, and explicitly matched entries stay reserved. An accepted Apply
+keeps its original checklist. If the ledger changed since reading, the existing
+stale-checklist refusal still asks for a fresh upload.
+
 Setup import consumes the same committed-session event for ordinary saves, local
 Retry, shelf Retry and recovery. It merges the real applied sessions before
 continuing. Newer files remain in Queue with a clear Continue, without another

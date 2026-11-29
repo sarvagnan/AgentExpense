@@ -5,7 +5,7 @@ from audit import event, records
 from store import commodities, commodity_directive, empty_entry, entries, new_id, posting, validate
 from statement_readers import check_statement, signed, money_text, card_debt
 from reconcile_statement import reconciliation_path, card_amount
-from statement_commands import apply_plan
+from statement_commands import apply_plan, matched_id
 
 
 def apply_bank(transaction, documents, lock_fd, *, upload):
@@ -57,7 +57,7 @@ def apply_bank(transaction, documents, lock_fd, *, upload):
             member['disposition'] = 'pre-start'
             members.append(member)
             continue
-        identity = choice.get('entry_id') if choice and choice['action'] == 'match' else item['entry_id'] if not choice or choice['action']=='conversion' else None
+        identity = matched_id(item)
         if item['rule'] == 'overlap' and choice and choice['action'] == 'pending':
             # Retain the unresolved source row in Review without booking a
             # second financial movement from an overlapping download.

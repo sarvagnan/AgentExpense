@@ -1525,9 +1525,10 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
             return public(get(identity))
         except ValueError as exc: raise HTTPException(409, str(exc))
 
-    def statement_get(identity, **kwargs):
+    def statement_get(identity, *, replan=False, **kwargs):
         try:
-            return statements.get(identity, **kwargs)
+            session = statements.get(identity, **kwargs)
+            return statements.replan_pending(session) if replan and not active_sqlite else session
         except (FileNotFoundError,ValueError):
             raise HTTPException(404, 'Unknown statement session')
 
@@ -1542,6 +1543,8 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
                         accounts=list(documents[root/'data/accounts.json']['accounts']))
         metadata = ledger_metadata() if active_sqlite else statement_metadata_cache.get(ledger_metadata)
         sessions = statements.all()
+        if not active_sqlite:
+            sessions = [statements.replan_pending(s) if statements.needs_replan(s) else s for s in sessions]
         return conditional_json(request, dict(**metadata,
                     sessions=[s for s in sessions if not s.get('discarded_until') and s['state'] not in ('applied','already_filed')],
                     recoverable=[s for s in sessions if s.get('discarded_until') and not s.get('trashed_at') and not s.get('handover_undone')],
@@ -1580,7 +1583,7 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
 
     @app.get('/api/statements/{identity}')
     def read_statement(identity: str):
-        return statement_get(identity, include_discarded=True)
+        return statement_get(identity, include_discarded=True, replan=True)
 
     @app.get('/api/statements/{identity}/events')
     def statement_events(identity: str, response: Response, after: int = Query(0, ge=0, le=2**63-1)):
@@ -1638,6 +1641,7 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
 
     @app.post('/api/statements/{identity}/review')
     def review_statement(identity: str):
+        statement_get(identity, replan=True)
         with statements.mutex:
             s=statement_get(identity)
             if s['state']!='found':
@@ -1647,7 +1651,7 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
 
     @app.patch('/api/statements/{identity}/rows/{serial}')
     def decide_statement(identity: str,serial: str,body: dict):
-        statement_get(identity)
+        statement_get(identity, replan=True)
         try:
             return statements.decide(identity,serial,body)
         except ValueError as exc:
@@ -1655,7 +1659,7 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
 
     @app.post('/api/statements/{identity}/apply',status_code=202)
     def apply_statement(identity: str):
-        statement_get(identity)
+        statement_get(identity, replan=True)
         try:
             session=statements.queue_apply(identity)
         except ValueError as exc:

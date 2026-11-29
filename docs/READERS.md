@@ -225,13 +225,13 @@ Overlap compares the same account, date, numeric amount, direction and exact
 printed description, plus reference/running balance whenever present. Physical
 CSV/workbook row numbers never prove cross-file identity. Ambiguous overlap is
 retained for the person, not silently skipped or booked twice. Matching reserves
-references first. An automatic amount/date match for a card or bank statement
-also needs a description similarity score of at least 0.65 (case-insensitive
-`SequenceMatcher` ratio). The three-day window allows for a short difference
-between the recorded and printed dates. The fictional fixture match
-`Fable Shop` / `FABLE SHOP PAYMENT` scores 0.71 and stays automatic, while
-`Fable Shop` / `Cable fees` scores 0.60 and asks for a decision. Printed names
-can differ greatly from the owner's words, so amount and date alone are insufficient.
+verified references and membership first. For both card and balance-style
+statements, a unique entry with the same account, currency and signed amount
+settles automatically within two days when no other row can use it. Printed
+descriptions help rank candidates after date distance. More than one candidate,
+a competing row, a gap of three days or more, or a match only in the original
+currency asks whether the entries are the same or separate. Rows without a
+candidate use the existing classification rules or ask for an account.
 Uncertain matches can be applied pending with `imported-after-start` when
 applicable or the existing duplicate reasons.
 

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from datetime import date, datetime
 from decimal import Decimal
 from difflib import SequenceMatcher
@@ -10,10 +11,11 @@ from pathlib import Path
 import re
 
 from store import ROOT, empty_entry, entries, load, posting, read_json
+from statement_readers import signed
 
 READER = 'example-card-pdf'
-# Reserve automatic amount/date matches for descriptions with substantial overlap.
-AUTO_DESCRIPTION_SIMILARITY = 0.65
+AUTO_MATCH_DAYS = 2
+EXACT_MATCH = 'Unique signed amount in this account, within two days.'
 
 
 def statement_accounts(documents, root, reader=READER):
@@ -147,6 +149,63 @@ def card_amount(entry: dict, account: str) -> Decimal | None:
     return Decimal(postings[0]['amount'])
 
 
+def foreign(entry, currency):
+    if entry.get('original-amount'):
+        return entry['original-amount']
+    totals = {}
+    for p in entry['postings']:
+        if p['commodity'] != currency and (p.get('cost') or {}).get('commodity') == currency:
+            totals[p['commodity']] = totals.get(p['commodity'], Decimal(0)) + Decimal(p['amount'])
+    if len(totals) == 1:
+        commodity, amount = next(iter(totals.items()))
+        return dict(commodity=commodity, amount=str(amount))
+    return None
+
+
+def row_candidates(row, available, account, currency):
+    amount, day = signed(row), date.fromisoformat(row['date'])
+    candidates = []
+    for entry in available:
+        if not any(p['account'] == account and p['commodity'] == currency for p in entry['postings']):
+            continue
+        recorded = card_amount(entry, account)
+        candidate = dict(entryId=entry['id'], date=entry['date'], description=entry['description'])
+        if recorded != amount:
+            if not row.get('foreignAmount') or (recorded < 0) != (amount < 0):
+                continue
+            original = foreign(entry, currency)
+            if not original or original['commodity'] != row['foreignCurrency'] or abs(Decimal(original['amount'])) != Decimal(row['foreignAmount']):
+                continue
+            candidate['conversion'] = dict(old=f'{abs(recorded):.2f}', billed=row['amount'])
+        candidate['dayDistance'] = abs((date.fromisoformat(entry['date']) - day).days)
+        candidate['descriptionSimilarity'] = round(SequenceMatcher(None, entry['description'].casefold(), row['description'].casefold()).ratio(), 6)
+        candidates.append(candidate)
+    return sorted(candidates, key=lambda c: (c['dayDistance'], -c['descriptionSimilarity'], c['entryId']))
+
+
+def candidate_usage(groups):
+    """Count competing rows before any amount-only matches are assigned."""
+    return Counter(c['entryId'] for candidates in groups for c in candidates)
+
+
+def unique_amount_match(candidates, usage):
+    return (len(candidates) == 1 and not candidates[0].get('conversion')
+            and candidates[0]['dayDistance'] <= AUTO_MATCH_DAYS and usage[candidates[0]['entryId']] == 1)
+
+
+def match_question(item, candidates):
+    if any(c.get('conversion') for c in candidates):
+        item.update(rule='foreign_currency', why='Confirm the existing entry and the billed amount.')
+        if len(candidates) == 1:
+            item['conversion'] = candidates[0]['conversion']
+    elif len(candidates) > 1:
+        item['why'] = 'Several entries have the same signed amount.'
+    elif candidates[0]['dayDistance'] > AUTO_MATCH_DAYS:
+        item['why'] = f"The recorded and printed dates are {candidates[0]['dayDistance']} days apart."
+    else:
+        item['why'] = 'Another statement row also has this entry as a candidate.'
+
+
 def activity(entry: dict, account: str) -> bool:
     return (any(p['account'] == account for p in entry['postings'])
             and not any(p['account'].startswith('Equity:Opening Balances') for p in entry['postings'])
@@ -204,20 +263,20 @@ def reconcile(documents: dict, rows: list, *, end: str, start: str, account: str
     result = dict(alreadyMembers=[], serialMatches=[], candidateRows=[], newRows=[], warnings=[])
     rest = []
     for row in rows:
-        signed = Decimal(row['amount']) * (-1 if row['direction'] == 'Debit' else 1)
+        row_amount = signed(row)
         matches = [e for e in serials.get(row['serial'], []) if activity(e, account)]
         if len(matches) > 1:
             raise ValueError(f"Ambiguous store serial: {row['serial']}")
         fields = {'end': end, 'serial': row['serial'], 'page': row['page']}
         if not matches:
-            rest.append((row, signed, fields))
+            rest.append((row, row_amount, fields))
             continue
         entry = matches[0]
         matched_ids.add(entry['id'])
         serial_ids.add(entry['id'])
         proposal = dict(row=row, entryId=entry['id'], fields=fields, statementSource=source)
         problems = []
-        if card_amount(entry, account) != signed:
+        if card_amount(entry, account) != row_amount or not any(p['account'] == account and p['commodity'] == currency for p in entry['postings']):
             problems.append('Serial matches but amount/direction differs; do not apply membership')
         if (entry['statement'] or {}).get('end') == end:
             if entry['statement']['page'] != row['page']:
@@ -235,23 +294,14 @@ def reconcile(documents: dict, rows: list, *, end: str, start: str, account: str
             result['warnings'].extend(f"{row['serial']}: {problem}" for problem in problems)
         result[bucket].append(proposal)
     # Reserve every serial match before amount/date matching. Never reuse an entry silently.
-    for row, signed, fields in rest:
-        candidates = []
-        for entry in unbilled:
-            if entry['id'] in serial_ids or card_amount(entry, account) != signed:
-                continue
-            distance = abs((date.fromisoformat(entry['date']) - date.fromisoformat(row['date'])).days)
-            if distance > 3:
-                continue
-            similarity = SequenceMatcher(None, entry['description'].casefold(), row['description'].casefold()).ratio()
-            candidates.append(dict(entryId=entry['id'], date=entry['date'], description=entry['description'],
-                                   dayDistance=distance, descriptionSimilarity=round(similarity, 6)))
-        candidates.sort(key=lambda c: (c['dayDistance'], -c['descriptionSimilarity'], c['entryId']))
+    available = [entry for entry in unbilled if entry['id'] not in serial_ids]
+    for row, amount, fields in rest:
+        candidates = row_candidates(row, available, account, currency)
         if candidates:
             result['candidateRows'].append(dict(row=row, fields=fields, statementSource=source, candidates=candidates, uniqueMatch=False))
         else:
-            amount = format(signed, 'f')
-            expense_amount = format(-signed, 'f')
+            expense_amount = format(-amount, 'f')
+            amount = format(amount, 'f')
             # Posting amounts require a decimal point; retain all supplied precision.
             amount += '' if '.' in amount else '.00'
             expense_amount += '' if '.' in expense_amount else '.00'
@@ -261,12 +311,9 @@ def reconcile(documents: dict, rows: list, *, end: str, start: str, account: str
                                    notes=['Pending classification from statement row; allocate an id and cite the filed PDF before adding.'],
                                    postings=[posting('Expenses:Uncategorized', expense_amount, currency), posting(account, amount, currency)])
             result['newRows'].append(dict(row=row, proposedEntry=proposal))
-    candidate_usage = {}
+    usage = candidate_usage(item['candidates'] for item in result['candidateRows'])
     for item in result['candidateRows']:
-        for candidate in item['candidates']:
-            candidate_usage[candidate['entryId']] = candidate_usage.get(candidate['entryId'], 0) + 1
-    for item in result['candidateRows']:
-        if len(item['candidates']) == 1 and candidate_usage[item['candidates'][0]['entryId']] == 1:
+        if unique_amount_match(item['candidates'], usage):
             item['uniqueMatch'] = True
             matched_ids.add(item['candidates'][0]['entryId'])
     result['unmatchedUnbilled'] = [dict(entryId=e['id'], date=e['date'], description=e['description'], amount=str(card_amount(e, account)))

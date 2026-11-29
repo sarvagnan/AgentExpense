@@ -523,6 +523,7 @@ Date | Serial | Description | Amount | Direction | Foreign amount | Currency
 
 @app.post('/__test/reader-scenario')
 def reader_scenario(body: dict):
+    from decimal import Decimal
     from copy import deepcopy
     extension = body['extension']
     assert extension in ('csv','xlsx','xls')
@@ -533,7 +534,19 @@ def reader_scenario(body: dict):
     account = 'Assets:Bank:Statement Workflow '+tag+' '+extension
     documents['accounts'][account] = meta(account,kind='bank',currency=currency,label='Statement Workflow',statement=dict(reader='generic-csv' if extension=='csv' else 'generic-sheet',options=dict(header_row=2,sheet='Activity',columns=dict(date='Date',description='Description',debit='Debit',credit='Credit',balance='Balance',reference='Reference'),period=dict(start='2026-10-28',end='2026-11-28'))))
     manifest=read_json(settings.ledger/'ledger.json');manifest['startDate']='2026-11-01'
-    update_settings(settings,lambda:{settings.ledger/'data/accounts.json':documents,settings.ledger/'ledger.json':manifest},dict(reader=True),'Fictional statement reader account')
+    changes = {settings.ledger/'data/accounts.json': documents, settings.ledger/'ledger.json': manifest}
+    if body.get('matching'):
+        category = 'Expenses:Statement Workflow'
+        documents['accounts'].setdefault(category, meta(category))
+        documents['accounts'].setdefault('Equity:Opening Balances', {})
+        year = settings.ledger/'data/expenses/2026.json'
+        seed = [store_entry(id=secrets.token_hex(8), date=day, description=description,
+                            postings=[posting(account, amount, currency), posting(other, f'{-Decimal(amount):.2f}', currency)])
+                for day, description, amount, other in [('2026-11-01', 'Statement opening', '1000.00', 'Equity:Opening Balances'),
+                                                      ('2026-11-02', 'Weekly groceries', '-24.50', category),
+                                                      ('2026-11-06', 'Invitations', '-15.00', category)]]
+        changes[year] = sorted(read_json(year) + seed, key=lambda e: e['date'])
+    update_settings(settings,lambda:changes,dict(reader=True),'Fictional statement reader account')
     return dict(account=account,currency=currency,reader='Generic CSV' if extension=='csv' else 'Generic spreadsheet')
 
 

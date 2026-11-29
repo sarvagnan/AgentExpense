@@ -25,6 +25,109 @@ from audit import records
 from transactions import clean
 
 class StatementTests(Fixture):
+    def matching_statement(self):
+        from store import dump
+        documents = load(self.ledger)
+        accounts = documents[self.ledger/'data/accounts.json']['accounts']
+        accounts.update({CARD: meta(kind='card', currency='INR', statement=dict(reader='example-card-pdf', identifier='5678')),
+                         'Equity:Opening Balances': {}})
+        opening = store_entry('a'*16, '2026-01-01', 'Opening', [posting(CARD, '0.00'), posting('Equity:Opening Balances', '0.00')])
+        entry = store_entry('b'*16, '2026-01-02', 'Weekly groceries', [posting('Expenses:Food', '120.00'), posting(CARD, '-120.00')])
+        year = self.ledger/'data/expenses/2026.json'
+        documents[year] = [opening, entry]
+        for path in (year, self.ledger/'data/accounts.json'):
+            dump(path, documents[path])
+        text = TEXT.replace('2.00 | USD', ' | ').replace('Fable Shop', 'ZX-9987')
+        statement = parse_text(text)
+        statement.update(account=CARD, accountLabel='Main')
+        return documents, year, entry, statement, text
+
+    def test_card_match_uses_signed_amount_and_reciprocal_uniqueness(self):
+        from statement_rules import plan
+        documents, year, entry, statement, _ = self.matching_statement()
+        row, credit = statement['rows']
+        items = plan(documents, statement, self.ledger)['items']
+        self.assertEqual((items[0]['entry_id'], items[0]['needs_user']), (entry['id'], False))
+        self.assertTrue(items[1]['needs_user'])
+        self.assertEqual(items[1]['candidates'], [])
+        documents[year].append({**entry, 'id': 'c'*16, 'date': '2026-01-03'})
+        ambiguous = plan(documents, statement, self.ledger)['items'][0]
+        self.assertTrue(ambiguous['needs_user'])
+        self.assertEqual([c['entryId'] for c in ambiguous['candidates']], ['b'*16, 'c'*16])
+        documents[year].pop()
+        statement['rows'] = [row, {**row, 'date': '2026-01-05', 'serial': credit['serial']}]
+        items = plan(documents, statement, self.ledger)['items']
+        self.assertTrue(all(i['needs_user'] and i['candidates'][0]['entryId'] == entry['id'] for i in items))
+        statement['rows'].pop(0)
+        delayed = plan(documents, statement, self.ledger)['items'][0]
+        self.assertTrue(delayed['needs_user'])
+        self.assertEqual(delayed['candidates'][0]['dayDistance'], 3)
+        delayed['decision'] = dict(action='match', entry_id=entry['id'])
+        statement['rows'].insert(0, row)
+        items = plan(documents, statement, self.ledger, fixed={delayed['row']['serial']: delayed})['items']
+        self.assertEqual(items[0]['candidates'], [])
+        self.assertEqual(items[1]['decision'], delayed['decision'])
+
+    def test_pending_old_checklist_replans_on_start_or_open_with_choices_kept(self):
+        from contextlib import redirect_stdout
+        from statement_rules import rehearsal
+        from statements import fingerprint
+        _, _, entry, statement, text = self.matching_statement()
+        for trigger in ('startup', 'open'):
+            with self.subTest(trigger=trigger):
+                sessions = Statements(self.settings)
+                s = sessions.create(statement_pdf(text), f'{trigger}.pdf')
+                row, credit = statement['rows']
+                choice = dict(action='account', account='Assets:Cash')
+                old_item = dict(rule='needs_you', why='Old rule', entry_id=None, entry_description=None,
+                                postings=None, needs_user=True, candidates=[])
+                s.update(state='review', statement=statement, fingerprint=fingerprint(self.ledger),
+                         plan=dict(items=[dict(old_item, row=row, decision=None), dict(old_item, row=credit, decision=choice)]),
+                         decisions=[dict(serial=credit['serial'], time='2026-01-28T00:00:00+00:00', **choice)])
+                sessions.put(s)
+                path = sessions.folder(s['id'])/'session.json'
+                before = path.read_bytes()
+                with redirect_stdout(io.StringIO()) as output:
+                    rehearsal(['--root', str(self.ledger), '--session', s['id']])
+                self.assertEqual(json.loads(output.getvalue()), dict(settled=2, asked_as_match=0, asked_as_new=0))
+                self.assertEqual(path.read_bytes(), before)
+                with self.client(worker=trigger == 'startup') as client:
+                    if trigger == 'startup':
+                        self.assertEqual(sessions.get(s['id'])['plan']['items'][0]['entry_id'], entry['id'])
+                    else:
+                        self.assertEqual(path.read_bytes(), before)
+                    response = client.get('/api/statements/'+s['id'])
+                    self.assertEqual(response.status_code, 200)
+                    updated = response.json()
+                    self.assertEqual(updated['plan']['items'][0]['entry_id'], entry['id'])
+                    self.assertEqual(updated['plan']['items'][1]['decision'], choice)
+                    self.assertEqual(updated['decisions'], s['decisions'])
+                    self.assertEqual(updated['fingerprint'], s['fingerprint'])
+
+    def test_foreign_only_matches_require_selecting_and_confirming_a_conversion(self):
+        from statement_commands import matched_id
+        from statement_rules import plan
+        documents, year, entry, statement, text = self.matching_statement()
+        entry['postings'] = [posting('Expenses:Food', '2.00', 'USD', cost=dict(amount='119.00', commodity='INR', per='total')),
+                             posting(CARD, '-119.00')]
+        documents[year].append({**entry, 'id': 'c'*16, 'date': '2026-01-05'})
+        statement['rows'][0].update(foreignAmount='2.00', foreignCurrency='USD')
+        checklist = plan(documents, statement, self.ledger)
+        row = checklist['items'][0]
+        self.assertTrue(row['needs_user'])
+        self.assertEqual([c['entryId'] for c in row['candidates']], ['b'*16, 'c'*16])
+        sessions = Statements(self.settings)
+        s = sessions.create(statement_pdf(text), 'conversion.pdf')
+        s.update(state='review', statement=statement, plan=checklist)
+        sessions.put(s)
+        serial = row['row']['serial']
+        with self.assertRaisesRegex(ValueError, 'Choose a currency estimate'):
+            sessions.decide(s['id'], serial, dict(action='conversion'))
+        with self.assertRaisesRegex(ValueError, 'candidate entries'):
+            sessions.decide(s['id'], serial, dict(action='match', entry_id=entry['id']))
+        saved = sessions.decide(s['id'], serial, dict(action='conversion', entry_id=entry['id']))
+        self.assertEqual(matched_id(saved['plan']['items'][0]), entry['id'])
+
     def wait_statement(self, client, identity, states):
         sessions = client.app.state.statements
         with sessions.changed:

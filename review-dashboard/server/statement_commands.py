@@ -22,6 +22,8 @@ def matched_id(item):
     choice = item['decision']
     if choice and choice['action'] == 'match':
         return choice.get('entry_id')
+    if choice and choice['action'] == 'conversion' and choice.get('entry_id'):
+        return choice['entry_id']
     return item['entry_id'] if not choice or choice['action'] == 'conversion' else None
 
 
@@ -36,8 +38,8 @@ def conversion_facts(item, entry, account, bank):
     try:
         currency, old, shares = conversion_allocation(entry, item['row'], account)
     except ValueError as error:
-        return {**item, 'conversion': {'error': str(error)}}
-    return {**item, 'conversion': {'shares': shares, 'prior_amount': f'{abs(old):.2f}', 'currency': currency}}
+        return {**item, 'entry_id': entry['id'], 'conversion': {'error': str(error)}}
+    return {**item, 'entry_id': entry['id'], 'conversion': {'shares': shares, 'prior_amount': f'{abs(old):.2f}', 'currency': currency}}
 
 
 def apply_plan(tx, documents, lock_fd, *, account, label, currency, upload, target, reconciliation):

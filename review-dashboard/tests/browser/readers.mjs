@@ -8,7 +8,7 @@ export async function runReaderWorkflows({page,base,persona,engine,theme,width,s
  const get=async path=>{const response=await fetch(base+'api/'+path);assert.ok(response.ok,await response.clone().text());return response.json();};
  for(const extension of ['csv','xlsx','xls']) {
   await quiesce();await control('reset-workflows',{});
-  const config=await control('reader-scenario',{extension,tag:`${engine}-${theme}-${width}`});
+  const config=await control('reader-scenario',{extension,tag:`${engine}-${theme}-${width}`,matching:true});
   const name=`Fictional-${persona}-${engine}-${theme}-${width}.${extension}`;
   const response=await fetch(base+'__test/reader-file?extension='+extension,{method:'POST'});assert.ok(response.ok);
   const buffer=Buffer.from(await response.arrayBuffer());
@@ -24,7 +24,14 @@ export async function runReaderWorkflows({page,base,persona,engine,theme,width,s
   await expect(page.locator('.statement-total')).toBeVisible();
   await page.getByRole('button',{name:'Review checklist',exact:true}).click();
   await expect(page.locator('.statement-reader')).toContainText(config.reader);
-  for(const {row} of session.plan.items.filter(i=>i.needs_user))await page.getByRole('combobox',{name:'Decision for '+row.description,exact:true}).selectOption('pending');
+  const [covered, automatic, delayed, unmatched]=session.plan.items;
+  assert.deepEqual([covered.rule,automatic.rule,delayed.rule,unmatched.rule],['pre_start','exact','needs_you','needs_you']);
+  await expect(page.locator(`[data-serial="${delayed.row.serial}"]`)).toContainText('Is this the same as Invitations?');
+  const matchChoice=page.getByRole('combobox',{name:'Decision for '+delayed.row.description,exact:true});
+  await expect(matchChoice.locator('option[value="account"]')).toHaveText('Separate · choose an account');
+  await matchChoice.selectOption(`match:${delayed.candidates[0].entryId}`);
+  await expect(page.locator(`[data-serial="${unmatched.row.serial}"]`)).toContainText('New expense · choose an account');
+  await page.getByRole('combobox',{name:'Decision for '+unmatched.row.description,exact:true}).selectOption('pending');
   await expect(page.getByRole('button',{name:'Review apply',exact:true})).toBeEnabled();
   await page.locator('.statement-automatic > summary').click();
   await expect(page.locator('.statement-automatic')).toContainText('Covered by opening balances');
@@ -35,7 +42,7 @@ export async function runReaderWorkflows({page,base,persona,engine,theme,width,s
   await expect(page.getByRole('dialog')).toContainText('Closing balance');
   await page.getByRole('button',{name:'Apply statement',exact:true}).click();
   await expect.poll(async()=>(await get('statements/'+session.id)).state,{timeout:180000}).toBe('applied');
-  session=await get('statements/'+session.id);assert.equal(session.result.added,3);assert.ok(session.result.commit_id);
+  session=await get('statements/'+session.id);assert.equal(session.result.added,1);assert.equal(session.result.changed,2);assert.ok(session.result.commit_id);
   const summary=JSON.parse(await readFile(join(stage.ledger,'data/card-statements.json'))).find(s=>s.account===config.account);
   assert.equal(summary.kind,'bank');assert.equal(summary['closing-balance'],'965.00');assert.equal(summary.members.length,4);assert.equal(session.result.skipped,1);assert.equal(summary.members[0].disposition,'pre-start');
   const entries=JSON.parse(await readFile(join(stage.ledger,'data/expenses/2026.json')));
