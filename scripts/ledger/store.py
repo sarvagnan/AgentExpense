@@ -541,26 +541,44 @@ def posting(account: str, amount: str, commodity: str, *, cost: dict | None = No
     return {'account': account, 'amount': amount, 'commodity': commodity, 'cost': cost, 'assert': assertion, 'notes': notes or []}
 
 
+def format_store(root):
+    """Stage the canonical representation of the selected format 2 store."""
+    from ledger_lock import ledger_lock
+    from setup_writes import documents_at, file_versions, plan_setup
+    from write_format2 import planner
+    read_manifest(root)
+    with ledger_lock(root):
+        def versions():
+            return file_versions([*store_paths(root), *settings_paths(root)])
+        expected = versions() if planner() else None
+        documents = {path: read_json(path) for path in store_paths(root)}
+        manifest = root / 'ledger.json'
+
+        def persist(candidates):
+            validate(candidates, root)
+            for path, document in candidates.items():
+                dump(path, document, root)
+            return len(candidates)
+
+        if expected is not None:
+            native = plan_setup(root, 'format', documents | {manifest: read_json(manifest)}, versions=versions, expected=expected)
+            if native:
+                return native(lambda plan: persist(documents_at(root, plan)))
+        for path, document in documents.items():
+            if path.parent.name == "expenses" and isinstance(document, list):
+                document.sort(key=lambda entry: entry["date"])
+            elif path.name == "card-statements.json" and isinstance(document, list):
+                document.sort(key=lambda statement: statement["end"])
+        return persist(documents | {manifest: read_json(manifest)})
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--format", action="store_true", help="Rewrite all store files canonically")
     parser.add_argument("--root", type=Path, default=ROOT, help="Ledger repository root")
     args = parser.parse_args()
-    read_manifest(args.root)
     if args.format:
-        from ledger_lock import ledger_lock
-        with ledger_lock(args.root):
-            documents = {path: read_json(path) for path in store_paths(args.root)}
-            for path, document in documents.items():
-                if path.parent.name == "expenses" and isinstance(document, list):
-                    document.sort(key=lambda entry: entry["date"])
-                elif path.name == "card-statements.json" and isinstance(document, list):
-                    document.sort(key=lambda statement: statement["end"])
-            validate(documents, args.root)
-            for path, document in documents.items():
-                dump(path, document, args.root)
-            dump(args.root / 'ledger.json', read_json(args.root / 'ledger.json'))
-            print(f"Formatted {len(documents) + 1} JSON store files")
+        print(f"Formatted {format_store(args.root.resolve())} JSON store files")
     else:
         load(args.root)
 

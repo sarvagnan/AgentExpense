@@ -17,10 +17,14 @@ fi
 : "${EXPENSES_LEDGER_LOCK_FD:?--ledger-locked is internal to the price dispatcher}"
 prices="$LEDGER_DIR/data/prices/mutual-funds.prices"
 make dashboard > /dev/null
-latest=$(awk '/^P / {day = $2} END {print day}' "$prices")
+message=${EXPENSES_PRICE_COMMIT_MESSAGE:-}
+if [ -z "$message" ]; then
+  latest=$(awk '/^P / {day = $2} END {print day}' "$prices")
+  message="Add fund prices through $latest"
+fi
 (
   cd "$LEDGER_DIR"
-  jj --quiet commit -m "Add fund prices through $latest" data/prices/mutual-funds.prices
+  jj --quiet commit -m "$message" data/prices/mutual-funds.prices
   jj --quiet bookmark set main -r @-
 )
 echo "Rebuilt the ledger and dashboard with the new prices, and committed them."

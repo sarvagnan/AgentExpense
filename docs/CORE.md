@@ -191,8 +191,8 @@ conflict refuses the application. Python fallback is available during planning
 and stops before the adapter call. The SQLite write adapter is reserved for
 format 3. Both read selections use format 2 for writes.
 
-Ledger name and time-limit saves use the planner when the wheel is installed
-and `EXPENSES_CORE` is enabled. The time-limit planner checks approval against
+Setup, maintenance and time-limit saves use the planner when the wheel is
+installed and `EXPENSES_CORE` is enabled. The time-limit planner checks approval against
 the established preview, which still reads expiry, statement coverage and
 entry origins in Python. The existing follow-up sweep processes the approved
 items after the settings commit. Use `EXPENSES_CORE=0` for the Python reference.
@@ -266,7 +266,7 @@ Ledger upgrades are tracked separately.
 | W3 `statements` | Add typed checked card/balance apply inputs. Route Apply and first-run import and retain reader/confirmation state in Python. Coordinate batch import preparation and shared rule effects. | Compare filed evidence/rows, ordering, balance assertions, duplicate and stale coverage, totals/membership and interrupted apply. Update this table and the statement workflow docs. |
 | W4 `retention` | Delete, Restore, Remove, Queue discard/restore and time limits use the format 2 adapter. The sweep invokes the same commands. The snapshot pins ledger and Queue inputs, and the checked writer publishes runtime intents after commit. | Parity covers expiry, confirmation, statement refusals, evidence ownership, replay and rollback/recovery. See [Queue, Trash and retention](../review-dashboard/server/README.md#queue-trash-and-retention). |
 | W5 `review` | Acknowledge, Keep, owner messages, reviewer replies, weekly batch and finish, backfilled attribution, terminal verdicts and draft outcomes use their existing checked format 2 transactions. Resolve, legacy Follow-up, Import, Separate and Merge still use Python. Apply suggestion uses the linked entry or rule edit. | `test_write_review_parity.py` compares documents, audit order, evidence, refusal messages and rollback across the fictional ledgers. |
-| W6 `setup` | Add typed setup/first-run, currency, account, extension, price and hand-write commands alongside Rename. Keep staging versus checked commit behavior for terminal calls. | Compare each writer's refusal, no-op, bytes and receipt, including price races and hand writer interrupts. Update this table and setup/save documentation. |
+| W6 `setup` | Plans setup, settings, account and opening documents, currency relabels, extension updates, price reconciliation, formatting and audited hand commits. The format 2 adapter uses the original staged or checked write path. | `test_write_setup_parity.py` compares paths, bytes, audit rows, commit messages and failures on the fictional fixtures. See [SAVES.md](SAVES.md). |
 
 Use `review-dashboard/server/tests/write_parity.py` and the family's
 `test_write_<family>_parity.py`. Start with a fictional fixture, inject matching

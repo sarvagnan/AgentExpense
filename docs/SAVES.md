@@ -8,6 +8,14 @@ check precede publication of the verified commit id. Ordinary saves use three jj
 calls without a separate expense diff or process. Settings use their before-images
 and writes to build a `change` line, including manifest-only changes.
 
+With the optional Rust core, setup and maintenance planners run under their
+existing ledger lock or, for a new ledger, before copying the template. Python
+still validates the format 2 documents and owns recovery, price fetching and
+repository publication. Terminal account declarations, opening balances,
+currency changes, formatting and direct price merges leave files staged for
+`make commit`. Dashboard settings and scheduled price updates still publish
+through their own paths.
+
 `make commit m="…" by=user|agent` records its own diff for `data/` except
 `additions/` and `prices/`, plus `Bills/` (either rename/copy endpoint counts).
 Uncovered changes need neither a line nor `by=`; hand audit-log edits are refused.

@@ -17,6 +17,8 @@ that fails and keep its output.
 - The optional Rust wheel plans recurring payments, rule changes and saved bills through the existing checked format 2 transactions.
 - The optional Rust wheel plans Add, staged entry additions, Edit and receipt corrections through their existing format 2 writers.
 - The optional Rust wheel plans Delete, Trash restore and permanent removal, Queue discard and restore, and the writes triggered by expiry sweeps through the checked format 2 commit path.
+- The optional Rust wheel plans format 2 setup, settings, extensions, prices, formatting and hand-change audit writes through their existing staging and commit paths.
+
 - The optional Rust wheel plans ledger name and time-limit saves through the existing checked format 2 commit path. Set `EXPENSES_CORE=0` to use the Python planner.
 - The optional Rust wheel plans review acknowledgements, Keep, review messages, weekly verdicts and completion, audit attribution and terminal draft outcomes through the existing checked format 2 transactions.
 

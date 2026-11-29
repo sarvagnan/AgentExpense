@@ -13,6 +13,8 @@ sys.path.insert(0, str(APPLICATION / 'scripts/ledger'))
 # The shared module uses a distinct name to avoid importing this API module again.
 from account_currency import currency_changes
 from store import commodities, commodity_directive, dump, read_json
+from setup_writes import change_context, documents_at, file_versions, plan_setup
+from write_format2 import planner
 
 
 class SettingsRecords:
@@ -95,10 +97,23 @@ def update_weekly_review(settings, enabled, day, operation_id, today):
     path = settings.ledger / 'ledger.json'
 
     def changes():
+        expected = file_versions([path]) if planner() else None
         manifest = read_json(path)
         modules = manifest.setdefault('modules', {})
-        if enabled and not modules.get('weeklyReview'):
-            modules['weeklyReviewEnabledOn'] = today()
+        activating = enabled and not modules.get('weeklyReview')
+        enabled_on = today() if activating else None
+        if (expected is not None and isinstance(enabled, bool) and isinstance(day, str)
+                and (not activating or isinstance(enabled_on, str))):
+            native = plan_setup(settings.ledger, 'schedule', {path: manifest}, paths=[path], expected=expected,
+                                enabled=enabled, day=day, enabled_on=enabled_on)
+            if native:
+                def checked(plan):
+                    documents = documents_at(settings.ledger, plan)
+                    validate_manifest(documents[path], manifest_schema())
+                    return documents
+                return native(checked)
+        if activating:
+            modules['weeklyReviewEnabledOn'] = enabled_on
         if not enabled:
             modules.pop('weeklyReviewEnabledOn', None)
         modules.update(weeklyReview=enabled, weeklyReviewDay=day)
@@ -118,7 +133,7 @@ def account_details(settings, account):
     reason = None
     try:
         # Use the write path's exact opening/forecast/statement rules, without writing.
-        currency_changes(settings.ledger, metadata['currency'], account)
+        currency_changes(settings.ledger, metadata['currency'], account, native=False)
     except ValueError as exc:
         reason = str(exc)
     from decimal import Decimal
@@ -173,8 +188,21 @@ def commit_settings(transaction, fd, changes, result, message, *, audit_row=None
     from save_timing import make_commit
     settings, draft, records = transaction.settings, transaction.draft, transaction.drafts
     root = settings.ledger
-    records.put(draft)
     audit_time = audit_row['time'] if audit_row else stamp()
+    if audit_row is None and planner():
+        from audit_changes import document_facts
+        paths = [*changes, root / 'ledger.json']
+        expected = file_versions(paths)
+        facts = document_facts(root, changes)
+        native = plan_setup(root, 'change_audit', paths=paths, expected=expected,
+                            context=lambda: change_context('user', audit_time, draft['id']),
+                            message=message, change_id=transaction.baseline['change_id'],
+                            entries=facts[0], rules=facts[1], paths_changed=facts[2],
+                            note='Settings via dashboard')
+        if native:
+            return native(lambda plan: commit_settings(
+                transaction, fd, changes, result, plan['message'], audit_row=plan['audit'][0]))
+    records.put(draft)
     journal = transaction.snapshot([*changes, root / 'expense_ledger.ledger', audit_path(root, {'time': audit_time})])
     try:
         for path, value in changes.items():
@@ -211,10 +239,18 @@ def create_account(settings, kind, name, currency):
 
     def changes():
         path = settings.ledger / 'data/accounts.json'
+        expected = file_versions([path]) if planner() else None
         declared = read_json(path)
+        metadata = dict(kind=kind, currency=currency, label=name, aliases=[name.lower()], statement=None)
+        if expected is not None:
+            directive = commodity_directive(currency) if currency not in commodities(declared) else None
+            native = plan_setup(settings.ledger, 'declare', {path: declared}, paths=[path], expected=expected,
+                                account=account, metadata=metadata, directive=directive, mode='dashboard')
+            if native:
+                return native(lambda plan: documents_at(settings.ledger, plan))
         if account in declared['accounts']:
             raise ValueError('An account with this name already exists')
-        declared['accounts'][account] = dict(kind=kind, currency=currency, label=name, aliases=[name.lower()], statement=None)
+        declared['accounts'][account] = metadata
         if currency not in commodities(declared):
             declared['commodities'].append(commodity_directive(currency))
         return {path: declared}

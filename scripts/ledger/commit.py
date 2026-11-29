@@ -120,9 +120,18 @@ def commit(root, message, *, lock_fd=None, rollback_operation=None, index=None, 
                 names = sorted({name for row in changed for name in (row['path'], row.get('source')) if name and audit_path(name)})
                 if (root / 'expense_ledger.ledger.tmp').exists(): names.append('expense_ledger.ledger.tmp')
                 raise ValueError('A hand commit must not touch the audit log.' + audit_restore_hint(root, names))
-            if any(touches(row, covered) for row in changed):
-                additions = change_line(root, info['commit'], actor, message=message)
             expected = [row for row in changed if not touches(row, audit_path)]
+            if any(touches(row, covered) for row in changed):
+                additions = change_line(root, info['commit'], actor, message=message, native=True)
+            else:
+                from setup_writes import plan_setup
+                from write_format2 import planner
+                if planner():
+                    native = plan_setup(root, 'commit_staged', expected={'working_copy': info['commit']},
+                                        versions=lambda: {'working_copy': identity(root, '@')['commit']},
+                                        message=message, paths_changed=expected)
+                    if native:
+                        message, expected = native(lambda plan: (plan['message'], plan['receipt']['result']))
     else:
         # Receipts come from validated append(), bound to the transaction's own
         # rollback operation. No snapshot, identity, diff or audit blob reads.
