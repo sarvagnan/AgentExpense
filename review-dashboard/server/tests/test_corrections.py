@@ -42,7 +42,7 @@ class CorrectionTests(Fixture):
     def save(self,e,body=None,op=None):
         return apply(self.settings,e['id'],op or secrets.token_hex(16),body or self.body(e))
 
-    def test_save_after_unpublished_correction_recovery_edits_the_requested_entry(self):
+    def test_save_after_interrupted_correction_recovery_edits_the_requested_entry(self):
         from corrections import CorrectionRecords
 
         first = self.seed(evidence=False)
@@ -57,11 +57,8 @@ class CorrectionTests(Fixture):
         tx = Transaction(self.settings, store, interrupted)
         with ledger_lock(self.ledger):
             self.assertTrue(tx.clean())
-            journal = tx.snapshot([path])
-            dump(path, [{**first, 'description': 'Unpublished edit'}, second])
-            journal['result'] = {'entry_id': first['id']}
-            tx.seal_journal(journal)
-            self.jj('commit', '-m', tx.marker)
+            tx.snapshot([path])
+            dump(path, [{**first, 'description': 'Interrupted edit'}, second])
 
         body = self.body(second)
         body['proposal']['entry']['description'] = 'Checked second payment'

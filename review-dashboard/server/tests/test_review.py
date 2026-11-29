@@ -344,44 +344,6 @@ class ReviewTests(Fixture):
         self.assertFalse((folder/'transaction.json').exists());self.assertEqual(len(records(self.ledger)),1)
         self.assertEqual(parent,self.jj('log','-r','@-','--no-graph','-T','commit_id'))
 
-    def test_legacy_review_journal_recovers_an_unpublished_commit_without_acknowledging_it(self):
-        import commit
-        from review import ReviewRecords
-        from transactions import Transaction
-
-        rows = self.seed()
-        body = self.body('followup', rows[0]['id'], decision=self.decide('followup'))
-        store = ReviewRecords(self.ledger)
-        folder = store.folder(body['request_id'])
-        journal = folder/'transaction.json'
-        main = self.jj('log', '-r', 'main', '--no-graph', '-T', 'commit_id')
-        original = commit.jj
-
-        def crash(root, *args):
-            if args[:2] == ('bookmark', 'set'):
-                raise SystemExit('Interrupted before publishing fictional Review')
-            return original(root, *args)
-
-        with patch.object(commit, 'jj', crash), patch.object(commit, 'rollback_commit', side_effect=SystemExit), \
-                patch.object(Transaction, 'rollback', side_effect=SystemExit), self.assertRaises(SystemExit):
-            apply(self.settings, body)
-        saved = json.loads(journal.read_text())
-        self.assertTrue(saved.pop('change_id'))  # The shared writer records it on new journals.
-        self.assertEqual(saved['written'].keys(), saved['files'].keys())
-        saved.pop('written')  # Before-images and the operation were retained by older versions.
-        journal.write_text(json.dumps(saved))
-        self.assertEqual(self.jj('log', '-r', 'main', '--no-graph', '-T', 'commit_id'), main)
-        self.assertNotEqual(self.jj('log', '-r', '@-', '--no-graph', '-T', 'commit_id'), main)
-        tx = Transaction(self.settings, store, json.loads((folder/'record.json').read_text()))
-        tx.marker = 'Review: ' + body['request_id']
-        with ledger_lock(self.ledger):
-            self.assertIsNone(tx.recover())
-        self.assertNotIn('committed_result', tx.draft)
-        self.assertFalse(journal.exists())
-        self.assertEqual(records(self.ledger), [])
-        self.assertFalse(apply(self.settings, body).get('replayed'))
-        self.assertEqual(len(records(self.ledger)), 1)
-
     def test_review_amounts_retain_separate_currencies_and_refund_kind(self):
         rows=self.seed();declarations=read_json(self.ledger/'data/accounts.json')
         declarations['accounts']['Assets:Travel']=metadata('Assets:Travel',kind='bank',currency='USD')

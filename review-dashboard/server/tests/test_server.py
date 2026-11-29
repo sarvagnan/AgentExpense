@@ -329,105 +329,10 @@ class SafetyTests(Fixture):
             before = (self.ledger / 'data/accounts.json').read_bytes()
             with ledger_lock(self.ledger):
                 clean(self.ledger)
-                journal = transaction.snapshot([self.ledger / 'data/accounts.json'])
+                transaction.snapshot([self.ledger / 'data/accounts.json'])
                 (self.ledger / 'data/accounts.json').write_text('{}')
-                transaction.seal_journal(journal)
                 self.assertIsNone(transaction.recover())
             self.assertEqual((self.ledger / 'data/accounts.json').read_bytes(), before)
-
-    def test_unpublished_add_is_rolled_back_on_recovery(self):
-        with self.client(worker=False) as client:
-            identity = self.create(client)
-            self.save(client, identity)
-            drafts = client.app.state.drafts
-            tx = Transaction(self.settings, drafts, drafts.get(identity))
-            path = self.ledger / 'data/accounts.json'
-            self.checkpoint('Earlier fictional outcome\n\n' + tx.marker)
-            before = self.jj('log', '-r', 'main', '--no-graph', '-T', 'commit_id')
-            original = path.read_bytes()
-            with ledger_lock(self.ledger):
-                self.assertTrue(tx.clean())
-                journal = tx.snapshot([path])
-                path.write_bytes(original + b'\n')
-                journal['result'] = {'outcome': 'ready'}
-                tx.seal_journal(journal)
-                self.jj('commit', '-m', tx.marker)
-                self.assertIsNone(tx.recover())
-            self.assertEqual(path.read_bytes(), original)
-            self.assertEqual(self.jj('log', '-r', '@-', '--no-graph', '-T', 'commit_id'), before)
-            self.assertNotIn('committed_result', drafts.get(identity))
-            self.assertFalse(tx.journal.exists())
-
-    def test_unpublished_add_preserves_later_edits_to_its_expense_year(self):
-        from store import dump, read_json
-        from support import entry, posting
-
-        with self.client(worker=False) as client:
-            drafts = client.app.state.drafts
-            tx = Transaction(self.settings, drafts, drafts.create())
-            path = self.ledger/'data/expenses/2026.json'
-            main = self.jj('log', '-r', 'main', '--no-graph', '-T', 'commit_id')
-            with ledger_lock(self.ledger):
-                self.assertTrue(tx.clean())
-                journal = tx.snapshot([path])
-                change = entry('a'*16, '2026-10-29', 'Unpublished fictional payment',
-                               [posting('Expenses:Food', '10.00'), posting('Assets:Cash', '-10.00')])
-                dump(path, [change])
-                journal['result'] = {'entry_id': change['id']}
-                tx.seal_journal(journal)
-                self.jj('commit', '-m', tx.marker)
-                unpublished = self.jj('log', '-r', '@-', '--no-graph', '-T', 'commit_id')
-                later = {**change, 'description': 'Later fictional hand edit'}
-                dump(path, [later])
-                before = tx.journal.read_bytes()
-                with self.assertRaisesRegex(RuntimeError, 'later human changes.*reconcile manually'):
-                    tx.recover()
-            self.assertEqual(read_json(path), [later])
-            self.assertEqual(tx.journal.read_bytes(), before)
-            self.assertEqual(self.jj('log', '-r', '@-', '--no-graph', '-T', 'commit_id'), unpublished)
-            self.assertEqual(self.jj('log', '-r', 'main', '--no-graph', '-T', 'commit_id'), main)
-
-    def test_unpublished_add_recovery_preserves_later_year_and_receipt_after_new_main(self):
-        import commit
-        from store import dump, read_json
-        from support import entry, posting
-
-        with self.client(worker=False) as client:
-            identity = self.create(client)
-            self.save(client, identity)
-            drafts = client.app.state.drafts
-            draft = drafts.get(identity)
-            draft['proposal'] = ready()
-            tx = Transaction(self.settings, drafts, draft)
-            main = self.jj('log', '-r', 'main', '--no-graph', '-T', 'commit_id')
-            original = commit.jj
-
-            def crash(root, *args):
-                if args[:2] == ('bookmark', 'set'):
-                    raise SystemExit('Interrupted before publishing fictional Add')
-                return original(root, *args)
-
-            with ledger_lock(self.ledger) as fd, patch.object(commit, 'jj', crash), \
-                    patch.object(commit, 'rollback_commit', side_effect=SystemExit), \
-                    patch.object(Transaction, 'rollback', side_effect=SystemExit), self.assertRaises(SystemExit):
-                self.assertTrue(tx.clean())
-                tx.apply(draft['proposal'], fd)
-
-            journal = tx.journal.read_bytes()
-            receipt = self.ledger/json.loads(journal)['result']['sources'][0]
-            self.jj('new', 'main')
-            path = self.ledger/'data/expenses/2026.json'
-            later = entry('a'*16, '2026-10-29', 'Later fictional hand edit',
-                          [posting('Expenses:Food', '10.00'), posting('Assets:Cash', '-10.00')])
-            dump(path, [later])
-            receipt.parent.mkdir(parents=True, exist_ok=True)
-            receipt.write_bytes(b'Later fictional receipt')
-            with ledger_lock(self.ledger), self.assertRaisesRegex(RuntimeError, 'later human changes.*reconcile manually'):
-                tx.recover()
-            self.assertEqual(read_json(path), [later])
-            self.assertEqual(receipt.read_bytes(), b'Later fictional receipt')
-            self.assertEqual(tx.journal.read_bytes(), journal)
-            self.assertEqual(self.jj('log', '-r', 'main', '--no-graph', '-T', 'commit_id'), main)
 
     def test_add_receipt_survives_journal_cleanup_failure_and_retries_cleanup(self):
         from audit import records

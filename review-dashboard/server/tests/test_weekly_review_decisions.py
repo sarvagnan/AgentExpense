@@ -292,92 +292,12 @@ class WeeklyReviewDecisionTests(Fixture):
         with patch.object(Transaction, 'snapshot', replace_prefix), self.assertRaisesRegex(RuntimeError, 'before the audit append'):
             keep(self.settings, issue['id'], operation, '')
         self.assertEqual(path.read_bytes(), stale)
+        self.assertFalse(owner_transaction(self.settings).journal.exists())
         self.assertEqual(self.jj('log', '-r', 'main', '--no-graph', '-T', 'commit_id'), before)
         path.write_bytes(original)
         self.assertFalse(keep(self.settings, issue['id'], operation, '').get('replayed'))
         self.assertFalse(owner_transaction(self.settings).journal.exists())
         self.assertTrue(path.read_bytes().startswith(original))
-
-    def test_keep_stale_preliminary_journal_does_not_block_restart(self):
-        from pathlib import Path
-        from unittest.mock import patch
-        from review_decisions import keep, owner_transaction
-        from transactions import Transaction
-
-        self.add()
-        source = self.add()
-        issue = audit.event('review', line_id=source, verdict='issue', note='Check the fictional record',
-                            reviewer='Offline reviewer')
-        audit.append(self.ledger, issue)
-        self.checkpoint('Prepare fictional Keep with prior audit rows')
-        path = audit.audit_path(self.ledger, issue)
-        original = path.read_bytes()
-        journal = owner_transaction(self.settings).journal
-        snapshot, unlink = Transaction.snapshot, Path.unlink
-        preliminary = []
-
-        def replace_prefix(transaction, targets, **options):
-            path.write_bytes(original.split(b'\n', 1)[1])
-            captured = snapshot(transaction, targets, **options)
-            preliminary.append(captured)
-            return captured
-
-        def crash_before_unlink(target, *args, **kwargs):
-            if target == journal:
-                raise SystemExit('Interrupted before dropping a preliminary journal')
-            return unlink(target, *args, **kwargs)
-
-        with patch.object(Transaction, 'snapshot', replace_prefix), patch.object(Path, 'unlink', crash_before_unlink), \
-                self.assertRaises((SystemExit, RuntimeError)):
-            keep(self.settings, issue['id'], token_hex(16), '')
-        path.write_bytes(original)
-        with self.client() as client:
-            self.assertEqual(client.get('/api/health').status_code, 200)
-        self.assertEqual(path.read_bytes(), original)
-        self.assertFalse(journal.exists())
-        # Upgrading may leave the old format's preliminary journal on disk.
-        journal.write_text(json.dumps(preliminary[0]))
-        with self.client() as client:
-            self.assertEqual(client.get('/api/health').status_code, 200)
-        self.assertFalse(journal.exists())
-        self.assertEqual(path.read_bytes(), original)
-
-    def test_keep_restarts_after_its_own_recovery_squash(self):
-        from unittest.mock import patch
-        import commit
-        from ledger_lock import ledger_lock
-        from review_decisions import keep, owner_transaction, recover_owner
-
-        source = self.add()
-        issue = audit.event('review', line_id=source, verdict='issue', note='Check the fictional record',
-                            reviewer='Offline reviewer')
-        audit.append(self.ledger, issue)
-        self.checkpoint('Prepare fictional Keep before publication')
-        original, rollback = commit.jj, commit.rollback_commit
-        operation = token_hex(16)
-
-        def crash(root, *args):
-            if args[:2] == ('bookmark', 'set'):
-                raise SystemExit('Interrupted before publishing fictional Keep')
-            return original(root, *args)
-
-        with patch.object(commit, 'jj', crash), patch.object(commit, 'rollback_commit', side_effect=SystemExit), \
-                self.assertRaises(SystemExit):
-            keep(self.settings, issue['id'], operation, '')
-        tx = owner_transaction(self.settings)
-
-        def interrupt_after_squash(*args):
-            self.assertTrue(rollback(*args))
-            raise SystemExit('Interrupted after squashing the fictional Keep')
-
-        with ledger_lock(self.ledger), patch.object(commit, 'rollback_commit', interrupt_after_squash), \
-                self.assertRaises(SystemExit):
-            recover_owner(tx)
-        self.assertTrue(tx.journal.exists())
-        with self.client() as client:
-            self.assertEqual(client.get('/api/health').status_code, 200)
-        self.assertFalse(tx.journal.exists())
-        self.assertFalse(keep(self.settings, issue['id'], operation, '').get('replayed'))
 
     def test_review_attributes_a_missing_actor_once(self):
         from audit_changes import identity

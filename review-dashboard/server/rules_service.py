@@ -6,6 +6,7 @@ from hashlib import sha256
 import json
 import re
 import secrets
+import shutil
 
 from transactions import BalanceRefusal, LedgerBusy, Transaction, clean, jj, refresh
 from currency_settings import SettingsRecords
@@ -742,14 +743,16 @@ def operate(settings, op_id, body, *, clock=None):
         draft=dict(id=op_id,request_hash=request_hash,marker=('Draft: ' if action=='bill-saved' else 'Rule operation: ')+op_id);store.put(draft);tx=Transaction(settings,store,draft);tx.marker=draft['marker']
         journal=tx.snapshot([*documents,root/'expense_ledger.ledger',audit_path(root,record),*[target for source,target in copies]])
         try:
+            from transactions import compress
             for source,target in copies:
-                tx.file_copy(source,target)
-            tx.write_documents(documents)
-            tx.append_audit(record)
+                target.parent.mkdir(parents=True,exist_ok=True)
+                shutil.copyfile(source,target);compress(target)
+            for path,value in documents.items(): dump(path,value)
+            append(root,record)
             result=dict(audit_id=record['id'],action=action,changes=changes,changed=len(changes))
             if action=='bill-saved':
                 result.update(outcome='bill',rule_id=rule['id'],description=rule['description'],bill=deepcopy(bill_record),sources=bill_record['evidence'],total=f"{bill_record['amount']} {main_postings(rule, accounts)[0]['commodity']}")
-            journal['result']=result;tx.seal_journal(journal, tracked=True)
+            journal['result']=result;tx.save_journal(journal)
             message=f'Rules: {action}\n\n{tx.marker}\nAudit: {record["id"]}\nAdded-by: user (rule operation)'
             if action=='bill-saved':
                 from draft_time import saved_local, client_context

@@ -5,7 +5,6 @@ from copy import deepcopy
 import base64
 from datetime import date
 from decimal import Decimal
-from hashlib import file_digest, sha256
 import json
 import logging
 import os
@@ -286,8 +285,6 @@ class Transaction:
                               (not on_main or self.baseline['parents'] == [self.baseline['main']]))
 
     def save_journal(self, journal):
-        if not journal.get('change_id'):
-            raise ValueError('Transaction journal requires the working change ID')
         tmp = self.journal.with_suffix('.tmp')
         with tmp.open('w') as handle:
             json.dump(journal, handle)
@@ -301,17 +298,13 @@ class Transaction:
 
     def _snapshot(self, targets, *, persist):
         files = {}
-        self.before_digests, self.written, self.audit_bytes = {}, {}, {}
         directories = set()
         for path in targets:
             if path.is_symlink():
                 raise ValueError(f'Refusing to replace symlink: {path}')
             info = path.stat() if path.exists() else None
-            name = str(path.relative_to(self.root))
-            data = path.read_bytes() if info is not None else None
-            self.before_digests[name] = sha256(data).hexdigest() if data is not None else None
-            files[name] = None if info is None else {
-                'bytes': base64.b64encode(data).decode(), 'mode': info.st_mode & 0o7777,
+            files[str(path.relative_to(self.root))] = None if info is None else {
+                'bytes': base64.b64encode(path.read_bytes()).decode(), 'mode': info.st_mode & 0o7777,
                 'atime': info.st_atime_ns, 'mtime': info.st_mtime_ns}
             parent = path.parent
             while not parent.exists():
@@ -325,61 +318,11 @@ class Transaction:
         if service := get(self.root):
             service.rollback_operation = journal['operation']
             service.checkpoint = service.index
-        self.journal_state = journal
         if persist:
             self.save_journal(journal)
         from audit import reset_appends
         reset_appends(self.root, journal['operation'])
         return journal
-
-    def path_digest(self, name):
-        path = self.root / name
-        if any(p.is_symlink() for p in (path, *path.parents) if p.is_relative_to(self.root)):
-            raise ValueError('Unsafe transaction path')
-        try:
-            with path.open('rb') as content:
-                return file_digest(content, 'sha256').hexdigest()
-        except FileNotFoundError:
-            return None
-
-    def write_documents(self, changes):
-        for path, value in changes.items():
-            data = dump(path, value)
-            if data is not None:
-                self.written[str(path.relative_to(self.root))] = sha256(data).hexdigest()
-
-    def file_copy(self, source, target):
-        with tempfile.TemporaryDirectory(dir=self.journal.parent) as work:
-            staged = Path(work)/target.name
-            file_evidence(source, staged)
-            digest = self.path_digest(staged.relative_to(self.root))
-            target.parent.mkdir(parents=True, exist_ok=True)
-            staged.replace(target)
-            self.written[str(target.relative_to(self.root))] = digest
-
-    def append_audit(self, record, *, lines=None):
-        from audit import append
-        if receipt := append(self.root, record, lines=lines):
-            name = str(receipt.path.relative_to(self.root))
-            if name in self.before_digests:
-                original = self.journal_state['files'][name]
-                prefix = self.audit_bytes.get(name, base64.b64decode(original['bytes']) if original else b'')
-                self.audit_bytes[name] = prefix + receipt.data
-                self.written[name] = sha256(self.audit_bytes[name]).hexdigest()
-
-    def seal_journal(self, journal, *, tracked=False):
-        """Record the completed writes before the verifier can publish them."""
-        journal['written'] = ({**self.before_digests, **self.written} if tracked else
-                              {name: self.path_digest(name) for name in journal['files']})
-        self.save_journal(journal)
-
-    def record_rendered(self, text):
-        journal = self.journal_state
-        written = journal['written']
-        digest = sha256(text.encode('utf-8')).hexdigest()
-        if written['expense_ledger.ledger'] != digest:
-            written['expense_ledger.ledger'] = digest
-            self.save_journal(journal)
 
     def rollback(self, journal):
         from commit import rollback_commit
@@ -407,30 +350,17 @@ class Transaction:
         if data := data_job(self.root): data.rolled_back()
         self.journal.unlink()
 
-    def journal_change_id(self, journal):
-        if change_id := journal.get('change_id'):
-            return change_id
-        if operation := journal.get('operation'):
-            from audit_changes import HistoryUnavailable, read_jj
-            try:
-                return read_jj(self.root, '--at-op='+operation, 'log', '-r', '@', '--no-graph', '-T', 'change_id').strip()
-            except HistoryUnavailable:
-                pass  # An expired operation may still have a durable commit receipt.
-        return None
-
     def recover(self, *, add=False):
         if not self.journal.exists():
             return None
+        # An Add with a durable receipt only needs journal cleanup.
+        if add and (result := self.draft.get('committed_result')):
+            self.finish_add()
+            return result
         journal = json.loads(self.journal.read_text())
-        change_id = self.journal_change_id(journal)
-        receipt = self.draft.get('committed_result') or journal['result'] or {}
-        commit_id = receipt.get('commit_id')
-        committed = []
-        if journal['result'] and (change_id or commit_id):
-            pin = f'change_id({json.dumps(change_id)})' if change_id else f'commit_id({json.dumps(commit_id)})'
-            revision = f'description(substring:{json.dumps(self.marker)}) & ancestors(present(main)) & present({pin})'
-            committed = jj(self.root, 'log', '-r', revision, '--no-graph', '-T', 'commit_id ++ "\n"').splitlines()
-        if len(committed) == 1:
+        revision = 'description(substring:' + json.dumps(self.marker) + ') & ancestors(@)'
+        committed = jj(self.root, 'log', '-r', revision, '--no-graph', '-T', 'commit_id ++ "\n"').splitlines()
+        if journal['result'] and committed:
             result = {**journal['result'], 'commit_id': committed[0]}
             self.draft['committed_result'] = result
             self.drafts.put(self.draft)
@@ -439,66 +369,37 @@ class Transaction:
             else:
                 self.journal.unlink()
             return result
-        if add and self.draft.get('committed_result'):
-            raise RuntimeError('Saved Add is missing from main. Preserve transaction.json and reconcile manually.')
-        if not journal.get('operation') or committed:
-            raise RuntimeError('Cannot identify the interrupted save. Preserve transaction.json and reconcile manually.')
-        self.recover_files(journal, 'Interrupted transaction has later human changes; preserve transaction.json and reconcile manually',
-                           change_id=change_id)
+        parent = jj(self.root, 'log', '-r', '@-', '--no-graph', '-T', 'commit_id')
+        changed = jj(self.root, 'diff', '--name-only').splitlines()
+        if parent != journal['parent'] or set(changed) - journal['files'].keys():
+            raise RuntimeError('Interrupted transaction has later human changes; preserve transaction.json and reconcile manually')
+        self.rollback(journal)
         return None
 
     def recover_audit(self, main):
+        """Roll back append-only work after verifying that its bytes are still ours."""
         journal = json.loads(self.journal.read_text())
         refusal = 'Interrupted weekly review has conflicting ledger edits. Preserve transaction.json and reconcile manually.'
-        if main != journal['parent']:
+        from audit_changes import identity
+        working = identity(self.root, '@')
+        parent = identity(self.root, '@-')
+        if (main != journal['parent'] or
+                (working['change_id'] != journal['change_id'] and parent['change_id'] != journal['change_id']) or
+                set(jj(self.root, 'diff', '--from', main, '--to', '@', '--name-only').splitlines()) - journal['files'].keys()):
             raise RuntimeError(refusal)
-        self.recover_files(journal, refusal, audit_only=True)
-
-    def recover_files(self, journal, refusal, *, audit_only=False, change_id=None):
-        files = journal['files']
-        changed = set(jj(self.root, 'diff', '--from', journal['parent'], '--to', '@', '--name-only').splitlines())
-        if changed - files.keys():
-            raise RuntimeError(refusal)
-        if audit_only and not changed and 'audit_suffix' not in journal:
-            self.journal.unlink()  # Legacy preliminary journal, persisted before any writes.
-            return
-        before = {name: base64.b64decode(original['bytes']) if original else None for name, original in files.items()}
-        original = {name: sha256(data).hexdigest() if data is not None else None for name, data in before.items()}
-        try:
-            actual = {name: self.path_digest(name) for name in files}
-        except (OSError, ValueError) as exc:
-            raise RuntimeError(refusal) from exc
-        if not changed and actual == original:
-            self.rollback({**journal, 'files': {}})  # No file needs restoring.
-            return
-        written = journal.get('written')
-        if written is None:
-            if audit_only:
-                written = self.audit_digests(journal, before, original)
-            elif change_id:
-                written = self.legacy_digests(change_id, changed, actual, original)
-        if actual != written:
-            raise RuntimeError(refusal)
+        for rel, original in journal['files'].items():
+            path = self.root / rel
+            if rel in journal.get('audit_files', {}):
+                from check_store import check_review_file
+                if path.exists() or path.is_symlink():
+                    check_review_file(self.root, journal['audit_files'][rel])
+                continue
+            before = base64.b64decode(original['bytes']) if original else b''
+            suffix = journal.get('audit_suffix', {}).get(rel, '').encode()
+            actual = path.read_bytes() if path.is_file() and not path.is_symlink() else b''
+            if path.is_symlink() or not actual.startswith(before) or not suffix.startswith(actual[len(before):]):
+                raise RuntimeError(refusal)
         self.rollback(journal)
-
-    def legacy_digests(self, change_id, changed, actual, original):
-        """Older non-audit journals can prove the writes from a pinned commit."""
-        from audit_changes import read_jj
-        selector = f'description(substring:{json.dumps(self.marker)}) & present(change_id({json.dumps(change_id)}))'
-        commits = read_jj(self.root, 'log', '-r', selector, '--no-graph', '-T', 'commit_id ++ "\n"').splitlines()
-        if len(commits) != 1 or jj(self.root, 'diff', '--from', commits[0], '--to', '@', '--name-only'):
-            return None
-        written = {**original, **{name: actual[name] for name in changed}}
-        if 'expense_ledger.ledger' in actual and actual['expense_ledger.ledger'] != original['expense_ledger.ledger']:
-            from generate_ledger import render
-            written['expense_ledger.ledger'] = sha256(render(load(self.root), self.root).encode('utf-8')).hexdigest()
-        return written
-
-    @staticmethod
-    def audit_digests(journal, before, original):
-        return {**original, **{name: sha256((before[name] or b'') + suffix.encode()).hexdigest()
-                               for name, suffix in journal['audit_suffix'].items()},
-                **{name: file['digest'] for name, file in journal.get('audit_files', {}).items()}}
 
     def publish_audit(self, additions, message, lock_fd, *, uploads=None, lines=None):
         from audit import append, audit_path, line_bytes, records
@@ -514,19 +415,17 @@ class Transaction:
             raise ValueError('Unsafe review evidence destination')
         if self.baseline is None and not self.clean():
             raise RuntimeError('Working copy changed before the audit append')
-        generated = 'expense_ledger.ledger'
-        journal = self.snapshot([self.root / path for path in suffix.keys() | files.keys() | {generated}], persist=False)
+        journal = self.snapshot([self.root / path for path in suffix.keys() | files.keys()], persist=False)
         before = {self.root / rel: base64.b64decode(original['bytes']) if original else None
                   for rel, original in journal['files'].items() if rel in suffix}
-        # Snapshot the current tree again before adopting the append prefixes.
-        if (jj(self.root, 'diff', '--from', self.baseline['commit'], '--to', '@', '--name-only') or
+        # Pin the journal and append prefixes to the same clean revision.
+        current_revision = working_copy(self.root)
+        if (any(current_revision[key] != self.baseline[key] for key in ('commit', 'main')) or
                 any(path.is_symlink() or (path.read_bytes() if path.exists() else None) != data
                     for path, data in before.items())):
             raise RuntimeError('Working copy changed before the audit append')
         journal['audit_suffix'] = suffix
         journal['audit_files'] = files
-        journal['written'] = self.audit_digests(journal, {str(path.relative_to(self.root)): data for path, data in before.items()},
-                                                self.before_digests)
         self.save_journal(journal)
         from audit_changes import identity
         directory = os.open(self.journal.parent, os.O_RDONLY)
@@ -561,7 +460,7 @@ class Transaction:
         """Caller owns lock and rollback snapshot; strict verification is mandatory."""
         env = {**os.environ, 'LEDGER_DIR': str(self.root), LOCK_FD_ENV: str(lock_fd),
                'EXPENSES_COMMIT_MESSAGE': message}
-        completed = save_timing.make_commit(self.settings.application, env, lock_fd, rendered=self.record_rendered, **audit_options)
+        completed = save_timing.make_commit(self.settings.application, env, lock_fd, **audit_options)
         if completed.returncode:
             raise RuntimeError('Ledger commit failed verification: ' + (completed.stdout+completed.stderr)[-5000:])
         self.data_candidate = getattr(completed, 'data_candidate', None)
@@ -661,7 +560,7 @@ class Transaction:
     def publish(self, documents, record, result, lock_fd, message, *, copies=(), moves=(), removals=(), audit_lines=None,
                 checked_changes=None):
         """Publish a replacement/merge through the same checked recovery boundary."""
-        from audit import audit_path
+        from audit import append, audit_path
         from replacements import check_documents
         if checked_changes is None:
             with save_timing.step('prepare'):
@@ -675,19 +574,14 @@ class Transaction:
         journal=self.snapshot(list(dict.fromkeys(paths)))
         try:
             for source,target in copies:
-                self.file_copy(source,target)
+                file_evidence(source,target)
             for source,target in moves:
                 target.parent.mkdir(parents=True,exist_ok=True)
                 source.rename(target)
-                name = str(source.relative_to(self.root))
-                self.written[str(target.relative_to(self.root))] = self.written.get(name, self.before_digests[name])
-                self.written[name] = None
-            for path in removals:
-                path.unlink()
-                self.written[str(path.relative_to(self.root))] = None
-            self.write_documents(documents)
-            self.append_audit(record, lines=audit_lines)
-            journal['result']=result;self.seal_journal(journal, tracked=True)
+            for path in removals: path.unlink()
+            for path,value in documents.items(): dump(path,value)
+            append(self.root,record,lines=audit_lines)
+            journal['result']=result;self.save_journal(journal)
             result['commit_id']=self.verified_commit(lock_fd,message)
             self.draft['committed_result']=result;self.drafts.put(self.draft)
             self.finish_commit()
@@ -714,7 +608,7 @@ class Transaction:
         targets = evidence_paths(answer, self.draft, self.root)
         entry['evidence'] = [str(p.relative_to(self.root)) for p in targets]
         from outcomes import draft_event
-        from audit import audit_path, records
+        from audit import append, audit_path, records
         audit_lines = records(self.root)
         audit_record = draft_event(self.draft, 'added')
         from rules_service import addition_effects
@@ -732,8 +626,9 @@ class Transaction:
         journal = self.snapshot([audit_path(self.root, audit_record), *changes, self.root / 'expense_ledger.ledger', *targets])
         try:
             for file, target in zip(self.draft['files'], targets):
-                self.file_copy(self.drafts.folder(self.draft['id']) / 'files' / file['name'], target)
-            self.write_documents(changes)
+                file_evidence(self.drafts.folder(self.draft['id']) / 'files' / file['name'], target)
+            for path, value in changes.items():
+                dump(path, value)
             result = dict(outcome='ready', entry_id=identity, description=entry['description'],
                           new_accounts=new, sources=entry['evidence'], **payment(entry,declarations['accounts']))
             if recurring['rule'] or recurring['resume_rules']:
@@ -746,16 +641,16 @@ class Transaction:
                 result['usual_payment'] = deepcopy(self.draft['usual_payment'])
             audit_record['entry_id'] = identity
             audit_record['files'] = [dict(original_name=f['original_name'], **({'filed_path': result['sources'][i]} if i < len(result['sources']) else {})) for i, f in enumerate(self.draft['files'])]
-            self.append_audit(audit_record, lines=audit_lines)
+            append(self.root, audit_record, lines=audit_lines)
             if recurring.get('paid_bill'):
                 from audit import event
                 from rules_service import digest
-                self.append_audit(event('rule',rule_action='bill-paid',rule_id=recurring['rule']['id'],
+                append(self.root,event('rule',rule_action='bill-paid',rule_id=recurring['rule']['id'],
                     request_id=self.draft['id'],request_hash=digest(dict(draft=self.draft['id'],bill=recurring['paid_bill'])),
                     rule_changes=recurring['rule_changes'],bill=recurring['paid_bill'],text=self.draft['text'],
                     files=audit_record['files'],doubts=audit_record['doubts'],entry_id=identity),lines=audit_lines)
             journal['result'] = result
-            self.seal_journal(journal, tracked=True)
+            self.save_journal(journal)
             result['commit_id'] = self.verified_commit(lock_fd, message_for(self.settings, self.draft, entry, new, answer, accounts=declarations['accounts']))
             # Persist the receipt before the journal is removed.
             self.draft['committed_result'] = result
