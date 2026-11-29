@@ -86,6 +86,9 @@ runs the full check without server indexes.
 Add and Review share their loaded documents and audit lines within one locked
 apply instead of rereading them at each helper. The final gate still reads and
 checks the written candidate, including new audit lines; no verification is removed.
+Hand Add and Usual reuse a prepared form only when its attachments, proposal and
+validation inputs match under the lock. Edit writes only changed store documents.
+Recovery acknowledges an interrupted save only when its commit is reachable from main.
 
 Statement Apply reuses its in-process document set when adding rows and applying
 recurring-rule effects. It validates the final batch of rule links, advances,
@@ -187,6 +190,10 @@ limit previews refresh the read-only history cache under the ledger lock before
 using it, so outside commits are current at the decision that needs them.
 
 Save timing lines report the actual commit boundary separately from the response.
+The non-overlapping phases are intake, queue wait, work before snapshot,
+snapshot, candidate writes, commit and response tail. Evidence and size-classed
+compression are detail timings inside those phases. Queued saves end at the
+durable result, before the browser's next result request.
 The benchmark waits for the background build outside its response measurement and
 reports build duration and commit-to-fresh-data time. Its Add pickup measurement
 and the held-worker event test check the 200 ms target.

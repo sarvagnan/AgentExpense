@@ -1,4 +1,5 @@
 """Atomic, ignored draft records, protected from concurrent API/worker updates."""
+from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -24,6 +25,8 @@ class Drafts:
         # acquire the ledger lock while holding this mutex (including responses).
         self.mutex = threading.RLock()
         self.changed = threading.Condition(self.mutex)
+        self.prepared_adds = OrderedDict()
+        self.save_requests = {}
 
     def folder(self, identity):
         if not re.fullmatch('[0-9a-f]{32}', identity):
@@ -86,6 +89,7 @@ class Drafts:
 
     def purge(self, at=None):
         at = at or datetime.now(timezone.utc)
+        uploads = []
         with self.mutex:
             for draft in self.all(include_discarded=True):
                 if draft.get('intake_complete'):
@@ -105,12 +109,15 @@ class Drafts:
                             shutil.rmtree(self.folder(draft['id']))
                     continue
                 if draft['state'] == 'added':
-                    if draft.get('statement_file') or draft.get('audit_pending') or draft.get('receipt_reading',{}).get('state') in ('queued','reading','ready','question','failed'):
+                    if draft.get('statement_file'):
                         continue
-                    if datetime.fromisoformat(draft['completed_at']) <= at - timedelta(hours=24):
+                    retained = draft.get('audit_pending') or draft.get('receipt_reading',{}).get('state') in ('queued','reading','ready','question','failed')
+                    if not retained and datetime.fromisoformat(draft['completed_at']) <= at - timedelta(hours=24):
                         shutil.rmtree(self.folder(draft['id']))
-                    else:
-                        shutil.rmtree(self.folder(draft['id']) / 'files', ignore_errors=True)
+                    elif (folder := self.folder(draft['id']) / 'files').exists():
+                        uploads.append(folder)
+        for folder in uploads:
+            shutil.rmtree(folder, ignore_errors=True)
 
     def completed(self, draft, result):
         with self.mutex:
@@ -121,9 +128,7 @@ class Drafts:
                 queue_outcome(draft, 'not_expense')
             if draft.get('usual_payment') and result.get('entry_id') and result.get('sources') and not draft.get('receipt_reading'):
                 draft['receipt_reading']=dict(state='queued',queued_at=now(),sources=result['sources'],entry_id=result['entry_id'])
-            self.put(draft)  # durable result before removing uploads
-            if not draft.get('statement_file'):
-                shutil.rmtree(self.folder(draft['id']) / 'files', ignore_errors=True)
+            self.put(draft)  # The worker's next purge removes uploads.
 
     def release_claim(self, draft):
         draft.pop('claim', None)

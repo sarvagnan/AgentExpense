@@ -55,7 +55,7 @@ class Worker:
         from weekly_review_service import WeeklyReview
         self.weekly = WeeklyReview(settings, self.review_pause, self.stop_event, clock=lambda: self.clock())
 
-    def call(self, operation, kind='call'):
+    def call(self, operation, kind='call', *, after_reply=()):
         """Run a checked human operation on this ledger's FIFO worker.
 
         The service owns locking/recovery/audit. An unsent or interrupted HTTP
@@ -67,7 +67,8 @@ class Worker:
             try:
                 with save_timing.operation(kind): return operation()
             except Exception as exc: raise refusal(exc, kind) from exc
-        job=dict(queued_at=now(), operation=operation, done=threading.Event(), kind=kind)
+        job=dict(queued_at=now(), operation=operation, done=threading.Event(), kind=kind, after_reply=after_reply,
+                 timing=save_timing.queued())
         with self.drafts.mutex:
             if self.stop_event.is_set(): raise ValueError('The server is stopping; retry this action')
             self.calls.append(job)
@@ -249,7 +250,7 @@ class Worker:
                 try:
                     while not self.stop_event.is_set():
                         try:
-                            with save_timing.operation(job['kind'],queued_at=job['queued_at']):
+                            with save_timing.operation(job['kind'],queued_at=job['queued_at'],queue=job['timing']):
                                 job['result']=job['operation']()
                             break
                         except LedgerBusy:
@@ -257,6 +258,13 @@ class Worker:
                     if 'result' not in job: raise ValueError('The server stopped before this correction; retry it')
                 except Exception as exc: job['error']=exc
                 finally: job['done'].set()
+                if 'result' in job:
+                    for project in job['after_reply']:
+                        try:
+                            project()
+                        except Exception:
+                            import logging
+                            logging.exception('Saved draft projection failed')
                 continue
             if draft:
                 with self.drafts.mutex:
@@ -266,6 +274,7 @@ class Worker:
                         continue
                     if draft['state'] != 'queued' or draft.get('claim') or draft.get('discard_requested'):
                         continue
+                    timing = self.drafts.save_requests.pop(draft['id'], None)
                     draft.update(state='working', waiting=None)
                     self.drafts.put(draft)
             if not draft:
@@ -276,7 +285,7 @@ class Worker:
                 continue
             try:
                 kind='ledger-fix' if draft.get('ledger_fix') else 'bill' if draft.get('bill_request') else 'usual' if draft.get('usual_payment') else 'hand-add' if draft.get('finished_by') else 'add'
-                with save_timing.operation(kind,queued_at=draft.get('queued_at')):
+                with save_timing.operation(kind,queued_at=draft.get('queued_at'),queue=timing):
                     self.process(draft)
             except Exception as exc:
                 with self.drafts.mutex:
@@ -462,8 +471,8 @@ class Worker:
                 return
             try:
                 with ledger_lock(self.settings.ledger) as fd:
-                    if clean(self.settings.ledger):
-                        prepared = transaction.prepare(answer, person=not from_agent)
+                    if transaction.clean():
+                        prepared = transaction.prepared_add(answer, person=not from_agent, consume=True)
                         if prepared['new_roots'] and not draft.get('account_consent'):
                             draft.update(state='question', account_proposal=answer,
                                          account_question=dict(proposal_hash=prepared['proposal_hash'], accounts=prepared['new_roots'], postings=answer['entry']['postings']), proposal=None)

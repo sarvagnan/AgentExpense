@@ -20,9 +20,8 @@ from settings import APPLICATION
 import save_timing
 
 sys.path.insert(0, str(APPLICATION / 'scripts/ledger'))
-from add_entry import add_entry
 from confirmed_balances import BalanceRefusal
-from store import commodities as declared_symbols, copy_settings, dump, empty_entry, load, posting, store_paths, entries, points_codes
+from store import commodities as declared_symbols, copy_settings, dump, empty_entry, load, posting, store_paths, points_codes
 from ledger_manifest import read_manifest
 from strict_check import account_problem
 import account_metadata
@@ -65,12 +64,27 @@ def jj(root, *args):
 
 
 def clean(root):
-    result = not jj(root, 'diff', '--summary')
+    return check_baseline(root, not jj(root, 'diff', '--summary'))
+
+
+def check_baseline(root, result):
     if result:
-        from save_service import get
-        if service := get(root):
-            service.before()
+        with save_timing.step('baseline'):
+            from save_service import get
+            if service := get(root):
+                service.before()
     return result
+
+
+def working_copy(root):
+    template = ('json({"working" => current_working_copy, "bookmarks" => local_bookmarks.map(|b| b.name()), '
+                '"commit" => commit_id, "change_id" => change_id, "parents" => parents.map(|p| p.commit_id()), '
+                '"empty" => empty}) ++ "\\n"')
+    rows = [json.loads(line) for line in jj(root, 'log', '-r', '(@ | @- | present(main))',
+                                          '--no-graph', '-T', template).splitlines()]
+    working, = (row for row in rows if row['working'])
+    bookmarks = [row['commit'] for row in rows if 'main' in row['bookmarks']]
+    return {**working, 'main': bookmarks[0] if len(bookmarks) == 1 else None}
 
 
 def command_failure(exc):
@@ -174,6 +188,7 @@ def check(entry, declarations, root, *, documents=None):
         raise
     except (ValueError, TypeError, KeyError) as exc:
         raise ProposalError(str(exc)) from exc
+    return candidate, documents
 
 
 def safe_name(name):
@@ -196,6 +211,19 @@ def evidence_paths(answer, draft, root):
         used.add(target)
         paths.append(target)
     return paths
+
+
+def file_evidence(source, target):
+    with save_timing.step('evidence'):
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+        if target.suffix.lower() in ('.jpg', '.jpeg', '.png'):
+            size = target.stat().st_size
+            size_class = 'small' if size < 256 * 1024 else 'medium' if size < 4 * 1024**2 else 'large'
+            with save_timing.step('compression_' + size_class):
+                compress(target)
+        else:
+            compress(target)
 
 
 def payment_value(posting, *, points=False):
@@ -248,6 +276,12 @@ class Transaction:
         self.journal = journal or drafts.folder(draft['id']) / 'transaction.json'
         self.marker = 'Draft: ' + draft['id']
         self.data_candidate = None
+        self.baseline = None
+
+    def clean(self, *, on_main=False):
+        self.baseline = working_copy(self.root)
+        return check_baseline(self.root, self.baseline['empty'] and
+                              (not on_main or self.baseline['parents'] == [self.baseline['main']]))
 
     def save_journal(self, journal):
         tmp = self.journal.with_suffix('.tmp')
@@ -275,8 +309,7 @@ class Transaction:
             while not parent.exists():
                 directories.add(str(parent.relative_to(self.root)))
                 parent = parent.parent
-        identity = json.loads(jj(self.root, 'log', '-r', '@', '--no-graph', '-T',
-                                 'json({"parents" => parents.map(|p| p.commit_id()), "change_id" => change_id})'))
+        identity = self.baseline or working_copy(self.root)
         journal = {'files': files, 'directories': sorted(directories),
                    'operation': jj(self.root, 'op', 'log', '--limit', '1', '--no-graph', '-T', 'id'),
                    'parent': identity['parents'][0], 'change_id': identity['change_id'], 'result': None}
@@ -319,7 +352,8 @@ class Transaction:
         if not self.journal.exists():
             return None
         journal = json.loads(self.journal.read_text())
-        revision = 'description(substring:' + json.dumps(self.marker) + ') & ancestors(@)'
+        revision = (f'description(substring:{json.dumps(self.marker)}) & ancestors(present(main))'
+                    f' & present(change_id({json.dumps(journal["change_id"])}))')
         committed = jj(self.root, 'log', '-r', revision, '--no-graph', '-T', 'commit_id ++ "\n"').splitlines()
         if journal['result'] and committed:
             result = {**journal['result'], 'commit_id': committed[0]}
@@ -327,9 +361,13 @@ class Transaction:
             self.drafts.put(self.draft)
             self.journal.unlink()
             return result
-        parent = jj(self.root, 'log', '-r', '@-', '--no-graph', '-T', 'commit_id')
-        changed = jj(self.root, 'diff', '--name-only').splitlines()
-        if parent != journal['parent'] or set(changed) - journal['files'].keys():
+        from audit_changes import identity
+        parent = identity(self.root, '@-')
+        original = journal['parent']
+        unpublished = (parent['change_id'] == journal['change_id'] and parent['parents'] == [original]
+                       and self.marker in parent['message'].splitlines())
+        changed = jj(self.root, 'diff', '--from', original, '--to', '@', '--name-only').splitlines()
+        if (parent['commit'] != original and not unpublished) or set(changed) - journal['files'].keys():
             raise RuntimeError('Interrupted transaction has later human changes; preserve transaction.json and reconcile manually')
         self.rollback(journal)
         return None
@@ -359,7 +397,7 @@ class Transaction:
                 raise RuntimeError(refusal)
         self.rollback(journal)
 
-    def publish_audit(self, additions, message, lock_fd, *, uploads=None):
+    def publish_audit(self, additions, message, lock_fd, *, uploads=None, lines=None):
         from audit import append, audit_path, line_bytes, records
         uploads = uploads or {}
         suffix = {}
@@ -371,14 +409,13 @@ class Transaction:
         if files.keys() != uploads.keys() or any(t.exists() or any(
                 p.is_symlink() for p in [t, *t.parents] if p.is_relative_to(self.root)) for t in targets):
             raise ValueError('Unsafe review evidence destination')
+        if self.baseline is None and not self.clean():
+            raise RuntimeError('Working copy changed before the audit append')
         journal = self.snapshot([self.root / path for path in suffix.keys() | files.keys()])
         journal['audit_suffix'] = suffix
         journal['audit_files'] = files
         self.save_journal(journal)
         from audit_changes import identity
-        baseline = identity(self.root, '@')
-        if jj(self.root, 'diff', '--summary'):
-            raise RuntimeError('Working copy changed before the audit append')
         directory = os.open(self.journal.parent, os.O_RDONLY)
         try:
             os.fsync(directory)
@@ -396,10 +433,10 @@ class Transaction:
                     output.flush()
                     os.fsync(output.fileno())
                 staged.replace(target)
-            current = records(self.root)
+            current = records(self.root) if lines is None else lines
             for row in additions:
                 append(self.root, row, lines=current)
-            commit = self.verified_commit(lock_fd, message, audit_only=True, snapshot=baseline, audit_before=before)
+            commit = self.verified_commit(lock_fd, message, audit_only=True, snapshot=self.baseline, audit_before=before)
         except Exception:
             self.recover_audit(identity(self.root, 'main')['commit'])
             raise
@@ -426,19 +463,47 @@ class Transaction:
         if job := get(self.root):
             job.activate(getattr(completed, 'data_candidate', self.data_candidate))
 
-    def prepare(self, answer, *, person=None, check_source=None):
+    def preview_stamp(self):
+        from store import file_signature, store_signature
+        prices = self.root/'data/prices/mutual-funds.prices'
+        try:
+            return (store_signature(self.root),
+                    file_signature([APPLICATION/'schema/currencies.json', *([prices] if prices.exists() else [])]))
+        except OSError:
+            return None
+
+    def prepared_add(self, answer, *, person, documents=None, stamp=None, consume=False):
+        """Transfer one preview to the worker only if its locked inputs still match."""
+        from proposal_consent import proposal_hash
+        if stamp is None and documents is None:
+            stamp = self.preview_stamp()
+        key = (stamp, proposal_hash(answer), person, self.draft['files'])
+        with self.drafts.mutex:
+            cached = self.drafts.prepared_adds.pop(self.draft['id'], None)
+        if stamp is not None and cached and cached[0] == key:
+            prepared = cached[1]
+        else:
+            prepared = self.prepare(answer, person=person, documents=documents)
+        if not consume and stamp is not None and stamp == self.preview_stamp():
+            with self.drafts.mutex:
+                self.drafts.prepared_adds[self.draft['id']] = (key, prepared)
+                while len(self.drafts.prepared_adds) > 8:
+                    self.drafts.prepared_adds.popitem(last=False)
+        return prepared
+
+    def prepare(self, answer, *, person=None, check_source=None, documents=None):
         """Pure preview: schema, conversion, declarations, the JSON strict check in scratch.
 
-        Caller holds the draft mutex when retaining the result. Apply repeats this
+        Caller holds the draft mutex when retaining the result. Apply checks it
         under the ledger lock; consent binds the complete wire proposal. ``person`` says
         whether ``answer`` is the person's own form (the hand form, a correction or a
         receipt reading) rather than the agent's answer; by default, whether the person
         finished the draft. Agent answers are always checked with the answer model.
         """
         with save_timing.step('prepare'):
-            return self._prepare(answer, bool(self.draft.get('finished_by')) if person is None else person, check_source)
+            return self._prepare(answer, bool(self.draft.get('finished_by')) if person is None else person, check_source, documents)
 
-    def _prepare(self, answer, form, check_source):
+    def _prepare(self, answer, form, check_source, documents):
         from answers import AnswerError, check as check_answer
         from proposal_consent import proposal_hash
         from answers import person_amounts
@@ -451,32 +516,42 @@ class Transaction:
             raise ProposalError(str(exc)) from None
         if checked['status'] != 'ready' or not checked['entry']:
             raise ProposalError('A complete ready entry is required')
-        documents = load(self.root)
+        documents = load(self.root) if documents is None else documents
         entry, declarations, new = to_store(checked, self.root, len(self.draft['files']), documents=documents)
+        accounts_path = self.root/'data/accounts.json'
+        existing = documents[accounts_path]['accounts']
+        declarations_changed = declarations != documents[accounts_path]
         if self.draft.get('correction'):
             from corrections import prepare_replacement, safe_evidence
-            prepare_replacement(self.settings, self.draft, entry, declarations, check_source=check_source or safe_evidence)
+            replacement = prepare_replacement(self.settings, self.draft, entry, declarations,
+                                              documents=documents, check_source=check_source or safe_evidence)
         else:
-            check(entry, declarations, self.root, documents=documents)
-        existing = documents[self.root/'data/accounts.json']['accounts']
+            entry, documents = check(entry, declarations, self.root, documents=documents)
+            replacement = None
         roots = {a.split(':')[0] for a in existing}
         return dict(entry=entry, declarations=declarations, new_accounts=new,
                     new_roots=[a for a in new if a.split(':')[0] not in roots],
-                    proposal_hash=proposal_hash(answer), documents=documents)
+                    proposal_hash=proposal_hash(answer), documents=documents,
+                    declarations_changed=declarations_changed, replacement=replacement)
 
-    def publish(self, documents, record, result, lock_fd, message, *, copies=(), moves=(), removals=(), audit_lines=None):
+    def publish(self, documents, record, result, lock_fd, message, *, copies=(), moves=(), removals=(), audit_lines=None,
+                checked_changes=None):
         """Publish a replacement/merge through the same checked recovery boundary."""
         from audit import append, audit_path
         from replacements import check_documents
-        with save_timing.step('prepare'):
-            check_documents(documents, self.root)
-        paths=[*store_paths(self.root), *documents, self.root/'expense_ledger.ledger', audit_path(self.root,record)]
+        if checked_changes is None:
+            with save_timing.step('prepare'):
+                check_documents(documents, self.root)
+            paths = [*store_paths(self.root), *documents]
+        else:
+            documents = checked_changes
+            paths = list(documents)
+        paths += [self.root/'expense_ledger.ledger', audit_path(self.root,record)]
         paths += [p for pair in moves for p in pair] + [target for source,target in copies] + list(removals)
         journal=self.snapshot(list(dict.fromkeys(paths)))
         try:
             for source,target in copies:
-                target.parent.mkdir(parents=True,exist_ok=True)
-                shutil.copyfile(source,target);compress(target)
+                file_evidence(source,target)
             for source,target in moves:
                 target.parent.mkdir(parents=True,exist_ok=True)
                 source.rename(target)
@@ -513,21 +588,24 @@ class Transaction:
         from audit import append, audit_path, records
         audit_lines = records(self.root)
         audit_record = draft_event(self.draft, 'added')
-        journal = self.snapshot([audit_path(self.root, audit_record), *store_paths(self.root), self.root / 'data/expenses' / (entry['date'][:4] + '.json'),
-                                 self.root / 'expense_ledger.ledger', *targets])
-        try:
-            for file, target in zip(self.draft['files'], targets):
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(self.drafts.folder(self.draft['id']) / 'files' / file['name'], target)
-                compress(target)
-            dump(self.root / 'data/accounts.json', declarations)
-            documents[self.root/'data/accounts.json'] = declarations
-            identity = add_entry(entry, root=self.root, documents=documents)
-            from rules_service import addition_effects
+        from rules_service import addition_effects
+        expense_path = self.root / 'data/expenses' / (entry['date'][:4] + '.json')
+        changes = {expense_path: documents[expense_path]}
+        if prepared['declarations_changed']:
+            changes[self.root/'data/accounts.json'] = declarations
+        identity = entry['id']
+        with save_timing.step('rules'):
             recurring = addition_effects(self.root, identity, self.draft, documents=documents, lines=audit_lines,
                                          billing_period=answer.get('billing-period') if targets else None,
-                                         update_rule=prepared.get('update_rule', False))
-            entry=next(e for e in entries(documents) if e['id']==identity)
+                                         update_rule=prepared.get('update_rule', False), persist=False)
+        if recurring['rule_changes']:
+            changes[self.root/'data/forecast.json'] = documents[self.root/'data/forecast.json']
+        journal = self.snapshot([audit_path(self.root, audit_record), *changes, self.root / 'expense_ledger.ledger', *targets])
+        try:
+            for file, target in zip(self.draft['files'], targets):
+                file_evidence(self.drafts.folder(self.draft['id']) / 'files' / file['name'], target)
+            for path, value in changes.items():
+                dump(path, value)
             result = dict(outcome='ready', entry_id=identity, description=entry['description'],
                           new_accounts=new, sources=entry['evidence'], **payment(entry,declarations['accounts']))
             if recurring['rule'] or recurring['resume_rules']:

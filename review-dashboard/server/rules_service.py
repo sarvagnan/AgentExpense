@@ -128,6 +128,12 @@ class StatementPayments:
         self.by_rule.setdefault(rule['id'],{})[entry['id']]=entry
         self.rule_by_id[rule['id']]=rule
 
+    def has_occurrence(self, rule, accounts, period, *, exclude=None):
+        return any(e['id'] != exclude and (
+            e['rule'] == dict(id=rule['id'],occurrence=period) or
+            not e['rule'] and period_for(rule,e['date']) == period
+        ) for e in self.history(rule, accounts))
+
 
 RULE_CHOICES = ('This payment only', 'Update the rule too')
 
@@ -200,9 +206,10 @@ def addition_effects(root, entry_id, draft, *, documents=None, lines=None, persi
         # The proposal is frozen at queue time; concurrent edits must be reviewed.
         if digest(rule)!=draft['usual_rule_hash']: raise ValueError('The rule changed; choose Add as usual again')
         period=usual['occurrence']
-        duplicates=[e for e in actual if e['id']!=entry_id and (e['rule']==dict(id=rule['id'],occurrence=period) or
-                    not e.get('rule') and same_payment(e,rule,accounts) and period_for(rule,e['date'])==period)]
-        if duplicates and not usual['another_anyway']: raise ValueError('This period already has a payment; choose Add another anyway')
+        with read_only_pass():
+            batch = StatementPayments(actual, rules, accounts)
+        if not usual['another_anyway'] and batch.has_occurrence(rule, accounts, period, exclude=entry_id):
+            raise ValueError('This period already has a payment; choose Add another anyway')
         link=rule
         update_rule = usual['update_rule']
     else:
@@ -406,7 +413,10 @@ def queue_usual(settings, drafts, draft, body):
         return draft
     if draft['state'] not in ('editing','queued','failed','question') or draft.get('claim'): raise ValueError('This draft cannot add a usual payment now')
     policy(settings)
-    documents=load(settings.ledger); rule=next((r for r in documents[settings.ledger/'data/forecast.json'] if r['id']==body.get('rule_id')),None)
+    tx = Transaction(settings,drafts,draft)
+    stamp = tx.preview_stamp()
+    documents=load(settings.ledger); rules=documents[settings.ledger/'data/forecast.json']
+    rule=next((r for r in rules if r['id']==body.get('rule_id')),None)
     if not rule or not active(rule) or rule['id'] in draft.get('declined_rules',[]): raise ValueError('Choose an active rule that has not been declined')
     version = digest(rule)
     if body.get('version') not in (None, version):
@@ -416,19 +426,22 @@ def queue_usual(settings, drafts, draft, body):
     day=body.get('date') or (draft.get('pieces') or {}).get('fields',{}).get('date',{}).get('value') or (context or draft)['client_time'][:10]
     if not isinstance(day,str) or date.fromisoformat(day).isoformat()!=day: raise ValueError('Choose a calendar payment date')
     effective=deepcopy(body);check=None
+    ignored=ignored_entries(records(settings.ledger))
+    actual=[e for e in entries(documents) if e['id'] not in ignored]
+    accounts=documents[settings.ledger/'data/accounts.json']['accounts']
+    with read_only_pass():
+        payments=StatementPayments(actual,rules,accounts)
     if rule['amount'] == 'varies':
         if rule['bill']:
             effective['amount']=rule['bill']['amount']
         elif not body.get('amount'): raise ValueError('Needs an amount')
-        ignored=ignored_entries(records(settings.ledger))
-        actual=[e for e in entries(documents) if e['id'] not in ignored]
-        check=amount_check(rule,effective['amount'],actual,documents[settings.ledger/'data/accounts.json']['accounts'])
+        check=amount_check(rule,effective['amount'],payments.history(rule,accounts),accounts)
         if check and not body.get('amount_anyway'): raise AmountCheck(check)
     from transactions import safe_name
     proposal,estimated=wire_proposal(rule,day,[safe_name(f['original_name'].rsplit('.',1)[0]) for f in draft['files']],settings.ledger,effective)
     if check: proposal['doubts'].append(amount_doubt(check))
     try:
-        Transaction(settings,drafts,draft).prepare(proposal)
+        tx.prepared_add(proposal,person=False,documents=documents,stamp=stamp)
     except BalanceRefusal as exc:
         if draft.get('saved_at') is None: drafts.save_time(draft,body.get('client_time'),body.get('client_zone'))
         draft.update(state='failed',refusal=exc.refusal,error=str(exc),last_proposal=proposal,proposal=None)
@@ -438,11 +451,8 @@ def queue_usual(settings, drafts, draft, body):
         drafts.put(draft)
         raise
     period=rule['bill']['occurrence'] if rule['bill'] else period_for(rule,day)
-    ignored=ignored_entries(records(settings.ledger))
-    already=[e for e in entries(documents) if e['id'] not in ignored and e['rule']==dict(id=rule['id'],occurrence=period)]
-    # Also recognise old unlinked payments in this bucket, so stale rules cannot double-book.
-    already += [e for e in entries(documents) if e['id'] not in ignored and not e.get('rule') and same_payment(e,rule,documents[settings.ledger/'data/accounts.json']['accounts']) and period_for(rule,e['date'])==period]
-    if already and not body.get('another_anyway'): raise ValueError('This period already has a payment; choose Add another anyway')
+    if not body.get('another_anyway') and payments.has_occurrence(rule,accounts,period):
+        raise ValueError('This period already has a payment; choose Add another anyway')
     from agent import now
     if draft.get('saved_at') is None: drafts.save_time(draft,body.get('client_time'),body.get('client_zone'))
     draft.update(usual_payment=dict(rule_id=rule['id'],occurrence=period,request_hash=request_hash,estimated=estimated,update_rule=body.get('update_rule',False),another_anyway=body.get('another_anyway',False),remember_account=body.get('remember_account',False)),

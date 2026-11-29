@@ -12,6 +12,7 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+- Save Add, Usual, Edit, Review Keep and Settings with fewer repeated checks and report intake, queue, evidence and response timings in the server log.
 - The optional Rust wheel checks journal postings, confirmed balances, statement membership and price coverage during saves, with Python fallback when the wheel cannot run.
 
 - Rehearse a format 2 ledger in SQLite with `make rehearse-sqlite` and opt into indexed account, rule preview and Review entry reads with `EXPENSES_STORE_READS=sqlite`.

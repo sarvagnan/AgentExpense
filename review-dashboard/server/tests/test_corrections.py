@@ -549,15 +549,15 @@ class CorrectionTests(Fixture):
         dirty=self.ledger/'owner-work.txt';dirty.write_text('Unfinished owner work')
         drafts=Drafts(self.ledger);worker=Worker(self.settings,drafts);worker.retry_interval=.01
         observed=threading.Event();results=[];errors=[]
-        original_clean=clean
-        def check(root):
-            result=original_clean(root)
+        original_clean=Transaction.clean
+        def check(transaction):
+            result=original_clean(transaction)
             if not result: observed.set()
             return result
         def run():
             try:results.append(worker.call(lambda:apply(self.settings,e['id'],secrets.token_hex(16),body)))
             except Exception as exc:errors.append(exc)
-        with patch('corrections.clean',side_effect=check),patch.object(worker.daily_refresh,'tick'):
+        with patch.object(Transaction,'clean',new=check),patch.object(worker.daily_refresh,'tick'):
             worker.start();thread=threading.Thread(target=run);thread.start()
             try:
                 self.assertTrue(observed.wait(5));self.assertTrue(thread.is_alive());dirty.unlink();thread.join(180)

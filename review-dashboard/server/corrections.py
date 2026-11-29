@@ -4,7 +4,7 @@ import json
 import logging
 import re
 
-from transactions import Transaction, LedgerBusy, clean, refresh, evidence_paths
+from transactions import Transaction, LedgerBusy, refresh, evidence_paths
 from replacements import (entry_hash, require_version, replace_entry, statement_locked,
                           correction_locks, check_documents, move_evidence, safe_evidence, correction_rules)
 from currency_settings import SettingsRecords
@@ -107,8 +107,8 @@ def open_form(settings, drafts, entry_id, *, review=None):
         return draft
 
 
-def prepare_replacement(settings, draft, editable, declarations, *, check_source=safe_evidence):
-    root=settings.ledger; documents=load(root);info=draft['correction']
+def prepare_replacement(settings, draft, editable, declarations, *, documents, check_source=safe_evidence):
+    root=settings.ledger; documents=dict(documents);info=draft['correction']
     before=next((e for e in entries(documents) if e['id']==info['entry_id']),None)
     require_version(before,info['version'])
     # Preserve fields not offered by the form, including membership and assertions.
@@ -132,13 +132,14 @@ def prepare_replacement(settings, draft, editable, declarations, *, check_source
     if required_sources-set(sources): raise ValueError('Keep the filed statement source attached to this entry')
     after['evidence']=list(sources)
     documents[root/'data/accounts.json']=declarations
+    documents[root/'data/forecast.json']=deepcopy(documents[root/'data/forecast.json'])
     after=replace_entry(documents,root,before,after,expected=info['version'])
     rule_result=correction_rules(documents,root,before,after)
     check_documents(documents,root,candidate=after)
     return documents,before,after,rule_result
 
 
-def apply(settings, entry_id, op_id, body, *, drafts=None, actor='user', trailer=None, prepare_receipt=None):
+def apply(settings, entry_id, op_id, body, *, drafts=None, actor='user', trailer=None, prepare_receipt=None, defer=None):
     if not re.fullmatch('[0-9a-f]{32}',op_id) or not re.fullmatch('[0-9a-f]{16}',entry_id): raise ValueError('Invalid correction identity')
     allowed={'version','proposal','sources','reason','approved_accounts','draft_id','receipt','review_issue_id','review_suggestion_id'}
     if not isinstance(body,dict) or set(body)-allowed: raise ValueError('Unknown correction field')
@@ -146,6 +147,8 @@ def apply(settings, entry_id, op_id, body, *, drafts=None, actor='user', trailer
     from audit import TEXT, reject_invisible
     reject_invisible(body.get('reason', ''), 'reason', allow=TEXT, strict_lines=True)
     root=settings.ledger;store=CorrectionRecords(root)
+    draft=dict(id=op_id,files=[])
+    tx=Transaction(settings,store,draft)
     with ledger_lock(root) as fd:
         policy(settings)
         for folder in store.root.iterdir():
@@ -161,7 +164,7 @@ def apply(settings, entry_id, op_id, body, *, drafts=None, actor='user', trailer
                 matches = prior.get('request_hash') == digest(dict(entry_id=entry_id,body=body))
             if not matches or 'result' not in prior: raise ValueError('An earlier correction may already be saved. Open the saved entry and compare it before saving newer edits.')
             return {**prior['result'],'audit_id':prior['id'],'replayed':True}
-        if not clean(root): raise LedgerBusy('Waiting for a clean ledger before correcting this entry')
+        if not tx.clean(): raise LedgerBusy('Waiting for a clean ledger before correcting this entry')
         documents=load(root);before=next((e for e in entries(documents) if e['id']==entry_id),None)
         if prepare_receipt and before is not None:
             # Compare and build the receipt correction under the same lock as the write.
@@ -173,7 +176,7 @@ def apply(settings, entry_id, op_id, body, *, drafts=None, actor='user', trailer
         link = save_link(lines, body, 'entry', entry_id, entry_hash(before) if before else None, body.get('proposal'),
                          extras=bool(before and body.get('sources', before['evidence']) != before['evidence']))
         require_version(before,body.get('version'))
-        draft=dict(id=op_id,files=[],hand_form=body.get('proposal'),correction=dict(entry_id=entry_id,version=body['version'],sources=body.get('sources',before['evidence'])))
+        draft.update(hand_form=body.get('proposal'),correction=dict(entry_id=entry_id,version=body['version'],sources=body.get('sources',before['evidence'])))
         if body.get('draft_id'):
             if drafts is None: raise ValueError('Attachments require the draft service')
             uploaded=drafts.get(body['draft_id'])
@@ -184,10 +187,9 @@ def apply(settings, entry_id, op_id, body, *, drafts=None, actor='user', trailer
                 raise ValueError(STALE)
             draft['files']=deepcopy(uploaded['files'])
         draft['finished_by']=dict(actor='user',reason='correction')
-        tx=Transaction(settings,store,draft)
-        prepared=tx.prepare(body['proposal'],person=True)
+        prepared=tx.prepare(body['proposal'],person=True,documents=documents)
         if set(body.get('approved_accounts',[]))!=set(prepared['new_accounts']): raise ValueError('Tick every new account before correcting')
-        docs,before,after,rule_result=prepare_replacement(settings,draft,prepared['entry'],prepared['declarations'])
+        docs,before,after,rule_result=prepared['replacement']
         targets=evidence_paths(body['proposal'],draft,root)
         after['evidence'].extend(str(t.relative_to(root)) for t in targets)
         moves=move_evidence(docs,root,before,after)
@@ -207,14 +209,22 @@ def apply(settings, entry_id, op_id, body, *, drafts=None, actor='user', trailer
         message='\n'.join([f"Edit {after['description']} via dashboard",'',f'Entry: {entry_id}','Changed: '+'; '.join(f'{key}: {one(before.get(key))} → {one(after.get(key))}' for key in changed),'Reason: '+one(body.get('reason','')),'Rule: '+rule_text,'Evidence: '+(', '.join(evidence) or 'none'),f'Draft: {op_id}',trailer or 'Added-by: user (correction)'])
         store.put(draft)
         copies=[(drafts.folder(body['draft_id'])/'files'/file['name'],target) for file,target in zip(draft['files'],targets)]
-        result=tx.publish(docs,record,result,fd,message,copies=copies,moves=moves)
+        writes={path: value for path,value in docs.items() if value != documents.get(path)}
+        result=tx.publish(docs,record,result,fd,message,copies=copies,moves=moves,checked_changes=writes,audit_lines=lines)
         if body.get('draft_id') and drafts:
             uploaded=drafts.get(body['draft_id']);drafts.completed(uploaded,dict(outcome='ready',**result))
     if drafts:
         from transactions import payment
-        with drafts.mutex:
-            for saved in drafts.all():
-                if (saved.get('result') or {}).get('entry_id')==entry_id:
-                    saved['result'].update(description=after['description'],sources=after['evidence'],**payment(after,docs[root/'data/accounts.json']['accounts']))
-                    drafts.put(saved)
+        def project():
+            fields = dict(description=after['description'], sources=after['evidence'],
+                          **payment(after,docs[root/'data/accounts.json']['accounts']))
+            with drafts.mutex:
+                for saved in drafts.all():
+                    if (saved.get('result') or {}).get('entry_id')==entry_id:
+                        saved['result'].update(fields)
+                        drafts.put(saved)
+        if defer is None:
+            project()
+        else:
+            defer(project)
     return refresh(settings,result)

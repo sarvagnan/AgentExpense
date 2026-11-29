@@ -16,7 +16,7 @@ from ledger_lock import ledger_lock
 from replacements import entry_hash, safe_evidence
 from rules_service import EDIT_FIELDS, digest, ignored_entries, prepare_edit
 from store import entries, load
-from transactions import LedgerBusy, Transaction, clean, reject_invisible
+from transactions import LedgerBusy, Transaction, reject_invisible
 
 import answers
 import audit
@@ -280,7 +280,7 @@ def recover_owner(tx):
 def owner_records(tx):
     root = tx.root
     recover_owner(tx)
-    if not clean(root) or identity(root, '@-')['commit'] != identity(root, 'main')['commit']:
+    if not tx.clean(on_main=True):
         raise LedgerBusy('Waiting for a clean ledger before saving the decision')
     tx.journal.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     return audit.records(root)
@@ -303,7 +303,7 @@ def keep(settings, issue_id, operation_id, note):
             raise ValueError('This review issue is already closed or unavailable')
         row = audit.event('review-resolution', operation_id=operation_id, review_issue_id=issue_id, actor='user',
                           **({'note': note} if note else {}))
-        tx.publish_audit([row], 'Keep as is after weekly review', fd)
+        tx.publish_audit([row], 'Keep as is after weekly review', fd, lines=rows)
         return dict(audit_id=row['id'])
 
 

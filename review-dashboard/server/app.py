@@ -282,6 +282,8 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
 
     @app.middleware('http')
     async def access(request: Request, call_next):
+        if request.method == 'POST':
+            save_timing.request_started.set(time.perf_counter())
         # Accept both direct base-prefixed requests and Tailscale's stripped paths.
         base = settings.base_path.rstrip('/')
         path = request.scope['path']
@@ -340,6 +342,7 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
         draft.pop('refusal', None)
         draft.update(state='queued', queued_at=(draft.get('queued_at') or now()) if draft.get('usual_payment') or draft.get('bill_request') else now(), error=None, waiting=None, proposal=proposal, answer_failures=0, consecutive_timeouts=0)
         drafts.put(draft)
+        drafts.save_requests[draft['id']] = save_timing.queued()
         worker.wake.set()
         return public(draft)
 
@@ -366,7 +369,8 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
 
     def public_many(values):
         values = list(values)
-        if not any(isinstance(d.get('result'), dict) and d['result'].get('audit_id') for d in values):
+        if not any(isinstance(d.get('result'), dict) and d['result'].get('audit_id') and
+                   d['result'].get('resume_rules') for d in values):
             return [public(d, receipt_lines=False) for d in values]
         from audit import records
         deadline = time.monotonic() + 1
@@ -448,7 +452,7 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
         with ledger_lock(settings.ledger), drafts.mutex:
             draft = get(identity)
             from add_intake import interpret
-            if any(f['kind']=='statement' for f in interpret(settings,drafts,draft)['files']):
+            if draft['files'] and any(f['kind']=='statement' for f in interpret(settings,drafts,draft)['files']):
                 raise HTTPException(409,'Use Continue to read this statement before applying its rows')
             try: queue_usual(settings, drafts, draft, body)
             except AmountCheck as exc:
@@ -458,6 +462,8 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
                 return public(draft)
             except (ValueError, TypeError, KeyError, ArithmeticError) as exc:
                 raise HTTPException(409, error_detail(exc)) from exc
+            if draft['state'] == 'queued':
+                drafts.save_requests.setdefault(identity, save_timing.queued())
             worker.wake.set()
             return public(draft)
 
@@ -481,7 +487,11 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
                 if draft['state']!='added':
                     draft['correction_save']=operation_id
                     drafts.put(draft)
-        try: return worker.call(lambda: apply(settings,entry_id,operation_id,body,drafts=drafts), kind='edit')
+        projections = []
+        defer = projections.append if worker.thread else None
+        try:
+            return worker.call(lambda: apply(settings,entry_id,operation_id,body,drafts=drafts,defer=defer),
+                               kind='edit',after_reply=projections)
         except (ValueError,TypeError,KeyError,ArithmeticError,FileNotFoundError) as exc:
             if identity:
                 with ledger_lock(settings.ledger), drafts.mutex:
@@ -913,6 +923,8 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
     @app.get('/api/drafts/{identity}/files/{file_id}')
     def read_file(identity: str, file_id: str):
         draft = get(identity)
+        if draft['state'] == 'added' and not draft.get('statement_file'):
+            raise HTTPException(404, 'Unknown file')
         file = next((f for f in draft['files'] if f['id'] == file_id), None)
         path = drafts.folder(identity) / 'files' / file['name'] if file else None
         if not path or not path.is_file() or path.is_symlink():
@@ -1205,7 +1217,7 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
             proposal=draft.get('hand_form')
             if not proposal or body.get('proposal_hash') != proposal_hash(proposal):
                 raise HTTPException(409,'The form changed; check it again')
-            checked=preview(settings,drafts,draft,proposal)
+            checked=preview(settings,drafts,draft,proposal,submit=True)
             if not checked['ok']: raise HTTPException(422,checked.get('refusal') or checked['checks'][0])
             accounts=body.get('approved_accounts',[])
             if not isinstance(accounts,list) or set(accounts)!=set(checked['new_accounts']):
@@ -1220,7 +1232,9 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
             draft.pop('refusal', None)
             # Retain the original FIFO position. Human proposals bypass agent pauses.
             draft.update(state='queued',queued_at=draft.get('queued_at') or now(),proposal=proposal,error=None,waiting=None)
-            drafts.put(draft);worker.wake.set()
+            drafts.put(draft)
+            drafts.save_requests[identity] = save_timing.queued()
+            worker.wake.set()
             return public(draft)
 
     @app.get('/api/drafts/{identity}/edit-status')

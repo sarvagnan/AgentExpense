@@ -45,11 +45,11 @@ def replace_entry(documents, root, before, after, *, expected, remove=None, remo
     old_rows=documents[root/'data/expenses'/f"{before['date'][:4]}.json"]
     old_index=next(i for i,e in enumerate(old_rows) if e['id']==before['id'])
     old_prefix=old_rows[:old_index]
-    for path, rows in documents.items():
-        if path.parent.name == 'expenses':
-            rows[:] = [e for e in rows if e['id'] not in {before['id'], (remove or {}).get('id')}]
+    affected = {root/'data/expenses'/f"{e['date'][:4]}.json" for e in (before, remove) if e}
+    for path in affected:
+        documents[path] = [e for e in documents[path] if e['id'] not in {before['id'], (remove or {}).get('id')}]
     path = root/'data/expenses'/f"{after['date'][:4]}.json"
-    rows = documents.setdefault(path, [])
+    rows = documents[path] = list(documents.get(path, []))
     # Preserve same-day order for statement assertions.
     index = next((i for i,e in enumerate(rows) if e['date'] > after['date']),len(rows))
     if before['date']==after['date']:

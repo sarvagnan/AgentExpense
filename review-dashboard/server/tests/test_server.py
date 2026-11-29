@@ -219,17 +219,17 @@ class SafetyTests(Fixture):
         before = self.bytes()
         parent = self.jj('log', '-r', '@-', '--no-graph', '-T', 'commit_id')
         import transactions
-        original_add = transactions.add_entry
-        def fail_after_check(*args, **kwargs):
-            if kwargs.get('dry_run'):
-                return original_add(*args, **kwargs)
-            raise RuntimeError('injected failure after filing/accounts')
+        original_dump = transactions.dump
+        def fail_after_write(path, value):
+            original_dump(path, value)
+            if path.parent.name == 'expenses':
+                raise RuntimeError('injected failure after filing and writing the expense')
         rollback=Transaction.rollback
         def assert_exact_rollback(transaction,journal):
             rollback(transaction,journal)
             self.assertEqual(self.bytes(),before)
             self.assertEqual(self.jj('log','-r','@-','--no-graph','-T','commit_id'),parent)
-        with patch('transactions.Transaction.rollback',new=assert_exact_rollback), patch('transactions.add_entry', side_effect=fail_after_check):
+        with patch('transactions.Transaction.rollback',new=assert_exact_rollback), patch('transactions.dump', side_effect=fail_after_write):
             with self.client() as client:
                 identity = self.create(client)
                 self.save(client, identity)
@@ -333,6 +333,29 @@ class SafetyTests(Fixture):
                 (self.ledger / 'data/accounts.json').write_text('{}')
                 self.assertIsNone(transaction.recover())
             self.assertEqual((self.ledger / 'data/accounts.json').read_bytes(), before)
+
+    def test_unpublished_add_is_rolled_back_on_recovery(self):
+        with self.client(worker=False) as client:
+            identity = self.create(client)
+            self.save(client, identity)
+            drafts = client.app.state.drafts
+            tx = Transaction(self.settings, drafts, drafts.get(identity))
+            path = self.ledger / 'data/accounts.json'
+            self.checkpoint('Earlier fictional outcome\n\n' + tx.marker)
+            before = self.jj('log', '-r', 'main', '--no-graph', '-T', 'commit_id')
+            original = path.read_bytes()
+            with ledger_lock(self.ledger):
+                self.assertTrue(tx.clean())
+                journal = tx.snapshot([path])
+                path.write_bytes(original + b'\n')
+                journal['result'] = {'outcome': 'ready'}
+                tx.save_journal(journal)
+                self.jj('commit', '-m', tx.marker)
+                self.assertIsNone(tx.recover())
+            self.assertEqual(path.read_bytes(), original)
+            self.assertEqual(self.jj('log', '-r', '@-', '--no-graph', '-T', 'commit_id'), before)
+            self.assertNotIn('committed_result', drafts.get(identity))
+            self.assertFalse(tx.journal.exists())
 
     def test_interrupted_journal_preserves_later_human_work(self):
         with self.client(worker=False) as client:

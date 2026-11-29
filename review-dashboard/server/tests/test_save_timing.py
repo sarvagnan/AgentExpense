@@ -41,6 +41,28 @@ def captured():
 
 
 class SaveTimingTests(Fixture):
+    def test_hand_preview_rechecks_changed_validation_inputs_under_lock(self):
+        from drafts import Drafts
+        from ledger_lock import ledger_lock
+        from store import dump, read_json
+        from support import ready
+        from transactions import ProposalError, Transaction
+
+        drafts = Drafts(self.ledger)
+        tx = Transaction(self.settings, drafts, drafts.create())
+        form = ready(new=False)
+        form['attachment-names'] = []
+        preview = tx.prepared_add(form, person=True)
+        with ledger_lock(self.ledger):
+            self.assertIs(tx.prepared_add(form, person=True, consume=True), preview)
+            tx.prepared_add(form, person=True)
+            path = self.ledger/'data/accounts.json'
+            accounts = read_json(path)
+            accounts['accounts']['Assets:Cash']['currency'] = 'USD'
+            dump(path, accounts)
+            with self.assertRaisesRegex(ProposalError, 'needs the amount charged'):
+                tx.prepared_add(form, person=True, consume=True)
+
     def test_live_save_after_plain_new(self):
         from store import read_json
         for count in (1, 2):
@@ -111,6 +133,9 @@ commit.commit(Path(sys.argv[1]),'Crash before startup',actor='user')
         self.assertLessEqual(steps['journal'] + steps['store_check'], steps['verify'] + .0002)  # four-decimal rounding
         self.assertLessEqual(steps['schema'] + steps['strict_check'], steps['store_check'] + .0002)
         self.assertLessEqual(steps['commit'], line['total'])
+        accounted = sum(steps[name] for name in ('intake', 'before_snapshot', 'snapshot',
+                                                'candidate_write', 'commit', 'response_tail'))
+        self.assertAlmostEqual(accounted, line['total'], delta=.0005)
         self.assertNotIn('data', steps, 'Background builds do not delay the save')
         self.assertEqual(list(steps), [s for s in save_timing.STEPS if s in steps])
         text = json.dumps(self.ledger_bytes(), default=lambda b: b.decode('utf-8', 'replace'))
@@ -138,6 +163,8 @@ commit.commit(Path(sys.argv[1]),'Crash before startup',actor='user')
         self.assertLessEqual(VERIFY_STEPS | {'pickup', 'agent', 'prepare', 'lock_wait'}, set(line['steps']))
         self.assertLess(line['steps']['pickup'], 60)
         self.assertLessEqual(line['steps']['agent'] + line['steps']['commit'], line['total'])
+        self.assertIn('evidence', line['steps'])
+        self.assertIn('compression_small', line['steps'])
 
     def test_unpublished_parent_is_published_with_the_settings_save(self):
         from currency_settings import update_name

@@ -23,19 +23,29 @@ def prefill(settings, draft):
                     'attachment-names': [safe_name(f['original_name'].rsplit('.',1)[0]) for f in draft['files']], 'explanation': None}, settings.ledger)
 
 
-def preview(settings, drafts, draft, form):
+def preview(settings, drafts, draft, form, *, submit=False):
     # Persist invalid forms too; release and expiry must never lose typed work.
     from store import load
     form=deepcopy(form)
-    existing=load(settings.ledger)[settings.ledger/'data/accounts.json']['accounts']
-    if isinstance(form.get('entry'),dict) and isinstance(form['entry'].get('postings'),list) and all(isinstance(p,dict) and isinstance(p.get('account'),str) for p in form['entry']['postings']):
-        form['new-accounts']=sorted({p.get('account','') for p in form['entry']['postings']} - set(existing) - {''})
+    tx = Transaction(settings, drafts, draft)
+    stamp = tx.preview_stamp() if not draft.get('correction') else None
+    documents = None
+    with drafts.mutex:
+        cached = drafts.prepared_adds.get(draft['id'])
+    if not (submit and stamp is not None and cached and cached[0] == (stamp, proposal_hash(form), True, draft['files'])):
+        documents = load(settings.ledger)
+        existing=documents[settings.ledger/'data/accounts.json']['accounts']
+        if isinstance(form.get('entry'),dict) and isinstance(form['entry'].get('postings'),list) and all(isinstance(p,dict) and isinstance(p.get('account'),str) for p in form['entry']['postings']):
+            form['new-accounts']=sorted({p.get('account','') for p in form['entry']['postings']} - set(existing) - {''})
     draft['hand_form'] = form
     draft.pop('account_consent', None)
     draft.pop('hand_checks', None)
     drafts.put(draft)
     try:
-        prepared = Transaction(settings, drafts, draft).prepare(form, person=True)
+        if draft.get('correction'):
+            prepared = tx.prepare(form, person=True, documents=documents)
+        else:
+            prepared = tx.prepared_add(form, person=True, documents=documents, stamp=stamp)
         unchanged=draft.get('correction') and form==__import__('corrections').wire_entry(settings,draft['correction']['before']) and draft['correction'].get('sources',[])==draft['correction']['before']['evidence']
         result = dict(ok=not unchanged, unchanged=bool(unchanged), checks=['No changes yet'] if unchanged else ['The entry balances and its accounts and amounts are valid'], new_accounts=prepared['new_accounts'], proposal_hash=prepared['proposal_hash'])
     except BalanceRefusal as exc:

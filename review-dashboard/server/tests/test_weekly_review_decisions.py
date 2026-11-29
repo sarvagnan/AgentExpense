@@ -203,6 +203,70 @@ class WeeklyReviewDecisionTests(Fixture):
         self.assertEqual(audit_by_id[kept.json()['audit_id']]['review_issue_id'], keep_issue)
         self.assertNotIn(kept.json()['audit_id'], {r['id'] for r in audit.unreviewed(audit.records(self.ledger))})
 
+    def test_keep_recovers_unpublished_commit_and_lost_bookmark_reply(self):
+        from unittest.mock import patch
+        import commit
+        from review_decisions import keep, owner_transaction
+
+        for crash in (True, False):
+            source = self.add()
+            issue = audit.event('review', line_id=source, verdict='issue',
+                                note='Check the fictional record', reviewer='Offline reviewer')
+            audit.append(self.ledger, issue)
+            self.checkpoint('Prepare fictional Keep')
+            operation = token_hex(16)
+            before = self.jj('log', '-r', 'main', '--no-graph', '-T', 'commit_id')
+            original = commit.jj
+
+            def bookmark(root, *args):
+                if args[:2] == ('bookmark', 'set'):
+                    if crash:
+                        raise SystemExit('Interrupted before bookmark')
+                    original(root, *args)
+                    raise OSError('Lost bookmark response')
+                return original(root, *args)
+
+            with patch.object(commit, 'jj', bookmark):
+                if crash:
+                    with patch.object(commit, 'rollback_commit', side_effect=SystemExit), self.assertRaises(SystemExit):
+                        keep(self.settings, issue['id'], operation, '')
+                    self.assertTrue(owner_transaction(self.settings).journal.is_file())
+                    self.assertEqual(self.jj('log', '-r', 'main', '--no-graph', '-T', 'commit_id'), before)
+                else:
+                    saved = keep(self.settings, issue['id'], operation, '')
+            replay = keep(self.settings, issue['id'], operation, '')
+            if not crash:
+                self.assertEqual(saved['audit_id'], replay['audit_id'])
+            self.assertFalse(owner_transaction(self.settings).journal.exists())
+            self.assertEqual([r['id'] for r in audit.records(self.ledger)
+                              if r.get('operation_id') == operation], [replay['audit_id']])
+            self.assertEqual(self.jj('log', '-r', '@-', '--no-graph', '-T', 'commit_id'),
+                             self.jj('log', '-r', 'main', '--no-graph', '-T', 'commit_id'))
+
+    def test_keep_refuses_unrelated_changes_after_its_baseline(self):
+        from unittest.mock import patch
+        from review_decisions import keep, owner_transaction
+        from transactions import Transaction
+
+        source = self.add()
+        issue = audit.event('review', line_id=source, verdict='issue',
+                            note='Check the fictional record', reviewer='Offline reviewer')
+        audit.append(self.ledger, issue)
+        self.checkpoint('Prepare fictional Keep')
+        before = self.jj('log', '-r', 'main', '--no-graph', '-T', 'commit_id')
+        path = self.ledger / 'unrelated.txt'
+        original = Transaction.verified_commit
+
+        def edit(transaction, *args, **kwargs):
+            path.write_text('Unrelated fictional edit')
+            return original(transaction, *args, **kwargs)
+
+        with patch.object(Transaction, 'verified_commit', edit), self.assertRaises(RuntimeError):
+            keep(self.settings, issue['id'], token_hex(16), '')
+        self.assertTrue(owner_transaction(self.settings).journal.exists())
+        self.assertEqual(path.read_text(), 'Unrelated fictional edit')
+        self.assertEqual(self.jj('log', '-r', 'main', '--no-graph', '-T', 'commit_id'), before)
+
     def test_review_attributes_a_missing_actor_once(self):
         from audit_changes import identity
         from store import read_json

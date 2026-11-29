@@ -135,13 +135,13 @@ def _update_settings(settings, get_changes, result, description, operation_id=No
                     raise ValueError('This setup request changed. Check the saved accounts before starting again.')
                 if previous.get('committed_result'):
                     return refresh(settings,previous['committed_result'])
-        if not clean(settings.ledger):
+        draft = dict(id=operation_id or secrets.token_hex(16))
+        transaction = Transaction(settings, records, draft)
+        if not transaction.clean():
             raise ValueError('The ledger has uncommitted changes; finish them before changing settings')
         changes = get_changes()
-        draft = dict(id=operation_id or secrets.token_hex(16))
         if operation_id: draft['request_hash']=request_hash
         records.put(draft)
-        transaction = Transaction(settings, records, draft)
         from audit import audit_path, stamp
         audit_time = stamp()
         journal = transaction.snapshot([*changes, settings.ledger / 'expense_ledger.ledger',

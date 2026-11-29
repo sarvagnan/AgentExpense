@@ -25,21 +25,44 @@ import ledger_lock as _ledger_lock  # noqa: E402
 import step_timings  # noqa: E402
 
 LOG = logging.getLogger('expenses.timing')
-STEPS = ('pickup', 'agent', 'prepare', 'lock_wait', 'snapshot', 'commit', 'verify', 'journal', 'store_check', 'schema',
-         'strict_check', 'hledger', 'commit_jj', 'jj', 'data_snapshot', 'index', 'data')
+STEPS = ('intake', 'queue_wait', 'pickup', 'before_snapshot', 'agent', 'prepare', 'lock_wait', 'baseline',
+         'snapshot', 'candidate_write', 'rules', 'evidence', 'compression_small', 'compression_medium',
+         'compression_large', 'commit', 'verify', 'journal', 'store_check', 'schema', 'strict_check',
+         'hledger', 'commit_preflight', 'precommit_tree', 'commit_write', 'committed_tree',
+         'bookmark', 'commit_jj', 'jj', 'data_snapshot', 'response_tail', 'index', 'data')
 _current = contextvars.ContextVar('expenses_save_timing', default=None)
+request_started = contextvars.ContextVar('expenses_save_request_started', default=None)
+
+
+def queued():
+    timing = _current.get()
+    return (timing.start if timing else request_started.get(), time.perf_counter())
 
 
 class Timing:
-    def __init__(self, name):
-        self.name, self.steps, self.active, self.start = name, {}, set(), time.perf_counter()
+    def __init__(self, name, queue):
+        self.name, self.steps, self.active = name, {}, set()
+        self.worker_start = time.perf_counter()
+        self.start = (queue[0] or queue[1]) if queue else (request_started.get() or self.worker_start)
+        if queue:
+            self.add('intake', queue[1] - self.start)
+            self.add('queue_wait', self.worker_start - queue[1])
+        elif self.start != self.worker_start:
+            self.add('intake', self.worker_start - self.start)
 
     def add(self, step, seconds):
         self.steps[step] = self.steps.get(step, 0.0) + seconds
 
     def line(self, outcome):
+        end = time.perf_counter()
+        if hasattr(self, 'commit_start'):
+            snapshot_start = getattr(self, 'snapshot_start', self.commit_start)
+            snapshot_end = getattr(self, 'snapshot_end', snapshot_start)
+            self.add('before_snapshot', snapshot_start - self.worker_start)
+            self.add('candidate_write', self.commit_start - snapshot_end)
+            self.add('response_tail', end - self.commit_start - self.steps['commit'])
         steps = {name: round(self.steps[name], 4) for name in (*STEPS, *sorted(set(self.steps) - set(STEPS))) if name in self.steps}
-        return dict(operation=self.name, outcome=outcome, total=round(time.perf_counter() - self.start, 4), steps=steps,
+        return dict(operation=self.name, outcome=outcome, total=round(end - self.start, 4), steps=steps,
                     **({'committed': round(self.committed, 4)} if hasattr(self, 'committed') else {}))
 
 
@@ -67,12 +90,12 @@ _ledger_lock.wait_observer = _lock_wait
 
 
 @contextmanager
-def operation(name, *, queued_at=None):
+def operation(name, *, queued_at=None, queue=None):
     """Time one save; nested operations belong to the outer one."""
     if _current.get() is not None:
         yield _current.get()
         return
-    timing = Timing(name)
+    timing = Timing(name, queue)
     if queued_at:
         try:
             timing.add('pickup', max(time.time() - datetime.fromisoformat(queued_at).timestamp(), 0.0))
@@ -113,11 +136,14 @@ def step(name):
         return
     timing.active.add(name)
     start = time.perf_counter()
+    if name == 'snapshot': timing.snapshot_start = start
     try:
         yield
     finally:
         timing.active.discard(name)
-        timing.add(name, time.perf_counter() - start)
+        end = time.perf_counter()
+        timing.add(name, end - start)
+        if name == 'snapshot': timing.snapshot_end = end
 
 
 def make_commit(application, env, lock_fd, **audit_options):
@@ -144,6 +170,7 @@ def _make_commit(application, env, lock_fd, **audit_options):
     output = []
     token = step_timings.observer.set(record)
     started, boundary, candidate = time.perf_counter(), None, None
+    if timing := _current.get(): timing.commit_start = started
     def accepted(identity, documents):
         nonlocal boundary, candidate
         at = time.perf_counter()

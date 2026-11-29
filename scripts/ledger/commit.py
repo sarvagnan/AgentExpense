@@ -3,11 +3,12 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from time import perf_counter
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from project_paths import ledger_root
 from ledger_lock import ledger_lock
-from step_timings import timed
+from step_timings import record, timed
 
 
 def jj(root, *args):
@@ -48,6 +49,7 @@ def verify(root, *, index=None, canonical_cache=None, emit=print, hledger_mode=N
 # The result lookup is also the pre-publication path check: still three jj
 # processes on a declared save (commit, this lookup, bookmark).
 COMMITTED = ('json({"commit" => commit_id, "change_id" => change_id, "message" => description, '
+             '"parents" => parents.map(|p| p.commit_id()), '
              '"paths" => self.diff().files().map(|f| json({"path" => f.path(), "status" => f.status(), '
              '"source" => f.source().path()}))})')
 
@@ -91,6 +93,7 @@ def commit(root, message, *, lock_fd=None, rollback_operation=None, index=None, 
                           before_commit=before_commit, after_commit=after_commit, save_checks=save_checks,
                           actor=actor, carries_audit=carries_audit, audit_receipts=audit_receipts,
                           snapshot=snapshot, audit_before=audit_before, audit_only=audit_only)
+    preflight = perf_counter()
     read_manifest(root)
     fast = carries_audit and validate_appends(root, rollback_operation, audit_receipts)
     additions, expected = None, [] if snapshot is not None else None
@@ -135,7 +138,7 @@ def commit(root, message, *, lock_fd=None, rollback_operation=None, index=None, 
     if additions:
         path = log_path(root, additions)
         audit_before[path] = path.read_bytes() if path.exists() else None
-    prepared, result = None, None
+    prepared, result, notifying = None, None, False
     journal = root / 'expense_ledger.ledger'
     journal_before = journal.read_bytes() if journal.exists() else None
     try:
@@ -143,19 +146,36 @@ def commit(root, message, *, lock_fd=None, rollback_operation=None, index=None, 
         if additions:
             reset_appends(root, operation)
             receipts_for_commit = (append(root, additions),)
+        record('commit_preflight', perf_counter() - preflight)
         documents = verify(root, index=index, canonical_cache=canonical_cache, emit=emit, hledger_mode=hledger_mode, save_checks=save_checks)
         if before_commit:
             before_commit()
         if receipts_for_commit:
             validate_appends(root, operation, receipts_for_commit)
         if snapshot is not None:
+            tree_check = perf_counter()
             from audit_changes import read_jj
-            jj(root, 'status')
-            current = identity(root, '@')
+            if audit_only:
+                # A clean one-parent baseline has its parent's tree. The
+                # current revision's diff therefore also describes all drift
+                # from that baseline, after checking its parent and change ID.
+                current = json.loads(jj(root, 'log', '-r', '@', '--no-graph', '-T', COMMITTED))
+            else:
+                jj(root, 'status')
+                current = identity(root, '@')
+            if any(current[key] != snapshot[key] for key in ('change_id', 'parents')):
+                raise ValueError('Working revision changed during verification; nothing was committed; files were kept')
             expected_audit = {path: before or b'' for path, before in audit_before.items()}
             for receipt in receipts_for_commit:
                 expected_audit[receipt.path] += receipt.data
-            changed = read_jj(root, 'diff', '--from', snapshot['commit'], '--to', current['commit'], '--name-only').splitlines()
+            if audit_only:
+                if not snapshot['empty'] or len(snapshot['parents']) != 1:
+                    raise ValueError('Audit-only saves require a clean single-parent baseline')
+                current_paths = _normal_paths(current['paths'])
+                changed = [row[key] for row in current_paths for key in ('path', 'source') if key in row]
+            else:
+                changed = read_jj(root, 'diff', '--from', snapshot['commit'], '--to', current['commit'], '--name-only').splitlines()
+                current_paths = paths(root, current['commit'])
             allowed = {str(path.relative_to(root)) for path in expected_audit} | {file['path'] for file in review_files}
             unexpected = [name for name in changed if name not in allowed]
             unexpected += [str(path.relative_to(root)) for path, data in expected_audit.items() if path.read_bytes() != data]
@@ -163,21 +183,22 @@ def commit(root, message, *, lock_fd=None, rollback_operation=None, index=None, 
                 from check_store import check_review_file
                 for file in review_files:
                     check_review_file(root, file)
-            actual = [row for row in paths(root, current['commit']) if not touches(row, audit_path)]
+            actual = [row for row in current_paths if not touches(row, audit_path)]
             if sorted(actual, key=lambda row: row['path']) != sorted(expected, key=lambda row: row['path']):
                 unexpected += [row['path'] for row in actual if row not in expected] + [row['path'] for row in expected if row not in actual]
             if unexpected:
                 raise ValueError('Working-copy paths changed during verification: ' + ', '.join(sorted(set(unexpected))) + '; nothing was committed; files were kept')
-            if any(current[key] != snapshot[key] for key in ('change_id', 'parents')):
-                raise ValueError('Working revision changed during verification; nothing was committed; files were kept')
             prepared = current['commit']
-        jj(root, 'commit', '-m', message)
-        result = json.loads(jj(root, 'log', '-r', '@-', '--no-graph', '-T', COMMITTED))
-        if prepared:
-            from audit_changes import read_jj
-            drift = read_jj(root, 'diff', '--from', prepared, '--to', result['commit'], '--name-only').strip()
-            if drift:
-                raise ValueError('Commit candidate changed before publication: ' + drift + '; main was not moved; files were kept')
+            record('precommit_tree', perf_counter() - tree_check)
+        with timed('commit_write'):
+            jj(root, 'commit', '-m', message)
+        with timed('committed_tree'):
+            result = json.loads(jj(root, 'log', '-r', '@-', '--no-graph', '-T', COMMITTED))
+            if prepared:
+                from audit_changes import read_jj
+                drift = read_jj(root, 'diff', '--from', prepared, '--to', result['commit'], '--name-only').strip()
+                if drift:
+                    raise ValueError('Commit candidate changed before publication: ' + drift + '; main was not moved; files were kept')
         committed_paths = _normal_paths(result['paths'])
         audit_rows = [row for row in committed_paths if touches(row, audit_path)]
         expected_logs = {str(receipt.path.relative_to(root)) for receipt in receipts_for_commit}
@@ -193,14 +214,23 @@ def commit(root, message, *, lock_fd=None, rollback_operation=None, index=None, 
             raise ValueError('Commit paths changed during verification; unexpected or changed: ' +
                              (', '.join(unexpected) or 'none') + '; missing or changed: ' +
                              (', '.join(missing) or 'none') + '; rolled back before moving main')
-        jj(root, 'bookmark', 'set', 'main', '-r', result['commit'])
+        with timed('bookmark'):
+            jj(root, 'bookmark', 'set', 'main', '-r', result['commit'])
         if after_commit:
+            notifying = True
             after_commit(result['commit'], documents)
         return result['commit']
     except BaseException:
         if not rollback_commit(root, operation):
             # Published with its line; callback failure only delays cached/page data.
-            if result is not None: return result['commit']
+            if result is not None:
+                if after_commit and not notifying:
+                    try:
+                        after_commit(result['commit'], documents)
+                    except Exception:
+                        import logging
+                        logging.exception('Could not schedule projections after a published commit')
+                return result['commit']
             raise
         for path, before in (() if audit_only else audit_before.items()):
             if before is None: path.unlink(missing_ok=True)
