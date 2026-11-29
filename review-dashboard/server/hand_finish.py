@@ -49,9 +49,15 @@ def preview(settings, drafts, draft, form, *, submit=False):
         unchanged=draft.get('correction') and form==__import__('corrections').wire_entry(settings,draft['correction']['before']) and draft['correction'].get('sources',[])==draft['correction']['before']['evidence']
         result = dict(ok=not unchanged, unchanged=bool(unchanged), checks=['No changes yet'] if unchanged else ['The entry balances and its accounts and amounts are valid'], new_accounts=prepared['new_accounts'], proposal_hash=prepared['proposal_hash'])
     except BalanceRefusal as exc:
-        result = dict(ok=False, checks=[str(exc)], refusal=exc.refusal, new_accounts=form.get('new-accounts',[]), proposal_hash=proposal_hash(form))
+        result = dict(ok=False, checks=[str(exc)], field='entry.date', refusal=exc.refusal, new_accounts=form.get('new-accounts',[]), proposal_hash=proposal_hash(form))
     except (ValueError, TypeError, KeyError, ArithmeticError) as exc:
-        result = dict(ok=False, checks=[str(exc)], new_accounts=form.get('new-accounts',[]), proposal_hash=proposal_hash(form))
+        message = str(exc)
+        field = getattr(exc, 'field', None)
+        if not field and 'the postings do not balance exactly' in message:
+            field = 'entry.postings.amount'
+        result = dict(ok=False, checks=[message], new_accounts=form.get('new-accounts',[]), proposal_hash=proposal_hash(form))
+        if field:
+            result['field'] = field
     draft['hand_checks'] = result
     drafts.put(draft)
     return result

@@ -38,6 +38,10 @@ from compress_images import compress
 class AccountError(ValueError):
     """An account decision requires a person rather than a repair retry."""
 
+    def __init__(self, message, *, field=None):
+        super().__init__(message)
+        self.field = field
+
 
 class LedgerBusy(ValueError):
     """A checked operation may retry after unrelated ledger work finishes."""
@@ -45,7 +49,8 @@ class LedgerBusy(ValueError):
 
 class ProposalError(ValueError):
     """An agent can correct this error; infrastructure errors must not be retried."""
-    def __init__(self, message):
+    def __init__(self, message, *, field=None):
+        self.field = field
         text = str(message)
         if 'cost must be in a different commodity' in text:
             text = 'A cost uses a different currency from its posting. For the same currency, remove the cost.'
@@ -117,7 +122,9 @@ def to_store(answer, root, file_count, *, documents=None):
     for account in new:
         problem = account_problem(account)
         if not all(part.strip() == part and part for part in account.split(':')) or problem:
-            raise AccountError(f'Invalid new account: {account}' + (f' ({problem})' if problem else ''))
+            index = next((i for i, p in enumerate(entry['postings']) if p['account'] == account), None)
+            raise AccountError(f'Invalid new account: {account}' + (f' ({problem})' if problem else ''),
+                               field=f'entry.postings.{index}.account' if index is not None else None)
     accounts = dict(declared['accounts'])
     for account in new:
         metadata = account_metadata.empty(account)
@@ -125,7 +132,8 @@ def to_store(answer, root, file_count, *, documents=None):
             explicit = answer.get('account-metadata', {}).get(account)
             kind = explicit.get('kind') if explicit else infer_kind(account)
             if kind is None:
-                raise AccountError(f'Cannot infer kind for new account: {account}; choose a conventional account or declare its metadata in Accounts')
+                raise AccountError(f'Cannot infer kind for new account: {account}; choose a conventional account or declare its metadata in Accounts',
+                                   field=f'account-metadata.{account}.kind')
             currencies = {p['commodity'] for p in entry['postings'] if p['account']==account}
             metadata = {**metadata, 'kind': kind, 'currency': explicit['currency'] if explicit else next(iter(currencies)) if len(currencies)==1 else read_manifest(root)['defaultCurrency']}
         accounts[account] = metadata
@@ -142,19 +150,21 @@ def to_store(answer, root, file_count, *, documents=None):
                 entry['original-amount'] = None
             else:
                 raise ProposalError(f'original-amount must differ from the paying account currency {currency}')
-        for p in entry['postings']:
+        for index, p in enumerate(entry['postings']):
             if p['account'].startswith('Expenses:') and p['commodity'] not in points and p['commodity'] != currency:
                 if not p['cost'] or p['cost']['commodity'] != currency or Decimal(p['cost']['amount']) <= 0:
-                    raise ProposalError(f'Expense in {p["commodity"]} on {funding["account"]} ({currency}) needs the amount charged or a rate as a cost in {currency}; ask the user when neither is known')
+                    raise ProposalError(f'Expense in {p["commodity"]} on {funding["account"]} ({currency}) needs the amount charged or a rate as a cost in {currency}; ask the user when neither is known',
+                                        field=f'entry.postings.{index}.cost' + ('.commodity' if p['cost'] else ''))
     unknown = sorted({p['account'] for p in entry['postings']} - set(accounts))
     if unknown:
         raise AccountError('Declare the proposed accounts: ' + ', '.join(unknown))
     supported = json.loads((APPLICATION / 'schema/currencies.json').read_text())
-    for p in entry['postings']:
+    for index, p in enumerate(entry['postings']):
         unit_holding=accounts[p['account']].get('kind')=='investment' and p['commodity'] not in supported
         expected = accounts[p['account']].get('currency')
         if expected and expected != p['commodity'] and not unit_holding:
-            raise AccountError('The posting must use its account currency '+expected+': ' + p['account'])
+            raise AccountError('The posting must use its account currency '+expected+': ' + p['account'],
+                               field=f'entry.postings.{index}.commodity')
     commodities = list(declared['commodities'])
     registered = declared_symbols(declared)
     for posting_ in entry['postings']:
@@ -573,7 +583,7 @@ class Transaction:
         checked = person_amounts(answer) if form else answer
         try: check_answer(checked, self.root, form=form)
         except AnswerError as exc:
-            raise ProposalError(str(exc)) from None
+            raise ProposalError(str(exc), field=exc.field) from None
         if checked['status'] != 'ready' or not checked['entry']:
             raise ProposalError('A complete ready entry is required')
         documents = load(self.root) if documents is None else documents

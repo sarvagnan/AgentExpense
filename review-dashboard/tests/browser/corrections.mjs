@@ -33,7 +33,40 @@ export async function runCorrections({page,base,persona,expect,control,go,refres
   assert.ok(postings.length>=2);
   for(const [i,posting] of postings.entries()){assert.match(posting.value,/:/,'The value is the ledger path');assert.doesNotMatch(posting.shown,/^(Expenses|Assets|Liabilities|Income|Equity):/,`Posting ${i+1} shows a name, not a path: ${posting.shown}`);assert.equal(posting.remove,`Remove posting ${i+1}`);assert.equal(posting.removeText,'','Remove is an icon button');}
   const addPosting=await form.getByRole('button',{name:'Add posting',exact:true}).boundingBox(),formBox=await form.boundingBox();assert.ok(addPosting.width<formBox.width/2,'Add posting is not a full-width bar');
-  await page.mouse.move(1,1);await snap('correction-from-drafts');await form.getByRole('button',{name:'Check entry',exact:true}).click();await expect(form).toContainText('Checks passed');
+  const amount=form.getByRole('group',{name:'Posting 1',exact:true}).getByLabel('Amount',{exact:true});
+  const originalAmount=await amount.inputValue();
+  const draftId=(await get('drafts')).find(row=>row.correction?.entry_id===added.result.entry_id).id;
+  const save=form.getByRole('button',{name:'Save',exact:true});
+  await amount.fill('wrong');
+  await save.click();
+  await expect(amount).toBeFocused();
+  await expect(amount).toHaveAccessibleDescription(/Enter a number/);
+  await expect(form.getByRole('alert')).toContainText('Posting 1');
+  assert.equal((await get('drafts/'+draftId+'/edit-status')).changed,false);
+  await snap('save-checks-edit-error');
+
+  const preview=await hold(page,'**/api/drafts/'+draftId+'/hand-form',{method:'POST'});
+  try {
+    await save.click();
+    await preview.ready;
+    const pending=form.getByRole('button',{name:'Saving…',exact:true});
+    await expect(pending).toBeDisabled();
+    const description=form.getByLabel('Description',{exact:true});
+    const fieldY=()=>description.evaluate(input=>input.getBoundingClientRect().top-input.closest("article").getBoundingClientRect().top);
+    const before=await fieldY();
+    await description.fill('Birch rent corrected while checking');
+    await preview.release();
+    await expect(save).toBeEnabled();
+    await expect(description).toBeFocused();
+    await expect(description).toHaveValue('Birch rent corrected while checking');
+    await expect(form.getByRole('alert')).toBeEmpty();
+    assert.ok(Math.abs((await fieldY())-before)<=2);
+    assert.equal((await get('drafts/'+draftId+'/edit-status')).changed,false);
+    await description.fill('Birch rent corrected');
+  } finally {await preview.release();}
+  record('Save ignores an obsolete held check while typing in Edit entry');
+  await amount.fill(originalAmount);
+  await page.mouse.move(1,1);await snap('correction-from-drafts');
   await form.getByRole('button',{name:'Save',exact:true}).click();await expect(page.getByText('Correction saved',{exact:true})).toBeVisible({timeout:180000});await snap('correction-saved');await page.getByRole('button',{name:'Back to Queue',exact:true}).click();
   const entryId=added.result.entry_id,month=yesterday.slice(0,7);
   let savedName='Birch rent corrected';
@@ -47,7 +80,6 @@ export async function runCorrections({page,base,persona,expect,control,go,refres
     else{await expect(page.locator('.phone-live-nav > button[aria-controls="phone-more-views"]')).toHaveAttribute('aria-current','page');await expect(page.locator('.phone-live-nav a[href$="queue/"]')).not.toHaveAttribute('aria-current','page');}
     await snap('correction-from-'+view);
     savedName+=' · '+view;await form.getByLabel('Description',{exact:true}).fill(savedName);
-    await form.getByRole('button',{name:'Check entry',exact:true}).click();await expect(form).toContainText('Checks passed');
     await form.getByRole('button',{name:'Save',exact:true}).click();await expect(page.getByText('Correction saved',{exact:true})).toBeVisible({timeout:180000});
     await refresh();await page.waitForLoadState('networkidle');await expect(page.getByText('Correction saved',{exact:true})).toBeVisible();
     await overflow('correction '+view);await snap('correction-'+view+'-saved');
@@ -76,7 +108,6 @@ export async function runCorrections({page,base,persona,expect,control,go,refres
     await expect(group.getByLabel(/^Certificate/)).toHaveValue('no');await expect(group.getByLabel(/^Next session/)).toHaveValue('');
     await group.getByLabel(/^Sessions/).fill('4');await group.getByLabel(/^Next session/).fill('2026-11-20');await group.getByLabel(/^Certificate/).selectOption('yes');
     await overflow('Edit entry with a custom extension');await snap('correction-extension');
-    await form.getByRole('button',{name:'Check entry',exact:true}).click();await expect(form).toContainText('Checks passed');
     await form.getByRole('button',{name:'Save',exact:true}).click();await expect(page.getByText('Correction saved',{exact:true})).toBeVisible({timeout:180000});
     await refresh();await page.waitForLoadState('networkidle');await go('explorer/?month=2026-09&entry=0000000000000104');
     details=page.getByRole('dialog');learning=details.getByRole('region',{name:'Learning',exact:true});

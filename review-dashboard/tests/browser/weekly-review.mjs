@@ -290,7 +290,6 @@ export async function runWeeklyReviewIssue({page,base,expect,go,control,refresh,
     await go(url);
     await issue.getByRole('button',{name:'Apply suggestion'}).click();
     await expect(editor.getByLabel('Description',{exact:true})).toHaveValue('Paper Kite Workshop');
-    await editor.getByRole('button',{name:'Check entry'}).click();
     const saved = page.waitForRequest(request=>request.url().includes('/corrections/')&&request.method()==='POST');
     await editor.getByRole('button',{name:'Save',exact:true}).click();
     assert.equal((await saved).postDataJSON().review_suggestion_id,seed.suggestion_id);

@@ -51,7 +51,7 @@ export async function runConfirmedBalances({page,base,persona,expect,control,go,
   await expect(notice.getByRole('button',{name:'Finish it yourself'})).toBeVisible();await snap('confirmed-draft-refusal');
   await notice.getByRole('button',{name:'Finish it yourself'}).click();
   const hand=page.getByRole('article',{name:'Finish it yourself'});
-  await hand.getByRole('button',{name:'Check entry',exact:true}).click();await expect(hand.getByRole('alert')).toContainText('already confirmed');
+  await hand.getByRole('button',{name:'Save and add',exact:true}).click();await expect(hand.getByRole('alert')).toContainText('already confirmed');
   await overflow('confirmed hand refusal');await snap('confirmed-hand-refusal');
   await hand.getByRole('button',{name:'Keep in Queue'}).click();
   await expect(hand).toHaveCount(0); // Release and saved-form persistence finish before fixture deletion.
@@ -71,7 +71,7 @@ export async function runConfirmedBalances({page,base,persona,expect,control,go,
   await expect(form.getByLabel('Description',{exact:true})).toBeEditable();
   await overflow('confirmed correction lock');await snap('confirmed-correction-lock');
   await form.getByLabel('Date',{exact:true}).fill('2026-10-31');
-  await form.getByRole('button',{name:'Check entry',exact:true}).click();
+  await form.getByRole('button',{name:'Save',exact:true}).click();
   await expect(form.getByRole('alert')).toContainText('before the closing entry on the same day');
   await snap('confirmed-same-day-refusal');
   await form.getByRole('button',{name:'Back',exact:true}).click();await page.getByRole('button',{name:'Close details'}).click();

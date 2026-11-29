@@ -323,8 +323,8 @@ Local form recovery is created by edits, never by loading server defaults. Cance
 and Back clear browser copies; a successful write clears only the submitted
 storage bytes, including after unmount. Newer edits survive. Kept rule drafts
 retain their base version and expose the same stale/discard recovery as entry
-corrections. Hand worker failures reclaim and recheck the form before Retry; an
-uncertain correction with newer edits asks the person to compare the saved entry.
+corrections. Hand worker failures reclaim the form and Retry runs the checks again.
+An uncertain correction with newer edits asks the person to compare the saved entry.
 First-run completion clears its setup keys. Its scroll reset runs after the old Import controls unmount, keeping those controls still until the completed Add view replaces them. Opening requests carry a durable
 operation ID; explicit recovery reads the original committed result before
 resubmitting. An accepted/imported set of statement sessions is also recognised.
@@ -392,7 +392,12 @@ refresh the real reading once, while newer composer words and focus remain intac
 
 ## Edit entry intent and Queue recovery
 
-Edit entry has a top Back action and footer Cancel, Check entry and Save actions.
+Edit entry has a top Back action and footer Cancel and Save actions. Save in
+Edit entry and Save and add in the hand form check the submitted fields before
+starting the checked write. A failed check keeps the draft and focuses the
+field that needs attention. If the entry creates accounts, tick each one under
+“These accounts will be created” and press Save again. The server verifies the
+exact approved account list during the write.
 Back keeps typed edits in Queue and returns to the entry, Queue overview or Ledger
 check that opened it. Cancel asks Discard changes / Keep editing when there are
 changes; unchanged forms leave immediately. `POST /api/drafts/{id}/cancel-edit`

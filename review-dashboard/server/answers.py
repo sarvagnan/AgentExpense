@@ -18,6 +18,10 @@ from store import ledger_models
 class AnswerError(ValueError):
     """An answer or form that doesn't fit its model; the agent can correct it."""
 
+    def __init__(self, message, *, field=None):
+        super().__init__(message)
+        self.field = field
+
 
 _WHOLE = re.compile(r'-?(0|[1-9][0-9]*)')
 
@@ -98,7 +102,18 @@ def check(value, root, *, form: bool) -> None:
     try:
         (models.form if form else models.answer).model_validate(value)
     except ValidationError as error:
-        raise AnswerError(refusal_message(error, person=form)) from None
+        first = error.errors()[0]
+        path = '.'.join(map(str, first['loc']))
+        if first['loc'] == ('entry',) and 'postings do not balance' in first['msg']:
+            path = 'entry.postings.amount'
+        elif len(first['loc']) == 3 and first['loc'][:2] == ('entry', 'postings'):
+            if 'cost must be in a different commodity' in first['msg']:
+                path += '.cost.commodity'
+            elif 'total cost needs a non-zero amount' in first['msg']:
+                path += '.amount'
+        if path.startswith('entry.notes.'):
+            path = 'entry.notes'
+        raise AnswerError(refusal_message(error, person=form), field=path) from None
     check_text(value, error=AnswerError)
 
 

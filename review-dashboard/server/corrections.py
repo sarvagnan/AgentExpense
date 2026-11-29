@@ -4,7 +4,7 @@ import json
 import logging
 import re
 
-from transactions import Transaction, LedgerBusy, refresh, evidence_paths
+from transactions import Transaction, LedgerBusy, ProposalError, refresh, evidence_paths
 from add_edit_commands import copy_facts, evidence_for, plan_save, relative_documents
 from replacements import (entry_hash, require_version, replace_entry, statement_locked,
                           correction_locks, check_documents, move_evidence, safe_evidence, correction_rules)
@@ -130,7 +130,8 @@ def prepare_replacement(settings, draft, editable, declarations, *, documents, c
     for source in sources:
         if source.startswith('Bills/'): check_source(root,source)
     required_sources={s['source'] for s in documents[root/'data/card-statements.json'] if ((before['statement'] or {}).get('end')==s['end'] and any(p['account']==s['account'] for p in before['postings'])) or any(m.get('entry-id')==before['id'] for m in s.get('members',[]))}
-    if required_sources-set(sources): raise ValueError('Keep the filed statement source attached to this entry')
+    if missing := required_sources-set(sources):
+        raise ProposalError('Keep the filed statement source attached to this entry', field='sources.'+min(missing))
     after['evidence']=list(sources)
     documents[root/'data/accounts.json']=declarations
     documents[root/'data/forecast.json']=deepcopy(documents[root/'data/forecast.json'])

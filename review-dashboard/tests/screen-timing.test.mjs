@@ -146,7 +146,10 @@ function handHarness(directWrites={subscribeWrites:()=>()=>{},writeSnapshot:()=>
  Object.assign(draft,options.draft||{});
  h.render(m=>m.default({draft,onDone:async()=>{done++;}}));
  const form={entry:{date:'2026-11-02',description:'Fictional lunch',postings:[],notes:[]},'new-accounts':[],'attachment-names':[]};
- return {h,api,ApiError,calls,holds,stored,form,draft,get done(){return done;},nodes:()=>nodes(h.current),button:text=>nodes(h.current).find(n=>n.type==='button'&&n.props.children===text)};
+ const buttonText=({children,type})=>type==='submit'?(children.props.pending?'Saving…':children.props.text||children.props.children):children;
+ return {h,api,ApiError,calls,holds,stored,form,draft,get done(){return done;},nodes:()=>nodes(h.current),
+  button:text=>nodes(h.current).find(n=>n.type==='button'&&buttonText(n.props)===text),
+  submit:()=>nodes(h.current).find(n=>n.type==='form').props.onSubmit({preventDefault(){}})};
 }
 
 for(const correction of [false,true])test(`Native Notes survive controlled writeback while a ${correction?'correction':'hand addition'} claim reply is held`,async()=>{
@@ -402,6 +405,7 @@ test('Leaving a hand form during a shelf retry keeps its claim and shows the sha
  try{
   g.holds.claim[0].resolve({claim_token:'t'.repeat(64),form:g.form});await g.h.settle();pending=true;notify();await g.h.settle();
   assert.ok(g.button('Saving…'));assert.equal(g.button('Saving…').props.disabled,true);assert.equal(g.button('Back to Queue').props.disabled,false);
+  await g.h.advance(500);assert.equal(g.calls.some(call=>call[0]==='form'),false,'Autosave does not use a claim that Retry may have consumed');
   g.button('Back to Queue').props.onClick();await g.h.settle();assert.equal(g.done,1);g.h.close();await g.h.settle();assert.equal(g.calls.some(call=>call[0]==='release'),false,'Navigation must not release a claim belonging to the queued retry');
  }finally{g.h.close();}
 });
@@ -538,14 +542,18 @@ test('A late first-run account declaration assigns only an unchanged file in the
  }
  assert.deepEqual(outcomes,[{mode:'unchanged',assignments:['Assets:Bank:Willow original']},{mode:'new-choice',assignments:['Assets:Bank:Cedar choice']},{mode:'unmounted',assignments:[]}]);
 });
-test('A hand worker refusal reclaims and rechecks before Retry, preserving its original reason',async()=>{
+test('A hand worker refusal keeps its reason, reclaims the form and checks again on Retry',async()=>{
  const g=handHarness();try{
   g.holds.claim[0].resolve({claim_token:'original',form:g.form});await g.h.settle();
-  g.nodes().find(n=>n.type==='form').props.onSubmit({preventDefault(){}});await g.h.settle();g.holds.form[0].resolve({ok:true,checks:[],new_accounts:[],proposal_hash:'checked'});await g.h.settle();
-  g.api.handAdd=async()=>{throw Object.assign(Error('Worker refused this entry'),{terminal:true});};g.button('Save and add').props.onClick();await g.h.settle();
+  g.api.handAdd=async()=>{throw Object.assign(Error('Worker refused this entry'),{terminal:true});};
+  g.submit();await g.h.settle();g.holds.form[0].resolve({ok:true,checks:[],new_accounts:[],proposal_hash:'checked'});await g.h.settle();
   assert.equal(g.calls.filter(call=>call[0]==='claim').length,2,'The worker consumed the original claim');
-  g.holds.claim[1].resolve({claim_token:'renewed',form:g.form});await g.h.settle();assert.equal(g.calls.at(-1)[2],'renewed');
-  g.holds.form.at(-1).resolve({ok:true,checks:[],new_accounts:[],proposal_hash:'rechecked'});await g.h.settle();assert.equal(g.button('Retry').props.disabled,false);assert.ok(JSON.stringify(g.h.current).includes('Worker refused this entry'));
+  g.holds.claim[1].resolve({claim_token:'renewed',form:g.form});await g.h.settle();
+  assert.equal(g.button('Retry').props.disabled,false);assert.ok(JSON.stringify(g.h.current).includes('Worker refused this entry'));
+  g.api.handAdd=async(_id,token,hash)=>{g.calls.push(['add',token,hash]);};
+  g.submit();await g.h.settle();assert.equal(g.calls.at(-1)[2],'renewed');
+  g.holds.form.at(-1).resolve({ok:true,checks:[],new_accounts:[],proposal_hash:'rechecked'});await g.h.settle();
+  assert.deepEqual(g.calls.at(-1),['add','renewed','rechecked']);
   const date=g.nodes().find(n=>n.type==='input'&&n.props['aria-label']==='Date');date.props.onChange({target:{value:'2026-11-03'}});g.h.render();await g.h.advance(500);assert.equal(g.calls.at(-1)[2],'renewed','Autosave uses the renewed claim too');
  }finally{g.holds.form?.forEach(hold=>hold.resolve({}));g.h.close();}
 });
@@ -553,13 +561,24 @@ test('A hand worker refusal reclaims and rechecks before Retry, preserving its o
 test('An uncertain Hand transport failure never reclaims an accepted worker draft',async()=>{
  const g=handHarness();try{
   g.holds.claim[0].resolve({claim_token:'original',form:g.form});await g.h.settle();
-  g.nodes().find(n=>n.type==='form').props.onSubmit({preventDefault(){}});await g.h.settle();g.holds.form[0].resolve({ok:true,checks:[],new_accounts:[],proposal_hash:'checked'});await g.h.settle();
-  g.api.handAdd=async()=>{throw Error('Fictional network interruption');};g.button('Save and add').props.onClick();await g.h.settle();
+  g.api.handAdd=async()=>{throw Error('Fictional network interruption');};
+  g.submit();await g.h.settle();g.holds.form[0].resolve({ok:true,checks:[],new_accounts:[],proposal_hash:'checked'});await g.h.settle();
   assert.equal(g.calls.filter(call=>call[0]==='claim').length,1,'An unknown result cannot pull queued work into a new claim');
  }finally{g.holds.form?.forEach(hold=>hold.resolve({}));g.h.close();}
 });
 
-test('Newer edits after an uncertain correction get plain recovery words and no impossible Retry',async()=>{const g=handHarness(undefined,true);try{g.holds.claim[0].resolve({claim_token:'token',form:g.form});await g.h.settle();g.nodes().find(n=>n.type==='form').props.onSubmit({preventDefault(){}});await g.h.settle();g.holds.form[0].resolve({ok:true,checks:[],new_accounts:[],proposal_hash:'checked'});await g.h.settle();g.api.correct=async()=>{throw Error('Reply lost');};g.button('Save').props.onClick();await g.h.settle();const description=g.nodes().find(n=>n.type==='input'&&n.props.value==='Fictional lunch');description.props.onChange({target:{value:'Newer description'}});g.h.render();g.nodes().find(n=>n.type==='form').props.onSubmit({preventDefault(){}});await g.h.settle();g.holds.form.at(-1).resolve({ok:true,checks:[],new_accounts:[],proposal_hash:'new'});await g.h.settle();assert.ok(JSON.stringify(g.h.current).includes('earlier correction may already be saved'));assert.equal(g.button('Save').props.disabled,true);}finally{g.holds.form?.forEach(hold=>hold.resolve({}));g.h.close();}});
+test('Newer edits after an uncertain correction get plain recovery words and no impossible Retry',async()=>{
+ const g=handHarness(undefined,true);try{
+  g.holds.claim[0].resolve({claim_token:'token',form:g.form});await g.h.settle();
+  g.api.correct=async()=>{throw Error('Reply lost');};
+  g.submit();await g.h.settle();g.holds.form[0].resolve({ok:true,checks:[],new_accounts:[],proposal_hash:'checked'});await g.h.settle();
+  const description=g.nodes().find(n=>n.type==='input'&&n.props.value==='Fictional lunch');
+  description.props.onChange({target:{value:'Newer description'}});g.h.render();
+  assert.ok(JSON.stringify(g.h.current).includes('earlier correction may already be saved'));
+  assert.equal(g.button('Save').props.disabled,true);
+  g.submit();await g.h.settle();assert.equal(g.holds.form.length,1);
+ }finally{g.holds.form?.forEach(hold=>hold.resolve({}));g.h.close();}
+});
 
 
 test('A committed statement discard replay clears its old refusal and shows its Trash destination',async()=>{
@@ -604,9 +623,9 @@ test('Cancel stays disabled after a Save reply is lost and explains the unknown 
  const g=handHarness(undefined,true);
  try{
   g.holds.claim[0].resolve({claim_token:g.calls[0][2],form:g.form,original_form:g.form});await g.h.settle();
-  g.nodes().find(n=>n.type==='form').props.onSubmit({preventDefault(){}});await g.h.settle();
+  g.api.correct=async()=>{throw Error('Reply lost');};
+  g.submit();await g.h.settle();
   g.holds.form[0].resolve({ok:true,checks:[],new_accounts:[],proposal_hash:'checked'});await g.h.settle();
-  g.api.correct=async()=>{throw Error('Reply lost');};g.button('Save').props.onClick();await g.h.settle();
   assert.equal(g.button('Cancel').props.disabled,true);assert.match(JSON.stringify(g.h.current),/result is unknown/);
  }finally{g.h.close();}
 });
