@@ -41,7 +41,7 @@ def carry_plan(batches, rows, revision):
                     evidence=issue.get('evidence_refs', [])[:8], turns=[
                         {k: row[k] for k in ('id', 'actor', 'text', 'decide', 'message_evidence') if k in row}
                         for row in turns])
-        related = target_ids(by_id.get(issue['line_id'], {}))
+        related = {('entry', issue['entry_id'])} if issue.get('entry_id') else target_ids(by_id.get(issue['line_id'], {}))
         batch = next((batch for batch, scope in zip(batches, batch_targets)
                       if scope & related and len(batch.get('carry', [])) < 3), None)
         if batch is None:
@@ -152,7 +152,7 @@ def summarize(weekly, revision, counts, verdicts, decisions):
                 findings = None
             def compact(row):
                 keys = ('id', 'kind', 'line_id', 'rule_id', 'review_issue_id', 'verdict',
-                        'note', 'decide', 'rule_verdict', 'reason', 'evidence')
+                        'title', 'points', 'note', 'decide', 'rule_verdict', 'reason', 'evidence')
                 return {key: row[key] for key in keys if key in row}
 
             data = dict(counts=counts, verdicts=[compact(r) for r in verdicts], decisions=[compact(r) for r in decisions],

@@ -28,7 +28,7 @@ class WeeklyReviewDecisionTests(Fixture):
                 line = item['id']
                 source = json.loads(task.lookups.call('review_audit_line', {'line_id': line})['data'])
                 evidence[line] = list(source['evidence'])
-            return Result(dict(lines=[dict(line=line, verdict='issue', note='Check the saved details',
+            return Result(dict(lines=[dict(line=line, verdict='issue', title='Check the saved details', points=['Check the saved details'],
                                            decide='Should the saved details change?', evidence=evidence[line],
                                            suggestion=suggestion) for line, suggestion in items], rules=list(rules)))
 

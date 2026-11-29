@@ -190,8 +190,8 @@ class CommittedReviewTests(Fixture):
         self.assertIn('Weekly review policy', task.prompt)
         calls = [('review_pending', {}), ('review_entry', {'entry_id': identity}),
                  ('review_evidence', {'evidence_id': evidence})]
-        self.assertEqual(len(tools.images), 3)
-        for image, color in zip(tools.images, [(0, 0, 0), (255, 255, 255), (0, 0, 0)]):
+        self.assertEqual(len(tools.images), 2)
+        for image, color in zip(tools.images, [(0, 0, 0), (255, 255, 255)]):
             with Image.open(image) as prepared:
                 self.assertEqual(prepared.getpixel((0, 0)), color)
         history = json.loads(tools.call('review_revision', {'line_id': hand['id']})['data'])
@@ -209,6 +209,10 @@ class CommittedReviewTests(Fixture):
         self.assertIn(dict(tool='review_revision', arguments={'line_id': hand['id'], 'parent_index': 0}), second['required'])
         self.assertEqual(json.loads(tools.call(*calls[1])['data'])['entry']['description'], 'Fictional workshop')
         self.assertEqual(json.loads(tools.call(*calls[2])['data'])['visuals'], [{'page': 1, 'image': 1}])
+        _, historical, current = grant.evidence
+        for handle, visual in [(historical, 2), (current, 1)]:
+            shown = json.loads(tools.call('review_evidence', {'evidence_id': handle})['data'])
+            self.assertEqual(shown['visuals'], [{'page': 1, 'image': visual}])
         scan = io.BytesIO()
         Image.new('RGB', (1100, 600), 'white').save(scan, 'PDF')
         scan_store = ReviewLookup(self.ledger, grant)

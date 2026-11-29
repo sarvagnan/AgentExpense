@@ -40,7 +40,8 @@ def due_slot(modules, today, satisfied):
 
 def split(batch):
     """Keep each shared rule with the last of its source lines."""
-    singles = [dict(lines=[line], rules={rule: sources for rule, sources in batch['rules'].items()
+    singles = [{k: v for k, v in batch.items() if k != 'carry'}] if batch.get('linked_lines') else [
+               dict(lines=[line], rules={rule: sources for rule, sources in batch['rules'].items()
                                         if line == next(s for s in reversed(batch['lines']) if s in sources)})
                for line in batch['lines']]
     if not singles and batch['rules']:
@@ -379,8 +380,8 @@ class WeeklyReview:
                 agent_timeouts.reset(run)
                 self.pause.fail(exc.kind, exc.reset_at)
                 self.ready = False
-            elif len(batch['lines']) + bool(batch['rules'] and not batch['lines']) + len(batch.get('carry', [])) > 1:
-                run['batches'][run['index']:run['index']+1] = split(batch)
+            elif len(parts := split(batch)) > 1:
+                run['batches'][run['index']:run['index']+1] = parts
                 agent_timeouts.reset(run)
             elif agent_timeouts.failed(run, exc.kind):
                 run['error'] = 'The reviewer reached its deadline three times. Retry this batch.'
