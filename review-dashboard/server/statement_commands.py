@@ -1,11 +1,12 @@
 """Project checked reader facts and persist one statement plan under the lock."""
 from functools import cache
+import secrets
 
 from add_edit_commands import relative_documents
 from audit import event, records
 from rules_commands import ledger_facts
 from statement_readers import movement_start
-from store import commodities, commodity_directive, currency_codes, empty_entry, entries, new_id, validate
+from store import commodities, currency_codes, empty_entry, entries, new_id, validate
 from write_format2 import plan_format2
 
 
@@ -64,8 +65,9 @@ def apply_plan(tx, documents, lock_fd, *, account, label, currency, upload, targ
         new = sum(not matched_id(i) and not (bank and (i['rule'] == 'pre_start' or i['rule'] == 'overlap'
                   and (i['decision'] or {}).get('action') == 'pending')) for i in checklist)
         ids.extend(new_id(used) for _ in range(new + (2 if bank else 1)))
+        bills = sum(rule['bill'] is not None for rule in documents[root/'data/forecast.json'])
         return dict(time=record['time'], audit_id=record['id'], operation_id=session['id'], actor='user',
-                    new_ids={'entry': ids})
+                    new_ids={'entry': ids, 'bill_audit': [secrets.token_hex(16) for _ in range(min(new, bills))]})
 
     def snapshot():
         actual = entries(documents)
@@ -86,22 +88,7 @@ def apply_plan(tx, documents, lock_fd, *, account, label, currency, upload, targ
         return dict(versions=tx.apply_versions(expected=True), documents=relative_documents(root, documents), statements=state)
 
     def persist(plan):
-        from rules_service import digest
-
         planned_documents = {root/path: value for path, value in plan['documents'].items()}
-        declarations = planned_documents[root/'data/accounts.json']
-        if bank:
-            first_new = len(documents[root/'data/accounts.json']['commodities'])
-            declarations['commodities'][first_new:] = map(commodity_directive, declarations['commodities'][first_new:])
-        audits = []
-        for row in plan['audit']:
-            if not row.get('rule_action'):
-                audits.append(row)
-                continue
-            # The plan determines bill consumption; IDs and the existing canonical
-            # request digest use the same providers as the reference transaction.
-            row['request_hash'] = digest(dict(statement=session['id'], entry=row['entry_id'], bill=row['bill']))
-            audits.append(event('rule', **row))
         audit_lines = audit_snapshot()
         result = plan['receipt']['result']
         planned_reconciliation = planned_documents.pop(reconciliation)
@@ -111,7 +98,7 @@ def apply_plan(tx, documents, lock_fd, *, account, label, currency, upload, targ
             validate(planned_documents, root)
         intent, = plan['evidence']
         planned_documents[reconciliation] = planned_reconciliation
-        return tx.publish_statement(lock_fd, planned_documents, audits, audit_lines, result, plan['message'],
+        return tx.publish_statement(lock_fd, planned_documents, plan['audit'], audit_lines, result, plan['message'],
                                     upload=root/intent['upload'], target=root/intent['target'])
 
     planned = plan_format2('statements', 'apply', snapshot, context, lambda _: tx.apply_versions())

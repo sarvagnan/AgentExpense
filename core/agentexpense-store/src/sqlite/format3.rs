@@ -2,7 +2,7 @@
 
 /// Identifies a format 3 database independently of its SQLite schema version.
 pub const APPLICATION_ID: i64 = 0x4145_5833;
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 pub const CREATE_SCHEMA: &str = include_str!("schema_v3.sql");
 
 mod evidence;
@@ -23,6 +23,13 @@ use serde_json::{Map, Value};
 
 use super::{DOMAINS, FUEL_LOG, PRICE_BOOK, PRICE_OPTIONS, domain};
 use crate::write::{ApplyError, WriteStore};
+
+pub(super) const RECONCILIATIONS: &str = "data/statements/";
+
+fn is_reconciliation(path: &str) -> bool {
+    path.strip_prefix(RECONCILIATIONS)
+        .is_some_and(|name| name.ends_with("-reconciliation.json") && !name.contains('/'))
+}
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 pub type Result<T> = std::result::Result<T, Error>;
@@ -177,7 +184,9 @@ impl<H: Compatibility> Format3<H> {
         let files = projection::other_files(&read, false)?;
         let checked = verify::candidate(&docs, &files, &self.host, None)?;
         evidence::verify_export(&read, &self.root, &self.host)?;
+        let review_objects = evidence::review_index(&read)?;
         read.commit()?;
+        evidence::review_objects(review_objects, &self.root, None)?;
         self.baseline = Some((incarnation, number, checked));
         Ok(())
     }
@@ -224,7 +233,7 @@ impl<H: Compatibility> Format3<H> {
     }
 
     pub fn review_source(&self, revision: &str, path: &str) -> Result<Option<Vec<u8>>> {
-        history::review_source(&self.db, revision, path, &self.host)
+        history::review_source(&self.db, &self.root, revision, path)
     }
 
     pub fn legacy_revisions(&self, unrecorded: bool) -> Result<Vec<String>> {
@@ -260,7 +269,8 @@ impl<H: Compatibility> Format3<H> {
         fn backend(result: Result<Outcome>) -> Outcome {
             result.map_err(ApplyError::Backend)?
         }
-        backend((|| {
+        let mut evidence_guard = None;
+        let result = backend((|| {
             writable(&self.root)?;
             let op = &plan.receipt.operation_id;
             if op.len() != 32
@@ -285,10 +295,8 @@ impl<H: Compatibility> Format3<H> {
             }
 
             let mut prepared = None;
-            let _guard = if plan.evidence.is_empty() {
-                None
-            } else {
-                let guard = evidence::guard(&self.root)?;
+            if !plan.evidence.is_empty() {
+                evidence_guard = Some(evidence::guard(&self.root)?);
                 evidence::recover(&self.db, &self.root, &self.host, Some(op))?;
                 if let Some(receipt) = history::receipt(&self.db, op, &hash)? {
                     return Ok(Ok(receipt));
@@ -300,8 +308,7 @@ impl<H: Compatibility> Format3<H> {
                     &plan.evidence,
                     &self.host,
                 )?);
-                Some(guard)
-            };
+            }
 
             let tx = self
                 .db
@@ -335,6 +342,15 @@ impl<H: Compatibility> Format3<H> {
                     MANIFEST | ACCOUNTS | FORECAST | STATEMENTS | SETTINGS | TRASH => (),
                     FUEL_LOG | PRICE_OPTIONS => {
                         files.insert(path.clone(), serde_json::to_vec(body)?);
+                        continue;
+                    }
+                    _ if is_reconciliation(path) => {
+                        evidence::checked_path(&self.root, path)?;
+                        if originals.contains_key(path) {
+                            return Err(invalid("This reconciliation file already exists"));
+                        }
+                        let encoded = agentexpense_core::canonical_text(&body.to_string(), false)?;
+                        files.insert(path.clone(), encoded.into_bytes());
                         continue;
                     }
                     _ if path.starts_with("extensions/") => {
@@ -472,11 +488,16 @@ impl<H: Compatibility> Format3<H> {
             tx.commit()?;
             self.baseline = Some((incarnation, number, checked));
             self.host.fault("committed")?;
-            if _guard.is_some() {
+            if evidence_guard.is_some() {
                 evidence::recover(&self.db, &self.root, &self.host, None)?;
             }
             Ok(Ok(plan.receipt.result))
-        })())
+        })());
+        if result.is_err() && evidence_guard.is_some() {
+            evidence::recover(&self.db, &self.root, &self.host, None)
+                .map_err(ApplyError::Backend)?;
+        }
+        result
     }
 }
 

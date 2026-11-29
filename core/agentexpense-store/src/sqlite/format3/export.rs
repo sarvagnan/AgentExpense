@@ -18,7 +18,7 @@ fn tables(db: &Connection) -> Result<Value> {
     let names = db
         .prepare(
             "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*'
-         AND name NOT IN ('evidence_operations','review_blobs','backup_pins') ORDER BY name",
+         AND name NOT IN ('evidence_operations','backup_pins') ORDER BY name",
         )?
         .query_map([], |r| r.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -169,6 +169,7 @@ pub(super) fn publish(
         }
     };
     let evidence_files = evidence::export_files(&read)?;
+    let review_objects = evidence::review_index(&read)?;
     let pins = if let Some(anchor) = anchor.take() {
         let pins = evidence::BackupPin::register(&anchor, root, &evidence_files)?;
         anchor.commit()?;
@@ -202,6 +203,7 @@ pub(super) fn publish(
         pins.release(&writer)?;
     }
     drop(guard);
+    evidence::review_objects(review_objects, root, Some(&stage.0))?;
     for (path, bytes) in files {
         if let Some(relative) = path.strip_prefix('@') {
             if path == super::super::BUILTIN

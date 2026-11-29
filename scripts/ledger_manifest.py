@@ -10,8 +10,9 @@ from project_paths import APPLICATION_ROOT, ledger_root
 CURRENT_FORMAT = 2
 SQLITE_DATABASE = 'ledger.sqlite3'
 SQLITE_APPLICATION_ID = 0x41455833
-SQLITE_SCHEMA_VERSION = 1
+SQLITE_SCHEMA_VERSION = 2
 ACTIVATION = '.format3'
+REVIEW_OBJECTS = ACTIVATION + '/review-evidence'
 
 
 def sqlite_identity(root, *, maintenance=False, standalone=False):

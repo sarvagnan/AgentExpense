@@ -11,7 +11,7 @@ from format3_candidate import CandidateError, inventory, rehearse
 from format3_history import checkpoint
 from format3_store import connect
 from ledger_lock import ledger_lock
-from ledger_manifest import ACTIVATION, SQLITE_DATABASE, read_manifest, sqlite_identity
+from ledger_manifest import ACTIVATION, REVIEW_OBJECTS, SQLITE_DATABASE, read_manifest, sqlite_identity
 from second_check import JOURNAL, find_hledger, run_hledger
 
 
@@ -138,6 +138,8 @@ def activate(root, *, resume=False, rollback=False, fault=lambda _step: None):
             def ignore(path, names):
                 return set(names) & {'drafts', '.lock'} if Path(path) == root else set()
             shutil.copytree(root, stage / 'recovery', symlinks=True, ignore=ignore)
+            if (work / REVIEW_OBJECTS).is_dir():
+                shutil.copytree(work / REVIEW_OBJECTS, stage / Path(REVIEW_OBJECTS).name)
             shutil.copyfile(work / SQLITE_DATABASE, stage / SQLITE_DATABASE)
             (stage / SQLITE_DATABASE).chmod(0o600)
             (stage / 'pending').write_text('activation\n')

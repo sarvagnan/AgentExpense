@@ -46,6 +46,7 @@ fn domain(path: &str) -> &'static str {
     match path {
         FORECAST => "rules",
         STATEMENTS => "statements",
+        _ if path.starts_with(format3::RECONCILIATIONS) => "statements",
         PRICE_BOOK | PRICE_OPTIONS => "prices",
         FUEL_LOG | TRASH => "entries",
         _ if path.starts_with("data/expenses/") => "entries",

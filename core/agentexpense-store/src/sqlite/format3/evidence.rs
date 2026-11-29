@@ -1,15 +1,18 @@
 use std::fs::{self, DirBuilder, File, OpenOptions};
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use agentexpense_core::commands::EvidenceOperation;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use sha2::{Digest, Sha256};
 
 use super::{Compatibility, Result, invalid};
 
 const PRIVATE: &str = "drafts/format3-evidence";
+const REVIEW_OBJECTS: &str = ".format3/review-evidence";
+const MAX_REVIEW_BYTES: u64 = 25 * 1024 * 1024;
 
 fn evidence_path(path: &str) -> bool {
     path.starts_with("Bills/") || path.starts_with("data/trash-files/")
@@ -459,6 +462,56 @@ pub(super) fn copy_export(
 pub(super) fn verify_export(db: &Connection, root: &Path, host: &impl Compatibility) -> Result<()> {
     for (path, digest, size) in export_files(db)? {
         verify(&checked_path(root, &path)?, &digest, size, host)?;
+    }
+    Ok(())
+}
+
+pub(super) fn review_object(root: &Path, digest: &str, size: u64) -> Result<Vec<u8>> {
+    if digest.len() != 64
+        || !digest
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        || size > MAX_REVIEW_BYTES
+    {
+        return Err(invalid("Invalid review evidence identity"));
+    }
+    let path = checked_path(root, &format!("{REVIEW_OBJECTS}/{digest}"))?;
+    let metadata = fs::metadata(&path)?;
+    if !metadata.is_file() || metadata.len() != size {
+        return Err(invalid("Invalid review evidence file"));
+    }
+    let mut bytes = Vec::with_capacity(size as usize);
+    File::open(path)?.take(size + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 != size || format!("{:x}", Sha256::digest(&bytes)) != digest {
+        return Err(invalid("Review evidence digest differs"));
+    }
+    Ok(bytes)
+}
+
+pub(super) fn review_index(db: &Connection) -> Result<Vec<(String, u64)>> {
+    Ok(db
+        .prepare("SELECT sha256,byte_size FROM review_objects ORDER BY sha256")?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+pub(super) fn review_objects(
+    files: Vec<(String, u64)>,
+    root: &Path,
+    destination: Option<&Path>,
+) -> Result<()> {
+    for (digest, size) in files {
+        let bytes = review_object(root, &digest, size)?;
+        if let Some(destination) = destination {
+            let path = checked_path(destination, &format!("{REVIEW_OBJECTS}/{digest}"))?;
+            dirs(path.parent().expect("review object path has a parent"))?;
+            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(path)?
+                .write_all(&bytes)?;
+        }
     }
     Ok(())
 }

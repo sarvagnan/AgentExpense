@@ -212,10 +212,18 @@ rule effects, audit rows and reconciliation before copying evidence or writing
 documents. The checked callback rechecks the initial ledger, session and upload
 tokens, then publishes through the saved-receipt boundary.
 
-The SQLite dual-run harness covers Resolve, legacy Follow-up, Import, Separate
-and Merge. Statement Apply requires reconciliation documents under
-`data/statements/`, which the format 3 writer does not yet persist. Terminal
-statement export and organization remain format 2 staging commands.
+The SQLite dual-run harness covers Resolve, legacy Follow-up, Import, Separate,
+Merge and statement Apply. It replays card and balance-style Apply plans,
+including first-run imports, through the format 3 writer. Summaries and
+membership use typed rows, reader reconciliation documents keep their exact
+compatibility bytes, and filed uploads use the evidence intent transaction.
+Terminal statement export and organization remain format 2 staging commands.
+
+Format 3 SQLite schema 2 keeps SHA-256 and size metadata in `review_objects`.
+Historical evidence bytes live at `.format3/review-evidence/<sha256>` and are
+verified on lookup and copied into validated exports, snapshots and activation
+checkpoints. Rebuild disposable schema 1 candidates from format 2 to rehearse
+with schema 2.
 
 ### Format 2 write inventory
 

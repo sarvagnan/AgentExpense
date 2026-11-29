@@ -16,7 +16,10 @@ from unittest.mock import patch
 
 from test_store_parity import APPLICATION, FIXTURES, generate_large, rust_module
 
+sys.path.append(str(APPLICATION / 'review-dashboard/server/tests'))
+
 import audit
+from compare_outputs import dashboard_outputs, normalize
 from currency_settings import update_name
 from draft_time import client_context
 from drafts import Drafts
@@ -89,7 +92,7 @@ class DualRun:
             for command in (('git', 'init', '--colocate'), ('commit', '-m', 'Fixture baseline'), ('bookmark', 'set', 'main', '-r', '@-')):
                 subprocess.run(['jj', *command], cwd=self.f2, capture_output=True, check=True)
 
-    def compare(self, run, *, unsupported=None):
+    def prepare(self, run):
         captured = []
         planner = self.core.plan_write
 
@@ -120,20 +123,17 @@ class DualRun:
         self.case.assertIsNone(refusal)
         wire = plan.apply_format2(lambda _: snapshot['versions'], lambda plan: plan)
         snapshot['versions'] = {'ledger': versions['ledger']}
-        if unsupported:
-            for intent in wire['evidence']:
+        for intent in wire['evidence']:
+            if 'upload' in intent:
                 upload = self.f3 / intent['upload']
                 upload.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(self.f2 / intent['target'], upload)
-            with self.case.assertRaisesRegex(ValueError, 'Unsupported document: ' + unsupported):
-                self.candidate.apply(command, snapshot, context)
-            self.candidate.recover_evidence()
-            self.case.assertEqual(tuple(self.candidate.snapshot()), (versions, documents))
-            for intent in wire['evidence']:
-                self.case.assertFalse((self.f3 / intent['target']).exists())
-            return
+        return (command, snapshot, context), wire, f2_result, f2_elapsed
+
+    def compare(self, run):
+        request, wire, f2_result, f2_elapsed = self.prepare(run)
         start = perf_counter()
-        f3_result = self.candidate.apply(command, snapshot, context)
+        f3_result = self.candidate.apply(*request)
         f3_elapsed = perf_counter() - start
         self.case.assertEqual(audit.line_bytes(wire['receipt']['result']), audit.line_bytes(f3_result))
         self.case.assertEqual({key: f2_result[key] for key in f3_result}, f3_result)
@@ -160,9 +160,15 @@ class DualRun:
         hledger = find_hledger()
         self.case.assertIsNotNone(hledger)
         self.case.assertEqual(reports(hledger, self.f2), reports(hledger, export))
+        if request[0]['family'] == 'statements':
+            environment = {'DASHBOARD_TODAY': NOW.date().isoformat()}
+            old = dashboard_outputs(self.f2, self.output.parent / 'old-dashboard', environment=environment)
+            new = dashboard_outputs(export, self.output.parent / 'new-dashboard', environment=environment)
+            self.case.assertTrue(old)
+            self.case.assertEqual(normalize(old, ()), normalize(new, ()))
         self.case.assertEqual(state['changes'][-1]['message'], wire['message'])
-        self.case.assertEqual(state['changes'][-1]['operation_id'], context['operation_id'])
-        self.case.assertEqual(self.candidate.apply(command, snapshot, context), f3_result)
+        self.case.assertEqual(state['changes'][-1]['operation_id'], request[2]['operation_id'])
+        self.case.assertEqual(self.candidate.apply(*request), f3_result)
         return f2_elapsed, f3_elapsed
 
 
@@ -222,51 +228,186 @@ class Format3Writer(unittest.TestCase):
 
                     dual.compare(run)
 
-    def test_card_apply_still_needs_sqlite_reconciliation_documents(self):
+    def statement_case(self, base, work, family, *, first_run=False, bill=False):
         from account_metadata import complete
+        from statement_fixtures import statement_pdf
         from statements import Statements
+        from support import rule
+        from test_early_card_rows import PERSONAL_READER, card_text
         from threading import Event
 
-        sys.path.insert(0, str(APPLICATION / 'review-dashboard/server/tests'))
-        try:
-            from statement_fixtures import statement_pdf
-        finally:
-            sys.path.pop(0)
+        work.mkdir()
+        source = work / 'source'
+        shutil.copytree(base, source)
+        currency = read_json(source / MANIFEST)['defaultCurrency']
+        account = ('Assets:Bank:' if family == 'bank' else 'Liabilities:Cards:') + 'Juniper S4'
+        category = 'Expenses:Juniper Supplies'
+        if family == 'bank':
+            folder = APPLICATION / 'fixtures/statements' / (base.name if base.name != 'generated' else 'empty')
+            options = {**read_json(folder / 'account.json')['metadata']['statement']['options'], 'sheet': 'Activity'}
+            config = dict(reader='generic-sheet', options=options)
+            data, filename = (folder / 'bank.xls').read_bytes(), 'Juniper.xls'
+        else:
+            reader = 'personal-card' if family == 'debt' else 'example-card-pdf'
+            if family == 'debt':
+                (source / 'readers').mkdir(exist_ok=True)
+                (source / 'readers/personal.py').write_text(PERSONAL_READER)
+            config = dict(reader=reader, identifier='5678')
+            text = card_text('2027-01-01', '2027-01-28', [('2027-01-02', 'S4-1', 'Juniper Supply', '10.00', 'Debit')])
+            data, filename = statement_pdf(text), 'Juniper.pdf'
+        declarations = source / 'data/accounts.json'
+        accounts = read_json(declarations)
+        accounts['accounts'].update({
+            account: complete(account, dict(kind='bank' if family == 'bank' else 'card', currency=currency,
+                                            label='Juniper S4', statement=config)),
+            category: {'category': None},
+        })
+        dump(declarations, accounts)
+        # Seed one historical reconciliation with deliberately noncanonical spacing.
+        legacy = source / 'data/statements/earlier-reconciliation.json'
+        legacy.parent.mkdir(exist_ok=True)
+        legacy.write_bytes(b'{ "rows" : [] }\n')
+        if bill:
+            path = source / 'data/forecast.json'
+            rules = read_json(path)
+            rules.append({
+                **rule('b3' * 8, '2027-01-02', 'Juniper Supply',
+                       [posting(category, '10.00', currency), posting(account, '-10.00', currency)]),
+                'amount': 'varies',
+                'bill': {'amount': '10.00', 'received': '2027-01-01', 'pay-by': None,
+                         'occurrence': '2027-01-02', 'evidence': []},
+            })
+            dump(path, rules)
 
+        def run(settings):
+            sessions = Statements(settings)
+            session = sessions.create(data, filename)
+            session['assigned_account'] = account
+            sessions.put(session)
+            sessions.read(session)
+            identity = session['id']
+            session = sessions.get(identity)
+            self.assertEqual(session['state'], 'found', session.get('error'))
+            if first_run:
+                sessions.first_run_import([identity])
+            else:
+                for item in session['plan']['items']:
+                    if item['needs_user']:
+                        sessions.decide(identity, item['row']['serial'], dict(action='account', account=category))
+                sessions.queue_apply(identity)
+            sessions.work(Event())
+            saved = sessions.get(identity)
+            self.assertEqual(saved['state'], 'applied', saved.get('error'))
+            return saved['result']
+
+        return DualRun(self, self.core, source, work), run
+
+    def test_statements_dual_run(self):
         with TemporaryDirectory(prefix='agentexpense-format3-statement-') as tmp:
             work = Path(tmp).resolve()
-            source = work / 'source'
-            shutil.copytree(FIXTURES / 'empty', source)
-            manifest = read_json(source / MANIFEST)
-            manifest.pop('startDate', None)
-            dump(source / MANIFEST, manifest)
-            bank, card, category = 'Assets:Bank:Juniper', 'Liabilities:Cards:Juniper', 'Expenses:Supplies'
-            declarations = source / 'data/accounts.json'
-            accounts = read_json(declarations)
-            accounts['commodities'].append('INR')
-            accounts['accounts'].update({
-                bank: complete(bank, dict(kind='bank', currency='INR')),
-                card: complete(card, dict(kind='card', currency='INR', label='Juniper',
-                                          statement=dict(reader='example-card-pdf', identifier='5678'))),
-                category: {'category': None},
-            })
-            dump(declarations, accounts)
+            generated = generate_large(['--dir', str(work / 'generated'), '--entries', '2000', '--no-repository'])
+            for source in (*sorted(FIXTURES.iterdir()), generated):
+                if not (source / MANIFEST).is_file():
+                    continue
+                for family, first_run in (('card', False), ('bank', False), ('card', True), ('bank', True)):
+                    with self.subTest(source=source.name, family=family, first_run=first_run):
+                        folder = work / f'{source.name}-{family}-{first_run}'
+                        dual, run = self.statement_case(source, folder, family, first_run=first_run,
+                                                        bill=source.name == 'empty' and family == 'card' and not first_run)
+                        dual.compare(run)
+            dual, run = self.statement_case(generated, work / 'debt', 'debt')
+            dual.compare(run)
 
-            def run(settings):
-                sessions = Statements(settings)
-                session = sessions.create(statement_pdf(), 'Fictional card statement.pdf')
-                identity = session['id']
-                sessions.read(session)
-                sessions.decide(identity, 'EX-001', dict(action='account', account=category))
-                sessions.decide(identity, 'EX-002', dict(action='account', account=bank))
-                sessions.queue_apply(identity)
-                sessions.work(Event())
-                saved = sessions.get(identity)
-                self.assertEqual(saved['state'], 'applied', saved.get('error'))
-                return saved['result']
+    def test_statement_overlap_keeps_ordered_review_candidates(self):
+        from copy import deepcopy
+        from statements import Statements
+        from test_readers import BANK, CSV, OPTIONS, BankApply
 
-            dual = DualRun(self, self.core, source, work)
-            dual.compare(run, unsupported='data/statements/')
+        prior = BankApply()
+        self.addCleanup(prior.doCleanups)
+        prior.setUp()
+        options = deepcopy(OPTIONS)
+        for column in ('reference', 'balance'):
+            options['columns'].pop(column)
+        with patch.dict(os.environ, EXPENSES_CORE='0'):
+            sessions = prior.setup_bank(options=options)
+            prior.apply_bank(sessions, prior.read_bank(sessions))
+        path = prior.ledger / 'data/accounts.json'
+        declarations = read_json(path)
+        declarations['accounts'][BANK]['statement']['options']['period']['end'] = '2026-02-28'
+        dump(path, declarations)
+        workspace = prior.base / 'dual-overlap'
+        workspace.mkdir()
+        dual = DualRun(self, self.core, prior.ledger, workspace)
+
+        def run(settings):
+            sessions = Statements(settings)
+            rows = CSV + b'2026-02-02,Lantern Printworks,-5.00,87.00,REF-003\n'
+            statement = prior.read_bank(sessions, rows, 'Overlap.csv')
+            # The shared test helper checks the repository after the write.
+            with patch.object(prior, 'ledger', settings.ledger):
+                return prior.apply_bank(sessions, statement)['result']
+
+        dual.compare(run)
+        with closing(sqlite3.connect(dual.db)) as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM statement_review_candidates').fetchone(), (2,))
+
+    def test_statement_refusals_and_process_death(self):
+        with TemporaryDirectory(prefix='agentexpense-format3-statement-crash-') as tmp:
+            work = Path(tmp).resolve()
+            dual, run = self.statement_case(FIXTURES / 'empty', work / 'seed', 'bank', first_run=True)
+            request, wire, _, _ = dual.prepare(run)
+            target = wire['receipt']['result']['source']
+            payload = work / 'request.json'
+            payload.write_text(json.dumps(request))
+            before = dual.candidate.snapshot()
+            stale = {**request[1], 'versions': {'ledger': 'stale'}}
+            with self.assertRaises(self.core.WriteConflict):
+                dual.candidate.apply(request[0], stale, request[2])
+            self.assertEqual(dual.candidate.snapshot(), before)
+            self.assertFalse((dual.f3 / target).exists())
+
+            existing = 'data/statements/earlier-reconciliation.json'
+            collision = {**request[1], 'statements': {**request[1]['statements'], 'reconciliation': existing}}
+            with self.assertRaisesRegex(ValueError, 'This reconciliation file already exists'):
+                dual.candidate.apply(request[0], collision, request[2])
+            self.assertEqual(dual.candidate.snapshot(), before)
+            self.assertFalse((dual.f3 / target).exists())
+
+            (dual.f3 / target).write_bytes(b'Fictional collision')
+            with self.assertRaisesRegex(ValueError, 'Evidence destination already exists'):
+                dual.candidate.apply(*request)
+            self.assertEqual((dual.f3 / target).read_bytes(), b'Fictional collision')
+            self.assertEqual(dual.candidate.snapshot(), before)
+            (dual.f3 / target).unlink()
+            for point in ('evidence_intent', 'evidence_staged', 'evidence_installed', 'rows', 'audit', 'receipt', 'committed'):
+                with self.subTest(point=point):
+                    root = work / point
+                    shutil.copytree(dual.f3, root, ignore=shutil.ignore_patterns('ledger.sqlite3-*'))
+                    db = root / 'ledger.sqlite3'
+                    child = subprocess.run([sys.executable, __file__, str(db), str(root), str(payload), point],
+                                           capture_output=True, text=True, timeout=60)
+                    self.assertEqual(child.returncode, 91, child.stderr)
+                    store = self.core.SqliteCandidate(db, root, APPLICATION, Compatibility())
+                    store.recover_evidence()
+                    if point != 'committed':
+                        self.assertEqual(store.snapshot(), before)
+                        self.assertFalse((root / target).exists())
+                    receipt = store.apply(*request)
+                    self.assertEqual(receipt, wire['receipt']['result'])
+                    self.assertEqual(store.apply(*request), receipt)
+                    self.assertEqual((root / target).read_bytes(), (dual.f2 / target).read_bytes())
+                    altered = {**request[1], 'statements': {**request[1]['statements'], 'decisions': {}}}
+                    with self.assertRaisesRegex(ValueError, 'different request'):
+                        store.apply(request[0], altered, request[2])
+                    with closing(sqlite3.connect(db)) as read:
+                        self.assertEqual(read.execute('SELECT count(*) FROM changes').fetchone(), (2,))
+                        self.assertEqual(read.execute('SELECT count(*) FROM operation_receipts').fetchone(), (1,))
+                        self.assertEqual(read.execute('SELECT count(*) FROM auxiliary WHERE path LIKE ?',
+                                                      ('data/statements/%',)).fetchone(), (2,))
+                        self.assertEqual(read.execute('SELECT filed_audit_id FROM statements').fetchone(),
+                                         (receipt['audit_id'],))
+                        self.assertEqual(read.execute('PRAGMA foreign_key_check').fetchall(), [])
 
     def test_settings_on_asha_and_generated(self):
         with TemporaryDirectory(prefix='agentexpense-format3-settings-') as tmp:

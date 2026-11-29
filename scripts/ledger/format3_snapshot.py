@@ -15,11 +15,13 @@ from format3_activation import atomic_write, quiesced, smoke, sync, sync_tree
 from format3_candidate import CandidateError, check_database
 from format3_store import Compatibility, connect
 from ledger_lock import ledger_lock
-from ledger_manifest import ACTIVATION, SQLITE_DATABASE, app_version, module_settings, read_manifest, sqlite_identity
+from ledger_manifest import (
+    ACTIVATION, REVIEW_OBJECTS, SQLITE_DATABASE, app_version, module_settings, read_manifest, sqlite_identity,
+)
 
 MANIFEST = 'snapshot-manifest.json'
 INPUTS = ('AGENTS.md', 'readers', 'checks', ACTIVATION + '/recovery')
-EVIDENCE = ('Bills', 'data/trash-files')
+EVIDENCE = ('Bills', 'data/trash-files', REVIEW_OBJECTS)
 DASHBOARD_CHECKPOINT = 'dashboard-checkpoint.json'
 
 
@@ -100,6 +102,10 @@ def verify_snapshot(snapshot):
     state = database_state(snapshot / SQLITE_DATABASE)
     if expected['state'] != state or read_manifest(snapshot, check_format=False)['id'] != state[0]:
         raise CandidateError('Snapshot identity differs')
+    with closing(sqlite3.connect((snapshot / SQLITE_DATABASE).resolve().as_uri() + '?mode=ro&immutable=1', uri=True)) as db:
+        for digest, size in db.execute('SELECT sha256,byte_size FROM review_objects'):
+            if expected['files'].get(f'{REVIEW_OBJECTS}/{digest}') != dict(size=size, sha256=digest):
+                raise CandidateError('Snapshot review evidence differs')
     return state
 
 

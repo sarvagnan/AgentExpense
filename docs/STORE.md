@@ -43,6 +43,7 @@ uv run --locked --project review-dashboard/server python scripts/ledger/store_mo
 | `data/expenses/<year>.json` | That calendar year's entries, in date order |
 | `data/forecast.json` | Recurring rules, in order |
 | `data/card-statements.json` | Filed card and balance-style statements, by end date |
+| `data/statements/*-reconciliation.json` | Filed reader rows and printed statement totals, in the reader's layout |
 | `data/recurring-settings.json` | Optional rule-matching settings |
 | `data/trash.json` | Optional: deleted entries that can still be restored |
 
@@ -56,7 +57,8 @@ The app reads that setting without a ledger migration or manifest rewrite.
 last enablement. Disabling the schedule removes that date and keeps the weekday.
 An older enabled manifest without an activation date is eligible for a catch-up.
 Both fields are additive in ledger format 2.
-The schema's `x-documents` names the definition that validates each file.
+The schema's `x-documents` names the definition that validates each typed store
+file. The reconciliation records under `data/statements/` use the reader's JSON.
 
 The optional `auditStart` in the current `ledger.json` is
 `{"after": "<40-hex commit ID>"}`. `list --unreviewed` checks later commits on

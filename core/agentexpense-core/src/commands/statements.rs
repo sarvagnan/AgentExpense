@@ -4,9 +4,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 
 use super::rules::payments::{self, Addition, Ledger};
 use super::{Context, EvidenceOperation, Plan, Refusal, Snapshot, missing_facts};
+use crate::Decode;
+use crate::documents::Statement;
 use crate::money::{DEFAULT_PRECISION, Decimal};
 
 const ACCOUNTS: &str = "data/accounts.json";
@@ -411,7 +414,9 @@ impl State {
                 "total-due": self.statement["totalDue"], "rows": rows(&self.statement["rows"]).len()});
             summary.extend(card.as_object().unwrap().clone());
         }
-        Ok(Value::Object(summary))
+        let summary = Statement::decode(Value::Object(summary))
+            .map_err(|error| Refusal::new("statement_summary", error.to_string()))?;
+        serde_json::to_value(summary).map_err(|_| missing_facts())
     }
 
     fn reconciliation(&self) -> Value {
@@ -585,8 +590,12 @@ fn account_declarations(
             .collect::<BTreeSet<_>>()
         {
             if !codes.contains(code) {
-                // The adapter supplies the ledger's exact hledger directive spelling.
-                directives.push(json!(code));
+                let directive = if crate::ledger::commodity_symbol(code) == Some(code) {
+                    code.to_owned()
+                } else {
+                    json!(code).to_string()
+                };
+                directives.push(json!(directive));
             }
         }
     } else {
@@ -600,6 +609,11 @@ fn account_declarations(
         }
     }
     Ok(())
+}
+
+fn digest(mut value: Value) -> String {
+    value.sort_all_objects();
+    format!("{:x}", Sha256::digest(value.to_string()))
 }
 
 fn statement_payments(
@@ -653,10 +667,21 @@ fn statement_payments(
         }
         let result = &outcome["result"];
         if let Some(bill) = result.get("paid_bill") {
-            bills.push(json!({"rule_action": "bill-paid", "rule_id": result["rule"]["id"],
-                "request_id": context.operation_id, "request_hash": null, "rule_changes": result["rule_changes"],
+            let audit_id = context
+                .new_ids
+                .get("bill_audit")
+                .and_then(|ids| ids.get(bills.len()))
+                .ok_or_else(missing_facts)?;
+            let mut row = context.audit_row("rule");
+            row["id"] = json!(audit_id);
+            let request =
+                digest(json!({"statement": context.operation_id, "entry": id, "bill": bill}));
+            let fields = json!({"rule_action": "bill-paid", "rule_id": result["rule"]["id"],
+                "request_id": context.operation_id, "request_hash": request, "rule_changes": result["rule_changes"],
                 "bill": bill, "text": "", "entry_id": id,
-                "files": [{"original_name": state.original_name, "filed_path": state.source}], "doubts": []}));
+                "files": [{"original_name": state.original_name, "filed_path": state.source}], "doubts": []});
+            row.extend(fields.as_object().expect("bill fields").clone());
+            bills.push(Value::Object(row));
         }
     }
     let mut changes: Vec<_> = before
@@ -902,6 +927,10 @@ fn apply(mut snapshot: Snapshot, context: Context) -> Result<Plan, Refusal> {
         context.operation_id,
     );
     let mut plan = Plan::new(snapshot.versions, &context, result);
+    plan.receipt.request_hash = Some(digest(json!({
+        "statement": state.statement, "decisions": state.decisions, "account": state.account,
+        "source": state.source, "upload": state.upload, "reconciliation": state.reconciliation
+    })));
     plan.documents = documents;
     plan.audit = audit;
     plan.message = Some(message);

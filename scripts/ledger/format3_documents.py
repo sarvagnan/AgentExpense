@@ -106,11 +106,13 @@ def import_documents(db, source, documents, manifest, paths, application):
 
     # Links may point to an object that comes later in the source; check them on commit.
     import_rows(db, documents, accounts)
+    auxiliary = [path for path in paths if path.startswith('data/statements/')]
     if FUEL in paths:
         fuel = read_json(source / FUEL)
         if not isinstance(fuel, dict) or not isinstance(fuel.get('entries'), list):
             raise ValueError('Invalid auxiliary fuel document')
-        insert_json(db, 'auxiliary', source, [FUEL])
+        auxiliary.append(FUEL)
+    insert_json(db, 'auxiliary', source, auxiliary)
     if PRICE_OPTIONS in paths:
         insert_json(db, 'price_source_options', source, [PRICE_OPTIONS])
     if PRICES in paths:

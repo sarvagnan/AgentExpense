@@ -1,6 +1,6 @@
--- Format 3, SQLite schema version 1. Imports use a private database and one transaction.
+-- Format 3, SQLite schema version 2. Imports use a private database and one transaction.
 PRAGMA application_id = 0x41455833; -- AEX3
-PRAGMA user_version = 1;
+PRAGMA user_version = 2;
 
 CREATE TABLE changes (
     number INTEGER PRIMARY KEY CHECK (number > 0),
@@ -12,7 +12,7 @@ CREATE TABLE changes (
 CREATE TABLE ledger_state (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     uuid TEXT NOT NULL, incarnation TEXT NOT NULL, format INTEGER NOT NULL CHECK (format = 3),
-    schema_version INTEGER NOT NULL CHECK (schema_version = 1),
+    schema_version INTEGER NOT NULL CHECK (schema_version = 2),
     change_number INTEGER NOT NULL REFERENCES changes
 ) STRICT;
 CREATE TABLE domain_versions (
@@ -363,11 +363,12 @@ CREATE TABLE review_diffs (
     audit_id TEXT REFERENCES audit_events, parent_position INTEGER, patch TEXT,
     PRIMARY KEY (audit_id, parent_position)
 ) STRICT;
-CREATE TABLE review_blobs (
-    sha256 TEXT PRIMARY KEY, bytes BLOB NOT NULL CHECK (length(bytes) <= 26214400)
+CREATE TABLE review_objects (
+    sha256 TEXT PRIMARY KEY CHECK (length(sha256)=64 AND sha256 NOT GLOB '*[^0-9a-f]*'),
+    byte_size INTEGER NOT NULL CHECK (byte_size BETWEEN 0 AND 26214400)
 ) STRICT;
 CREATE TABLE review_evidence (
-    revision TEXT REFERENCES legacy_revisions, path TEXT, sha256 TEXT REFERENCES review_blobs,
+    revision TEXT REFERENCES legacy_revisions, path TEXT, sha256 TEXT REFERENCES review_objects,
     status TEXT NOT NULL CHECK (status IN ('available','oversized','unavailable')),
     CHECK ((status='available') = (sha256 IS NOT NULL)),
     PRIMARY KEY (revision, path)

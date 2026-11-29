@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use agentexpense_core::commands::Plan;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
@@ -48,21 +50,21 @@ pub(super) fn review_diff(
 
 pub(super) fn review_source(
     db: &Connection,
+    root: &Path,
     revision: &str,
     path: &str,
-    host: &impl Compatibility,
 ) -> Result<Option<Vec<u8>>> {
     let row = db.query_row(
-        "SELECT e.status,b.sha256,b.bytes FROM review_evidence e LEFT JOIN review_blobs b USING(sha256)
+        "SELECT e.status,o.sha256,o.byte_size FROM review_evidence e LEFT JOIN review_objects o USING(sha256)
          WHERE e.revision=? AND e.path=?",
-        params![revision,path], |r| Ok((r.get::<_, String>(0)?,r.get::<_, Option<String>>(1)?,r.get::<_, Option<Vec<u8>>>(2)?)),
+        params![revision,path], |r| Ok((r.get::<_, String>(0)?,r.get::<_, Option<String>>(1)?,r.get::<_, Option<u64>>(2)?)),
     ).optional()?;
     match row {
         Some((status, _, _)) if status == "oversized" => Ok(None),
-        Some((_, Some(hash), Some(data)))
-            if data.len() <= 25 * 1024 * 1024 && host.sha256(&data)? == hash =>
-        {
-            Ok(Some(data))
+        Some((status, Some(hash), Some(size))) if status == "available" => {
+            evidence::review_object(root, &hash, size)
+                .map(Some)
+                .map_err(|_| invalid("evidence_unavailable"))
         }
         _ => Err(invalid("evidence_unavailable")),
     }
@@ -106,13 +108,18 @@ pub(super) struct Change<'a> {
     position: usize,
 }
 
+fn primary_event(plan: &Plan) -> Option<&Value> {
+    plan.audit
+        .iter()
+        .find(|row| row["kind"] == "statement")
+        .or_else(|| plan.audit.first())
+}
+
 impl<'a> Change<'a> {
     pub fn start(db: &'a Connection, plan: &Plan) -> Result<Self> {
         audit_year(&plan.time)?;
         let clock = plan.audit.iter().find(|e| e["client_time"].is_string());
-        let kind = plan
-            .audit
-            .first()
+        let kind = primary_event(plan)
             .and_then(|row| row["kind"].as_str())
             .unwrap_or("write");
         let actor = serde_json::to_value(plan.actor)?;
@@ -187,6 +194,21 @@ impl<'a> Change<'a> {
              FROM audit_events WHERE legacy_year=?2",
             params![id, year, raw, row.to_string(), self.number],
         )?;
+        if row["kind"] == "statement" {
+            let statement = &row["statement"];
+            db.execute(
+                "UPDATE statements SET filed_audit_id=?1 WHERE filed_audit_id IS NULL
+                 AND start=?2 AND end=?3 AND id IN (
+                     SELECT statement_id FROM evidence_citations WHERE source=?4
+                 )",
+                params![
+                    id,
+                    statement["periodStart"].as_str(),
+                    statement["periodEnd"].as_str(),
+                    statement["source"].as_str()
+                ],
+            )?;
+        }
         let entries = std::slice::from_ref(&row["entry_id"])
             .iter()
             .chain(rows::items(&row["entry_ids"]))
@@ -243,7 +265,7 @@ impl<'a> Change<'a> {
             "INSERT INTO operation_receipts VALUES ('format3',?,?,?,?)",
             params![
                 plan.receipt.operation_id,
-                plan.audit.first().and_then(|row| row["id"].as_str()),
+                primary_event(plan).and_then(|row| row["id"].as_str()),
                 hash,
                 plan.receipt.result.to_string()
             ],

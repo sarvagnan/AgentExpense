@@ -1,6 +1,7 @@
 """Disposable tests for the explicit SQLite cutover and its sealed recovery copies."""
 from argparse import Namespace
 from contextlib import closing
+from hashlib import sha256
 import io
 import json
 import os
@@ -19,7 +20,7 @@ from format3_activation import activate, CandidateError, quiesced
 from format3_review import parent_diff, source as historical_source
 from format3_snapshot import publish_snapshot, verify_snapshot
 from format3_store import connect, publish, revision
-from ledger_manifest import read_manifest, sqlite_identity
+from ledger_manifest import REVIEW_OBJECTS, read_manifest, sqlite_identity
 from settings import Settings
 from test_format3_writer import Compatibility as CrashHost, request_for
 from update import Updater
@@ -161,11 +162,17 @@ class Activation(unittest.TestCase):
         config.write_text('[user]\nname="Offline Test"\nemail="test@example.invalid"\n')
         archive = root / 'Bills/archived.txt'
         archive.parent.mkdir(exist_ok=True)
-        archive.write_bytes(b'Original fictional evidence\n')
+        original = b'Original fictional evidence\n'
+        archive.write_bytes(original)
+        archive.with_name('same-bytes.txt').write_bytes(original)
+        oversize = archive.with_name('oversized.txt')
+        with oversize.open('wb') as stream:
+            stream.truncate(25 * 1024 * 1024 + 1)
         (root / '.gitignore').write_text('/drafts/\n/.lock\n')
 
         def jj(*args):
-            subprocess.run(['jj', *args], cwd=root, capture_output=True, check=True)
+            subprocess.run(['jj', '--config', 'snapshot.max-new-file-size=0', *args],
+                           cwd=root, capture_output=True, check=True)
 
         with patch.dict(os.environ, JJ_CONFIG=str(config)):
             jj('git', 'init', '--colocate')
@@ -185,12 +192,14 @@ class Activation(unittest.TestCase):
             (audit_dir / (line['time'][:4] + '.jsonl')).write_bytes(line_bytes(line) + line_bytes(issue))
             jj('commit', '-m', 'Record fictional review')
             jj('bookmark', 'set', 'main', '-r', '@-')
+            head = identity(root, '@-')['commit']
             activate(root)
         (root / '.jj').rename(self.work / 'removed-jj')
         (root / '.git').rename(self.work / 'removed-git')
         diff = parent_diff(root, line['id'], 0)
         self.assertIn('Second fictional evidence', diff)
-        self.assertEqual(historical_source(root, ref['revision'], ref['path']), b'Original fictional evidence\n')
+        self.assertEqual(historical_source(root, ref['revision'], ref['path']), original)
+        self.assertIsNone(historical_source(root, head, oversize.relative_to(root).as_posix()))
         work = self.work / 'grant'
         work.mkdir()
         grant = issue_grant(root, work, revision(root), [line['id']], {ref['id']: ref})
@@ -198,6 +207,26 @@ class Activation(unittest.TestCase):
         self.assertIn('Second fictional evidence', json.dumps(lookup.revision(line['id'])))
         self.assertIn('Original fictional evidence', json.dumps(lookup.evidence(ref['id'])))
         self.assertEqual(lookup.evidence('f'*32), {'status': 'outside_grant'})
+        with closing(sqlite3.connect(root / 'ledger.sqlite3')) as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM review_objects').fetchone(), (2,))
+            self.assertEqual(db.execute('SELECT count(*) FROM review_evidence WHERE sha256=?',
+                                        (sha256(original).hexdigest(),)).fetchone(), (2,))
+        relative = Path(REVIEW_OBJECTS) / sha256(original).hexdigest()
+        self.assertEqual((publish(root) / relative).read_bytes(), original)
+        snapshot = publish_snapshot(root, self.work / 'archive-backup')
+        self.assertEqual((snapshot / relative).read_bytes(), original)
+        restored = self.work / 'archive-restored'
+        subprocess.run([sys.executable, str(APPLICATION / 'scripts/ledger/format3_snapshot.py'),
+                        'restore', '--root', str(snapshot), '--destination', str(restored)],
+                       capture_output=True, text=True, check=True)
+        self.assertEqual(historical_source(restored, ref['revision'], ref['path']), original)
+
+        # Same length rules out a check based only on the stored size.
+        (root / relative).write_bytes(b'x' * len(original))
+        with self.assertRaisesRegex(ValueError, 'evidence_unavailable'):
+            historical_source(root, ref['revision'], ref['path'])
+        with self.assertRaisesRegex(ValueError, 'Review evidence digest differs'):
+            connect(root).validate()
 
     def test_release_rollback_restores_database_and_evidence(self):
         from format3_server import change_name

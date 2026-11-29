@@ -1,9 +1,12 @@
 """Bound the historical review reads while the source repository is available."""
 from hashlib import sha256
+import os
+import shutil
 
 from audit_changes import HistoryUnavailable, bounded_read, read_jj
+from format3_documents import file_identity
 from format3_store import connect
-from ledger_manifest import sqlite_identity
+from ledger_manifest import REVIEW_OBJECTS, sqlite_identity
 
 HISTORY_BYTES = 16 * 1024 * 1024
 SOURCE = 25 * 1024 * 1024
@@ -33,7 +36,7 @@ def historical_file(root, revision, path):
     return ('available', data) if len(data) == int(fields[3]) else ('unavailable', None)
 
 
-def materialize(db, root, head, events):
+def materialize(db, root, candidate, head, events):
     by_id = {row['id']: row for row in events}
     revisions = {commit for commit, in db.execute('SELECT commit_id FROM legacy_revisions')}
     refs = {(head, path) for path, in db.execute("SELECT path FROM evidence_files WHERE path LIKE 'Bills/%'")}
@@ -65,8 +68,28 @@ def materialize(db, root, head, events):
             status, data = 'unavailable', None
         digest = sha256(data).hexdigest() if data is not None else None
         if digest:
-            db.execute('INSERT OR IGNORE INTO review_blobs VALUES (?,?)', (digest, data))
+            inserted = db.execute('INSERT OR IGNORE INTO review_objects VALUES (?,?)', (digest, len(data)))
+            if inserted.rowcount:
+                directory = candidate / REVIEW_OBJECTS
+                directory.mkdir(parents=True, mode=0o700, exist_ok=True)
+                with open(directory / digest, 'xb', opener=private_file) as stream:
+                    stream.write(data)
         db.execute('INSERT INTO review_evidence VALUES (?,?,?,?)', (revision, path, digest, status))
+
+
+def private_file(path, flags):
+    return os.open(path, flags, 0o600)
+
+
+def export_objects(db, source, destination):
+    for digest, size in db.execute('SELECT sha256,byte_size FROM review_objects ORDER BY sha256'):
+        relative = REVIEW_OBJECTS + '/' + digest
+        target = destination / relative
+        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        shutil.copyfile(source / relative, target)
+        target.chmod(0o600)
+        if file_identity(target) != (digest, size):
+            raise ValueError('Exported review evidence digest differs')
 
 
 def revision_info(root, audit_id):

@@ -162,6 +162,10 @@ pub(super) fn replace_file(
     let table = match path {
         PRICE_OPTIONS => "price_source_options",
         FUEL_LOG => "auxiliary",
+        _ if super::is_reconciliation(path) => {
+            db.execute("INSERT INTO auxiliary VALUES (?,?)", params![path, data])?;
+            return Ok(());
+        }
         _ if path.starts_with("extensions/") => "extension_documents",
         PRICE_BOOK => {
             db.execute("INSERT OR IGNORE INTO price_book VALUES (?)", [path])?;

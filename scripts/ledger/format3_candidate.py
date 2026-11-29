@@ -20,14 +20,14 @@ from format3_documents import (
 )
 from format3_history import checkpoint, import_audit, import_origins, import_revisions
 from generate_ledger import forecast_templates, period, render
-from ledger_manifest import module_settings, price_source
+from ledger_manifest import (
+    SQLITE_APPLICATION_ID as APPLICATION_ID, SQLITE_SCHEMA_VERSION as SCHEMA_VERSION, module_settings, price_source,
+)
 from second_check import COMMAND, JOURNAL, TIMEOUT, find_hledger
 from store import APPLICATION_ROOT, entries, load_parsed, read_json, settings_paths, store_paths
 
 
 SCHEMA = APPLICATION_ROOT / 'core/agentexpense-store/src/sqlite/schema_v3.sql'
-APPLICATION_ID = 0x41455833
-SCHEMA_VERSION = 1
 HLEDGER_REPORTS = (
     ('print',), ('bal', '--flat'), ('bal', '--flat', '-B'), ('reg',),
 )
@@ -49,7 +49,7 @@ def stage(name, timings):
 
 def inventory(root):
     parents = (
-        'data', 'data/expenses', 'data/additions', 'data/prices', 'extensions',
+        'data', 'data/expenses', 'data/additions', 'data/prices', 'data/statements', 'extensions',
         'Bills', 'data/trash-files',
     )
     if any((root / path).is_symlink() for path in parents):
@@ -58,6 +58,7 @@ def inventory(root):
     paths.update(root / path for path in (FUEL, PRICES, PRICE_OPTIONS)
                  if (root / path).exists() or (root / path).is_symlink())
     paths.update((root / 'data/additions').glob('*.jsonl'))
+    paths.update((root / 'data/statements').glob('*.json'))
     for folder in ('Bills', 'data/trash-files'):
         base = root / folder
         if not base.exists() and not base.is_symlink():
@@ -111,7 +112,7 @@ def create_candidate(path, snapshot, source, files, documents, manifest, head, e
             import_evidence(db, snapshot, files, documents, events)
             if head:
                 from format3_review import materialize
-                materialize(db, source, head, events)
+                materialize(db, source, path.parent, head, events)
         if db.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone() != (0, 0, 0):
             raise ValueError('Could not seal the candidate')
     return len(revisions)
@@ -136,7 +137,7 @@ def table_export(db):
 
     result = {'format': 3, 'schema_version': SCHEMA_VERSION, 'tables': {}}
     for name, in db.execute("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*' "
-                            "AND name NOT IN ('review_blobs','backup_pins') ORDER BY name"):
+                            "AND name != 'backup_pins' ORDER BY name"):
         table = '"' + name.replace('"', '""') + '"'
         pk = sorted((row[5], row[0] + 1) for row in db.execute(f'PRAGMA table_xinfo({table})') if row[5])
         order = ','.join(str(column) for _, column in pk)
@@ -293,6 +294,8 @@ def rehearse(source, workspace):
             db.execute('BEGIN')
             check_database(db)
             projected = export_candidate(db, snapshot, destination, files)
+            from format3_review import export_objects
+            export_objects(db, workspace, destination)
             evidence_count = len(files) - projected
             counts = counts_and_links(db, snapshot, documents, manifest, events, evidence_count, revisions, head)
             with (workspace / 'tables.json').open('w', encoding='utf-8') as output:
