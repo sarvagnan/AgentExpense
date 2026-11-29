@@ -12,14 +12,28 @@ that fails and keep its output.
 
 ## [Unreleased]
 
-- Preserve applied card and bank statements when journal cleanup fails, and retain their uploads until cleanup succeeds.
-- Review related changes to an expense together and show one readable Queue card per expense, with separate actions for existing findings.
-- Save Add, Usual, Edit, Review Keep and Settings with fewer repeated checks and report intake, queue, evidence and response timings in the server log.
-- The optional Rust wheel checks journal postings, confirmed balances, statement membership and price coverage during saves, with Python fallback when the wheel cannot run.
+## [0.2.6] - 2026-11-29
 
-- Rehearse a format 2 ledger in SQLite with `make rehearse-sqlite` and opt into indexed account, rule preview and Review entry reads with `EXPENSES_STORE_READS=sqlite`.
+### Added
+
+- The optional Rust wheel checks journal postings, confirmed balances, statement membership and price coverage during saves, with Python fallback when the wheel cannot run.
 - The optional Rust wheel returns JSON directly for account details, rule previews from an entry, and Review entry lookups over MCP. Set `EXPENSES_CORE=0` to use Python, or run `make bench-reads` to compare both paths.
 - The development Rust wheel can load format 2 snapshots, validate postings with exact decimal arithmetic, and project account, entry and rule data. Run `make bench-core` to compare the Python and Rust readers on fictional ledgers.
+- Rehearse a format 2 ledger in SQLite with `make rehearse-sqlite` and opt into indexed account, rule preview and Review entry reads with `EXPENSES_STORE_READS=sqlite`.
+
+### Changed
+
+- Save Add, Usual, Edit, Review Keep and Settings with fewer repeated checks and report intake, queue, evidence and response timings in the server log.
+- Review related changes to an expense together and show one readable Queue card per expense, with separate actions for existing findings.
+
+### Fixed
+
+- Preserve applied card and bank statements when journal cleanup fails, and retain their uploads until cleanup succeeds.
+- Keep a saved expense and its filed receipts when journal cleanup fails after the save, and keep its uploads until cleanup succeeds.
+
+### Upgrade notes
+
+1. None. `make update` installs it. Weekly-review findings about the same expense now appear together on one Queue card; decisions you already made are unchanged. The optional Rust wheel is not installed by `make update`.
 
 ## [0.2.5] - 2026-11-29
 
