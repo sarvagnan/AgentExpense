@@ -12,6 +12,8 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+## [0.2.9] - 2026-11-30
+
 ### Changed
 
 - Statements settle a match when the dates make it clear: the nearest same-amount entry within two days with everything else at least three days farther, or the only cheapest pairing of close rows and entries; a clear foreign-amount match converts to the billed amount without asking. Statement rows show their date and the candidate's date.
@@ -19,7 +21,8 @@ that fails and keep its output.
 
 ### Upgrade notes
 
-1. A pending statement checklist is rebuilt under the new date rule when the server starts or you open it; choices you already saved are kept.
+1. Update with `make update ARGS="--yes"`.
+2. A pending statement checklist is rebuilt under the new date rule when the server starts or you open it; choices you already saved are kept.
 
 ## [0.2.8] - 2026-11-30
 
