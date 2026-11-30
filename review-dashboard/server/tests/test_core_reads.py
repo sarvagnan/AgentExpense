@@ -23,6 +23,7 @@ from lookups import LookupStore
 from review_lookup import ReviewLookup, probe_grant
 from settings import APPLICATION, Settings
 from store import entries, load
+from support import format2_only
 
 
 PERSONA_SENSITIVE = True
@@ -30,6 +31,7 @@ ASHA = APPLICATION / 'fixtures/ledgers/asha'
 NOW = datetime(2026, 11, 1, 12, tzinfo=timezone.utc)
 
 
+@format2_only('sqlite-shadow')
 @unittest.skipUnless(find_spec('agentexpense_core'), 'optional core wheel unavailable')
 class CoreReadsTests(unittest.TestCase):
     def setUp(self):

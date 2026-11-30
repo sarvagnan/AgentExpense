@@ -138,7 +138,9 @@ def main():
     contracts = [group for group in groups if group[0].startswith('test_runner.')]
     groups = [group for group in groups if group not in contracts]
     workers = min(workers, max(1, len(groups)))
-    print(f'Running {mode} offline inventory: {len(chosen)} of {len(discovered)} tests in {workers} isolated worker processes', flush=True)
+    ledger_format = os.environ.get('EXPENSES_TEST_FORMAT') or '2'
+    print(f'Running {mode} offline inventory: {len(chosen)} of {len(discovered)} tests in {workers} isolated worker processes'
+          + (', test ledgers in format 3' if ledger_format == '3' else ''), flush=True)
     result = run_batches(groups, workers)
     if contracts:
         contract_result = run_batches(contracts, 1)
@@ -146,7 +148,7 @@ def main():
             result[key] += contract_result[key]
         result['successful'] &= contract_result['successful']
         result['timings'].extend(contract_result['timings'])
-    result.update(persona=ledger.name, mode=mode, discovered=len(discovered), seconds=time.perf_counter() - started, workers=workers)
+    result.update(persona=ledger.name, mode=mode, format=ledger_format, discovered=len(discovered), seconds=time.perf_counter() - started, workers=workers)
     print(f"\nRan {result['tests']} tests in {result['seconds']:.3f}s\n")
     details = ', '.join(f'{name}={result[name]}' for name in ('failures', 'errors', 'skipped', 'expectedFailures', 'unexpectedSuccesses') if result[name])
     print(('OK' if result['successful'] else 'FAILED') + (f' ({details})' if details else ''))

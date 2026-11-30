@@ -9,6 +9,12 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      ledger_format:
+        description: Ledger format for the browser suites (3 activates each seeded ledger as SQLite before its server starts)
+        type: choice
+        options: ["2", "3"]
+        default: "2"
   schedule:
     - cron: "41 3 * * 0"
 
@@ -42,9 +48,12 @@ jobs:
         run: make test-update
 
   browser:
-    name: Headless browsers (${{ matrix.engine }}, ${{ matrix.persona }})
+    name: Headless browsers (${{ matrix.engine }}, ${{ matrix.persona }}, format ${{ inputs.ledger_format || '2' }})
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    env:
+      # Tags and the weekly run have no inputs: format 2.
+      BROWSER_LEDGER_FORMAT: ${{ inputs.ledger_format || '2' }}
     strategy:
       fail-fast: false
       matrix:
@@ -53,6 +62,15 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: ./.github/actions/setup
+      - name: Build the Rust core for format 3
+        # Format 3 activation and the server's SQLite store need the native wheel, as in ci.yml's rust-core job.
+        if: env.BROWSER_LEDGER_FORMAT == '3'
+        run: |
+          pin=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$pin" --profile minimal
+          cargo fetch --locked --manifest-path core/Cargo.toml
+          uv tool install --python "$PWD/review-dashboard/server/.venv/bin/python" maturin==1.16.0
+          PATH="$(uv tool dir --bin):$PATH" PYO3_USE_ABI3_FORWARD_COMPATIBILITY=1 make core
       - name: Install Playwright (pinned) and its headless ${{ matrix.engine }}
         # The harness loads Playwright from this folder and refuses any other version.
         run: |

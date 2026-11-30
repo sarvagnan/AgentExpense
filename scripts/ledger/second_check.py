@@ -332,14 +332,14 @@ def sqlite_changed_entries(target, base):
     return sorted(changed, key=lambda e: (e['date'], e['id']), reverse=True)
 
 
-def sqlite_snapshot(root, base, hledger):
+def sqlite_snapshot(root, base, hledger, *, hledger_result=None):
     from format3_store import pinned_export
     from time import perf_counter
 
     start = perf_counter()
     with pinned_export(root) as target:
         journal = target / JOURNAL
-        ok, output = run_hledger(hledger, journal)
+        ok, output = hledger_result(journal, journal.read_text()) if hledger_result else run_hledger(hledger, journal)
         result = dict(commit=target.name, ok=ok, output=output, seconds=round(perf_counter() - start, 3))
         if not ok:
             changed = sqlite_changed_entries(target, base)
@@ -347,6 +347,15 @@ def sqlite_snapshot(root, base, hledger):
             result.update(finding=finding(output, journal.read_text(), str(journal)), json_check=reason,
                           app_problem=reason is None, changed=changed, base_missing=base is not None and changed is None)
         return result
+
+
+def check_committed(root: Path, commit: str, base: str | None, hledger: str, work: Path, *, hledger_result=None) -> dict:
+    """One second check of the committed ledger in its own format: a format 3 ledger checks
+    its current export, a format 2 ledger the commit's snapshot."""
+    from ledger_manifest import sqlite_identity
+    if sqlite_identity(root):
+        return sqlite_snapshot(root, base, hledger, hledger_result=hledger_result)
+    return snapshot(root, commit, base, hledger, work, hledger_result=hledger_result)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -368,11 +377,7 @@ def main(argv: list[str] | None = None) -> int:
         from project_paths import ledger_root
         root = (args.root or ledger_root()).resolve()
         return verify(root, find_hledger({**os.environ, 'HLEDGER_BIN': args.hledger or os.environ.get('HLEDGER_BIN', '')}))
-    from ledger_manifest import sqlite_identity
-    root = args.root.resolve()
-    result = (sqlite_snapshot(root, args.base, args.hledger) if sqlite_identity(root) else
-              snapshot(root, args.commit, args.base, args.hledger, args.work))
-    print(json.dumps(result))
+    print(json.dumps(check_committed(args.root.resolve(), args.commit, args.base, args.hledger, args.work)))
     return 0
 
 

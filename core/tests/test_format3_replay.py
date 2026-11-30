@@ -232,7 +232,7 @@ class HistoryReplay(Fixture):
     def test_raw_plans_stay_out_of_the_server(self):
         server = APPLICATION / 'review-dashboard/server'
         users = [path.name for path in server.rglob('*.py')
-                 if '.venv' not in path.relative_to(server).parts and b'replay_plan' in path.read_bytes()]
+                 if not {'.venv', 'tests'} & set(path.relative_to(server).parts) and b'replay_plan' in path.read_bytes()]
         self.assertEqual(users, [])
 
     def test_workspace_must_be_new_and_under_tmp(self):

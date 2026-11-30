@@ -1163,7 +1163,7 @@ def ledger_check_control(body: dict):
             refused = (lambda target_root: 'refused by the JSON check') if body.get('data') else second_check.json_check
             original, second_check.json_check = second_check.json_check, refused
             try:
-                return second_check.snapshot(root, commit, base, 'hledger', work, hledger_result=(lambda path, text: canned_hledger(
+                return second_check.check_committed(root, commit, base, 'hledger', work, hledger_result=(lambda path, text: canned_hledger(
                     kind, path, text, body.get('account'), target)) if failing else (lambda path, text: (True, '')))
             finally:
                 second_check.json_check = original

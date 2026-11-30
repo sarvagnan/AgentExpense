@@ -9,7 +9,7 @@ import shutil
 import unittest
 from unittest.mock import patch
 
-from support import Fixture
+from support import Fixture, format2_only
 from transactions import clean, jj
 
 NOW = datetime(2026, 11, 25, 12, tzinfo=timezone.utc)
@@ -26,6 +26,7 @@ def files(root):
     }
 
 
+@format2_only('parity')
 class WriteParity(Fixture):
     # Skip per test, not per class: the server runner counts executed tests
     # against discovery, and a class-level skip leaves its tests uncounted.

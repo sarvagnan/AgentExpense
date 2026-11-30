@@ -11,7 +11,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from support import Fixture, entry as store_entry, posting
+from support import Fixture, entry as store_entry, format2_only, posting
 from store import dump, load, entries
 from ledger_lock import ledger_lock
 from settings import APPLICATION
@@ -125,7 +125,7 @@ class LedgerCheckTests(Fixture):
                 self.assertTrue(check.wait_idle(60))
                 self.assertEqual(check.runs, 1, 'One check at start-up')
                 baseline = check.read()['commit']
-                self.assertEqual(baseline, self.jj('log', '-r', 'main', '--no-graph', '-T', 'commit_id'))
+                self.assertEqual(baseline, self.head())
                 response = client.post('/api/settings/name', json={'name': 'Renamed fixture'})
                 self.assertEqual(response.status_code, 200, response.text)
                 self.assertTrue(check.wait_idle(60))
@@ -236,7 +236,7 @@ class LedgerCheckTests(Fixture):
             work = self.base / ('work-' + secrets.token_hex(4))
             try:
                 with patch.object(second_check, 'json_check', (lambda target: 'refused by the JSON check') if json_fails else second_check.json_check):
-                    return second_check.snapshot(root, commit, base, 'hledger', work, hledger_result=lambda path, text: output_for(path, text, commit))
+                    return second_check.check_committed(root, commit, base, 'hledger', work, hledger_result=lambda path, text: output_for(path, text, commit))
             finally:
                 shutil.rmtree(work, ignore_errors=True)
         return runner
@@ -551,6 +551,7 @@ class LedgerCheckTests(Fixture):
     # Ask the agent to fix it, offline: the fake agent proposes, the person approves.
 
     @needs_hledger
+    @format2_only('format2-tooling')  # A hand-edited broken entry; activation refuses one.
     def test_three_fix_timeouts_fail_without_changing_entry_and_retry_resets(self):
         from test_attachment_timeouts import timeout
         from audit import records
@@ -583,6 +584,7 @@ class LedgerCheckTests(Fixture):
             self.assertEqual(result['agent_proposal']['form'],result['hand_form'])
 
     @needs_hledger
+    @format2_only('format2-tooling')  # A hand-edited broken entry; activation refuses one.
     def test_the_fake_agent_proposes_the_fix_the_person_saves_it_and_the_item_closes(self):
         self.commit([lunch('1' * 16)])
         broken = lunch('2' * 16, day='2026-10-30', account='Expenses:Drinks', amount='40.00')

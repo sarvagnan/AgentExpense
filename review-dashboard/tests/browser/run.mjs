@@ -29,6 +29,9 @@ for(const theme of themes)assert.ok(['light','dark'].includes(theme),'THEMES mus
 const personas=(process.env.PERSONA || 'asha,empty,jordan,sam').split(',');
 for(const engine of engines)assert.ok(['chromium','firefox','webkit'].includes(engine));
 for(const persona of personas)assert.ok(['asha','empty','jordan','sam'].includes(persona));
+// BROWSER_LEDGER_FORMAT=3 activates each seeded ledger as format 3 (SQLite) before its server starts.
+const ledgerFormat=process.env.BROWSER_LEDGER_FORMAT || '2';
+assert.ok(['2','3'].includes(ledgerFormat),'BROWSER_LEDGER_FORMAT must be 2 or 3');
 const artifacts=await mkdtemp(join(process.env.AGENTEXPENSE_TEST_ROOT,'agentexpense-5-browser-'));
 process.env.TMPDIR=join(artifacts,'tmp');await mkdir(process.env.TMPDIR);
 const venv=resolve(process.env.BROWSER_VENV || join(source,'review-dashboard/server/.venv')),python=join(venv,'bin/python');
@@ -85,6 +88,10 @@ async function staging(persona) {
   await run(python,[join(app,'scripts/ledger/generate_ledger.py')],{cwd:app,env});
   await run('npm',['--prefix','review-dashboard','run','data'],{cwd:app,env,log:join(root,'data.log')});
   await run('npm',['--prefix','review-dashboard','run','build'],{cwd:app,env,log:join(root,'build.log')});
+  // The app's own activation, as make upgrade-ledger ARGS="--to 3" runs it; it needs the native wheel (make core).
+  if(ledgerFormat==='3')await run(python,[join(app,'scripts/ledger/upgrade_ledger.py'),'--root',ledger,'--to','3'],{cwd:app,env,log:join(root,'format3.log')});
+  // Activation changes the format 2 working copy (the format marker and ignore rules) by design.
+  const activated=ledgerFormat==='3'?execFileSync('jj',['-R',ledger,'diff','--summary'],{env,encoding:'utf8'}).trim():'';
   env.EXPENSES_PORT=String(await port());
   const log=await open(join(root,'server.log'),'w');
   // Unbuffered, so a traceback is whole in the log even if the server is killed after it.
@@ -93,7 +100,7 @@ async function staging(persona) {
   const deadline=Date.now()+20000;let started=false;
   while(Date.now()<deadline){try{if((await fetch(base+'api/health')).ok){started=true;break;}}catch{}if(activeServer.exitCode!==null)break;await new Promise(done=>setTimeout(done,100));}
   assert.ok(started,await readFile(join(root,'server.log'),'utf8'));
-  return {root,app,dash,ledger,env,base,persona};
+  return {root,app,dash,ledger,env,base,persona,activated};
 }
 async function launch(engine,root) {
   const downloadsPath=join(root,'downloads',engine);await mkdir(downloadsPath,{recursive:true});
@@ -171,7 +178,7 @@ try {
       console.log(`PASS ${persona} ${engine}`);
     }
     await stop(activeServer);activeServer=null;
-    assert.equal(execFileSync('jj',['-R',stage.ledger,'diff','--summary'],{env:stage.env,encoding:'utf8'}).trim(),'','Fixture working copy remains clean');
+    assert.equal(execFileSync('jj',['-R',stage.ledger,'diff','--summary'],{env:stage.env,encoding:'utf8'}).trim(),stage.activated,'Fixture working copy remains clean');
   }
 } catch(error) {
   console.error(error);process.exitCode=1;

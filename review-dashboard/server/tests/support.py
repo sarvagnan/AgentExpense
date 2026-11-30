@@ -1,10 +1,13 @@
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager, redirect_stdout
 import atexit
 from dataclasses import replace
+from functools import wraps
+from hashlib import sha256
 import io
 import json
 import os
 from pathlib import Path
+import secrets
 import shutil
 import subprocess
 import sys
@@ -22,6 +25,112 @@ sys.path.insert(0, str(SERVER))
 from app import create_app
 from settings import Settings, APPLICATION
 from store import dump
+
+
+# EXPENSES_TEST_FORMAT=3 activates every Fixture ledger as format 3 (SQLite is the
+# store) with the app's own activation, as make upgrade-ledger ARGS="--to 3" does.
+# Unset or 2 keeps format 2.
+TEST_FORMAT = os.environ.get('EXPENSES_TEST_FORMAT') or '2'
+if TEST_FORMAT not in ('2', '3'):
+    raise ValueError('EXPENSES_TEST_FORMAT must be 2 or 3')
+FORMAT3 = TEST_FORMAT == '3'
+if FORMAT3:
+    import agentexpense_core  # noqa: F401  Format 3 test mode needs the native wheel: run make core.
+
+# Why a test runs only on format 2. Anything a user can do in the app runs in both modes.
+FORMAT2_ONLY = {
+    'format2-history': 'checks the jj/git history that format 2 saves write',
+    'format2-tooling': 'make commit, verify-data, the price job, backups or the Mac sync on format 2',
+    'format2-transaction': "injects faults into format 2's save transaction (files, journal, jj commit, clean working copy)",
+    'migration': 'format markers, migrations or upgrades of a format 2 ledger',
+    'parity': 'compares format 2 writers on format 2 copies (format 3 writer parity is in core/tests)',
+    'sqlite-shadow': 'reads a SQLite shadow while format 2 still writes',
+}
+
+
+def format2_only(reason):
+    """Skip a test, or each test of a class, in format 3 test mode for a fixed reason."""
+    if reason not in FORMAT2_ONLY:
+        raise ValueError(f'Unknown format 2 reason: {reason}')
+    message = f'format 2 only ({reason}): {FORMAT2_ONLY[reason]}'
+
+    def decorate(target):
+        if not isinstance(target, type):
+            return unittest.skipIf(FORMAT3, message)(target)
+        # Skip in setUp, which subclasses inherit, not per class: the runner counts
+        # executed tests against discovery, and a class-level skip leaves them uncounted.
+        setup = target.setUp
+
+        @wraps(setup)
+        def skipping(self, *args, **kwargs):
+            if FORMAT3:
+                self.skipTest(message)
+            return setup(self, *args, **kwargs)
+        target.setUp = skipping
+        return target
+    return decorate
+
+
+def ledger_files(root):
+    """Files format 3 could hold, relative to a format 2 tree."""
+    skip = ('.jj', '.git', '.format3', 'drafts')
+    return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob('*')
+            if p.is_file() and p.relative_to(root).parts[0] not in skip
+            and p.name not in ('.lock', 'expense_ledger.ledger') and not p.name.startswith('ledger.sqlite3')}
+
+
+def seed_plan(root, before, after, message):
+    """A raw writer plan carrying fixture files changed after activation into SQLite."""
+    from format3_replay import role
+    documents, text_files, rows, evidence, added, removed = {}, {}, [], [], {}, {}
+    for path in sorted(before.keys() | after.keys()):
+        old, new = before.get(path), after.get(path)
+        if old == new:
+            continue
+        if path == 'ledger.json':
+            raise AssertionError('Seed ledger.json before the first client or settings use in format 3 test mode')
+        match role(path):
+            case 'evidence' if old is not None and new is not None:
+                raise AssertionError(f'Format 3 has no plan form for changing evidence {path} in place')
+            case 'evidence':
+                (added if new is not None else removed)[path] = new if new is not None else old
+            case 'audit':
+                if new is None or not new.startswith(old or b''):
+                    raise AssertionError(f'Fixture audit log {path} may only grow after format 3 activation')
+                rows.extend(json.loads(line) for line in new[len(old or b''):].splitlines())
+            case 'text' if new is not None:
+                text_files[path] = new.decode()
+            case 'document' if new is not None:
+                documents[path] = json.loads(new)
+            case None:
+                pass  # Readers, checks and notes stay working files in format 3.
+            case _:
+                raise AssertionError(f'Format 3 has no plan form for removing {path}')
+    moved = {content: path for path, content in removed.items()}
+    staging = root / 'drafts' / f'seed-{secrets.token_hex(8)}'
+    for position, (path, content) in enumerate(sorted(added.items())):
+        if source := moved.pop(content, None):
+            evidence.append(dict(action='move', source=source, target=path))
+            continue
+        upload = staging / f'{position:04}'
+        upload.parent.mkdir(parents=True, exist_ok=True)
+        upload.write_bytes(content)
+        evidence.append(dict(action='copy', upload=upload.relative_to(root).as_posix(), target=path))
+    evidence.extend(dict(action='remove', path=path) for path in moved.values())
+    # Filed evidence is live in format 3: put the root back as it was, so the writer
+    # performs these copies, moves and removals itself.
+    for path in added:
+        (root / path).unlink()
+    for path, content in removed.items():
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_bytes(content)
+    if not (documents or text_files or rows or evidence):
+        return None
+    from audit import stamp
+    return dict(documents=documents, text_files=text_files, audit=rows, message=message, evidence=evidence,
+                receipt=dict(operation_id=secrets.token_hex(16), request_hash=sha256(message.encode()).hexdigest(),
+                             result={}),
+                actor='user', time=rows[0]['time'] if rows else stamp())
 
 
 # Every test retains its own writable repository. Only exact hledger oracle
@@ -114,6 +223,57 @@ copyfile(Path(__file__).with_suffix('.png'), sys.argv[5])
 
 
 class Fixture(unittest.TestCase):
+    # In format 3 test mode the ledger is activated when the first app opens on it
+    # (self.client()), so setup seeding goes through the activation import. Later
+    # checkpoints carry seeded files into SQLite with a raw writer plan; seed the
+    # manifest and extension-checked documents before the first client.
+    format3_files = None
+
+    def activate_format3(self):
+        if not FORMAT3 or self.format3_files is not None:
+            return
+        from format3_activation import activate
+        if self.jj('diff', '--summary'):
+            self.checkpoint('Fixture setup before format 3 activation')
+        with redirect_stdout(io.StringIO()):
+            activate(self.ledger)
+        self.format3_files = ledger_files(self.ledger)
+        self.format3_leases = ExitStack()
+        self.addCleanup(self.format3_leases.close)
+
+    @property
+    def view(self):
+        """The ledger as format 2 files: the root, or format 3's current projection.
+
+        Read assertions use this; fixture seeding writes the root."""
+        if self.format3_files is None:
+            return self.ledger
+        from format3_store import pinned_export
+        self.format3_leases.close()
+        return self.format3_leases.enter_context(pinned_export(self.ledger))
+
+    def last_change(self):
+        """The newest saved change's message: jj's @- in format 2, the newest numbered change in format 3."""
+        if self.format3_files is None:
+            return self.jj('log', '-r', '@-', '--no-graph', '-T', 'description')
+        return json.loads((self.view / 'ledger-format3.json').read_bytes())['tables']['changes'][-1]['message']
+
+    def head(self):
+        """The committed ledger: jj's main in format 2, the store revision in format 3."""
+        if self.format3_files is None:
+            return self.jj('log', '-r', 'main', '--no-graph', '-T', 'commit_id')
+        from format3_store import revision
+        return revision(self.ledger)
+
+    def ledger_clean(self):
+        """Format 2: nothing left uncommitted. Format 3: the store validates."""
+        if self.format3_files is None:
+            from transactions import clean
+            return clean(self.ledger)
+        from format3_store import connect
+        connect(self.ledger).validate()
+        return True
+
     def setUp(self):
         before = snapshot(APPLICATION)
         self.addCleanup(assert_unchanged, before, APPLICATION)
@@ -177,9 +337,29 @@ class Fixture(unittest.TestCase):
 
     def checkpoint(self, message, *, at=None):
         """Publish deliberate fixture setup; raw jj remains available for history tests."""
+        if self.format3_files is not None and at is None:
+            self.seed_format3(message)
         result = self.jj('commit', '-m', message, at=at)
         self.jj('bookmark', 'set', 'main', '-r', '@-', at=at)
         return result
+
+    def seed_format3(self, message):
+        """Apply fixture files changed since activation as one format 3 change."""
+        from format3_replay import Host
+        from format3_store import connect
+        from ledger_lock import ledger_lock
+        after = ledger_files(self.ledger)
+        with ledger_lock(self.ledger):
+            plan = seed_plan(self.ledger, self.format3_files, after, message)
+            if plan:
+                store = connect(self.ledger, maintenance=True, callbacks=Host())
+                plan['versions'] = {'ledger': store.snapshot()[0]['ledger']}
+                try:
+                    store.replay_plan(json.dumps(plan, ensure_ascii=False, allow_nan=False))
+                finally:
+                    for folder in (self.ledger / 'drafts').glob('seed-*'):
+                        shutil.rmtree(folder)
+        self.format3_files = after
 
     def set_answers(self, *answers):
         self.config.write_text(json.dumps({'steps': [a if 'kind' in a else {'answer': a} for a in answers]}))
@@ -192,6 +372,7 @@ class Fixture(unittest.TestCase):
 
     @contextmanager
     def client(self, *, worker=True, **overrides):
+        self.activate_format3()
         app = create_app(replace(self.settings, **overrides), start_worker=worker)
         app.state.worker.retry_interval = .05
         with TestClient(app) as client:
@@ -229,5 +410,6 @@ class Fixture(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
 
     def bytes(self):
-        return {str(p.relative_to(self.ledger)): p.read_bytes() for p in self.ledger.rglob('*')
-                if p.is_file() and p.relative_to(self.ledger).parts[0] not in ('.jj', '.git', 'drafts') and p.name != '.lock'}
+        root = self.view
+        return {str(p.relative_to(root)): p.read_bytes() for p in root.rglob('*')
+                if p.is_file() and p.relative_to(root).parts[0] not in ('.jj', '.git', 'drafts') and p.name != '.lock'}

@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from PIL import Image
 
-from support import Fixture, ready, png, SERVER, fake_oxipng, metadata
+from support import Fixture, ready, png, SERVER, fake_oxipng, format2_only, metadata
 from agent import command_for, prompt_for, prepare
 from transactions import ledger_lock, Transaction, clean, jj
 
@@ -197,6 +197,7 @@ class LifecycleTests(Fixture):
 
 
 class SafetyTests(Fixture):
+    @format2_only('format2-transaction')
     def test_dirty_ledger_waits_and_fifo_blocks_later_drafts(self):
         dirty = self.ledger / 'human.txt'
         dirty.write_bytes(b'Someone is editing\n' * 100000)  # exceeds jj's default new-file limit
@@ -215,6 +216,7 @@ class SafetyTests(Fixture):
             descriptions = self.jj('log', '-r', 'ancestors(@, 3)', '--no-graph', '-T', 'description')
             self.assertLess(descriptions.index(second), descriptions.index(first))
 
+    @format2_only('format2-transaction')
     def test_failure_after_changes_restores_exact_bytes_and_history(self):
         before = self.bytes()
         parent = self.jj('log', '-r', '@-', '--no-graph', '-T', 'commit_id')
@@ -247,6 +249,7 @@ class SafetyTests(Fixture):
         self.assertIn('injected failure',line['error'])
         self.assertEqual(self.jj('diff','-r','@-','--name-only').splitlines(),['data/additions/'+line['time'][:4]+'.jsonl'])
 
+    @format2_only('format2-transaction')
     def test_commit_failure_restores_files(self):
         before = self.bytes()
         with patch('commit.verify', side_effect=ValueError('injected failure')), self.client() as client:
@@ -257,6 +260,7 @@ class SafetyTests(Fixture):
         self.assertEqual(self.bytes(), before)
         self.assertTrue(clean(self.ledger))
 
+    @format2_only('format2-tooling')
     def test_shared_lock_blocks_make_commit_and_worker(self):
         env = {**os.environ, 'LEDGER_DIR': str(self.ledger), 'EXPENSES_COMMIT_MESSAGE': 'Human commit'}
         with ledger_lock(self.ledger) as fd:
@@ -288,6 +292,7 @@ class SafetyTests(Fixture):
             self.assertIn('injected refresh failure',draft['result']['refresh_error'])
             self.assertEqual(len(json.loads((self.ledger / 'data/expenses/2026.json').read_text())), 1)
 
+    @format2_only('format2-transaction')
     def test_bookmark_failure_undoes_commit_and_files(self):
         import commit
         original = commit.jj
@@ -320,6 +325,7 @@ class SafetyTests(Fixture):
             self.wait(client, second, 'added')
             self.assertEqual(added['runs'][0]['outcome'], 'interrupted')
 
+    @format2_only('format2-transaction')
     def test_journal_recovers_uncommitted_changes(self):
         with self.client(worker=False) as client:
             identity = self.create(client)
@@ -334,6 +340,7 @@ class SafetyTests(Fixture):
                 self.assertIsNone(transaction.recover())
             self.assertEqual((self.ledger / 'data/accounts.json').read_bytes(), before)
 
+    @format2_only('format2-transaction')
     def test_add_receipt_survives_journal_cleanup_failure_and_retries_cleanup(self):
         from audit import records
 
@@ -383,6 +390,7 @@ class SafetyTests(Fixture):
             self.assertTrue(data.wait_idle(30))
             self.assertFalse(data.status()['data_stale'])
 
+    @format2_only('format2-transaction')
     def test_interrupted_journal_preserves_later_human_work(self):
         with self.client(worker=False) as client:
             identity = self.create(client)
@@ -417,6 +425,7 @@ class SafetyTests(Fixture):
             self.assertEqual(len(json.loads((self.ledger / 'data/expenses/2026.json').read_text())), 1)
             self.assertEqual(len(self.calls()), 1)
 
+    @format2_only('format2-transaction')
     def test_restart_between_add_receipt_and_journal_cleanup(self):
         from audit import records
 
@@ -530,6 +539,8 @@ class ApiTests(Fixture):
         (self.ledger / 'Bank.xlsx').write_bytes(b'workbook')
         (dist / 'statements').mkdir(exist_ok=True)
         (dist / 'statements/Bank.xlsx').symlink_to(os.path.relpath(self.ledger / 'Bank.xlsx', dist / 'statements'))
+        # Activation refuses to import a symlink, so format 3 meets the planted links in its live tree.
+        self.activate_format3()
         secret = self.base / 'secret'
         secret.write_text('secret')
         (dist / 'leak').symlink_to(secret)
@@ -563,6 +574,7 @@ class ApiTests(Fixture):
             self.assertEqual(client.get('/expenses/api/health').json()['base_path'], '/expenses/')
 
 class ManifestIntegrationTests(Fixture):
+    @format2_only('migration')
     def test_format_checked_at_startup_and_again_per_request(self):
         from store import dump
         path = self.ledger / 'ledger.json'

@@ -12,6 +12,10 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+### Added
+
+- `make test-server-format3` (`EXPENSES_TEST_FORMAT=3`) runs the server suite with every test ledger activated as format 3, and `BROWSER_LEDGER_FORMAT=3` (the Browsers workflow's `ledger_format` input) activates each browser case's ledger before its server starts. Format 2 remains the default.
+
 ## [0.2.9] - 2026-11-30
 
 ### Changed
