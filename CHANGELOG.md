@@ -12,6 +12,8 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+## [0.2.8] - 2026-11-30
+
 ### Added
 
 - Add `scripts/ledger/format3_replay.py`, which replays every saved change in a disposable format 2 copy's history through the format 3 SQLite writer and compares each result with that commit byte for byte, printing counts only; `--legacy` also replays the earlier format 0 and format 1 snapshots, each migrated to format 2 in process with fixed identity values.
@@ -19,6 +21,12 @@ that fails and keep its output.
 ### Changed
 
 - Rebuild a pending statement checklist against the current ledger when the ledger changes, keeping the choices that still fit and asking again only for the rest, instead of asking for the statement to be uploaded again (ae-br1).
+
+### Upgrade notes
+
+1. Update with `make update ARGS="--yes"`; it finds the service's ledger itself.
+2. A pending statement whose checklist said "The ledger changed. Upload this statement again" is rebuilt from its saved rows when you open it. Choices that still fit are kept; the statement says how many rows to decide again.
+3. Your ledger stays in format 2.
 
 ## [0.2.7] - 2026-11-30
 
