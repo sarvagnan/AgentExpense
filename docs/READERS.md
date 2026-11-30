@@ -226,11 +226,14 @@ printed description, plus reference/running balance whenever present. Physical
 CSV/workbook row numbers never prove cross-file identity. Ambiguous overlap is
 retained for the person, not silently skipped or booked twice. Matching reserves
 verified references and membership first. For both card and balance-style
-statements, a unique entry with the same account, currency and signed amount
-settles automatically within two days when no other row can use it. Printed
-descriptions help rank candidates after date distance. More than one candidate,
-a competing row, a gap of three days or more, or a match only in the original
-currency asks whether the entries are the same or separate. Rows without a
+statements, an entry with the same account, currency and signed amount settles
+automatically when the dates make it clear: within two days, with every other
+candidate and every other row that could use it at least three days farther
+away. Close rows and entries pair up when exactly one pairing has the smallest
+total day difference (date order breaks a tie). A match only in the original
+currency converts to the billed amount under the same date rule. Printed
+descriptions help rank candidates after date distance. When the dates do not
+decide, the checklist asks whether the entries are the same or separate. Rows without a
 candidate use the existing classification rules or ask for an account.
 Uncertain matches can be applied pending with `imported-after-start` when
 applicable or the existing duplicate reasons.

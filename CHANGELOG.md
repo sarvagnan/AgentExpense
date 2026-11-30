@@ -12,6 +12,15 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+### Changed
+
+- Statements settle a match when the dates make it clear: the nearest same-amount entry within two days with everything else at least three days farther, or the only cheapest pairing of close rows and entries; a clear foreign-amount match converts to the billed amount without asking. Statement rows show their date and the candidate's date.
+- Weekly review choices grow with their text instead of spilling out of a one-line button, and finding text reads "Your hand change" (not "User your hand change") and capitalises a reference that starts a sentence.
+
+### Upgrade notes
+
+1. A pending statement checklist is rebuilt under the new date rule when the server starts or you open it; choices you already saved are kept.
+
 ## [0.2.8] - 2026-11-30
 
 ### Added

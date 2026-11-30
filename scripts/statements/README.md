@@ -71,10 +71,15 @@ legacy month-card filenames remain readable.
    previous statement's period; they are not overlap. The row's own date still
    determines whether the ledger's opening balances cover it before `startDate`.
 3. Only after all checks pass does `statement_rules.py` propose matches and
-   classifications. After serials, a unique signed amount in the same account
-   and currency settles within two days if no other row competes. Checklists ask
-   about competing, farther-away and foreign-currency matches, and ask for an
-   account for a new row that has neither a candidate nor a known classification.
+   classifications. After serials, an entry with the same signed amount in the
+   same account and currency settles when the dates make it clear: it is within
+   two days and every other candidate, and every other row that could use it, is
+   at least three days farther away. Close rows and entries with as many rows as
+   entries pair up when exactly one pairing has the smallest total day difference
+   (date order breaks a tie). A foreign charge whose original amount matches one
+   clear entry converts to the billed amount the same way. Checklists ask only
+   when the dates do not decide, and ask for an account for a new row that has
+   neither a candidate nor a known classification.
    A restricted second reading may recover extraction failures and must pass
    the same totals checks.
 4. Apply files the PDF under `Bills/<period-end>/`, writes membership, summary and

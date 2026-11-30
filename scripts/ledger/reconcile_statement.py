@@ -16,6 +16,8 @@ from statement_readers import signed
 READER = 'example-card-pdf'
 AUTO_MATCH_DAYS = 2
 EXACT_MATCH = 'Unique signed amount in this account, within two days.'
+DATE_CLEAR = 'The dates make this entry the clear match: same signed amount in this account.'
+FOREIGN_CLEAR = 'Same foreign amount, and the dates make this entry the clear match; the billed amount replaces your estimate.'
 
 
 def statement_accounts(documents, root, reader=READER):
@@ -191,6 +193,104 @@ def candidate_usage(groups):
 def unique_amount_match(candidates, usage):
     return (len(candidates) == 1 and not candidates[0].get('conversion')
             and candidates[0]['dayDistance'] <= AUTO_MATCH_DAYS and usage[candidates[0]['entryId']] == 1)
+
+
+DATE_MARGIN = 3
+GROUP_LIMIT = 6
+
+
+def date_matches(groups, row_dates, *, conversions=True):
+    """Rows whose entry the dates make clear, keyed like ``groups`` (row key → candidates;
+    ``row_dates`` gives each row key's printed date).
+
+    A row settles with its nearest candidate when that entry is within two days and
+    every other candidate of the row, and every other row listing that entry, is at
+    least three days farther away. Then, among the rows and entries still open, a
+    group linked only by candidates within two days, with as many rows as entries,
+    pairs up when nothing outside the group is as close (the pairing with the smallest total day difference,
+    date order breaking a tie). A foreign-amount candidate takes part only with
+    ``conversions``. Everything else stays a question.
+    """
+    edges = {key: [c for c in candidates if conversions or 'conversion' not in c] for key, candidates in groups.items()}
+    chosen, taken = {}, set()
+
+    def open_candidates(key):
+        return [c for c in edges[key] if c['entryId'] not in taken]
+
+    def rivals(entry, besides):
+        return [c['dayDistance'] for key in edges if key not in chosen and key not in besides
+                for c in open_candidates(key) if c['entryId'] == entry]
+
+    changed = True
+    while changed:
+        changed = False
+        for key in sorted(edges):
+            if key in chosen or not (candidates := open_candidates(key)):
+                continue
+            best, distance = candidates[0], candidates[0]['dayDistance']
+            if distance > AUTO_MATCH_DAYS or any(c['dayDistance'] < distance + DATE_MARGIN for c in candidates[1:]):
+                continue
+            if any(other < distance + DATE_MARGIN for other in rivals(best['entryId'], {key})):
+                continue
+            chosen[key] = best
+            taken.add(best['entryId'])
+            changed = True
+        if changed:
+            continue
+        # Groups of close rows and entries: when there are as many rows as entries, take
+        # the pairing with the smallest total day difference if exactly one has it (date
+        # order breaks a tie), and only if nothing outside the group is as close.
+        near = {key: [c for c in open_candidates(key) if c['dayDistance'] <= AUTO_MATCH_DAYS]
+                for key in edges if key not in chosen}
+        seen = set()
+        for start in sorted(near):
+            if start in seen or not near[start]:
+                continue
+            keys, entries, queue = {start}, set(), [start]
+            while queue:
+                key = queue.pop()
+                for c in near[key]:
+                    if c['entryId'] not in entries:
+                        entries.add(c['entryId'])
+                        for other in near:
+                            if other not in keys and any(d['entryId'] == c['entryId'] for d in near[other]):
+                                keys.add(other)
+                                queue.append(other)
+            seen |= keys
+            if len(keys) != len(entries) or len(keys) < 2 or len(keys) > GROUP_LIMIT:
+                continue
+            ordered = sorted(keys, key=lambda k: (row_dates[k], k))
+            dates = {c['entryId']: (c['date'], c['entryId']) for key in keys for c in near[key]}
+            pairings = []
+
+            def pair(index, used, chosen_pairs, total):
+                if index == len(ordered):
+                    pairings.append((total, chosen_pairs))
+                    return
+                for c in near[ordered[index]]:
+                    if c['entryId'] not in used:
+                        pair(index + 1, used | {c['entryId']}, chosen_pairs + [(ordered[index], c)], total + c['dayDistance'])
+            pair(0, frozenset(), [], 0)
+            if not pairings:
+                continue
+            best = min(total for total, _ in pairings)
+            cheapest = [pairs for total, pairs in pairings if total == best]
+            in_order = [pairs for pairs in cheapest
+                        if [dates[c['entryId']] for _, c in pairs] == sorted(dates[c['entryId']] for _, c in pairs)]
+            pairs = cheapest[0] if len(cheapest) == 1 else in_order[0] if len(in_order) == 1 else None
+            if pairs is None:
+                continue
+            if any(any(c['entryId'] not in entries and c['dayDistance'] < match['dayDistance'] + DATE_MARGIN
+                       for c in open_candidates(key))
+                   or any(other < match['dayDistance'] + DATE_MARGIN for other in rivals(match['entryId'], keys))
+                   for key, match in pairs):
+                continue
+            for key, match in pairs:
+                chosen[key] = match
+                taken.add(match['entryId'])
+            changed = True
+            break
+    return chosen
 
 
 def match_question(item, candidates):

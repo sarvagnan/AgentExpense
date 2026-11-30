@@ -348,7 +348,7 @@ Date | Serial | Description | Amount | Direction | Foreign amount | Currency
         self.assertEqual(session['statement']['closingBalance'],'-108.00')
         check_card_statements(load(self.ledger),self.ledger)
 
-    def test_bank_foreign_estimate_requires_explicit_conversion_and_preserves_original(self):
+    def test_bank_foreign_estimate_with_one_clear_match_converts_and_preserves_original(self):
         sessions=self.setup_bank()
         documents=load(self.ledger)
         documents[self.ledger/'data/accounts.json']['accounts'][BANK]['statement']['options']['columns'].update(foreign_amount='Foreign',foreign_currency='Currency')
@@ -358,9 +358,8 @@ Date | Serial | Description | Amount | Direction | Foreign amount | Currency
         data=b'Date,Description,Amount,Balance,Reference,Foreign,Currency\n2026-01-02,Fable Shop,-10.00,90.00,REF-001,2.00,USD\n2026-01-03,Fable refund,2.00,92.00,REF-002,,\n'
         session=self.read_bank(sessions,data)
         first=session['plan']['items'][0]
-        self.assertEqual(first['rule'],'foreign_currency');self.assertTrue(first['needs_user'])
-        with self.assertRaisesRegex(ValueError,'Decide every row'):sessions.queue_apply(session['id'])
-        sessions.decide(session['id'],first['row']['serial'],dict(action='conversion'))
+        # One entry with the same foreign amount on the same day: converted without asking, as a recorded choice.
+        self.assertEqual((first['rule'],first['needs_user'],first['decision']),('foreign_currency',False,dict(action='conversion',entry_id='b'*16)))
         applied=self.apply_bank(sessions,sessions.get(session['id']))
         self.assertEqual(applied['result']['converted'],1)
         entry=next(e for e in entries(load(self.ledger)) if e['id']=='b'*16)

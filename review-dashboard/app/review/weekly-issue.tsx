@@ -10,6 +10,9 @@ import {SuggestionDiff,suggestionDiff} from './suggestion-diff';
 import {requestId} from './api';
 import {ReviewEvidence,ReviewHistory} from './weekly-history';
 import {issueHref,reviewPost,suggestionPath,type ReviewItem,type ReviewLink,type Suggestion} from './weekly-api';
+import {findingParts} from './finding-text';
+
+const sentences = new Intl.Segmenter(undefined,{granularity:'sentence'});
 
 const titles={ 'review-issue':'Weekly review issue','rule-removal':'Remove this rule?',
   'history-diagnostic':'History needs checking','missing-actor':'Who made this change?' };
@@ -22,51 +25,6 @@ export function reviewEntryDetails(item:ReviewItem) {
   const totals=Object.entries(item.entry.totals).map(([code,value])=>[code,Number(value)]);
   return [dayLabel(item.entry.date), totals.length&&moneyTotal(Object.fromEntries(totals)),
     item.entry.accounts.map(accountLabel).join(', ')].filter(Boolean).join(' · ');
-}
-
-const reviewToken = /\b([a-f0-9]{40}|[a-f0-9]{32}|[a-f0-9]{16}|[a-f0-9]{8})\b/gi;
-const sentences = new Intl.Segmenter(undefined,{granularity:'sentence'});
-
-function findingReference(item:ReviewItem,id:string,previous:string) {
-  const link=item.links?.find(link=>link.id===id||(link.kind==='change'&&id.length===8&&link.id.startsWith(id)));
-  const assertion=link?.balance_check||/\b(?:assertion|balance check)\s*$/i.test(previous);
-  if(assertion)return {href:link?.href,label:'the balance check'};
-  const handChange=link?.kind==='change'||id.length===40||/\b(?:change|commit)\s*$/i.test(previous);
-  if(handChange)return {href:link?.href,label:'your hand change'};
-  if(link)return {href:link.href,label:link.kind==='statement'?'the filed statement':link.label||'the referenced record'};
-  const evidence=item.evidence?.find(file=>file.id===id);
-  if(evidence)return {href:evidence.href,label:'the evidence file'};
-  const source=item.related_sources?.find(record=>record.id===id);
-  if(source)return {href:source.href,label:'the related audit line'};
-  if(item.source_href?.endsWith('/'+id))return {href:item.source_href,label:'the audit line'};
-  if(id.length===8)return {label:id};
-  return {label:'the referenced record'};
-}
-
-function findingParts(text:string,item:ReviewItem) {
-  const pieces=text.split(reviewToken),parts:{text:string;href?:string}[]=[];
-  for(let i=0;i<pieces.length-1;i+=2){
-    const prefix=pieces[i],token=pieces[i+1];
-    const {href,label}=findingReference(item,token.toLowerCase(),prefix);
-    if(label===token.toLowerCase()){parts.push({text:prefix+token});continue;}
-    const words=prefix.trimEnd().split(/\s+/),name=label.toLowerCase();
-    let start=words.length;
-    for(let n=words.length-1;n>=0;n--){
-      const suffix=words.slice(n).join(' ').toLowerCase();
-      if(name===suffix||(words.length-n>1&&name.startsWith(suffix+' ')))start=n;
-    }
-    const adjacent=words.slice(start).join(' ');
-    const named=adjacent||/\b(?:(?:the|your)\s+)?(?:assertion|balance check|(?:hand\s+)?change|commit)\s*$/i.exec(prefix)?.[0].trim();
-    const sentenceLabel=(before:string,value:string)=>!before.trim()&&i===0?value[0].toUpperCase()+value.slice(1):value;
-    if(named){
-      const before=prefix.trimEnd().slice(0,-named.length);
-      parts.push({text:before},{text:adjacent||sentenceLabel(before,label),href});
-    }else{
-      const resolved=/\b(?:the|your)\s+$/i.test(prefix)?label.replace(/^(the|your) /,''):label;
-      parts.push({text:prefix},{text:sentenceLabel(prefix,resolved),href});
-    }
-  }
-  return [...parts,{text:pieces.at(-1)!}];
 }
 
 function FindingText({text,item,links=true}:{text:string;item:ReviewItem;links?:boolean}) {

@@ -122,8 +122,9 @@ export async function runWorkflows({page,base,persona,engine,theme,width,stage,e
  if(session.state==='currency_mismatch'){await page.getByLabel('Account in '+config.currency).selectOption(config.account);await page.getByRole('button',{name:'Use this account',exact:true}).click();await expect.poll(async()=>(await get('statements/'+session.id)).state,{timeout:30000}).toBe('found');}
  await go('queue/?session='+session.id);await page.getByRole('button',{name:'Review checklist',exact:true}).click();await expect(page.getByRole('button',{name:'Review apply',exact:true})).toBeDisabled();
 await expect(page.locator('.statement-conversion')).toContainText('51.48');await expect(page.locator('.statement-conversion')).toContainText('51.62');await snap('draft-statement');
- await page.getByRole('combobox',{name:'Decision for Juniper Table',exact:true}).selectOption('conversion');
- await expect(page.locator('.statement-decision').filter({hasText:'Replace estimate with posted amount'})).toBeVisible();
+ // One clear same-day match with the same foreign amount converts without a question.
+ await expect(page.getByRole('combobox',{name:'Decision for Juniper Table',exact:true})).toHaveCount(0);
+ assert.equal((await get('statements/'+session.id)).plan.items.find(i=>i.row.description==='Juniper Table').needs_user,false);
  for(const serial of ['WF-002','WF-003']){
   const row=page.locator(`[data-serial="${serial}"]`);await row.getByRole('combobox').first().selectOption('pending');await expect(row.locator('.statement-decision')).toContainText('Pending for Review');
  }

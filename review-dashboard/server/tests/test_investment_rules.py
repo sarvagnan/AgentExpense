@@ -84,9 +84,8 @@ class InvestmentRules(Fixture):
                                               opening='0.00',choose_accounts=False)
         by_date={e['date']:e['id'] for e in existing}
         for item in sessions.get(identity)['plan']['items']:
-            self.assertTrue(item['needs_user'])
-            row=item['row']
-            sessions.decide(identity,row['serial'],dict(action='match',entry_id=by_date[row['date']]))
+            # A month apart, the dates settle each row with its own month's entry.
+            self.assertEqual((item['needs_user'],item['entry_id']),(False,by_date[item['row']['date']]))
         sessions.queue_apply(identity);sessions.work(threading.Event());s=sessions.get(identity)
         self.assertEqual(s['state'],'applied',s.get('error'))
         self.assertEqual((s['result']['changed'],s['result']['added']),(len(existing),0))

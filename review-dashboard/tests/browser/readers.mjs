@@ -26,7 +26,7 @@ export async function runReaderWorkflows({page,base,persona,engine,theme,width,s
   await expect(page.locator('.statement-reader')).toContainText(config.reader);
   const [covered, automatic, delayed, unmatched]=session.plan.items;
   assert.deepEqual([covered.rule,automatic.rule,delayed.rule,unmatched.rule],['pre_start','exact','needs_you','needs_you']);
-  await expect(page.locator(`[data-serial="${delayed.row.serial}"]`)).toContainText('Is this the same as Invitations?');
+  await expect(page.locator(`[data-serial="${delayed.row.serial}"]`)).toContainText(/Is this the same as Invitations on .+\?/);
   const matchChoice=page.getByRole('combobox',{name:'Decision for '+delayed.row.description,exact:true});
   await expect(matchChoice.locator('option[value="account"]')).toHaveText('Separate · choose an account');
   await matchChoice.selectOption(`match:${delayed.candidates[0].entryId}`);

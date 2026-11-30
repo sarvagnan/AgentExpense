@@ -50,6 +50,9 @@
 .weekly-group-actions p { margin:0; }
 .weekly-group-actions [role="status"]:empty { display:none; }
 .weekly-question button { white-space:normal; overflow-wrap:anywhere; text-align:start; }
+/* A choice can run to two lines: the button grows with its text instead of keeping one line's height. */
+.weekly-question .button { block-size:auto; min-block-size:var(--control-height); padding-block:var(--space-1); line-height:1.35; justify-content:flex-start; }
+.weekly-question .review-action-row { padding:var(--space-2) 0 0; }
 .weekly-finding h4 { margin:0; font:var(--text-body-strong); }
 .weekly-concern, .weekly-question { max-inline-size:65ch; }
 .weekly-finding ul:not(.weekly-evidence) { margin:var(--space-1) 0 0; padding-inline-start:var(--space-5); }

@@ -69,9 +69,9 @@ function ChecklistRow({item,session,accounts,statementAccount,onSaved,readOnly,o
  const choice=item.decision?.action==='match'?`match:${item.decision.entry_id}`:item.decision?.action==='conversion'&&!item.conversion?`conversion:${item.decision.entry_id}`:item.decision?.action || '';
  return <li className="statement-row" id={domId} data-serial={item.row.serial}>
  <div className="statement-row-heading"><strong>{item.row.description}</strong><span className="statement-amount">{amount(item.row.amount,statementAccount)}{item.row.direction==='Credit'?' CR':''}</span></div>
- <p className="live-hint">{item.needs_user&&match?`Is this the same as ${match.description}?`:item.needs_user&&item.candidates.length?'Which existing entry matches this row?':item.needs_user&&!item.conversion?'New expense · choose an account':item.why}</p>
+ <p className="live-hint">{item.needs_user&&match?`Is this the same as ${match.description} on ${when(match.date)}?`:item.needs_user&&item.candidates.length?'Which existing entry matches this row?':item.needs_user&&!item.conversion?'New expense · choose an account':item.why}</p>
  {item.conversion&&<p className="live-hint">Replaces your currency estimate · <span className="statement-conversion">{amount(item.conversion.old,statementAccount)} → {amount(item.conversion.billed,statementAccount)}</span></p>}
- {item.row.balance!=null&&<p className="live-hint">{when(item.row.date)} · Running balance {amount(item.row.balance,statementAccount)}</p>}
+ <p className="live-hint statement-row-date">{when(item.row.date)}{item.row.balance!=null&&<> · Running balance {amount(item.row.balance,statementAccount)}</>}</p>
  {(item.needs_user||editing)&&<><label className="sr-only" htmlFor={`decision-${rowIdentity}`}>Decision for {item.row.description}</label><select className="field" id={`decision-${rowIdentity}`} value={choice==='account'?'account':choice} disabled={busy||readOnly} onChange={e=>{
   const value=e.target.value;
   if(value==='account'){setEditing(true);return;}

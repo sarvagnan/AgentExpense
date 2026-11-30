@@ -65,6 +65,34 @@ class BankMembershipTests(Fixture):
         self.assertEqual(planned['items'][0]['duplicate_reason'],'imported-after-start')
         self.assertTrue(planned['items'][0]['needs_user'])
 
+    def test_dates_decide_between_candidates_and_a_clear_foreign_match_converts(self):
+        from reconcile_statement import date_matches
+        c = lambda entry, days, **extra: dict(entryId=entry, date=f'2026-01-{days + 2:02d}', dayDistance=days, **extra)
+        # Each row's nearest entry is three or more days closer than anything else.
+        self.assertEqual({k: v['entryId'] for k, v in date_matches({'a': [c('e1', 0), c('e2', 31)], 'b': [c('e2', 0), c('e1', 29)]},
+                                                                  {'a': '2026-01-02', 'b': '2026-01-31'}).items()},
+                         {'a': 'e1', 'b': 'e2'})
+        # A day apart: the dates do not decide.
+        self.assertEqual(date_matches({'a': [c('e1', 0), c('e2', 1)]}, {'a': '2026-01-02'}), {})
+        # Only one way to pair two close rows with two close entries.
+        self.assertEqual({k: v['entryId'] for k, v in date_matches({'a': [c('e1', 0), c('e2', 1)], 'b': [c('e2', 0)]},
+                                                                  {'a': '2026-01-02', 'b': '2026-01-03'}).items()},
+                         {'a': 'e1', 'b': 'e2'})
+        # Two rows, one close entry: ask.
+        self.assertEqual(date_matches({'a': [c('e1', 0)], 'b': [c('e1', 1)]}, {'a': '2026-01-02', 'b': '2026-01-03'}), {})
+        # Foreign-amount candidates take part only when allowed.
+        self.assertEqual(date_matches({'a': [c('e1', 0, conversion={})]}, {'a': '2026-01-02'}, conversions=False), {})
+
+        docs = self.documents()
+        docs[self.root/'data/card-statements.json'] = []
+        foreign = docs[self.year][1]
+        foreign['postings'] = [posting('Expenses:Test', '2.00', 'USD', cost=dict(amount='9.50', commodity='INR', per='total')),
+                               posting(BANK, '-9.50')]
+        row = {**self.member, 'reference': None, 'description': 'Cable fees', 'foreignAmount': '2.00', 'foreignCurrency': 'USD'}
+        item = bank_plan(docs, dict(account=BANK, periodEnd='2026-01-28', rows=[row]), self.root)['items'][0]
+        self.assertEqual((item['rule'], item['needs_user'], item['entry_id'], item['decision']),
+                         ('foreign_currency', False, '2'*16, dict(action='conversion', entry_id='2'*16)))
+
     def test_amount_matching_ignores_description_and_asks_about_ambiguous_rows(self):
         docs = self.documents()
         docs[self.root/'data/card-statements.json'] = []
@@ -83,6 +111,10 @@ class BankMembershipTests(Fixture):
                 self.assertIs(item['needs_user'], needs_user)
         row.update(date='2026-01-02', amount='10.00')
         statement['rows'].append({**row, 'serial': 'another', 'date': '2026-01-05'})
+        items = bank_plan(docs, statement, self.root)['items']
+        # Three days later, the other row does not compete with a same-day match.
+        self.assertEqual([(item['needs_user'], item['entry_id']) for item in items], [(False, '2'*16), (True, None)])
+        statement['rows'][-1]['date'] = '2026-01-04'
         items = bank_plan(docs, statement, self.root)['items']
         self.assertTrue(all(item['needs_user'] and item['candidates'] for item in items))
         statement['rows'].pop()

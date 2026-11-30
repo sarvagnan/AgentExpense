@@ -4,8 +4,8 @@ from decimal import Decimal
 import re
 from statement_readers import signed, money_text, card_debt
 from store import entries, posting
-from reconcile_statement import (EXACT_MATCH, activity, candidate_usage, card_amount, match_question,
-                                 row_candidates, unique_amount_match)
+from reconcile_statement import (DATE_CLEAR, EXACT_MATCH, FOREIGN_CLEAR, activity, candidate_usage, card_amount, date_matches, match_question,
+                                 row_candidates)
 
 
 def same_row(one, two):
@@ -100,12 +100,21 @@ def bank_plan(documents, statement, root, start_date=None, *, fixed=None, reserv
     unresolved = [i for i in ordinary if i['needs_user']]
     for item in unresolved:
         item['candidates'] = [c for c in item['candidates'] if c['entryId'] not in used]
-    usage = candidate_usage(i['candidates'] for i in undecided if i['needs_user'])
+    competing = [i for i in undecided if i['needs_user']]
+    clear = date_matches({i['row']['serial']: i['candidates'] for i in competing},
+                         {i['row']['serial']: i['row']['date'] for i in competing})
     for item in unresolved:
         row, candidates = item['row'], item['candidates']
-        if unique_amount_match(candidates, usage):
-            candidate = candidates[0]
-            item.update(rule='exact', why=EXACT_MATCH, entry_id=candidate['entryId'],
+        if item['row']['serial'] in clear and clear[item['row']['serial']].get('conversion'):
+            # Balance-style Apply converts on a conversion choice, so the clear match is recorded as one.
+            candidate = clear[item['row']['serial']]
+            item.update(rule='foreign_currency', why=FOREIGN_CLEAR, entry_id=candidate['entryId'],
+                        entry_description=candidate['description'], needs_user=False, conversion=candidate['conversion'],
+                        decision=dict(action='conversion', entry_id=candidate['entryId']))
+            used.add(candidate['entryId'])
+        elif item['row']['serial'] in clear:
+            candidate = clear[item['row']['serial']]
+            item.update(rule='exact', why=EXACT_MATCH if len(candidates) == 1 else DATE_CLEAR, entry_id=candidate['entryId'],
                         entry_description=candidate['description'], needs_user=False)
             used.add(candidate['entryId'])
         elif candidates:

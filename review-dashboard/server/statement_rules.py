@@ -3,11 +3,11 @@ from collections import Counter
 from copy import deepcopy
 from decimal import ROUND_FLOOR, Decimal
 import re
-from reconcile_statement import (EXACT_MATCH, activity, candidate_usage, card_amount, foreign, match_question,
-                                 reconcile, row_candidates, select_account, unique_amount_match)
+from reconcile_statement import (DATE_CLEAR, EXACT_MATCH, FOREIGN_CLEAR, activity, card_amount, date_matches, foreign, match_question,
+                                 reconcile, row_candidates, select_account)
 from store import entries, posting
 
-MATCH_RULE_VERSION = 2
+MATCH_RULE_VERSION = 3
 
 
 def normal(value):
@@ -76,13 +76,19 @@ def plan(documents, statement, root, *, fixed=None):
         if bucket.get('warnings'):
             candidates = row_candidates(row, available, account, currency)
         candidates_by_row[serial] = [c for c in candidates if c['entryId'] not in used]
-    usage = candidate_usage(candidates_by_row.values())
+    clear = date_matches(candidates_by_row, {row['serial']: row['date'] for row in rows})
     for row in rows:
         serial = row['serial']
         candidates = candidates_by_row.get(serial, [])
-        if unique_amount_match(candidates, usage):
+        if serial in clear and clear[serial].get('conversion'):
+            match = clear[serial]
+            settle(row, 'foreign_currency', FOREIGN_CLEAR, by_id[match['entryId']])
+            decisions[serial].update(candidates=candidates, conversion=match['conversion'])
+        elif serial in clear:
+            match = clear[serial]
             payment = row['direction'] == 'Credit' and 'payment received' in row['description'].casefold()
-            settle(row, 'payment' if payment else 'exact', EXACT_MATCH, by_id[candidates[0]['entryId']])
+            alone = len(candidates) == 1
+            settle(row, 'payment' if payment else 'exact', EXACT_MATCH if alone else DATE_CLEAR, by_id[match['entryId']])
             decisions[serial]['candidates'] = candidates
         elif candidates:
             item = dict(row=row, rule='needs_you', entry_id=None, entry_description=None, postings=None,

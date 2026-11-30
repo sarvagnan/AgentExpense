@@ -55,10 +55,16 @@ class StatementTests(Fixture):
         self.assertTrue(ambiguous['needs_user'])
         self.assertEqual([c['entryId'] for c in ambiguous['candidates']], ['b'*16, 'c'*16])
         documents[year].pop()
-        statement['rows'] = [row, {**row, 'date': '2026-01-05', 'serial': credit['serial']}]
+        statement['rows'] = [row, {**row, 'date': '2026-01-06', 'serial': credit['serial']}]
+        items = plan(documents, statement, self.ledger)['items']
+        # One entry on the first row's day: the dates settle it; the later row has no candidate left.
+        self.assertEqual((items[0]['entry_id'], items[0]['needs_user']), (entry['id'], False))
+        self.assertTrue(items[1]['needs_user'])
+        statement['rows'][1]['date'] = '2026-01-04'
         items = plan(documents, statement, self.ledger)['items']
         self.assertTrue(all(i['needs_user'] and i['candidates'][0]['entryId'] == entry['id'] for i in items))
         statement['rows'].pop(0)
+        statement['rows'][0]['date'] = '2026-01-05'
         delayed = plan(documents, statement, self.ledger)['items'][0]
         self.assertTrue(delayed['needs_user'])
         self.assertEqual(delayed['candidates'][0]['dayDistance'], 3)
@@ -67,6 +73,39 @@ class StatementTests(Fixture):
         items = plan(documents, statement, self.ledger, fixed={delayed['row']['serial']: delayed})['items']
         self.assertEqual(items[0]['candidates'], [])
         self.assertEqual(items[1]['decision'], delayed['decision'])
+
+    def test_dates_settle_the_clear_match_and_ask_only_when_dates_do_not_decide(self):
+        from statement_rules import plan, DATE_CLEAR, FOREIGN_CLEAR
+        documents, year, entry, statement, _ = self.matching_statement()
+        row, credit = statement['rows']
+        statement['rows'] = [row]
+        later = {**entry, 'id': 'c'*16, 'date': '2026-01-06'}
+        month = {**entry, 'id': 'd'*16, 'date': '2026-02-02'}
+        documents[year] += [later, month]
+        item = plan(documents, statement, self.ledger)['items'][0]
+        self.assertEqual((item['entry_id'], item['needs_user'], item['why']), (entry['id'], False, DATE_CLEAR))
+        documents[year].append({**entry, 'id': 'e'*16, 'date': '2026-01-03'})
+        item = plan(documents, statement, self.ledger)['items'][0]
+        self.assertTrue(item['needs_user'])  # a day apart: the dates do not decide
+        self.assertEqual([c['entryId'] for c in item['candidates']][:2], [entry['id'], 'e'*16])
+        # Two same-amount rows and two entries a day apart pair in date order.
+        statement['rows'] = [{**row, 'serial': 'EX-101', 'date': '2026-01-03'}, {**row, 'serial': 'EX-100', 'date': '2026-01-02'}]
+        documents[year] = [e for e in documents[year] if e['id'] in (entry['id'], 'e'*16, 'a'*16)]
+        items = {i['row']['serial']: i for i in plan(documents, statement, self.ledger)['items']}
+        self.assertEqual({serial: (i['entry_id'], i['needs_user']) for serial, i in items.items()},
+                         {'EX-100': (entry['id'], False), 'EX-101': ('e'*16, False)})
+
+    def test_one_clear_foreign_amount_match_converts_without_asking(self):
+        from statement_rules import plan, FOREIGN_CLEAR
+        documents, year, entry, statement, _ = self.matching_statement()
+        entry['postings'] = [posting('Expenses:Food', '2.00', 'USD', cost=dict(amount='119.00', commodity='INR', per='total')),
+                             posting(CARD, '-119.00')]
+        documents[year].append({**entry, 'id': 'c'*16, 'date': '2026-02-01'})
+        statement['rows'][0].update(foreignAmount='2.00', foreignCurrency='USD')
+        item = plan(documents, statement, self.ledger)['items'][0]
+        self.assertEqual((item['rule'], item['entry_id'], item['needs_user'], item['why']),
+                         ('foreign_currency', entry['id'], False, FOREIGN_CLEAR))
+        self.assertEqual(item['conversion'], dict(old='119.00', billed='120.00'))
 
     def test_pending_old_checklist_replans_on_start_or_open_with_choices_kept(self):
         from contextlib import redirect_stdout
@@ -205,7 +244,7 @@ class StatementTests(Fixture):
         documents, year, entry, statement, text = self.matching_statement()
         entry['postings'] = [posting('Expenses:Food', '2.00', 'USD', cost=dict(amount='119.00', commodity='INR', per='total')),
                              posting(CARD, '-119.00')]
-        documents[year].append({**entry, 'id': 'c'*16, 'date': '2026-01-05'})
+        documents[year].append({**entry, 'id': 'c'*16, 'date': '2026-01-03'})
         statement['rows'][0].update(foreignAmount='2.00', foreignCurrency='USD')
         checklist = plan(documents, statement, self.ledger)
         row = checklist['items'][0]
