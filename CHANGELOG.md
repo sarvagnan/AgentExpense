@@ -14,7 +14,7 @@ that fails and keep its output.
 
 ### Added
 
-- Add `scripts/ledger/format3_replay.py`, which replays every saved change in a disposable format 2 copy's history through the format 3 SQLite writer and compares each result with that commit byte for byte, printing counts only.
+- Add `scripts/ledger/format3_replay.py`, which replays every saved change in a disposable format 2 copy's history through the format 3 SQLite writer and compares each result with that commit byte for byte, printing counts only; `--legacy` also replays the earlier format 0 and format 1 snapshots, each migrated to format 2 in process with fixed identity values.
 
 ### Changed
 

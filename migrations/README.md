@@ -338,3 +338,17 @@ are mismatches; commits that touch only readers, checks, docs or ignore files ar
 skipped. It stops at the first mismatch unless `--keep-going` is given, prints
 only counts, operation names and mismatch categories, and exits 0 only when every
 commit passed. `--limit N` replays the first N commits after the start.
+
+`--legacy` (not with `--from`) also replays the history before the first Format 2
+commit. Each earlier first-parent snapshot (Format 0 without `ledger.json`, or
+Format 1) is read from the repository's objects into the workspace and migrated
+to Format 2 in process by these migrations, without jj or commits; the migrated
+tree is what that commit is compared with. Every snapshot migrates with the same
+values from the first Format 2 commit: its `ledger.json` ID, name and currency
+(and locale, start date and review storage key when set), and, for an account
+whose kind cannot be inferred, its kind from that commit's accounts. The first
+snapshot that migrates is imported; each later one, and then the first Format 2
+commit, is a plan from the last migrated tree. A snapshot that does not migrate is
+counted as `legacy-unmigratable` and the next one's plan covers both. Legacy
+commits are counted separately (`legacy replayed`, `legacy skipped`); their
+subjects print only when they start with a known operation name or a generic verb.

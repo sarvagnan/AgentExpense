@@ -33,13 +33,28 @@ By-design differences, compared under these rules and nothing looser:
 - Actor, receipt result and the operation ID are synthetic: they live only in the
   database's change and receipt tables, which the projection does not contain.
 
+With ``--legacy`` the replay also covers the history before the first format 2 commit
+(format 0 snapshots without ``ledger.json``, and format 1). Each such first-parent commit's
+tree is read from the object store into the workspace (never checked out) and migrated to
+format 2 in process with the application's own migrations (``upgrade_ledger.migrations``
+and ``validate_plan``, no jj, no commits); the migrated tree is that commit's expected tree.
+The first snapshot that migrates is imported, each later one is a plan against the last
+migrated tree, and the first real format 2 commit is an ordinary plan from the last
+migrated tree. A snapshot that does not migrate is skipped as ``legacy-unmigratable``; the
+next one that migrates is planned against the last migrated tree, so its plan covers both.
+Every snapshot migrates with the same fixed values (``Legacy.options``), so two snapshots
+differ only where their files do.
+
 Output is counts only: no paths, contents, descriptions, accounts, amounts, dates or
 commit subjects beyond a known operation name.
 """
 import argparse
 from collections import Counter, defaultdict
+from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
+import hashlib
 from hashlib import sha256
+import io
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -65,6 +80,11 @@ OPERATIONS = {
     'Add', 'Apply', 'Change', 'Declare', 'Delete', 'Discard', 'Edit', 'Finish', 'Import', 'Keep', 'Link', 'Make',
     'Mark', 'Opening', 'Reconcile', 'Record', 'Refuse', 'Remove', 'Rename', 'Restore', 'Review', 'Rules', 'Set',
     'Settings', 'Update', 'Upgrade',
+}
+# Generic verbs older versions of the app (and their owners) began subjects with, printed for legacy commits only.
+LEGACY_VERBS = {
+    'Add', 'Correct', 'Edit', 'File', 'Fix', 'Import', 'Keep', 'Match', 'Merge', 'Move', 'Pay', 'Reconcile', 'Record',
+    'Recurring', 'Remove', 'Rename', 'Review', 'Split', 'Update', 'Weekly',
 }
 # Writer refusals whose text before any colon names no ledger data.
 REFUSALS = (
@@ -142,10 +162,16 @@ def skipped_as(paths):
     return found.pop() if len(found) == 1 else ('empty' if not found else 'mixed')
 
 
-def operation(message):
+def operation(message, legacy=False):
     words = message.split(maxsplit=1)
     word = words[0].removesuffix(':') if words else ''
-    return word if word in OPERATIONS else 'other'
+    return word if word in OPERATIONS or (legacy and word in LEGACY_VERBS) else 'other'
+
+
+def tree_changes(before, after):
+    """(path, old blob or None, new blob or None) between two {path: blob} trees."""
+    return [(path, before.get(path), after.get(path)) for path in sorted(before.keys() | after.keys())
+            if before.get(path) != after.get(path)]
 
 
 def refusal(error):
@@ -161,6 +187,9 @@ class History:
         self.environment = {**os.environ, 'GIT_NO_LAZY_FETCH': '1', 'GIT_OPTIONAL_LOCKS': '0'}
         self.reader = subprocess.Popen(self.command('cat-file', '--batch'), stdin=subprocess.PIPE,
                                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=self.environment)
+        # Migrated files, by the ID Git would give them (unchanged files keep their Git ID); never written to Git.
+        self.local = {}
+        self.object_format = None
 
     def command(self, *args):
         return ['git', '--no-optional-locks', '-C', str(self.root), *args]
@@ -173,7 +202,17 @@ class History:
         self.reader.stdout.close()
         self.reader.wait(timeout=30)
 
+    def keep(self, data):
+        """A migrated file's ID, held in memory only."""
+        if self.object_format is None:
+            self.object_format = self.git('rev-parse', '--show-object-format').decode().strip()
+        oid = hashlib.new(self.object_format, b'blob %d\0' % len(data) + data).hexdigest()
+        self.local[oid] = data
+        return oid
+
     def blob(self, name):
+        if name in self.local:
+            return self.local[name]
         self.reader.stdin.write(name.encode() + b'\n')
         self.reader.stdin.flush()
         header = self.reader.stdout.readline()
@@ -250,6 +289,112 @@ class Host(Compatibility):
         return line_bytes(row)
 
 
+class Legacy:
+    """Migrates snapshots older than format 2 the same way every time.
+
+    The reference is the first real format 2 commit's ``ledger.json`` and accounts.
+    Fixed values, so that snapshots differ only where their files do:
+
+    - ``id``: migration 0001 makes a random UUID; every migrated manifest takes the
+      reference's, which the writer requires to stay the same.
+    - ``name`` and ``defaultCurrency``: the upgrade's ``--name`` and ``--default-currency``
+      options, from the reference (the currency also settles accounts without postings).
+      A format 1 snapshot's own values are replaced too.
+    - ``locale``, ``startDate`` and ``review.storageKey``: the other upgrade options, from
+      the reference when it has them.
+    - ``--accounts``: only a balance-sheet account whose kind cannot be inferred from its
+      name gets one, its kind from the reference's accounts. Without one in the reference,
+      the snapshot does not migrate.
+    - The migrations write no times, and read and write in sorted order; their scratch
+      folders are under the workspace and their output is discarded.
+    """
+
+    TARGET = 2
+
+    def __init__(self, history, workspace, reference):
+        self.history = history
+        self.scratch = workspace / 'legacy'
+        self.temporary = workspace / 'legacy-tmp'
+        manifest = json.loads(history.blob(f'{reference}:ledger.json'))
+        accounts = history.blob(f'{reference}:data/accounts.json')
+        accounts = json.loads(accounts).get('accounts', {}) if accounts is not None else {}
+        self.identity = {key: manifest.get(key) for key in ('id', 'name', 'defaultCurrency')}
+        self.options = argparse.Namespace(
+            dry_run=False, name=manifest.get('name'), default_currency=manifest.get('defaultCurrency'),
+            locale=manifest.get('locale'), start_date=manifest.get('startDate'),
+            review_storage_key=(manifest.get('review') or {}).get('storageKey'), accounts=None)
+        self.kinds = {name: meta['kind'] for name, meta in accounts.items()
+                      if isinstance(meta, dict) and isinstance(meta.get('kind'), str)}
+        self.last = (None, None)
+        from upgrade_ledger import migrations
+        self.steps = migrations()
+
+    def tree(self, commit):
+        """The commit's tree migrated to format 2 as {path: blob}, or None when it does not migrate."""
+        snapshot = self.history.tree(commit)
+        inputs = {path: oid for path, oid in snapshot.items() if role(path) in ('document', 'text')}
+        key = tuple(sorted(inputs.items()))
+        if key != self.last[0]:
+            self.last = (key, self.migrated(inputs))
+        if self.last[1] is None:
+            return None
+        return {**{path: oid for path, oid in snapshot.items() if role(path) in ('evidence', 'audit')}, **self.last[1]}
+
+    def migrated(self, inputs):
+        shutil.rmtree(self.scratch, ignore_errors=True)
+        shutil.rmtree(self.temporary, ignore_errors=True)
+        self.temporary.mkdir(mode=0o700)
+        for path, oid in inputs.items():
+            target = self.scratch / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(self.history.blob(oid))
+        previous = os.environ.get('EXPENSES_TEST_TMP')
+        os.environ['EXPENSES_TEST_TMP'] = str(self.temporary)
+        try:
+            # A refusal may name ledger data: nothing the migrations say is printed.
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                self.migrate(self.scratch)
+        except Exception:
+            return None
+        finally:
+            if previous is None:
+                os.environ.pop('EXPENSES_TEST_TMP', None)
+            else:
+                os.environ['EXPENSES_TEST_TMP'] = previous
+        outputs = {}
+        for path in sorted(self.scratch.rglob('*')):
+            name = path.relative_to(self.scratch).as_posix()
+            if path.is_file() and role(name) in ('document', 'text'):
+                outputs[name] = self.history.keep(path.read_bytes())
+        return outputs
+
+    def migrate(self, root):
+        from account_metadata import infer_kind, is_balance_sheet
+        from ledger_manifest import read_manifest
+        from upgrade_ledger import validate_plan
+
+        version = read_manifest(root, check_format=False)['format']
+        if version >= self.TARGET:
+            raise ValueError('Not a legacy snapshot')
+        steps = self.steps
+        options = argparse.Namespace(**vars(self.options))
+        if version == 0:
+            declared = json.loads((root / 'data/accounts.json').read_bytes())['accounts']
+            overrides = {name: {'kind': self.kinds[name]} for name in declared
+                         if is_balance_sheet(name) and not infer_kind(name) and name in self.kinds}
+            if overrides:
+                options.accounts = self.temporary / 'accounts.json'
+                options.accounts.write_text(json.dumps(overrides))
+        while version < self.TARGET:
+            step = steps[version]
+            result = step.plan(root, options)
+            if step.TARGET_FORMAT == self.TARGET:
+                result[0].update(self.identity)
+                validate_plan(step, result, root)
+            step.apply(root, result)
+            version = step.TARGET_FORMAT
+
+
 class Replay:
     def __init__(self, source, workspace, *, keep_going=False):
         self.source = Path(source).resolve()
@@ -265,14 +410,15 @@ class Replay:
         self.diverged = set()
         self.mismatches = []
         self.replayed, self.skipped = Counter(), Counter()
+        self.legacy_replayed, self.legacy_skipped = Counter(), Counter()
         self.timings = []
 
     # Import
 
-    def start(self, start):
+    def start(self, tree):
         from agentexpense_core import SqliteCandidate
 
-        self.tree = self.history.tree(start)
+        self.tree = dict(tree)
         self.root.mkdir(mode=0o700)
         for path, oid in self.tree.items():
             target = self.root / path
@@ -427,10 +573,31 @@ class Replay:
 
     # Walk
 
-    def run(self, start=None, limit=None):
+    def step(self, index, commit, time, message, held, counter, legacy=False):
+        """Replay one commit's held changes; true when it did not match."""
+        for path, _, new in held:
+            if new:
+                self.tree[path] = new
+            else:
+                self.tree.pop(path, None)
+        counter[operation(message, legacy)] += 1
+        try:
+            plan, found = self.plan(index, commit, time, message, held)
+            if plan is not None:
+                try:
+                    self.apply(plan)
+                except Exception as error:
+                    found.append(('apply', refusal(error)))
+        finally:
+            shutil.rmtree(self.root / 'drafts/replay', ignore_errors=True)
+        return self.checked(index, found)
+
+    def run(self, start=None, limit=None, legacy=False):
         head = self.history.git('rev-parse', '--verify', 'HEAD^{commit}').decode().strip()
         commits = self.history.commits(head)
         positions = {commit: position for position, (commit, _, _) in enumerate(commits)}
+        if legacy and start is not None:
+            raise ReplayError('--legacy starts at the first commit and cannot take --from')
         if start is None:
             first = next((p for p, (c, _, _) in enumerate(commits) if self.history.manifest_format(c) == 2), None)
         else:
@@ -440,45 +607,65 @@ class Replay:
                 first = None
         if first is None:
             raise ReplayError('No format 2 starting commit on the first-parent history')
-        try:
-            self.start(commits[first][0])
-        except Exception as error:
-            raise ReplayError('The format 3 import of the starting commit failed') from error
-        stop = self.checked(0, [])
-        later = commits[first + 1:]
-        if limit is not None:
-            later = later[:limit]
-        parent = commits[first][0]
-        for index, (commit, time, message) in enumerate(later, 1):
+        migrations = Legacy(self.history, self.workspace, commits[first][0]) if legacy else None
+        # (commit, time, message, legacy) in replay order; the first one that imports is the start.
+        walk = [(*commits[position], position < first) for position in range(0 if legacy else first, len(commits))]
+        started, stop, index, parent = False, False, 0, None
+        migrated = False  # whether the previous legacy snapshot migrated
+        expected_migrated = False  # whether the expected tree is a migrated snapshot
+        for commit, time, message, old in walk:
             if stop and not self.keep_going:
                 break
-            changes = self.history.changes(parent, commit)
+            if started and limit is not None and index >= limit:
+                break
+            changes = self.history.changes(parent, commit) if parent else None
             parent = commit
-            held = [change for change in changes if role(change[0]) is not None]
+            held = [change for change in changes or () if role(change[0]) is not None]
+            if started:
+                index += 1
+            if old:
+                skipped = self.legacy_skipped
+                if changes is not None and not held:
+                    skipped[skipped_as([path for path, _, _ in changes]) if migrated else 'legacy-unmigratable'] += 1
+                    continue
+                tree = migrations.tree(commit)
+                migrated = tree is not None
+                if not migrated:
+                    skipped['legacy-unmigratable'] += 1
+                elif not started:
+                    stop = self.begin(tree)
+                    started = expected_migrated = True
+                elif held := tree_changes(self.tree, tree):
+                    stop = self.step(index, commit, time, message, held, self.legacy_replayed, legacy=True)
+                else:
+                    skipped['legacy-unchanged'] += 1
+                self.history.local = {oid: data for oid, data in self.history.local.items()
+                                      if oid in self.tree.values() or oid in (migrations.last[1] or {}).values()}
+                continue
+            if not started:
+                stop = self.begin(self.history.tree(commit))
+                started = True
+                continue
             if any(path == 'ledger.json' for path, _, _ in held) and self.history.manifest_format(commit) != 2:
                 self.skipped['format-migration'] += 1
                 break
+            if expected_migrated:
+                # The first format 2 commit after migrated snapshots: a plan from the last migrated tree.
+                held = tree_changes(self.tree, self.history.tree(commit))
+                expected_migrated = False
             if not held:
                 self.skipped[skipped_as([path for path, _, _ in changes])] += 1
                 continue
-            for path, _, new in held:
-                if new:
-                    self.tree[path] = new
-                else:
-                    self.tree.pop(path, None)
-            self.replayed[operation(message)] += 1
-            try:
-                plan, found = self.plan(index, commit, time, message, held)
-                if plan is not None:
-                    try:
-                        self.apply(plan)
-                    except Exception as error:
-                        found.append(('apply', refusal(error)))
-            finally:
-                shutil.rmtree(self.root / 'drafts/replay', ignore_errors=True)
-            stop = self.checked(index, found)
+            stop = self.step(index, commit, time, message, held, self.replayed)
         if self.history.git('rev-parse', '--verify', 'HEAD^{commit}').decode().strip() != head:
             raise ReplayError('The source changed during the replay')
+
+    def begin(self, tree):
+        try:
+            self.start(tree)
+        except Exception as error:
+            raise ReplayError('The format 3 import of the starting commit failed') from error
+        return self.checked(0, [])
 
 
 def main(argv=None):
@@ -488,6 +675,8 @@ def main(argv=None):
     parser.add_argument('--from', dest='start', help='the format 2 commit to import (default: the first)')
     parser.add_argument('--limit', type=int, help='replay at most this many commits after the start')
     parser.add_argument('--keep-going', action='store_true', help='continue after a mismatch')
+    parser.add_argument('--legacy', action='store_true',
+                        help='also replay the commits before the first format 2 one, each migrated to format 2')
     args = parser.parse_args(argv)
     try:
         replay = Replay(args.source, args.workspace, keep_going=args.keep_going)
@@ -495,7 +684,7 @@ def main(argv=None):
         print(f'FAIL · {error}')
         return 2
     try:
-        replay.run(args.start, args.limit)
+        replay.run(args.start, args.limit, legacy=args.legacy)
     except ImportError:
         print('FAIL · SQLite wheel unavailable. Run make core.')
         return 2
@@ -508,10 +697,18 @@ def main(argv=None):
     finally:
         replay.history.close()
     total = sum(replay.replayed.values())
+    legacy = (f'{sum(replay.legacy_replayed.values())} legacy replayed · '
+              f'{sum(replay.legacy_skipped.values())} legacy skipped · ') if args.legacy else ''
     print(f'{"FAIL" if replay.mismatches else "PASS"} · {total} commits replayed · '
-          f'{sum(replay.skipped.values())} skipped · {len(replay.mismatches)} mismatches')
-    print('replayed: ' + (' · '.join(f'{name} {count}' for name, count in sorted(replay.replayed.items())) or 'none'))
-    print('skipped: ' + (' · '.join(f'{name} {count}' for name, count in sorted(replay.skipped.items())) or 'none'))
+          f'{sum(replay.skipped.values())} skipped · {legacy}{len(replay.mismatches)} mismatches')
+
+    def counts(label, counter):
+        print(f'{label}: ' + (' · '.join(f'{name} {count}' for name, count in sorted(counter.items())) or 'none'))
+    counts('replayed', replay.replayed)
+    counts('skipped', replay.skipped)
+    if args.legacy:
+        counts('legacy replayed', replay.legacy_replayed)
+        counts('legacy skipped', replay.legacy_skipped)
     if replay.timings:
         print(f'apply: median {median(replay.timings) * 1000:.1f} ms · max {max(replay.timings) * 1000:.1f} ms')
     for index, category_, kind_ in replay.mismatches:

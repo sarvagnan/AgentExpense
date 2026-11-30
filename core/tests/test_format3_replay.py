@@ -3,12 +3,15 @@ from contextlib import closing, redirect_stdout
 from datetime import datetime, timezone
 from hashlib import sha256
 import io
+import json
 import os
 from pathlib import Path
 import secrets
 import shutil
 import sqlite3
+import subprocess
 import sys
+import tempfile
 from threading import Event
 import unittest
 from unittest.mock import patch
@@ -246,6 +249,196 @@ class HistoryReplay(Fixture):
         with redirect_stdout(output):
             code = format3_replay.main(['--source', str(self.ledger), '--workspace', str(workspace)])
         return code, output.getvalue().splitlines()
+
+
+LEGACY_ACCOUNTS = ['Assets:Cash', 'Assets:Willow Reserve', 'Equity:Opening Balances', 'Expenses:Groceries',
+                   'Expenses:Cafe']
+
+
+def legacy_entry(identity, day, description, amount, account='Expenses:Groceries', **fields):
+    """A fictional entry in format 0's shape (format 1 entries)."""
+    return dict(id=identity, date=day, status='confirmed', description=description,
+                postings=[dict(account=account, amount=amount, commodity='INR'),
+                          dict(account='Assets:Cash', amount='-' + amount, commodity='INR')], **fields)
+
+
+class LegacyHistoryReplay(unittest.TestCase):
+    """A fictional format 0 history, the app's own upgrade to format 2, then format 2 hand commits."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.core = rust_module()
+        if not hasattr(cls.core.SqliteCandidate, 'replay_plan'):
+            if os.environ.get('AGENTEXPENSE_REQUIRE_CORE') == '1':
+                raise AssertionError('The installed wheel predates replay_plan. Run make core.')
+            raise unittest.SkipTest('The installed wheel predates replay_plan. Run make core.')
+
+    def setUp(self):
+        if not shutil.which('jj'):
+            if os.environ.get('AGENTEXPENSE_REQUIRE_TOOLS') == '1':
+                self.fail('Missing required tool: jj')
+            self.skipTest('Needs jj')
+        self.base = Path(self.enterContext(tempfile.TemporaryDirectory(dir='/tmp', prefix='expense-replay-legacy-')))
+        self.ledger = self.base / 'ledger'
+        self.ledger.mkdir()
+        config = self.base / 'jj.toml'
+        config.write_text('[user]\nname="Offline Test"\nemail="test@example.invalid"\n')
+        self.enterContext(patch.dict(os.environ, {
+            'JJ_CONFIG': str(config), 'EXPENSES_HLEDGER_CHECK': 'background', 'EXPENSES_TEST_TMP': str(self.base),
+            'GIT_CONFIG_GLOBAL': '/dev/null', 'GIT_CONFIG_NOSYSTEM': '1'}))
+        self.runs = 0
+        self.commits = {}
+
+    def jj_commit(self, message):
+        for args in (('commit', '-m', message), ('bookmark', 'set', 'main', '-r', '@-')):
+            subprocess.run(['jj', *args], cwd=self.ledger, check=True, capture_output=True)
+        self.commits[message] = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=self.ledger, check=True,
+                                               capture_output=True, text=True).stdout.strip()
+
+    def build_history(self):
+        from argparse import Namespace
+        import format1
+        from commit import commit
+        from store import dump, read_json
+        from upgrade_ledger import upgrade
+
+        year = self.ledger / 'data/expenses/2026.json'
+        year.parent.mkdir(parents=True)
+        (self.ledger / 'data/accounts.json').write_text(json.dumps(dict(commodities=['INR'], accounts=LEGACY_ACCOUNTS)))
+        format1.dump(self.ledger / 'data/forecast.json', [])
+        format1.dump(self.ledger / 'data/card-statements.json', [])
+        rows = [legacy_entry('0000000000000001', '2026-01-02', 'Fictional groceries', '100.00')]
+        format1.dump(year, rows)
+        (self.ledger / '.gitignore').write_text('/drafts/\n/.lock\n/expense_ledger.ledger\n')
+        subprocess.run(['jj', 'git', 'init', '--colocate', str(self.ledger)], cwd=self.base, check=True,
+                       capture_output=True)
+        self.jj_commit('Start a fictional ledger')
+
+        rows.append(legacy_entry('0000000000000002', '2026-01-05', 'Fictional groceries', '10.00'))
+        format1.dump(year, rows)
+        self.jj_commit('Add fictional groceries')
+
+        receipt = self.ledger / 'Bills/2026/0000000000000003.png'
+        receipt.parent.mkdir(parents=True)
+        receipt.write_bytes(b'Fictional receipt image\n')
+        rows.append(legacy_entry('0000000000000003', '2026-01-07', 'Fictional cafe', '10.00', 'Expenses:Cafe',
+                                 sources=['Bills/2026/0000000000000003.png']))
+        format1.dump(year, rows)
+        self.jj_commit('File a fictional receipt')
+
+        rows[1]['description'] = 'Fictional groceries — market'
+        format1.dump(year, rows)
+        self.jj_commit('Edit fictional groceries')
+
+        year.write_text(year.read_text()[:40])
+        self.jj_commit('Work in progress')
+
+        rows[1]['postings'][0]['amount'], rows[1]['postings'][1]['amount'] = '12.00', '-12.00'
+        rows.append(legacy_entry('0000000000000004', '2026-01-09', 'Fictional reserve', '100.00',
+                                 'Assets:Willow Reserve'))
+        format1.dump(year, rows)
+        self.jj_commit('Correct fictional groceries')
+
+        (self.ledger / 'readers').mkdir()
+        (self.ledger / 'readers/NOTES.txt').write_text('Fictional reader notes\n')
+        self.jj_commit('Notes for fictional readers')
+
+        # The app's own upgrade: a format 1 commit, then the first format 2 commit.
+        overrides = self.base / 'overrides.json'
+        overrides.write_text(json.dumps({'Assets:Willow Reserve': {'kind': 'bank'}}))
+        with redirect_stdout(io.StringIO()):
+            upgrade(self.ledger, Namespace(dry_run=False, name='Fictional ledger', default_currency=None,
+                                           locale=None, start_date=None, review_storage_key=None,
+                                           accounts=overrides))
+        self.assertEqual(read_json(self.ledger / 'ledger.json')['format'], 2)
+
+        documents = read_json(year)
+        documents.append({**documents[0], 'id': '0000000000000005', 'date': '2026-02-01'})
+        dump(year, documents)
+        commit(self.ledger, 'Add a fictional second visit', actor='user', emit=lambda *_: None)
+        documents[-1]['description'] = 'Fictional groceries — second visit'
+        dump(year, documents)
+        commit(self.ledger, 'Edit the fictional second visit', actor='user', emit=lambda *_: None)
+
+    def replay(self, *args):
+        import format3_replay
+        self.runs += 1
+        output = io.StringIO()
+        with redirect_stdout(output):
+            code = format3_replay.main(['--source', str(self.ledger),
+                                        '--workspace', str(self.base / f'replay-{self.runs}'), *args])
+        text = output.getvalue()
+        for word in (*PRIVATE, 'Willow', 'Work', 'Notes', 'Start'):
+            self.assertNotIn(word, text)
+        return code, text.splitlines()
+
+    def test_legacy_snapshots_migrate_and_replay_deterministically_without_content(self):
+        import format3_replay
+
+        self.build_history()
+        before = tree_state(self.ledger)
+
+        code, lines = self.replay()
+        self.assertEqual((code, lines[:3]), (0, ['PASS · 2 commits replayed · 0 skipped · 0 mismatches',
+                                                 'replayed: Add 1 · Edit 1', 'skipped: none']), lines)
+
+        code, lines = self.replay('--legacy')
+        self.assertEqual(code, 0, lines)
+        self.assertEqual(lines[:5], [
+            'PASS · 3 commits replayed · 0 skipped · 5 legacy replayed · 2 legacy skipped · 0 mismatches',
+            'replayed: Add 1 · Edit 1 · Upgrade 1',
+            'skipped: none',
+            'legacy replayed: Add 1 · Correct 1 · Edit 1 · File 1 · Upgrade 1',
+            'legacy skipped: legacy-unmigratable 1 · readers 1',
+        ])
+        self.assertRegex(lines[5], r'^apply: median \d+\.\d ms · max \d+\.\d ms$')
+        # The receipt went through the writer as a copy, like an upload.
+        with closing(sqlite3.connect(self.base / f'replay-{self.runs}/ledger.sqlite3')) as db:
+            copies = db.execute("SELECT count(*) FROM evidence_operations WHERE state='finished' "
+                                "AND old_path IS NULL").fetchone()[0]
+        self.assertEqual(copies, 1)
+
+        # Two runs print the same (apart from the timings), and migrate every snapshot alike.
+        again = self.replay('--legacy')
+        self.assertEqual([line for line in again[1] if not line.startswith('apply:')],
+                         [line for line in lines if not line.startswith('apply:')])
+        trees = [self.legacy_tree(self.commits['Notes for fictional readers']) for _ in range(2)]
+        self.assertIsNotNone(trees[0])
+        self.assertEqual(trees[0], trees[1])
+        self.assertIsNone(self.legacy_tree(self.commits['Work in progress']))
+
+        # A wrong byte in one migrated snapshot is one mismatch, at that commit, even when going on.
+        tree = format3_replay.Legacy.tree
+        edited = self.commits['Edit fictional groceries']
+
+        def mutated(legacy, commit):
+            result = tree(legacy, commit)
+            if commit == edited:
+                path = 'data/expenses/2026.json'
+                result = {**result, path: legacy.history.keep(legacy.history.blob(result[path]) + b' ')}
+            return result
+
+        with patch.object(format3_replay.Legacy, 'tree', mutated):
+            code, lines = self.replay('--legacy', '--keep-going')
+        self.assertEqual(code, 1, lines)
+        self.assertEqual([line for line in lines if line.startswith('mismatch')],
+                         ['mismatch · commit 3 · store document · expenses'])
+        self.assertEqual(tree_state(self.ledger), before)
+
+        code, lines = self.replay('--legacy', '--from', 'HEAD')
+        self.assertEqual((code, lines), (2, ['FAIL · --legacy starts at the first commit and cannot take --from']))
+
+    def legacy_tree(self, commit):
+        import format3_replay
+        history = format3_replay.History(self.ledger)
+        try:
+            head = history.git('rev-parse', 'HEAD').decode().strip()
+            first = next(c for c, _, _ in history.commits(head) if history.manifest_format(c) == 2)
+            workspace = self.base / f'migrate-{secrets.token_hex(4)}'
+            workspace.mkdir()
+            return format3_replay.Legacy(history, workspace, first).tree(commit)
+        finally:
+            history.close()
 
 
 if __name__ == '__main__':
