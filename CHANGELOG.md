@@ -12,6 +12,10 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+### Added
+
+- Add `scripts/ledger/format3_replay.py`, which replays every saved change in a disposable format 2 copy's history through the format 3 SQLite writer and compares each result with that commit byte for byte, printing counts only.
+
 ### Changed
 
 - Rebuild a pending statement checklist against the current ledger when the ledger changes, keeping the choices that still fit and asking again only for the rest, instead of asking for the statement to be uploaded again (ae-br1).

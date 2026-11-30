@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use agentexpense_core::Decode;
-use agentexpense_core::commands::{self, plan};
+use agentexpense_core::commands::{self, Plan, plan};
 use agentexpense_core::documents::Posting;
 use agentexpense_store::sqlite::format3::{Compatibility, Format3, Result, identity};
 use agentexpense_store::write::{ApplyError, WriteStore};
@@ -90,6 +90,15 @@ impl Compatibility for Host {
     }
 }
 
+fn apply_error(error: ApplyError<agentexpense_store::sqlite::format3::Error>) -> PyErr {
+    match error {
+        ApplyError::Stale => crate::commands::WriteConflict::new_err(
+            "The ledger changed before the write could be applied.",
+        ),
+        ApplyError::Backend(error) => value_error(error),
+    }
+}
+
 struct PostingList;
 impl PostingList {
     fn decode(rows: &Bound<'_, PyAny>) -> PyResult<Vec<Posting>> {
@@ -148,12 +157,19 @@ impl SqliteCandidate {
         if let Some(check) = before_apply {
             check.call0()?;
         }
-        let result = self.0.apply(plan).map_err(|error| match error {
-            ApplyError::Stale => crate::commands::WriteConflict::new_err(
-                "The ledger changed before the write could be applied.",
-            ),
-            ApplyError::Backend(error) => value_error(error),
-        })?;
+        let result = self.0.apply(plan).map_err(apply_error)?;
+        to_python(py, &result)
+    }
+
+    /// Maintenance only (`scripts/ledger/format3_replay.py`): apply an already
+    /// planned write through the same checked writer as `apply`. The server and
+    /// its routes never call this; a raw plan carries its own request fingerprint.
+    fn replay_plan<'py>(&mut self, py: Python<'py>, plan: &str) -> PyResult<Bound<'py, PyAny>> {
+        let plan: Plan = serde_json::from_str(plan).map_err(value_error)?;
+        if plan.receipt.request_hash.as_deref().is_none_or(str::is_empty) {
+            return Err(value_error("A raw plan needs its own request fingerprint"));
+        }
+        let result = self.0.apply(plan).map_err(apply_error)?;
         to_python(py, &result)
     }
 

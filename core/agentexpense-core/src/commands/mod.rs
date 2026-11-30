@@ -73,7 +73,10 @@ impl Context {
     }
 }
 
-#[derive(Debug, Serialize)]
+/// Raw plans deserialise only for maintenance replays, which never carry
+/// runtime operations: a `runtime` key is refused as unknown.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Plan {
     pub versions: Versions,
     /// Ledger-relative replacements. The format 2 adapter uses the canonical
@@ -85,7 +88,7 @@ pub struct Plan {
     /// Staged CLI edits have no commit description.
     pub message: Option<String>,
     pub evidence: Vec<EvidenceOperation>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty", skip_deserializing)]
     pub runtime: Vec<retention::RuntimeOperation>,
     pub receipt: Receipt,
     pub actor: Actor,
@@ -113,15 +116,16 @@ impl Plan {
     }
 }
 
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "snake_case", tag = "action")]
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "action", deny_unknown_fields)]
 pub enum EvidenceOperation {
     Copy { upload: String, target: String },
     Move { source: String, target: String },
     Remove { path: String },
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Receipt {
     pub operation_id: String,
     pub request_hash: Option<String>,
@@ -191,4 +195,53 @@ fn settings_plan(
     plan.message = Some(message);
     plan.receipt.request_hash = receipt.request_hash;
     plan
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_serialised_plan_reads_back_unchanged_and_refuses_runtime_operations() {
+        let context: Context = serde_json::from_value(json!({
+            "time": "2026-11-25T12:00:00+00:00", "client_time": null, "client_zone": null,
+            "saved_local": null, "actor": "agent", "operation_id": "0".repeat(32),
+            "audit_id": "1".repeat(32),
+        }))
+        .unwrap();
+        let mut plan = Plan::new(
+            Versions::from([("ledger".into(), "v/1".into())]),
+            &context,
+            json!({"entry_id": "0123456789abcdef"}),
+        );
+        plan.documents
+            .insert(MANIFEST.into(), json!({"z": "1.50", "a": [null, {}]}));
+        plan.text_files.insert(
+            "data/prices/mutual-funds.prices".into(),
+            "P 2026-11-25 F 1.00 C\n".into(),
+        );
+        plan.audit.push(json!({"version": 1, "kind": "draft"}));
+        plan.message = Some("Add example via dashboard".into());
+        plan.evidence = vec![
+            EvidenceOperation::Copy {
+                upload: "drafts/a/0".into(),
+                target: "Bills/a".into(),
+            },
+            EvidenceOperation::Move {
+                source: "Bills/b".into(),
+                target: "data/trash-files/b".into(),
+            },
+            EvidenceOperation::Remove {
+                path: "Bills/c".into(),
+            },
+        ];
+        plan.receipt.request_hash = Some("2".repeat(64));
+        let wire = serde_json::to_string(&plan).unwrap();
+        let read: Plan = serde_json::from_str(&wire).unwrap();
+        assert_eq!(serde_json::to_string(&read).unwrap(), wire);
+
+        let mut runtime: Value = serde_json::from_str(&wire).unwrap();
+        runtime["runtime"] = json!([{"id": "a"}]);
+        assert!(serde_json::from_value::<Plan>(runtime).is_err());
+    }
 }

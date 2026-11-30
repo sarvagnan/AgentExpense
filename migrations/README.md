@@ -320,3 +320,21 @@ Use `scripts/ledger/format3_snapshot.py publish --root LEDGER --destination BACK
 in the locked server Python environment to publish a checked backup generation.
 `restore --root SNAPSHOT --destination NEW_LEDGER` verifies the hashes and
 opens the restored ledger with a fresh incarnation.
+
+### History replay
+
+To check that Format 3 could have written every saved change, run
+`scripts/ledger/format3_replay.py --source COPY --workspace /tmp/NEW_DIR` in the
+locked server Python environment after `make core`. `COPY` is a disposable Format 2
+copy with its repository; the tool only reads its Git history. It imports the
+first Format 2 commit (or `--from REV`), turns each later first-parent commit into
+the writer's plan (documents, exact price and extension text, appended audit
+lines, evidence copies, moves and removals) and applies it to the database in the
+new workspace. After each one it compares the Format 2 projection with that
+commit's files byte for byte. Replayed audit lines differ only by design: they
+drop `change_id` and `commit` and gain `incarnation` and `change_number`. An audit
+file edited rather than appended, evidence changed in place and a refused write
+are mismatches; commits that touch only readers, checks, docs or ignore files are
+skipped. It stops at the first mismatch unless `--keep-going` is given, prints
+only counts, operation names and mismatch categories, and exits 0 only when every
+commit passed. `--limit N` replays the first N commits after the start.
