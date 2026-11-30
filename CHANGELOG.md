@@ -12,6 +12,10 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+### Changed
+
+- Rebuild a pending statement checklist against the current ledger when the ledger changes, keeping the choices that still fit and asking again only for the rest, instead of asking for the statement to be uploaded again (ae-br1).
+
 ## [0.2.7] - 2026-11-30
 
 ### Added

@@ -104,6 +104,101 @@ class StatementTests(Fixture):
                     self.assertEqual(updated['decisions'], s['decisions'])
                     self.assertEqual(updated['fingerprint'], s['fingerprint'])
 
+    def pending_after_choices(self):
+        """A read checklist with a match chosen between two candidates and an account chosen."""
+        from store import dump
+        from statement_rules import plan
+        from statements import fingerprint
+        documents, year, entry, statement, text = self.matching_statement()
+        twin = {**entry, 'id': 'c'*16, 'date': '2026-01-03'}
+        documents[year].append(twin)
+        dump(year, documents[year])
+        sessions = Statements(self.settings)
+        s = sessions.create(statement_pdf(text), 'pending.pdf')
+        s.update(state='review', statement=statement, plan=plan(load(self.ledger), statement, self.ledger),
+                 fingerprint=fingerprint(self.ledger), opening=None)
+        sessions.put(s)
+        row, credit = statement['rows']
+        sessions.decide(s['id'], row['serial'], dict(action='match', entry_id=twin['id']))
+        sessions.decide(s['id'], credit['serial'], dict(action='account', account='Assets:Cash'))
+        return sessions, s, documents, year, entry, statement
+
+    def test_pending_checklist_replans_against_a_changed_ledger_keeping_choices_that_still_fit(self):
+        from store import dump
+        from statements import fingerprint
+        sessions, s, documents, year, entry, statement = self.pending_after_choices()
+        row, credit = statement['rows']
+        documents[year] = [e for e in documents[year] if e['id'] != 'c'*16]
+        dump(year, documents[year])
+        with self.client(worker=False) as client:
+            listed = client.get('/api/statements').json()['sessions']
+            updated = next(x for x in listed if x['id'] == s['id'])
+        items = {i['row']['serial']: i for i in updated['plan']['items']}
+        self.assertEqual(updated['state'], 'review')
+        self.assertEqual(updated['fingerprint'], fingerprint(self.ledger))
+        # The chosen twin is gone: the row now settles with the only remaining entry.
+        self.assertEqual((items[row['serial']]['entry_id'], items[row['serial']]['needs_user'], items[row['serial']]['decision']),
+                         (entry['id'], False, None))
+        self.assertEqual(items[credit['serial']]['decision'], dict(action='account', account='Assets:Cash'))
+        self.assertEqual(updated['replanned']['reset'], 1)
+        self.assertEqual(updated['decisions'][-1] | dict(time=None), dict(serial=row['serial'], time=None, action='reset', by='ledger changed'))
+        sessions.decide(s['id'], credit['serial'], dict(action='pending'))
+        self.assertNotIn('replanned', sessions.get(s['id']))
+
+    def test_stale_apply_failure_rebuilds_instead_of_asking_for_the_file_again(self):
+        from store import dump
+        sessions, s, documents, year, entry, statement = self.pending_after_choices()
+        saved = sessions.get(s['id'])
+        saved.update(state='failed', failure_reason='stale_checklist', error='The ledger changed. Upload this statement again to rebuild the checklist.')
+        sessions.put(saved)
+        documents[year].append({**entry, 'id': 'd'*16, 'date': '2026-01-20', 'description': 'Unrelated', 'postings': [
+            posting('Expenses:Food', '5.00'), posting('Assets:Cash', '-5.00')]})
+        dump(year, documents[year])
+        with self.client(worker=False) as client:
+            updated = client.get('/api/statements/'+s['id']).json()
+        self.assertEqual((updated['state'], updated.get('failure_reason'), updated['error']), ('review', None, None))
+        self.assertEqual(updated['replanned']['reset'], 0)
+        self.assertEqual([i['decision'] for i in updated['plan']['items']],
+                         [dict(action='match', entry_id='c'*16), dict(action='account', account='Assets:Cash')])
+
+    def test_apply_refuses_once_when_the_checklist_was_rebuilt(self):
+        from store import dump
+        sessions, s, documents, year, entry, statement = self.pending_after_choices()
+        documents[year] = [e for e in documents[year] if e['id'] != 'c'*16]
+        dump(year, documents[year])
+        with self.client(worker=False) as client:
+            refused = client.post(f"/api/statements/{s['id']}/apply")
+            self.assertEqual(refused.status_code, 409)
+            self.assertIn('checklist was rebuilt', refused.json()['detail'])
+            self.assertEqual(client.post(f"/api/statements/{s['id']}/apply").status_code, 202)
+
+    def test_a_checklist_that_cannot_be_rebuilt_is_kept_and_not_retried_on_every_poll(self):
+        from store import dump
+        sessions, s, documents, year, entry, statement = self.pending_after_choices()
+        before = sessions.get(s['id'])
+        documents[year] = [e for e in documents[year] if e['id'] != 'c'*16]
+        dump(year, documents[year])
+        with patch('statements.plan', side_effect=ValueError('Only a fresh reading can plan this')) as planned, self.client(worker=False) as client:
+            self.assertEqual(client.get('/api/statements').status_code, 200)
+            self.assertEqual(client.get('/api/statements/'+s['id']).status_code, 200)
+            self.assertEqual(planned.call_count, 1)
+        kept = sessions.get(s['id'])
+        self.assertEqual((kept['plan'], kept['fingerprint'], kept['state']), (before['plan'], before['fingerprint'], 'review'))
+        self.assertNotIn('replanned', kept)
+
+    def test_replan_finds_the_statement_already_filed(self):
+        from store import dump
+        sessions, s, documents, year, entry, statement = self.pending_after_choices()
+        path = self.ledger/'data/card-statements.json'
+        filed = documents[path] + [dict(kind='card', id='0'*15+'9', account=CARD, start=statement['periodStart'], end=statement['periodEnd'],
+                                        source='Bills/statement.pdf', **{'previous-balance': '0.00', 'purchases': '120.00', 'cash-advances': None,
+                                        'credits': '30.00', 'total-due': '90.00', 'rows': 2})]
+        dump(path, filed)
+        with patch.object(Statements, 'remove_files') as removed, self.client(worker=False) as client:
+            updated = client.get('/api/statements/'+s['id']).json()
+        self.assertEqual(updated['state'], 'already_filed')
+        removed.assert_called_once()
+
     def test_foreign_only_matches_require_selecting_and_confirming_a_conversion(self):
         from statement_commands import matched_id
         from statement_rules import plan

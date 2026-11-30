@@ -1554,7 +1554,13 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
         metadata = ledger_metadata() if active_sqlite else statement_metadata_cache.get(ledger_metadata)
         sessions = statements.all()
         if not active_sqlite:
-            sessions = [statements.replan_pending(s) if statements.needs_replan(s) else s for s in sessions]
+            def refreshed(s):
+                # A list never waits for a running save; opening the statement rebuilds it.
+                try:
+                    return statements.replan_pending(s, blocking=False)
+                except BlockingIOError:
+                    return s
+            sessions = [refreshed(s) if statements.needs_replan(s) else s for s in sessions]
         return conditional_json(request, dict(**metadata,
                     sessions=[s for s in sessions if not s.get('discarded_until') and s['state'] not in ('applied','already_filed')],
                     recoverable=[s for s in sessions if s.get('discarded_until') and not s.get('trashed_at') and not s.get('handover_undone')],
@@ -1670,7 +1676,9 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
 
     @app.post('/api/statements/{identity}/apply',status_code=202)
     def apply_statement(identity: str):
-        statement_get(identity, replan=True)
+        before = statement_get(identity).get('plan')
+        if statement_get(identity, replan=True).get('plan') != before:
+            raise HTTPException(409, 'The ledger changed, so this checklist was rebuilt. Check it, then apply again.')
         try:
             session=statements.queue_apply(identity)
         except ValueError as exc:

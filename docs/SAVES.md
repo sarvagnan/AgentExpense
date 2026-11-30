@@ -373,11 +373,21 @@ First-run replanning publishes its final applying/terminal snapshot from a priva
 copy, never a transient found state. Hint reads return a blank hint during rollback
 read/parse errors; locked save validation is unchanged.
 
-Pending statement checklists from the earlier matching rule are rebuilt at
-startup or when opened, under the ledger lock. Saved row choices and their
-history are kept, and explicitly matched entries stay reserved. An accepted Apply
-keeps its original checklist. If the ledger changed since reading, the existing
-stale-checklist refusal still asks for a fresh upload.
+A pending statement checklist is rebuilt from its stored rows at startup, when
+it is opened or listed, and before Apply, whenever it was made under an earlier
+matching rule or over a ledger that has changed since (including after an Apply
+refused as stale), under the ledger lock. A list skips a rebuild while a save holds
+the lock. Saved row choices the current ledger still offers are kept and stay
+reserved; a match whose entry is no longer a candidate, an account no longer
+declared, or a choice for a row that now settles by itself is reset with a
+`ledger changed` history line, and the statement says how many rows to decide
+again. A rebuild finds a statement filed meanwhile (already filed) or one that now
+predates the latest filed statement. While setup is open (no entries or filed
+statements) a ledger change leaves the checklist to setup's own re-read at
+import, and a checklist that only a fresh reading can plan is kept as it is; both
+are retried only after the ledger changes again. Apply refuses once when its rebuild changed
+the checklist, so the owner sees it first. An accepted Apply keeps its checklist;
+only a session without stored rows asks for a fresh upload.
 
 Setup import consumes the same committed-session event for ordinary saves, local
 Retry, shelf Retry and recovery. It merges the real applied sessions before
