@@ -7,7 +7,11 @@ import {personaData} from './persona-data.mjs';
 import {createTestServer} from './test-isolation.mjs';
 import {setMoneySettings, axisMoney} from '../scripts/formatting.mjs';
 
-const server = await createTestServer({server:{middlewareMode:true,hmr:false,ws:false},appType:'custom'});
+const server = await createTestServer({
+  define: {'import.meta.env.DASHBOARD_TODAY': '""'},
+  server: {middlewareMode: true, hmr: false, ws: false},
+  appType: 'custom',
+});
 after(() => server.close());
 const {niceScale, placeLabels, comparisonWindows, defaultComparisonWindow, trendMonths} = await server.ssrLoadModule('/app/chart-scale.ts');
 const personas = Object.fromEntries(await Promise.all(['asha', 'sam', 'jordan'].map(async name => [name, await personaData(name)])));
@@ -122,17 +126,44 @@ test('a currency with no full months shows a short empty state and no "0-month" 
   assert.match(panel, /It starts once a whole month is recorded\./, 'The variable estimate says when it starts');
 });
 
-test('Explorer’s twelve months stop before the month in progress', async () => {
-  const data = structuredClone(personas.asha.dashboard);
-  const current = data.meta.today.slice(0, 7);
-  const october = data.months.find(row => row.month < current && row.count > 0 && row.currency === data.meta.ledger.defaultCurrency);
-  // A few entries recorded early in the month in progress must not plot as a plunge.
-  data.months = data.months.filter(row => row.month !== current);
-  data.months.push({...structuredClone(october), month: current, total: 18.6, count: 1, daily: [{day: 1, amount: 18.6}], comparison: null});
-  const html = (await views(data)).explorer(october.month);
-  const trend = html.split('class="panel spending-trend"')[1];
-  assert.ok(trend, 'The chart is shown');
-  const monthName = month => new Date(`${month}-15T12:00:00Z`).toLocaleString('en', {month: 'long', timeZone: 'UTC'});
-  assert.match(trend, new RegExp(`– ${monthName(trendMonths(data.months.map(row => row.month), data.meta.today).at(-1))} \\d{4}</p>`));
-  assert.doesNotMatch(trend.split('<details>')[0], /<title>[^<]*: ₹18\.60<\/title>/, 'The month in progress has no point');
+test('Explorer’s twelve months stop before the month in progress', async t => {
+  const originalTZ = process.env.TZ;
+  const originalToday = process.env.DASHBOARD_TODAY;
+  t.after(() => {
+    if (originalTZ === undefined) delete process.env.TZ;
+    else process.env.TZ = originalTZ;
+    if (originalToday === undefined) delete process.env.DASHBOARD_TODAY;
+    else process.env.DASHBOARD_TODAY = originalToday;
+  });
+  delete process.env.DASHBOARD_TODAY;
+
+  for (const zone of ['UTC', 'Asia/Kolkata']) {
+    process.env.TZ = zone;
+    for (const today of ['2026-12-01', '2026-12-15']) {
+      await t.test(`${today} in ${zone}`, async t => {
+        // In Kolkata the first clock instant is still November in UTC.
+        t.mock.timers.enable({apis: ['Date'], now: new Date(`${today}T00:15:00`)});
+        const data = structuredClone(personas.asha.dashboard);
+        const sample = data.months.find(row => row.count > 0 && row.currency === data.meta.ledger.defaultCurrency);
+        const row = month => ({...sample, month, total: 18.6, count: 1, daily: [{day: 1, amount: 18.6}], comparison: null});
+        data.meta.today = today;
+        data.months = [row('2026-10'), row('2026-12')];
+
+        const checkTrend = async (range, points) => {
+          const {explorer} = await views(data);
+          const trend = explorer('2026-10').split('class="panel spending-trend"')[1]?.split('</section>')[0];
+          assert.ok(trend, 'The chart is shown');
+          assert.equal(trend.match(/<p>([^<]+)<\/p>/)?.[1], range);
+          assert.deepEqual([...trend.matchAll(/<title>([^:]+):/g)].map(match => match[1]), points);
+        };
+
+        await checkTrend('November 2025 – October 2026', ['October 2026']);
+        data.months.splice(1, 0, row('2026-11'));
+        await checkTrend('December 2025 – November 2026', ['October 2026', 'November 2026']);
+        // A snapshot still in November must keep its cutoff even on a later wall date.
+        data.meta.today = '2026-11-30';
+        await checkTrend('November 2025 – October 2026', ['October 2026']);
+      });
+    }
+  }
 });

@@ -22,6 +22,7 @@ that fails and keep its output.
 
 - Scheduled fund price updates no longer hang the ledger lock. The price job's dashboard rebuild lost the lock it was handed and waited for it forever, and every dashboard request queued behind it. The job now verifies the ledger and commits the prices under the lock it holds; the running server refreshes the dashboard data when it sees the commit. A failed check or commit undoes the job's own change, so the ledger stays clean, and never overwrites a later edit to the price file.
 - Repeating a currency change that is already saved (from two tabs, or a retry) no longer rewrites opening-balance postings or adds a commit; on a clean ledger it saves nothing. `make set-account-currency` behaves the same way.
+- Explorer’s spending trend ends at the last recorded month before the dashboard’s current month, even when the previous calendar month has no records.
 
 ### Upgrade notes
 

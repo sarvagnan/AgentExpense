@@ -464,8 +464,8 @@ export function Explorer({ month, setMonth }: { month: string; setMonth: (month:
 }
 
 function SpendingTrend() {
-  // The range ends at the last complete month: the month in progress would plot as a plunge.
-  const keys=trendMonths(monthKeys(),data.meta.today);
+  // Only recorded months can end the range. Navigation also offers empty months.
+  const keys=trendMonths(data.months.map(row=>row.month),data.meta.today);
   const currencies=currencyOrder(data.months.filter(row=>keys.includes(row.month) && row.count>0).map(row=>row.currency));
   if(!currencies.length)return null;
   return <section className="panel spending-trend"><PanelHeader title="Spending · twelve months" meta={`${monthLong(keys[0])} – ${monthLong(keys.at(-1)!)}`}/><div className="trend-charts">{currencies.map(currency=><TrendChart key={currency} currency={currency} keys={keys} mixed={currencies.length>1}/>)}</div><p className="panel-note">{currencies.length>1 ? 'Each currency has its own total and chart. Amounts are never converted.' : 'Months without recorded spending have no point.'}</p></section>;
