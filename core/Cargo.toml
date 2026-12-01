@@ -3,7 +3,7 @@ members = ["agentexpense-core", "agentexpense-store", "agentexpense-py"]
 resolver = "3"
 
 [workspace.package]
-version = "0.2.9"
+version = "0.2.10"
 edition = "2024"
 
 [workspace.dependencies]
