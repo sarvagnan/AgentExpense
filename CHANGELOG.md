@@ -20,7 +20,14 @@ that fails and keep its output.
 
 ### Fixed
 
-- On a clean format 2 ledger, repeating a published currency change preserves opening-balance equity postings and avoids an extra dashboard commit.
+- Scheduled fund price updates no longer hang the ledger lock. The price job's dashboard rebuild lost the lock it was handed and waited for it forever, and every dashboard request queued behind it. The job now verifies the ledger and commits the prices under the lock it holds; the running server refreshes the dashboard data when it sees the commit. A failed check or commit undoes the job's own change, so the ledger stays clean, and never overwrites a later edit to the price file.
+- Repeating a currency change that is already saved (from two tabs, or a retry) no longer rewrites opening-balance postings or adds a commit; on a clean ledger it saves nothing. `make set-account-currency` behaves the same way.
+
+### Upgrade notes
+
+1. Update with `make update ARGS="--yes"`.
+2. If you paused your scheduled price job, re-enable it after updating, for example with `systemctl --user enable --now expense-fund-prices.timer`.
+3. For a static dashboard without a running server, run `make build-dashboard` after a scheduled price update to refresh its data.
 
 ## [0.2.9] - 2026-11-30
 

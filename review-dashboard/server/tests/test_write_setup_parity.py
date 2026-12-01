@@ -484,9 +484,12 @@ class FreshSetupParity(WriteParity):
                             price_job, 'subprocess', SimpleNamespace(run=publish)):
                         return dict(changed=price_job.update(root, scheduled=True))
 
-                observed = self.compare_write(run, expect_clean=not fail)
+                observed = self.compare_write(run)
                 self.assertEqual(observed['messages'], [] if fail else ['Add fund prices through 2026-10-02\n'])
-                self.assertIn(price_job.PRICE_PATH, observed['files'])
+                if fail:
+                    self.assertEqual(observed['files'], files(self.ledger))
+                else:
+                    self.assertIn(price_job.PRICE_PATH, observed['files'])
                 self.assertEqual(observed['audit'], {})
         self.base = base
 

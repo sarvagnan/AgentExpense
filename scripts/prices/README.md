@@ -33,15 +33,20 @@ Use `scripts/prices/update_fund_prices.sh` for scheduled updates. Downloads can
 retry for minutes, so they run outside the ledger lock and other writers can
 continue. The dispatcher takes the lock to recheck the configured source and
 merge into the current price file. Prices changed during the download take
-precedence. It holds the same lock through dashboard verification, build and
-the price commit, using the existing partial-commit behavior. For an initial dated fetch:
+precedence. It holds the same lock through `make verify-data` and the price
+commit. If verification or publication fails, it restores the prior price file
+under the lock when the job can undo its commit and the file still contains the
+job's bytes. The running server refreshes the affected dashboard data when it
+sees the commit. For a static dashboard, run `make build-dashboard` from
+the application root with the same ledger selected after the scheduled job.
+
+For an initial dated fetch, use an explicit date range.
 
 ```sh
 LEDGER_DIR=/absolute/path/to/ledger uv run --locked --project review-dashboard/server python scripts/prices/fetch_fund_navs.py --from YYYY-MM-DD --to YYYY-MM-DD
 ```
 
 The direct dispatcher also merges under the shared lock. The shell entry
-point's `--ledger-locked` phase is reserved for the dispatcher to rebuild and
-commit while it holds that lock. Tests inject a fake source and feed the NAV
-parser [fictional response text](fixtures/nav-response.txt);
-no test fetches prices from a network.
+point's `--ledger-locked` phase is reserved for the dispatcher to verify the
+ledger and commit while it holds that lock. Offline tests inject a fake source
+and exercise the NAV parser with [fictional response text](fixtures/nav-response.txt).

@@ -25,19 +25,31 @@ class LedgerBusy(ValueError):
 wait_observer = None
 
 
+def inherited_lock_fd(path: Path | None = None) -> int | None:
+    """Read the advertised handoff, checking the lock's identity when given its path."""
+    inherited = os.environ.get(LOCK_FD_ENV)
+    if not inherited:
+        return None
+    try:
+        fd = int(inherited)
+        held = os.fstat(fd)
+    except (OSError, OverflowError, ValueError) as exc:
+        raise ValueError(f'{LOCK_FD_ENV}={inherited!r} is not an open file descriptor') from exc
+    if path is not None:
+        try:
+            expected = path.stat()
+        except OSError as exc:
+            raise ValueError(f'Cannot verify {LOCK_FD_ENV} against ledger lock {path}: {exc}') from exc
+        if (held.st_dev, held.st_ino) != (expected.st_dev, expected.st_ino):
+            raise ValueError(f'{LOCK_FD_ENV}={fd} does not refer to ledger lock {path}')
+    return fd
+
+
 @contextmanager
 def ledger_lock(root: Path, *, blocking=True):
     path = root / '.lock'
-    inherited = os.environ.get(LOCK_FD_ENV)
-    valid = False
-    if inherited:
-        try:
-            fd = int(inherited)
-            held, expected = os.fstat(fd), path.stat()
-            valid = (held.st_dev, held.st_ino) == (expected.st_dev, expected.st_ino)
-        except (OSError, ValueError):
-            pass
-    if valid:
+    fd = inherited_lock_fd(path)
+    if fd is not None:
         yield fd
         return
     with path.open('a+b') as handle:

@@ -302,8 +302,9 @@ explicit `/tmp` JSON path with `make test-server`). The runner still discovers
 the complete unittest suite and preserves its normal failure/skip reporting;
 `{persona}` is replaced with the selected ledger directory's name.
 
-The daily price job also holds the shared lock through its update, build and
-partial jj commit. Schedule it externally when desired. From the application root,
+The daily price job holds the shared lock through its update, `make verify-data`
+and partial jj commit. The running server refreshes dashboard data after the
+price commit. Schedule the job externally when desired. From the application root,
 manual writers can take the same lock with
 `uv run --locked --project review-dashboard/server python scripts/ledger/ledger_lock.py -- COMMAND`.
 

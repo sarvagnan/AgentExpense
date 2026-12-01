@@ -14,6 +14,8 @@ import tempfile
 import time
 from datetime import datetime, timezone
 
+from ledger.ledger_lock import inherited_lock_fd
+
 APPLICATION = Path(__file__).resolve().parents[1]
 DEFAULT_TEST_LEDGER = 'fixtures/ledgers/asha'
 _configured_root=None
@@ -174,7 +176,12 @@ def main():
         raise SystemExit(128+signum)
     for sig in (signal.SIGINT,signal.SIGTERM,signal.SIGHUP): signal.signal(sig,stop)
     try:
-        child=subprocess.Popen(sys.argv[1:],start_new_session=owns_session,env={**os.environ,'AGENTEXPENSE_TEST_SUPERVISED':str(root)})
+        try:
+            fd = inherited_lock_fd()
+        except ValueError:
+            fd = None  # Leave the hint for a child that needs to diagnose the failed handoff.
+        child=subprocess.Popen(sys.argv[1:],start_new_session=owns_session,env={**os.environ,'AGENTEXPENSE_TEST_SUPERVISED':str(root)},
+                               pass_fds=() if fd is None else (fd,))
         if owns_session:(root/'process-group.json').write_text(json.dumps(dict(pgid=child.pid))+'\n')
         status=child.wait()
         return status if status>=0 else 128-status

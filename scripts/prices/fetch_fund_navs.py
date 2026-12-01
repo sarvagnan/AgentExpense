@@ -13,15 +13,20 @@ import shlex
 import subprocess
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+scripts = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(scripts), str(scripts / 'ledger')]
 from project_paths import ledger_root
 from ledger_manifest import read_manifest, price_source
-from ledger.ledger_lock import LOCK_FD_ENV, ledger_lock
+from ledger_lock import LOCK_FD_ENV, ledger_lock
 from setup_writes import file_versions, plan_setup
 from write_format2 import WriteInputs, planner
 
 INTERFACE_VERSION = 1
 PRICE_PATH = 'data/prices/mutual-funds.prices'
+
+
+class PricePublicationError(RuntimeError):
+    pass
 
 
 def load_source(identity, root):
@@ -92,6 +97,61 @@ def price_rows(prices):
         yield dict(key=key, text=quantity, numeric=f'{coefficient}e{value.exponent + len(digits) - len(coefficient)}')
 
 
+def replace_bytes(path, data):
+    temporary = path.with_suffix('.tmp')
+    try:
+        temporary.write_bytes(data)
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def publish_prices(root, data, publish, inputs):
+    from audit_changes import identities, identity, read_jj
+    from commit import rollback_commit
+
+    main = 'bookmarks("main")'
+    if identities(root, f'@ & {main}'):
+        raise PricePublicationError('Scheduled prices stopped before writing because main points at the working copy.')
+    origin = identity(root, '@')['change_id']
+    operation = read_jj(root, 'op', 'log', '--limit', '1', '--no-graph', '-T', 'id').strip()
+    path = root / PRICE_PATH
+    journal = root / 'expense_ledger.ledger'
+    before = {target: target.read_bytes() if target.exists() else None for target in (path, journal)}
+    inputs.check()
+    replace_bytes(path, data)
+    try:
+        publish()
+    except BaseException as error:
+        try:
+            if not rollback_commit(root, operation):
+                return  # Publication already reached main.
+        except Exception as rollback_error:
+            detail = (getattr(rollback_error, 'stderr', None) or str(rollback_error)).strip()
+            revision = f'@- & change_id("{origin}") ~ {main}'
+            command = shlex.join(['jj', '-R', str(root), '--config', 'snapshot.max-new-file-size=0',
+                                  'squash', '--from', revision, '--into', '@', '--use-destination-message'])
+            raise PricePublicationError(
+                f'Scheduled price publication failed ({error}). Jujutsu rollback failed ({detail}). '
+                'The price file and journal were kept. The unpublished price commit may still be at @-.\n'
+                f'To return it to the working copy while preserving the files, run\n  {command}'
+            ) from rollback_error
+        try:
+            current = path.read_bytes()
+        except FileNotFoundError:
+            current = None
+        if current != data:
+            raise PricePublicationError(
+                f'Scheduled price publication failed ({error}). {path} changed after the job wrote it. The later state was kept.'
+            ) from error
+        for target, previous in before.items():
+            if previous is None:
+                target.unlink(missing_ok=True)
+            else:
+                replace_bytes(target, previous)
+        raise
+
+
 def merge(root, identity, previous, fetched, *, publish=None):
     path = root / PRICE_PATH
     paths = [root / 'ledger.json', path]
@@ -108,16 +168,13 @@ def merge(root, identity, previous, fetched, *, publish=None):
     header = [line for line in text.splitlines() if line.startswith(';')]
 
     def write(text, message=None):
-        inputs.check()
         path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_suffix('.tmp')
-        try:
-            temporary.write_text(text)
-            temporary.replace(path)
-        finally:
-            temporary.unlink(missing_ok=True)
+        data = text.encode('utf-8')
         if publish:
-            publish(message)
+            publish_prices(root, data, lambda: publish(message), inputs)
+        else:
+            inputs.check()
+            replace_bytes(path, data)
         return True
 
     if planner():
@@ -171,4 +228,7 @@ def main():
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except PricePublicationError as error:
+        sys.exit(str(error))

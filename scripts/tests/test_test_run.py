@@ -17,6 +17,7 @@ import tempfile
 APPLICATION=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(APPLICATION/'scripts'))
 import test_run
+from ledger.ledger_lock import LOCK_FD_ENV, ledger_lock
 
 PLAYWRIGHT=Path.home()/'.cache/expense-playwright/node_modules/playwright/package.json'
 
@@ -188,3 +189,16 @@ class TestLedgerSelectionTests(unittest.TestCase):
             for environ in ({},{'LEDGER_DIR':str(application/'ledger')}):
                 before=dict(environ)
                 self.assertEqual(self.select(application,environ),(None,''));self.assertEqual(environ,before)
+
+
+class LockHandoffTests(unittest.TestCase):
+    def test_wrapper_passes_the_held_lock_descriptor(self):
+        with tempfile.TemporaryDirectory() as folder, ledger_lock(Path(folder)) as fd:
+            root = str(Path(folder).resolve())
+            env = dict(os.environ, LEDGER_DIR=root, AGENTEXPENSE_TEST_ROOT=root, AGENTEXPENSE_TEST_SUPERVISED=root)
+            env[LOCK_FD_ENV] = str(fd)
+            script = 'import os,sys; assert os.path.samestat(os.fstat(int(sys.argv[1])), os.stat(".lock"))'
+            result = subprocess.run([sys.executable, str(APPLICATION/'scripts/test_run.py'),
+                                     sys.executable, '-c', script, str(fd)], cwd=folder, env=env,
+                                    pass_fds=(fd,), capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)

@@ -4,7 +4,11 @@ from datetime import date
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
+import shlex
+import shutil
+import signal
 import subprocess
 import sys
 from unittest.mock import patch
@@ -22,6 +26,11 @@ spec.loader.exec_module(prices)
 
 
 class ModuleTests(Fixture):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(patch.dict(os.environ))
+        os.environ.pop(prices.LOCK_FD_ENV, None)
+
     def modules(self, **modules):
         manifest = read_json(self.root / 'ledger.json')
         manifest['modules'] = modules
@@ -177,6 +186,174 @@ class ModuleTests(Fixture):
         self.assertIn('mf=999', download.call_args[0][0])
         with patch.object(source, 'download', return_value=response.replace('FICTIONAL0001','OTHER')), self.assertRaises(ValueError):
             source.fetch(date(2026,10,1), date(2026,10,3))
+
+    def scheduled_price_case(self, currency):
+        from test_run import signal_group
+
+        fixture = APPLICATION_ROOT / 'fixtures/ledgers/asha'
+        if not fixture.is_dir():
+            self.skipTest('Scheduled price integration needs the Asha fixture from a full checkout')
+        root = self.root / 'asha'
+        shutil.copytree(fixture, root,
+                        ignore=shutil.ignore_patterns('.lock', 'expense_ledger.ledger'))
+        shutil.copyfile(APPLICATION_ROOT / 'templates/ledger/.gitignore', root / '.gitignore')
+        app = self.root / 'app'
+        for folder in ('scripts', 'schema', 'extensions'):
+            shutil.copytree(APPLICATION_ROOT / folder, app / folder)
+        shutil.copyfile(APPLICATION_ROOT / '.node-version', app / '.node-version')
+        # Keep the real make and wrapper path while preventing nested suites and installs.
+        makefile = (APPLICATION_ROOT / 'Makefile').read_text()
+        (app / 'Makefile').write_text(makefile + '\nnode-modules test-ledger test-migrations: ; @:\n')
+        server = app / 'review-dashboard/server'
+        server.mkdir(parents=True)
+        for name in ('.python-version', 'pyproject.toml', 'uv.lock'):
+            shutil.copyfile(APPLICATION_ROOT / 'review-dashboard/server' / name, server / name)
+        (app / 'scripts/prices/sources/mutual-fund-nav.py').write_text(
+            'INTERFACE_VERSION = 1\nclass Source:\n    commodities = ("DEMOFUND",)\n'
+            '    def __init__(self, root): pass\n    def fetch(self, start, end):\n'
+            f'        return "P 2026-09-28 DEMOFUND 105.0000 {currency}\\n"\n')
+        config = self.root / 'jj.toml'
+        config.write_text('[user]\nname="Offline price test"\nemail="test@example.invalid"\n')
+        # Keep nested test wrappers in the same process group for timeout cleanup.
+        test_root = str((self.root / 'job').resolve())
+        env = dict(os.environ, LEDGER_DIR=str(root), JJ_CONFIG=str(config), UV_OFFLINE='1', UV_NO_SYNC='1',
+                   GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_NOSYSTEM='1', UV_PROJECT_ENVIRONMENT=sys.prefix,
+                   AGENTEXPENSE_TEST_ROOT=test_root, AGENTEXPENSE_TEST_SUPERVISED=test_root)
+        for name in ('MAKEFLAGS', 'GNUMAKEFLAGS', 'MFLAGS', 'MAKEOVERRIDES', 'MAKELEVEL', 'LEDGER_PYTHON', prices.LOCK_FD_ENV):
+            env.pop(name, None)
+
+        def jj(*args):
+            return subprocess.check_output(['jj', '--quiet', *args], cwd=root, env=env, text=True, timeout=10).strip()
+
+        jj('git', 'init', '--colocate')
+        jj('commit', '-m', 'Price fixture')
+        jj('bookmark', 'set', 'main', '-r', '@-')
+
+        def run(**job_env):
+            with subprocess.Popen(['/bin/sh', 'scripts/prices/update_fund_prices.sh'], cwd=app, env={**env, **job_env},
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True) as job:
+                try:
+                    output, _ = job.communicate(timeout=60)
+                except subprocess.TimeoutExpired:
+                    signal_group(job.pid, signal.SIGKILL)
+                    output, _ = job.communicate(timeout=5)
+                    self.fail(f'Scheduled price publish timed out after 60 seconds:\n{output}')
+                return job.returncode, output
+
+        return root, jj, run
+
+    def test_scheduled_prices_commit_on_main_and_release_the_lock(self):
+        from ledger_lock import ledger_lock
+
+        root, jj, run = self.scheduled_price_case('INR')
+        status, output = run()
+        self.assertEqual(status, 0, output)
+        self.assertEqual(jj('log', '-r', 'main', '--no-graph', '-T', 'description'), 'Add fund prices through 2026-09-28')
+        self.assertEqual(jj('diff', '--summary', '-r', 'main'), f'M {prices.PRICE_PATH}')
+        self.assertIn('P 2026-09-28 "DEMOFUND" 105.0000 INR', jj('file', 'show', '-r', 'main', prices.PRICE_PATH))
+        self.assertEqual(jj('diff', '--summary'), '')
+        self.assertIn(f'include {prices.PRICE_PATH}', (root / 'expense_ledger.ledger').read_text())
+        with ledger_lock(root, blocking=False):
+            pass
+
+    def assert_scheduled_prices_restored(self, root, jj, before, original):
+        from ledger_lock import ledger_lock
+
+        for revision in ('main', '@-'):
+            self.assertEqual(jj('log', '-r', revision, '--no-graph', '-T', 'commit_id'), before)
+        self.assertEqual((root / prices.PRICE_PATH).read_bytes(), original)
+        self.assertFalse((root / 'expense_ledger.ledger').exists())
+        self.assertEqual(jj('diff', '--summary'), '')
+        with ledger_lock(root, blocking=False):
+            pass
+
+    def test_scheduled_prices_refuse_an_undeclared_currency_and_restore_the_file(self):
+        root, jj, run = self.scheduled_price_case('ZZZ')
+        before = jj('log', '-r', 'main', '--no-graph', '-T', 'commit_id')
+        original = (root / prices.PRICE_PATH).read_bytes()
+        status, output = run()
+        self.assertNotEqual(status, 0, output)
+        self.assertIn('undeclared commodity ZZZ', output)
+        self.assert_scheduled_prices_restored(root, jj, before, original)
+
+    def fail_price_bookmark(self, run, *, edit=False, fail_squash=False):
+        shim = self.root / 'jj'
+        hand_edit = f'  echo "; Later hand edit" >> "{prices.PRICE_PATH}"\n' if edit else ''
+        squash_error = 'case " $* " in *" squash --from "*) echo "Injected squash failure" >&2; exit 1;; esac\n'
+        shim.write_text('#!/bin/sh\n'
+                        'if [ "$1 $2 $3 $4" = "--quiet bookmark set main" ]; then\n'
+                        f'{hand_edit}'
+                        '  echo "Injected bookmark failure" >&2\n'
+                        '  exit 1\n'
+                        'fi\n'
+                        f'{squash_error if fail_squash else ""}'
+                        f'exec {shlex.quote(shutil.which("jj"))} "$@"\n')
+        shim.chmod(0o755)
+        return run(PATH=str(self.root) + os.pathsep + os.environ['PATH'])
+
+    def test_scheduled_prices_restore_the_file_if_updating_main_fails(self):
+        root, jj, run = self.scheduled_price_case('INR')
+        before = jj('log', '-r', 'main', '--no-graph', '-T', 'commit_id')
+        original = (root / prices.PRICE_PATH).read_bytes()
+        status, output = self.fail_price_bookmark(run)
+        self.assertNotEqual(status, 0, output)
+        self.assertIn('Injected bookmark failure', output)
+        self.assert_scheduled_prices_restored(root, jj, before, original)
+
+    def test_scheduled_prices_keep_an_edit_when_updating_main_fails(self):
+        root, jj, run = self.scheduled_price_case('INR')
+        before = jj('log', '-r', 'main', '--no-graph', '-T', 'commit_id')
+        status, output = self.fail_price_bookmark(run, edit=True)
+        self.assertNotEqual(status, 0, output)
+        self.assertIn('changed after the job wrote it', output)
+        self.assertIn('; Later hand edit', (root / prices.PRICE_PATH).read_text())
+        self.assertEqual(jj('log', '-r', '@-', '--no-graph', '-T', 'commit_id'), before)
+
+    def test_scheduled_prices_keep_files_when_jj_rollback_fails(self):
+        root, jj, run = self.scheduled_price_case('INR')
+        before = jj('log', '-r', 'main', '--no-graph', '-T', 'commit_id')
+        status, output = self.fail_price_bookmark(run, fail_squash=True)
+        self.assertNotEqual(status, 0, output)
+        self.assertIn('Injected squash failure', output)
+        self.assertNotIn('Traceback', output)
+        self.assertEqual(jj('log', '-r', 'main', '--no-graph', '-T', 'commit_id'), before)
+        self.assertNotEqual(jj('log', '-r', '@-', '--no-graph', '-T', 'commit_id'), before)
+        self.assertEqual(jj('diff', '--summary'), '')
+        self.assertTrue((root / 'expense_ledger.ledger').is_file())
+        recovery = shlex.split(output.splitlines()[-1])
+        self.assertEqual(recovery[:3], ['jj', '-R', str(root)], output)
+        jj(*recovery[3:])
+        self.assertEqual(jj('log', '-r', '@-', '--no-graph', '-T', 'commit_id'), before)
+
+    def test_scheduled_prices_refuse_when_main_is_the_working_copy(self):
+        root, jj, run = self.scheduled_price_case('ZZZ')
+        jj('bookmark', 'set', 'main', '-r', '@')
+        before = jj('log', '-r', 'main', '--no-graph', '-T', 'commit_id')
+        original = (root / prices.PRICE_PATH).read_bytes()
+        status, output = run()
+        self.assertNotEqual(status, 0, output)
+        self.assertIn('main points at the working copy', output)
+        self.assertEqual((root / prices.PRICE_PATH).read_bytes(), original)
+        self.assertFalse((root / 'expense_ledger.ledger').exists())
+        self.assertEqual(jj('log', '-r', 'main', '--no-graph', '-T', 'commit_id'), before)
+
+    def test_empty_inherited_lock_uses_normal_acquisition(self):
+        from ledger_lock import LOCK_FD_ENV, ledger_lock
+
+        with patch.dict(os.environ, {LOCK_FD_ENV: ''}), ledger_lock(self.root):
+            with self.assertRaises(BlockingIOError), ledger_lock(self.root, blocking=False):
+                self.fail('The second acquisition unexpectedly took the lock')
+
+    def test_invalid_inherited_lock_refuses_without_reopening_the_ledger_lock(self):
+        from ledger_lock import LOCK_FD_ENV, ledger_lock
+
+        with ledger_lock(self.root) as held, (self.root / 'ledger.json').open() as other:
+            closed = os.dup(held)
+            os.close(closed)
+            for fd, error in ((closed, 'is not an open file descriptor'), (other.fileno(), 'does not refer to ledger lock')):
+                with self.subTest(fd=fd), patch.dict(os.environ, {LOCK_FD_ENV: str(fd)}):
+                    with self.assertRaisesRegex(ValueError, error), ledger_lock(self.root, blocking=False):
+                        self.fail('Invalid lock handoff was accepted')
 
     def test_configured_price_coverage_and_missing_optional_file(self):
         account = 'Holdings:Demo'
