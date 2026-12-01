@@ -3,6 +3,7 @@
 Every test activates its own disposable ledger, so the module runs the same in both test modes."""
 from contextlib import ExitStack, closing, redirect_stdout
 from dataclasses import replace
+from importlib.util import find_spec
 import io
 import json
 from pathlib import Path
@@ -12,6 +13,7 @@ import shutil
 import sqlite3
 import threading
 import time
+import unittest
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
@@ -21,6 +23,10 @@ from audit import stamp
 from ledger_lock import LedgerBusy
 from ledger_writer import ACTIONS, LedgerWriter, Session, StoreBusy, activation_gate, revision
 from store import FrozenFile, dump, read_json
+
+if not find_spec('agentexpense_core'):
+    # Every test here activates a format 3 ledger, which needs the optional Rust core.
+    raise unittest.SkipTest('optional core wheel unavailable')
 
 
 class WriterFixture(Fixture):
