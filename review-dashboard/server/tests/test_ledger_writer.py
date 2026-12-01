@@ -221,6 +221,13 @@ class LedgerWriterTests(WriterFixture):
         self.assertEqual(seen, [saved['commit_id'], later['commit_id'], later['commit_id']])
         self.assertEqual(read_json(self.view / 'ledger.json')['name'], 'Willow Ledger')
 
+    def test_the_add_hint_reads_the_committed_store(self):
+        self.activate_any()
+        with self.client(worker=False) as client:
+            response = client.post('/api/add/interpret', json={'text': 'Fictional lunch 120 cash'})
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()['kind'], 'expense')
+
     def test_a_same_name_rename_saves_nothing(self):
         self.activate_any()
         with self.client(worker=False) as client:

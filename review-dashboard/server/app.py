@@ -183,7 +183,8 @@ def sniff(data, filename=None):
 
 # Format 3: routes that save one user action, and routes that change no ledger data.
 FORMAT3_ROUTES = {'/api/settings/name': 'rename'}
-FORMAT3_READS = frozenset({'/api/data-refresh', '/api/ledger-check/run', '/api/settings/retention-preview'})
+FORMAT3_READS = frozenset({'/api/data-refresh', '/api/ledger-check/run', '/api/settings/retention-preview',
+                           '/api/add/interpret'})
 RETENTION_ACTIONS = {'settings': 'time-limits', 'delete': 'delete', 'restore': 'restore', 'remove': 'remove',
                      'queue-discard': 'queue-discard', 'queue-restore': 'queue-restore'}
 
@@ -355,7 +356,9 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
             endpoint = request.scope['path']
             # Format 3 opens complete actions (ledger_writer.ACTIONS); the retention route checks its body's action.
             retention_route = re.fullmatch(r'/api/retention/operations/[a-f0-9]{32}', endpoint)
-            if not (endpoint in FORMAT3_READS or retention_route or supported(FORMAT3_ROUTES.get(endpoint), True)):
+            # `fixture_control` is set only by the disposable browser-test host, for its own controls.
+            if not (endpoint in FORMAT3_READS or retention_route or supported(FORMAT3_ROUTES.get(endpoint), True)
+                    or request.scope.get('fixture_control')):
                 return JSONResponse({'detail': NEEDS_WRITER}, status_code=409)
         return await call_next(request)
 
@@ -1068,8 +1071,9 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
         # a hint: a concurrent commit may pair old aliases with the new locale;
         # the save path validates the current linked store under its own lock.
         try:
-            accounts = read_json(settings.ledger/'data/accounts.json')['accounts']
-            locale = read_manifest(settings.ledger).get('locale','en')
+            with committed_reader() as reader:  # Format 3: the committed export, never the frozen root files.
+                accounts = read_json(reader.ledger/'data/accounts.json')['accounts']
+                locale = read_manifest(reader.ledger).get('locale','en')
         except (OSError, ValueError, KeyError, TypeError):
             # Rollback may briefly restore an empty document. A typing hint can
             # be blank; the locked save still validates the complete store.

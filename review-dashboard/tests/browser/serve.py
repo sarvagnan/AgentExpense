@@ -177,8 +177,22 @@ def formatting_module():
     return Response(source, media_type='text/javascript')
 
 config = Path(os.environ['EXPENSES_FAKE_CONFIG'])
-original_audit = {path:path.read_bytes() for path in (settings.ledger/'data/additions').glob('*.jsonl')}
-original = {path: read_json(path) for path in [settings.ledger/'data/accounts.json',settings.ledger/'data/card-statements.json',settings.ledger/'data/forecast.json',settings.ledger/'ledger.json', *sorted((settings.ledger/'data/expenses').glob('*.json'))]}
+
+
+def committed_originals():
+    """The fixture's starting documents, keyed by root path. Format 3 keeps them in SQLite, so they are
+    read from a committed export; its resets need saves R0 does not open, and the suites skip them."""
+    from contextlib import nullcontext
+    from format3_store import pinned_export
+    from ledger_manifest import sqlite_identity
+    with (pinned_export(settings.ledger) if sqlite_identity(settings.ledger) else nullcontext(settings.ledger)) as base:
+        relative = ['data/accounts.json', 'data/card-statements.json', 'data/forecast.json', 'ledger.json',
+                    *sorted(path.relative_to(base).as_posix() for path in (base/'data/expenses').glob('*.json'))]
+        return ({settings.ledger/path.relative_to(base): path.read_bytes() for path in (base/'data/additions').glob('*.jsonl')},
+                {settings.ledger/path: read_json(base/path) for path in relative})
+
+
+original_audit, original = committed_originals()
 
 
 @app.post('/__test/gate')
@@ -1286,4 +1300,11 @@ def weekly_review_issue(body: dict | None = None):
                                 suggestion_id=suggestion['id'], target=suggestion['target'], saved=baseline['entry']['description']))
 
 
-uvicorn.run(app,host='127.0.0.1',port=settings.port,log_level='warning',timeout_keep_alive=900)
+async def host(scope, receive, send):
+    """Mark this host's own controls, so format 3 admission does not treat them as ledger saves."""
+    if scope['type'] == 'http' and '/__test/' in scope['path']:
+        scope = {**scope, 'fixture_control': True}
+    await app(scope, receive, send)
+
+
+uvicorn.run(host,host='127.0.0.1',port=settings.port,log_level='warning',timeout_keep_alive=900)
