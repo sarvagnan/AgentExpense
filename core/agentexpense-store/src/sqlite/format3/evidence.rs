@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
@@ -6,10 +7,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use agentexpense_core::commands::EvidenceOperation;
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 
-use super::{Compatibility, Result, invalid};
+use super::{Compatibility, Result, check_schema_version, invalid};
 
 const PRIVATE: &str = "drafts/format3-evidence";
 const REVIEW_OBJECTS: &str = ".format3/review-evidence";
@@ -104,6 +105,16 @@ pub(super) fn guard_within(root: &Path, wait: Duration) -> Result<File> {
 
 const BACKUP_LEASE: &str = "backup-pin-";
 
+pub(super) fn write_transaction<'db>(
+    db: &'db Connection,
+    schema_version: &Cell<i64>,
+) -> Result<Transaction<'db>> {
+    // The write lock keeps the checked schema in effect until this phase finishes.
+    let tx = Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
+    check_schema_version(&tx, schema_version)?;
+    Ok(tx)
+}
+
 pub(super) struct BackupPin {
     path: PathBuf,
     _lease: File,
@@ -138,16 +149,18 @@ impl BackupPin {
         })
     }
 
-    pub fn release(self, db: &Connection) -> Result<()> {
-        db.execute(
+    pub fn release(self, db: &Connection, schema_version: &Cell<i64>) -> Result<()> {
+        let tx = write_transaction(db, schema_version)?;
+        tx.execute(
             "DELETE FROM backup_pins WHERE job=?",
             [self.path.file_name().and_then(|name| name.to_str())],
         )?;
+        tx.commit()?;
         unlink(&self.path)
     }
 }
 
-pub(super) fn prune_pins(db: &Connection, root: &Path) -> Result<()> {
+pub(super) fn prune_pins(db: &Connection, schema_version: &Cell<i64>, root: &Path) -> Result<()> {
     for file in fs::read_dir(checked_path(root, PRIVATE)?)? {
         let file = file?;
         let job = file.file_name();
@@ -163,7 +176,9 @@ pub(super) fn prune_pins(db: &Connection, root: &Path) -> Result<()> {
             Err(error) => return Err(error.into()),
         };
         if lease.try_lock().is_ok() {
-            db.execute("DELETE FROM backup_pins WHERE job=?", [job])?;
+            let tx = write_transaction(db, schema_version)?;
+            tx.execute("DELETE FROM backup_pins WHERE job=?", [job])?;
+            tx.commit()?;
             unlink(&file.path())?;
         }
     }
@@ -226,7 +241,8 @@ pub(super) struct Prepared(Vec<Intent>);
 
 impl Prepared {
     pub fn copy(
-        db: &mut Connection,
+        db: &Connection,
+        schema_version: &Cell<i64>,
         root: &Path,
         operation: &str,
         operations: &[EvidenceOperation],
@@ -268,7 +284,7 @@ impl Prepared {
             });
         }
 
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = write_transaction(db, schema_version)?;
         for op in &intents {
             let saved = tx.query_row(
                 "SELECT old_path,new_path,anticipated_sha256,byte_size FROM evidence_operations WHERE id=? AND state='intent'",
@@ -324,7 +340,13 @@ impl Prepared {
             host.fault("evidence_staged")?;
             let parent = final_path.parent().expect("checked evidence path");
             dirs(parent)?;
-            fs::hard_link(&stage, &final_path)?;
+            fs::hard_link(&stage, &final_path).map_err(|error| {
+                if error.kind() == ErrorKind::AlreadyExists {
+                    invalid(format!("Evidence destination already exists: {new}. Move the existing file aside or choose a different destination."))
+                } else {
+                    error.into()
+                }
+            })?;
             File::open(parent)?.sync_all()?;
             host.fault("evidence_installed")?;
         }
@@ -403,23 +425,34 @@ fn check_install(
     size: u64,
     host: &impl Compatibility,
 ) -> Result<()> {
-    let (origin, installed) = (fs::metadata(stage)?, fs::metadata(path)?);
-    if (origin.dev(), origin.ino()) != (installed.dev(), installed.ino()) {
+    if !owns_install(stage, path)? {
         return Err(invalid("Evidence destination is occupied by another file"));
     }
     verify(path, digest, size, host)
+}
+
+fn owns_install(stage: &Path, path: &Path) -> Result<bool> {
+    let origin = match fs::metadata(stage) {
+        Ok(origin) => origin,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    let installed = fs::metadata(path)?;
+    Ok((origin.dev(), origin.ino()) == (installed.dev(), installed.ino()))
 }
 
 /// With the file guard held, discard abandoned copies and finish committed deletions.
 /// Keep a retry's own durable intent so it can reuse verified bytes.
 pub(super) fn recover(
     db: &Connection,
+    schema_version: &Cell<i64>,
     root: &Path,
     host: &impl Compatibility,
     retry: Option<&str>,
 ) -> Result<()> {
-    prune_pins(db, root)?;
-    let mut query = db.prepare(
+    prune_pins(db, schema_version, root)?;
+    let tx = write_transaction(db, schema_version)?;
+    let mut query = tx.prepare(
         "SELECT id,old_path,new_path,anticipated_sha256,byte_size,state
         FROM evidence_operations WHERE state IN ('intent','switched') ORDER BY id",
     )?;
@@ -435,6 +468,7 @@ pub(super) fn recover(
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(query);
     for (id, old, new, digest, size, state) in pending {
         let switched = state == "switched";
         if !switched && id.rsplit_once('-').map(|(op, _)| op) == retry {
@@ -443,7 +477,7 @@ pub(super) fn recover(
         let stage = checked_path(root, &format!("{PRIVATE}/{id}"))?;
         if let Some(path) = if switched { old } else { new } {
             if switched
-                && db.query_row(
+                && tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM backup_pins WHERE path=? AND sha256=?)",
                     params![path, digest],
                     |row| row.get::<_, bool>(0),
@@ -452,23 +486,20 @@ pub(super) fn recover(
                 continue;
             }
             let path = checked_path(root, &path)?;
-            if path.exists() {
-                if switched {
-                    verify(&path, &digest, size, host)?;
-                } else {
-                    check_install(&stage, &path, &digest, size, host)?;
-                }
+            // A cancelled copy may only remove a hard link it installed.
+            if path.exists() && (switched || owns_install(&stage, &path)?) {
+                verify(&path, &digest, size, host)?;
                 unlink(&path)?;
                 host.fault("evidence_removed")?;
             }
         }
         unlink(&stage)?;
-        db.execute(
+        tx.execute(
             "UPDATE evidence_operations SET state=? WHERE id=?",
             params![if switched { "finished" } else { "cancelled" }, id],
         )?;
     }
-    Ok(())
+    Ok(tx.commit()?)
 }
 
 pub(super) fn export_files(db: &Connection) -> Result<Vec<(String, String, u64)>> {
@@ -576,6 +607,7 @@ pub(super) fn review_objects(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sqlite::format3::schema_version;
     use std::cell::Cell;
 
     struct Host(Cell<&'static str>);
@@ -625,6 +657,7 @@ mod tests {
         let host = Host(Cell::new(""));
         let mut db = Connection::open(root.join("test.sqlite")).unwrap();
         db.execute_batch(super::super::CREATE_SCHEMA).unwrap();
+        let version = Cell::new(schema_version(&db).unwrap());
         db.execute(
             "INSERT INTO evidence_files(path,sha256,byte_size,lifecycle) VALUES (?,?,3,'live')",
             params![old, host.file_sha256(&root.join(old)).unwrap()],
@@ -636,7 +669,7 @@ mod tests {
         }];
         for point in ["evidence_intent", "evidence_staged", "evidence_installed"] {
             host.0.set(point);
-            assert!(Prepared::copy(&mut db, &root, "retry", &operation, &host).is_err());
+            assert!(Prepared::copy(&db, &version, &root, "retry", &operation, &host).is_err());
             assert!(root.join(old).exists());
             assert_eq!(
                 db.query_row("SELECT count(*) FROM evidence_files", [], |r| r
@@ -646,11 +679,19 @@ mod tests {
             );
         }
         host.0.set("");
-        let prepared = Prepared::copy(&mut db, &root, "retry", &operation, &host).unwrap();
+        let prepared = Prepared::copy(&db, &version, &root, "retry", &operation, &host).unwrap();
         let tx = db.transaction().unwrap();
         prepared.destinations(&tx).unwrap();
         tx.rollback().unwrap();
-        recover(&db, &root, &host, None).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER mark_cleanup AFTER UPDATE ON evidence_operations
+             BEGIN DELETE FROM evidence_files; END;",
+        )
+        .unwrap();
+        assert!(recover(&db, &version, &root, &host, None).is_err());
+        assert!(root.join(new).exists());
+        db.execute_batch("DROP TRIGGER mark_cleanup").unwrap();
+        recover(&db, &version, &root, &host, None).unwrap();
         assert!(root.join(old).exists());
         assert!(!root.join(new).exists());
         fs::remove_dir_all(root).unwrap();
@@ -666,7 +707,14 @@ mod tests {
         if let Some(root) = std::env::var_os(CHILD).map(PathBuf::from) {
             let _guard = guard(&root).unwrap();
             let db = Connection::open(root.join("test.sqlite")).unwrap();
-            recover(&db, &root, &Host(Cell::new("exit after removal")), None).unwrap();
+            recover(
+                &db,
+                &Cell::new(schema_version(&db).unwrap()),
+                &root,
+                &Host(Cell::new("exit after removal")),
+                None,
+            )
+            .unwrap();
             panic!("Expected process death after unlink");
         }
 
@@ -703,7 +751,14 @@ mod tests {
         assert!(!root.join(old).exists());
         assert!(stage.exists());
         let _guard = guard(&root).unwrap();
-        recover(&db, &root, &host, None).unwrap();
+        recover(
+            &db,
+            &Cell::new(schema_version(&db).unwrap()),
+            &root,
+            &host,
+            None,
+        )
+        .unwrap();
         assert!(!stage.exists());
         assert_eq!(
             db.query_row("SELECT state FROM evidence_operations", [], |row| row
@@ -753,10 +808,11 @@ mod tests {
         )
         .unwrap();
         let pin = BackupPin::register(&db, &root, &[(old.into(), digest, 3)]).unwrap();
-        recover(&db, &root, &host, None).unwrap();
+        let version = Cell::new(schema_version(&db).unwrap());
+        recover(&db, &version, &root, &host, None).unwrap();
         assert!(root.join(old).is_file());
         drop(pin);
-        recover(&db, &root, &host, None).unwrap();
+        recover(&db, &version, &root, &host, None).unwrap();
         assert!(!root.join(old).exists());
         assert_eq!(
             db.query_row("SELECT count(*) FROM backup_pins", [], |r| r

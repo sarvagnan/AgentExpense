@@ -4,6 +4,9 @@ A ledger keeps its financial data as JSON under `data/`. Format 2 gives every
 entry, posting and recurring rule one typed shape. Every key is always present,
 and an empty value is `null` or `[]`.
 
+For an activated format 3 ledger, make changes through the application so SQLite
+revisions and audit records advance together. Direct SQLite edits are unsupported.
+
 The shape is defined once, as pydantic v2 models in
 [`scripts/ledger/store_models.py`](../scripts/ledger/store_models.py). Python reads
 and writes every store document through them (`scripts/ledger/store.py`): `load`

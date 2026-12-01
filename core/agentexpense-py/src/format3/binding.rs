@@ -181,8 +181,20 @@ impl SqliteCandidate {
         .map_err(value_error)
     }
 
-    fn snapshot<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        to_python(py, &self.0.snapshot().map_err(value_error)?)
+    #[pyo3(signature = (paths=None, *, include_data_version=false))]
+    fn snapshot<'py>(
+        &self,
+        py: Python<'py>,
+        paths: Option<Vec<String>>,
+        include_data_version: bool,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let (versions, documents, data_version) =
+            self.0.snapshot(paths.as_deref()).map_err(value_error)?;
+        if include_data_version {
+            to_python(py, &(versions, documents, data_version))
+        } else {
+            to_python(py, &(versions, documents))
+        }
     }
 
     fn extension_definitions(&self) -> PyResult<std::collections::BTreeMap<String, String>> {

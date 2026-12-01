@@ -122,32 +122,51 @@ class Session:
         self.format3 = writer.format3
         self.pins = Pins()
         self.store = store(self.ledger) if self.format3 else None
-        self._snapshot = self._export = None
+        self._snapshots = {}
+        self._versions = self._export = None
 
     @cached_property
     def revision(self):
         """The committed revision under the session's lock (format 2 asks jj only when read)."""
         return revision(self.ledger, self.format3)
 
-    def snapshot(self):
-        if self._snapshot is None:
-            self._snapshot = self.store.snapshot()
-        return self._snapshot
+    def snapshot(self, *paths):
+        """Read a planner's document paths and their tokens at the session's pinned revision."""
+        if paths not in self._snapshots:
+            if paths and () in self._snapshots:
+                versions, documents = self._snapshots[()]
+                documents = {path: documents[path] for path in paths if path in documents}
+            else:
+                versions, documents = self._read_snapshot(list(paths) if paths else None)
+            self._snapshots[paths] = versions, documents
+        return self._snapshots[paths]
+
+    def _read_snapshot(self, paths):
+        versions, documents, data_version = self.store.snapshot(paths, include_data_version=True)
+        if self._versions is not None and (
+            self._versions['ledger'] != versions['ledger'] or self._data_version != data_version
+        ):
+            from agentexpense_core import WriteConflict
+            raise WriteConflict('The ledger changed before the write could be applied.')
+        self._versions, self._data_version = versions, data_version
+        return versions, documents
 
     def versions(self, *names):
         """Format 3 store domain tokens for a plan's versions."""
-        versions = self.snapshot()[0]
-        return {name: versions[name] for name in names}
+        if self._versions is None:
+            self._read_snapshot([])
+        return {name: self._versions[name] for name in names}
 
-    def documents(self):
+    def documents(self, *paths):
         """Store documents by ledger-relative path: the format 3 snapshot, or the format 2 files."""
         if self.format3:
-            return self.snapshot()[1]
+            return self.snapshot(*paths)[1]
         from store import load
-        return {path.relative_to(self.ledger).as_posix(): value for path, value in load(self.ledger).items()}
+        documents = {path.relative_to(self.ledger).as_posix(): value for path, value in load(self.ledger).items()}
+        return {path: documents[path] for path in paths if path in documents} if paths else documents
 
-    def absolute_documents(self):
-        return {self.ledger / path: value for path, value in self.documents().items()}
+    def absolute_documents(self, *paths):
+        return {self.ledger / path: value for path, value in self.documents(*paths).items()}
 
     def export(self):
         """The session revision as format 2 files, leased until the session ends (format 2: the root)."""
@@ -214,9 +233,11 @@ class Session:
         import json
         from store import _models, validate
 
-        manifest = self.documents()['ledger.json']
+        manifest = self.documents('ledger.json')['ledger.json']
         listed = manifest['extensions']
         definitions = self.store.extension_definitions() if listed else {}
+        if listed:
+            self._read_snapshot([])  # Keep the definitions on the manifest's snapshot pin.
         try:
             texts = tuple(definitions[f'{"@" if name == "fuel" else ""}extensions/{name}.json'] for name in listed)
         except KeyError as missing:

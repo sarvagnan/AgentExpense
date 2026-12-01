@@ -238,11 +238,11 @@ pub(super) fn document(db: &Connection, path: &str, value: &Value) -> Result<()>
 
 pub(super) fn sync_extensions(
     db: &Connection,
-    docs: &Map<String, Value>,
+    manifest: &Value,
     files: &BTreeMap<String, Vec<u8>>,
     host: &impl Compatibility,
 ) -> Result<()> {
-    extensions(db, &docs[MANIFEST], files, host)
+    extensions(db, manifest, files, host)
 }
 
 use super::history::Change;
@@ -255,7 +255,9 @@ struct Object<'a> {
     body: &'a Value,
 }
 
-fn objects(docs: &Map<String, Value>) -> Result<BTreeMap<&str, Object<'_>>> {
+fn objects<'a>(
+    docs: impl IntoIterator<Item = (&'a String, &'a Value)>,
+) -> Result<BTreeMap<&'a str, Object<'a>>> {
     let mut result = BTreeMap::new();
     for (path, document) in docs {
         let kind = match path.as_str() {
@@ -533,7 +535,10 @@ pub(super) fn sync_objects(
     docs: &Map<String, Value>,
 ) -> Result<()> {
     use rusqlite::OptionalExtension;
-    let (before, after) = (objects(old)?, objects(docs)?);
+    let (before, after) = (
+        objects(old.iter().filter(|(path, _)| docs.contains_key(*path)))?,
+        objects(docs)?,
+    );
     let ids: BTreeSet<_> = before.keys().chain(after.keys()).copied().collect();
     let mut pending = Vec::new();
     for id in ids {

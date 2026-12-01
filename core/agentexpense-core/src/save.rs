@@ -10,7 +10,7 @@ use indexmap::IndexMap;
 use serde_json::Value;
 
 use crate::documents::{Accounts, Entry, Forecast, Posting, Statements};
-use crate::ledger::{ACCOUNTS, FORECAST, STATEMENTS};
+use crate::ledger::{ACCOUNTS, FORECAST, MANIFEST, STATEMENTS};
 use crate::{Decode, Definitions, FieldError};
 
 pub use membership::MembershipError;
@@ -35,10 +35,8 @@ impl Documents {
     ) -> Result<Self, FieldError> {
         // CPython's Decimal also has exponent limits. Keep exceptional spans
         // with the reference context, including its underflow and trap behavior.
-        if raw.values().any(outside_decimal_context) {
-            return Err(FieldError::new(
-                "Amount may exceed the Python decimal exponent range",
-            ));
+        for value in raw.values() {
+            Self::check_decimal_context(value)?;
         }
         let read = |path: &str| {
             raw.get(path)
@@ -89,6 +87,24 @@ impl Documents {
 
     pub fn document(&self, path: &str) -> Option<&Value> {
         self.raw.get(path)
+    }
+
+    pub fn raw(&self) -> &serde_json::Map<String, Value> {
+        &self.raw
+    }
+
+    pub fn check_decimal_context(value: &Value) -> Result<(), FieldError> {
+        if outside_decimal_context(value) {
+            return Err(FieldError::new(
+                "Amount may exceed the Python decimal exponent range",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Refresh the cached wire value after a validated, committed rename.
+    pub fn rename_manifest(&mut self, name: String) {
+        self.raw[MANIFEST]["name"] = Value::String(name);
     }
 
     fn rows(&self) -> impl Iterator<Item = (&Entry, &Value)> {

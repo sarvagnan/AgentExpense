@@ -9,8 +9,13 @@ use super::super::PRICE_BOOK;
 use super::Result;
 
 pub(super) fn documents(db: &Connection) -> Result<Map<String, Value>> {
+    selected(db, None)
+}
+
+pub(super) fn selected(db: &Connection, paths: Option<&[String]>) -> Result<Map<String, Value>> {
+    let paths = paths.map(serde_json::to_string).transpose()?;
     let mut statement = db.prepare_cached(include_str!("../format3_projection.sql"))?;
-    let mut rows = statement.query([])?;
+    let mut rows = statement.query([paths])?;
     let mut result = Map::new();
     while let Some(row) = rows.next()? {
         result.insert(

@@ -13,10 +13,12 @@ mod projection;
 mod rows;
 mod verify;
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use agentexpense_core::commands::{Plan, Versions};
@@ -57,6 +59,13 @@ fn same_json(a: &Value, b: &Value) -> bool {
     }
 }
 
+fn same_documents(projected: &Map<String, Value>, expected: &Map<String, Value>) -> bool {
+    projected.len() == expected.len()
+        && expected
+            .iter()
+            .all(|(path, value)| projected.get(path).is_some_and(|row| same_json(value, row)))
+}
+
 /// Services shared with the format 2 host. The forecast and audit adapters are
 /// pure functions. They reuse the existing calendar expansion and audit schema.
 pub trait Compatibility {
@@ -76,8 +85,18 @@ pub struct Format3<H> {
     database: (PathBuf, u64, u64),
     root: PathBuf,
     host: H,
-    baseline: Option<(String, i64, verify::Checked)>,
+    baseline: Option<Baseline>,
     request_hash: Option<String>,
+    schema_version: Cell<i64>,
+}
+
+struct Baseline {
+    incarnation: String,
+    change: i64,
+    data_version: i64,
+    schema_version: i64,
+    currencies: Vec<u8>,
+    checked: verify::Checked,
 }
 
 fn state(db: &Connection) -> Result<(String, String, i64)> {
@@ -85,6 +104,58 @@ fn state(db: &Connection) -> Result<(String, String, i64)> {
         "SELECT uuid,incarnation,change_number FROM ledger_state WHERE singleton=1 AND format=3 AND schema_version=?",
         [SCHEMA_VERSION], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)),
     )?)
+}
+
+fn data_version(db: &Connection) -> Result<i64> {
+    Ok(db.pragma_query_value(None, "data_version", |row| row.get(0))?)
+}
+
+fn schema_version(db: &Connection) -> Result<i64> {
+    Ok(db.pragma_query_value(None, "schema_version", |row| row.get(0))?)
+}
+
+fn check_schema_version(db: &Connection, expected: &Cell<i64>) -> Result<()> {
+    let current = schema_version(db)?;
+    if current != expected.get() {
+        check_schema(db)?;
+        expected.set(current);
+    }
+    Ok(())
+}
+
+fn check_schema(db: &Connection) -> Result<()> {
+    type Objects = Vec<(String, String, String, Option<String>)>;
+    fn objects(db: &Connection) -> Result<Objects> {
+        let mut query = db.prepare(
+            "SELECT type,name,tbl_name,sql FROM main.sqlite_schema
+             WHERE NOT (type='table' AND name GLOB 'sqlite_stat*') ORDER BY type,name",
+        )?;
+        Ok(query
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    static EXPECTED: OnceLock<Objects> = OnceLock::new();
+    if EXPECTED.get().is_none() {
+        let reference = Connection::open_in_memory()?;
+        reference.execute_batch(CREATE_SCHEMA)?;
+        let _ = EXPECTED.set(objects(&reference)?);
+    }
+    let expected = EXPECTED.get().expect("loaded application schema");
+    let actual = objects(db)?;
+    if &actual != expected {
+        let (kind, name, _, _) = actual
+            .iter()
+            .find(|object| !expected.contains(object))
+            .or_else(|| expected.iter().find(|object| !actual.contains(object)))
+            .expect("schemas differ");
+        return Err(invalid(format!(
+            "The format 3 database does not match the application schema ({kind} {name:?}). Restore a known-good format 3 snapshot before reopening."
+        )));
+    }
+    Ok(())
 }
 
 fn check_header(db: &Connection) -> Result<()> {
@@ -137,7 +208,11 @@ impl<H: Compatibility> Format3<H> {
         db.pragma_update(None, "foreign_keys", true)?;
         db.pragma_update(None, "synchronous", "FULL")?;
         check_header(&db)?;
-        versions(&db, DOMAINS)?;
+        let read = db.unchecked_transaction()?;
+        versions(&read, DOMAINS)?;
+        check_schema(&read)?;
+        let schema_version = schema_version(&read)?;
+        read.commit()?;
         Ok(Self {
             db,
             database: (database.canonicalize()?, file.dev(), file.ino()),
@@ -145,16 +220,21 @@ impl<H: Compatibility> Format3<H> {
             host,
             baseline: None,
             request_hash: None,
+            schema_version: Cell::new(schema_version),
         })
     }
 
     /// Read the document and revision inputs for a planner from one snapshot.
-    pub fn snapshot(&self) -> Result<(Versions, Map<String, Value>)> {
+    pub fn snapshot(
+        &self,
+        paths: Option<&[String]>,
+    ) -> Result<(Versions, Map<String, Value>, i64)> {
         let read = self.db.unchecked_transaction()?;
         let versions = versions(&read, DOMAINS.into_iter().chain(["ledger"]))?;
-        let docs = projection::documents(&read)?;
+        let version = data_version(&read)?;
+        let docs = projection::selected(&read, paths)?;
         read.commit()?;
-        Ok((versions, docs))
+        Ok((versions, docs, version))
     }
 
     /// Exact definitions for the setup validators, including the stored built-in definition.
@@ -180,7 +260,7 @@ impl<H: Compatibility> Format3<H> {
     pub fn recover_evidence(&self) -> Result<()> {
         let _guard = evidence::guard(&self.root)?;
         writable(&self.root, &self.database)?;
-        evidence::recover(&self.db, &self.root, &self.host, None)
+        evidence::recover(&self.db, &self.schema_version, &self.root, &self.host, None)
     }
 
     pub fn validate(&mut self) -> Result<()> {
@@ -197,14 +277,24 @@ impl<H: Compatibility> Format3<H> {
             return Err(invalid("SQLite integrity check failed"));
         }
         let (_, incarnation, number) = state(&read)?;
+        check_schema_version(&read, &self.schema_version)?;
+        let version = data_version(&read)?;
         let docs = projection::documents(&read)?;
         let files = projection::other_files(&read, false)?;
-        let checked = verify::candidate(&docs, &files, &self.host, None)?;
+        let currencies = verify::currencies(&self.host)?;
+        let checked = verify::candidate(&docs, &files, &self.host, None, &currencies)?;
         evidence::verify_export(&read, &self.root, &self.host)?;
         let review_objects = evidence::review_index(&read)?;
         read.commit()?;
         evidence::review_objects(review_objects, &self.root, None, false)?;
-        self.baseline = Some((incarnation, number, checked));
+        self.baseline = Some(Baseline {
+            incarnation,
+            change: number,
+            data_version: version,
+            schema_version: self.schema_version.get(),
+            currencies,
+            checked,
+        });
         Ok(())
     }
 
@@ -213,11 +303,25 @@ impl<H: Compatibility> Format3<H> {
     }
 
     pub fn publish(&self, output: &Path) -> Result<PathBuf> {
-        export::publish(&self.db, &self.root, output, &self.host, false)
+        export::publish(
+            &self.db,
+            &self.schema_version,
+            &self.root,
+            output,
+            &self.host,
+            false,
+        )
     }
 
     pub fn backup(&self, output: &Path) -> Result<PathBuf> {
-        export::publish(&self.db, &self.root, output, &self.host, true)
+        export::publish(
+            &self.db,
+            &self.schema_version,
+            &self.root,
+            output,
+            &self.host,
+            true,
+        )
     }
 
     pub fn drain_writer(&mut self) -> Result<()> {
@@ -327,7 +431,9 @@ impl<H: Compatibility> Format3<H> {
                 .or(self.request_hash.take())
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| invalid("A request fingerprint is required"))?;
-            if let Some(receipt) = history::receipt(&self.db, op, &hash)? {
+            if schema_version(&self.db)? == self.schema_version.get()
+                && let Some(receipt) = history::receipt(&self.db, op, &hash)?
+            {
                 if !plan.evidence.is_empty() {
                     self.recover_evidence()?;
                 }
@@ -339,12 +445,19 @@ impl<H: Compatibility> Format3<H> {
                 let guard = evidence::guard(&self.root)?;
                 writable(&self.root, &self.database)?;
                 evidence_guard = Some(guard);
-                evidence::recover(&self.db, &self.root, &self.host, Some(op))?;
+                evidence::recover(
+                    &self.db,
+                    &self.schema_version,
+                    &self.root,
+                    &self.host,
+                    Some(op),
+                )?;
                 if let Some(receipt) = history::receipt(&self.db, op, &hash)? {
                     return Ok(Ok((receipt.0, receipt.1, false)));
                 }
                 prepared = Some(evidence::Prepared::copy(
-                    &mut self.db,
+                    &self.db,
+                    &self.schema_version,
                     &self.root,
                     op,
                     &plan.evidence,
@@ -352,10 +465,16 @@ impl<H: Compatibility> Format3<H> {
                 )?);
             }
 
-            let tx = self
-                .db
-                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let tx = evidence::write_transaction(&self.db, &self.schema_version)?;
             writable(&self.root, &self.database)?;
+            let schema_version = self.schema_version.get();
+            if self
+                .baseline
+                .as_ref()
+                .is_some_and(|saved| saved.schema_version != schema_version)
+            {
+                self.baseline = None;
+            }
             if let Some(receipt) = history::receipt(&tx, op, &hash)? {
                 return Ok(Ok((receipt.0, receipt.1, false)));
             }
@@ -364,13 +483,29 @@ impl<H: Compatibility> Format3<H> {
             }
             tx.pragma_update(None, "defer_foreign_keys", true)?;
             let (uuid, incarnation, number) = state(&tx)?;
-            let before = projection::documents(&tx)?;
+            // The tokens pin the validated documents to this SQLite transaction.
+            // data_version also drops the cache after any other connection writes.
+            let version = data_version(&tx)?;
+            let currencies = verify::currencies(&self.host)?;
+            let warm = self.baseline.as_ref().filter(|saved| {
+                saved.incarnation == incarnation
+                    && saved.change == number
+                    && saved.data_version == version
+                    && saved.currencies == currencies
+            });
             let originals = projection::other_files(&tx, false)?;
-            let baseline = match self.baseline.as_ref() {
-                Some((key, at, checked)) if key == &incarnation && *at == number => checked,
-                _ => &verify::candidate(&before, &originals, &self.host, None)?,
+            let baseline = match warm {
+                Some(saved) => &saved.checked,
+                None => &verify::candidate(
+                    &projection::documents(&tx)?,
+                    &originals,
+                    &self.host,
+                    None,
+                    &currencies,
+                )?,
             };
-            let mut candidate = before.clone();
+            let before = baseline.documents.raw();
+            let mut updates = Map::new();
             let mut files = originals.clone();
             let mut affected = BTreeSet::new();
             let mut change = history::Change::start(&tx, &plan)?;
@@ -422,7 +557,7 @@ impl<H: Compatibility> Format3<H> {
                 if matches!(path.as_str(), MANIFEST | ACCOUNTS | SETTINGS) || old.is_none() {
                     change.item("document", None, Some(path), old, Some(body))?;
                 }
-                candidate.insert(path.clone(), body.clone());
+                updates.insert(path.clone(), body.clone());
             }
             for (path, body) in &plan.text_files {
                 evidence::checked_path(&self.root, path)?;
@@ -432,8 +567,9 @@ impl<H: Compatibility> Format3<H> {
                 changed_extensions |= path.starts_with("extensions/");
                 files.insert(path.clone(), body.as_bytes().to_vec());
             }
+            let manifest = updates.get(MANIFEST).unwrap_or(&before[MANIFEST]);
             if changed_extensions
-                && candidate[MANIFEST]["extensions"].get("fuel").is_some()
+                && manifest["extensions"].get("fuel").is_some()
                 && !files.contains_key(super::BUILTIN)
             {
                 files.insert(
@@ -441,7 +577,28 @@ impl<H: Compatibility> Format3<H> {
                     std::fs::read(self.host.application().join(&super::BUILTIN[1..]))?,
                 );
             }
-            let checked = verify::candidate(&candidate, &files, &self.host, Some(baseline))?;
+            let rename = if warm.is_some()
+                && updates.len() == 1
+                && !changed_extensions
+                && files == originals
+                && let Some(after) = updates.get(MANIFEST)
+            {
+                verify::rename(&before[MANIFEST], after)?
+            } else {
+                None
+            };
+            let merged = || {
+                let mut docs = before.clone();
+                docs.extend(updates.clone());
+                docs
+            };
+            let candidate = rename.is_none().then(&merged);
+            let checked = candidate
+                .as_ref()
+                .map(|docs| {
+                    verify::candidate(docs, &files, &self.host, Some(baseline), &currencies)
+                })
+                .transpose()?;
             for (path, data) in &files {
                 if originals.get(path) == Some(data) {
                     continue;
@@ -452,12 +609,7 @@ impl<H: Compatibility> Format3<H> {
                         rusqlite::params![path, data],
                     )?;
                 } else {
-                    rows::replace_file(
-                        &tx,
-                        path,
-                        data,
-                        verify::prices_active(&candidate[MANIFEST]),
-                    )?;
+                    rows::replace_file(&tx, path, data, verify::prices_active(manifest))?;
                 }
                 let value = |bytes: &[u8]| -> Result<Value> {
                     if path == PRICE_BOOK {
@@ -478,17 +630,15 @@ impl<H: Compatibility> Format3<H> {
                 )?;
                 affected.insert(domain(path));
             }
-            for (path, body) in &candidate {
-                if before.get(path).is_none_or(|v| !same_json(v, body)) {
-                    rows::document(&tx, path, body)?;
-                }
+            for (path, body) in &updates {
+                rows::document(&tx, path, body)?;
             }
             if changed_extensions {
-                rows::sync_extensions(&tx, &candidate, &files, &self.host)?;
+                rows::sync_extensions(&tx, manifest, &files, &self.host)?;
                 affected.insert("extensions");
             }
             if changed_objects {
-                rows::sync_objects(&tx, &mut change, &before, &candidate)?;
+                rows::sync_objects(&tx, &mut change, before, &updates)?;
             }
             for (path, body) in &plan.documents {
                 let paths = crate::check_evidence(&self.root, path, body)
@@ -499,12 +649,34 @@ impl<H: Compatibility> Format3<H> {
             }
             self.host.fault("rows")?;
             // Verify the projection agrees with the checked input even after lowering it to SQL rows.
-            let projected = projection::documents(&tx)?;
-            if projected.len() != candidate.len()
-                || candidate.iter().any(|(path, value)| {
-                    projected.get(path).is_none_or(|row| !same_json(value, row))
-                })
-            {
+            // accounts and extensions are shared by multiple queries in format3_projection.sql.
+            let full = changed_extensions || updates.contains_key(ACCOUNTS);
+            let matches = if full {
+                same_documents(
+                    &projection::documents(&tx)?,
+                    candidate.as_ref().expect("checked ledger"),
+                )
+            } else {
+                let paths = updates.keys().cloned().collect::<Vec<_>>();
+                let matches = same_documents(&projection::selected(&tx, Some(&paths))?, &updates);
+                if cfg!(test) || std::env::var("EXPENSES_TEST_FORMAT").as_deref() == Ok("3") {
+                    let renamed;
+                    let expected = match candidate.as_ref() {
+                        Some(docs) => docs,
+                        None => {
+                            renamed = merged();
+                            &renamed
+                        }
+                    };
+                    if same_documents(&projection::documents(&tx)?, expected) != matches {
+                        return Err(invalid(
+                            "Scoped and full format 3 projection checks disagree",
+                        ));
+                    }
+                }
+                matches
+            };
+            if !matches {
                 return Err(invalid(
                     "The normalized candidate does not match the checked documents",
                 ));
@@ -529,15 +701,30 @@ impl<H: Compatibility> Format3<H> {
             self.host.fault("receipt")?;
             tx.commit()?;
             let revision = format!("{incarnation}-{number:020}");
-            self.baseline = Some((incarnation, number, checked));
+            if let Some(checked) = checked {
+                self.baseline = Some(Baseline {
+                    incarnation,
+                    change: number,
+                    data_version: version,
+                    schema_version,
+                    currencies,
+                    checked,
+                });
+            } else if let Some(saved) = &mut self.baseline {
+                saved
+                    .checked
+                    .documents
+                    .rename_manifest(rename.expect("checked rename"));
+                saved.change = number;
+            }
             self.host.fault("committed")?;
             if evidence_guard.is_some() {
-                evidence::recover(&self.db, &self.root, &self.host, None)?;
+                evidence::recover(&self.db, &self.schema_version, &self.root, &self.host, None)?;
             }
             Ok(Ok((plan.receipt.result, revision, true)))
         })());
         if result.is_err() && evidence_guard.is_some() {
-            evidence::recover(&self.db, &self.root, &self.host, None)
+            evidence::recover(&self.db, &self.schema_version, &self.root, &self.host, None)
                 .map_err(ApplyError::Backend)?;
         }
         result
@@ -548,6 +735,17 @@ impl<H: Compatibility> Format3<H> {
 mod tests {
     use super::*;
     use rusqlite::Connection;
+    use sha2::{Digest, Sha256};
+
+    #[test]
+    fn schema_text_is_pinned_to_the_version() {
+        // SQLite stores CREATE text verbatim. Change it only with a schema version bump and migration.
+        let expected = match SCHEMA_VERSION {
+            2 => "1dc4b5194bacba8c6daa7ce6cf2d3220b0891799bfa4ce002bad9292709c3398",
+            _ => panic!("Pin the new format 3 schema hash after adding its migration"),
+        };
+        assert_eq!(format!("{:x}", Sha256::digest(CREATE_SCHEMA)), expected);
+    }
 
     #[test]
     fn bundled_sqlite_accepts_the_format_three_schema_and_enforces_links() {

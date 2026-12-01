@@ -47,7 +47,10 @@ def currency_changes(root, code, account=None, *, native=True, inputs=None, sess
     path = root / 'ledger.json'
     if session is None and inputs is None and native and planner():
         inputs = WriteInputs(lambda: store_versions(root))
-    documents = session.absolute_documents() if session else load(root)
+    if session:
+        documents = session.absolute_documents('ledger.json') if account is None else session.absolute_documents()
+    else:
+        documents = load(root)
     manifest = documents[path] if session else read_json(path)
     if session or skip_unchanged:
         current = manifest['defaultCurrency'] if account is None else (

@@ -1,10 +1,11 @@
+use std::cell::Cell;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use rusqlite::{Connection, OpenFlags, TransactionBehavior, backup::Backup, types::ValueRef};
+use rusqlite::{Connection, OpenFlags, backup::Backup, types::ValueRef};
 use serde_json::{Map, Value, json};
 
 use super::{Compatibility, Result, SCHEMA_VERSION, evidence, invalid, projection, state};
@@ -104,6 +105,7 @@ impl Drop for Staging {
 
 pub(super) fn publish(
     db: &Connection,
+    schema_version: &Cell<i64>,
     root: &Path,
     output: &Path,
     host: &impl Compatibility,
@@ -126,8 +128,8 @@ pub(super) fn publish(
         }
     }
     let mut guard = Some(evidence::guard(root)?);
-    let mut writer = if backup {
-        evidence::prune_pins(db, root)?;
+    let writer = if backup {
+        evidence::prune_pins(db, schema_version, root)?;
         let path = db
             .path()
             .ok_or_else(|| invalid("Backup requires a database path"))?;
@@ -140,8 +142,8 @@ pub(super) fn publish(
         None
     };
     let mut anchor = writer
-        .as_mut()
-        .map(|writer| writer.transaction_with_behavior(TransactionBehavior::Immediate))
+        .as_ref()
+        .map(|writer| evidence::write_transaction(writer, schema_version))
         .transpose()?;
     let read = db.unchecked_transaction()?;
     let (_, incarnation, number) = state(&read)?;
@@ -200,7 +202,7 @@ pub(super) fn publish(
     read.commit()?;
     evidence::copy_export(evidence_files, root, &stage.0, host, !backup)?;
     if let (Some(pins), Some(writer)) = (pins, writer) {
-        pins.release(&writer)?;
+        pins.release(&writer, schema_version)?;
     }
     drop(guard);
     evidence::review_objects(review_objects, root, Some(&stage.0), !backup)?;

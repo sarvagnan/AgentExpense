@@ -12,6 +12,10 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+### Changed
+
+- Format 3 saves read the documents their planners need, reuse the validated ledger at the current revision, and check the normalized projections affected by the save.
+
 ## [0.2.10] - 2026-12-01
 
 ### Added

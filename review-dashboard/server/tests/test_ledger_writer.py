@@ -1,7 +1,7 @@
 """The save seam on format 3, and the oracle comparing one request sequence on both formats.
 
 Every test activates its own disposable ledger, so the module runs the same in both test modes."""
-from contextlib import ExitStack, closing, redirect_stdout
+from contextlib import ExitStack, redirect_stdout
 from dataclasses import replace
 from importlib.util import find_spec
 import io
@@ -10,7 +10,8 @@ from pathlib import Path
 import re
 import secrets
 import shutil
-import sqlite3
+import subprocess
+import sys
 import threading
 import time
 import unittest
@@ -60,7 +61,7 @@ class WriterFixture(Fixture):
     def rename(self, session, name, operation, key):
         return session.plan(
             'setup', dict(action='change_name', name=name),
-            lambda: dict(versions=session.versions('ledger'), documents=session.documents(),
+            lambda: dict(versions=session.versions('ledger'), documents=session.documents('ledger.json'),
                          setup=dict(change_id='', canonical_manifest=True)),
             lambda: dict(time=stamp(), actor='user', operation_id=operation, audit_id=secrets.token_hex(16)),
             key=key)
@@ -68,6 +69,190 @@ class WriterFixture(Fixture):
 
 @needs_core
 class LedgerWriterTests(WriterFixture):
+    def foreign_sql(self, sql, query=''):
+        # Run foreign SQLite edits in this subprocess to keep CPython and native file locks separate.
+        script = """import json, sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as db:
+    db.executescript(sys.argv[2])
+    print(json.dumps(db.execute(sys.argv[3]).fetchall() if sys.argv[3] else None))
+"""
+        output = subprocess.check_output(
+            [sys.executable, '-I', '-c', script, str(self.ledger / 'ledger.sqlite3'), sql, query], text=True)
+        return json.loads(output)
+
+    def replay_document(self, store, before, path, body, operation, *, evidence=()):
+        plan = dict(versions={'ledger': before[0]['ledger']}, documents={path: body}, text_files={},
+                    audit=[], message='Write fixture', evidence=evidence, actor='user', time=stamp(),
+                    receipt=dict(operation_id=operation, request_hash=operation, result={}))
+        return store.replay_plan(json.dumps(plan))
+
+    def test_scoped_snapshots_refuse_to_mix_revisions(self):
+        from agentexpense_core import WriteConflict
+        self.activate_any()
+        with LedgerWriter(self.ledger).session() as session:
+            versions, documents = session.snapshot('ledger.json')
+            self.assertEqual(list(documents), ['ledger.json'])
+            self.assertEqual(session.store.snapshot([]), [versions, {}])
+            self.rename(session, 'River Ledger', secrets.token_hex(16), 'key')()
+            with self.assertRaises(WriteConflict):
+                session.snapshot('data/accounts.json')
+
+    def test_scoped_snapshots_refuse_to_mix_physical_snapshots(self):
+        from agentexpense_core import WriteConflict
+        dump(self.ledger / 'data/recurring-settings.json', {'never-automatic': []})
+        self.activate_any()
+        with LedgerWriter(self.ledger).session() as session:
+            versions, _ = session.snapshot('ledger.json')
+            self.foreign_sql("INSERT INTO never_automatic(prefix) VALUES ('Fictional:')")
+            with self.assertRaises(WriteConflict):
+                session.snapshot('data/recurring-settings.json')
+            self.assertEqual(session.store.snapshot([])[0], versions)
+
+    def test_rename_still_checks_manifest(self):
+        self.activate_any()
+        with LedgerWriter(self.ledger).session() as session:
+            store = session.store
+            store.validate()
+            before = store.snapshot()
+            operation = secrets.token_hex(16)
+            with self.assertRaisesRegex(ValueError, 'Expected a nonempty name'):
+                self.replay_document(store, before, 'ledger.json', dict(before[1]['ledger.json'], name=' '), operation)
+            self.assertEqual(store.snapshot(), before)
+            self.assertEqual(store.receipts(operation), [])
+
+    def test_other_connection_write_drops_warm_cache(self):
+        self.activate_any()
+        with LedgerWriter(self.ledger).session() as session:
+            session.store.validate()
+            before = session.store.snapshot()
+            self.foreign_sql("UPDATE ledger_settings SET body=json_set(body,'$.name','Other snapshot')")
+            self.assertEqual(session.store.snapshot(['ledger.json'])[1]['ledger.json']['name'], 'Other snapshot')
+            self.replay_document(session.store, before, 'ledger.json', before[1]['ledger.json'], secrets.token_hex(16))
+            self.assertEqual(session.store.snapshot()[1]['ledger.json']['name'], before[1]['ledger.json']['name'])
+
+    def test_changed_currency_catalog_refuses_warm_and_fresh_renames(self):
+        from agentexpense_core import SqliteCandidate
+        from format3_store import Compatibility
+        self.activate_any()
+        application = self.base / 'currency-app'
+        catalog = application / 'schema/currencies.json'
+        catalog.parent.mkdir(parents=True)
+        shutil.copyfile(self.settings.application / 'schema/currencies.json', catalog)
+        db = self.ledger / 'ledger.sqlite3'
+        warm = SqliteCandidate(db, self.ledger, application, Compatibility())
+        warm.validate()
+        before = warm.snapshot()
+        catalog.write_text('[')
+        fresh = SqliteCandidate(db, self.ledger, application, Compatibility())
+        operation = secrets.token_hex(16)
+        for store in (warm, fresh):
+            with self.assertRaisesRegex(ValueError, 'EOF while parsing'):
+                body = dict(before[1]['ledger.json'], name='River Ledger')
+                self.replay_document(store, before, 'ledger.json', body, operation)
+            self.assertEqual(store.snapshot(), before)
+            self.assertEqual(store.receipts(operation), [])
+
+    def test_off_scope_trigger_refuses_write_and_reopen(self):
+        from format3_store import connect
+        dump(self.ledger / 'data/recurring-settings.json', {'never-automatic': []})
+        self.activate_any()
+        with LedgerWriter(self.ledger).session() as session:
+            before = session.store.snapshot()
+            self.foreign_sql("""CREATE TRIGGER alter_settings AFTER UPDATE ON ledger_settings BEGIN
+                                INSERT INTO never_automatic(prefix) VALUES ('Fictional:'); END""")
+            operation = secrets.token_hex(16)
+            with self.assertRaisesRegex(ValueError, 'trigger "alter_settings".*Restore a known-good'):
+                self.rename(session, 'River Ledger', operation, operation)()
+            with self.assertRaisesRegex(ValueError, 'trigger "alter_settings".*Restore a known-good'):
+                connect(self.ledger)
+            self.assertEqual(session.store.snapshot(), before)
+            self.assertEqual(session.store.receipts(operation), [])
+            self.assertEqual(self.foreign_sql('', 'SELECT prefix FROM never_automatic'), [])
+
+    def test_sqlite_statistics_allow_write_on_open_handle(self):
+        self.activate_any()
+        with LedgerWriter(self.ledger).session() as session:
+            session.store.validate()
+            stats = self.foreign_sql('ANALYZE', "SELECT name FROM sqlite_schema WHERE name='sqlite_stat1'")
+            self.assertEqual(stats, [['sqlite_stat1']])
+            self.rename(session, 'River Ledger', secrets.token_hex(16), 'key')()
+            self.assertEqual(session.store.snapshot(['ledger.json'])[1]['ledger.json']['name'], 'River Ledger')
+
+    def prepare_evidence_copy(self, callbacks):
+        from format3_store import connect
+        self.activate_any()
+        upload, target = 'drafts/fictional.txt', 'Bills/2026-12-01/fictional.txt'
+        (self.ledger / upload).write_text('Fictional evidence')
+        store = connect(self.ledger, callbacks=callbacks)
+        before, operation = store.snapshot(), secrets.token_hex(16)
+        path = 'data/expenses/2026.json'
+        row = entry(secrets.token_hex(8), '2026-12-01', 'Fictional cafe', [
+            posting('Expenses:Food', '100.00'), posting('Assets:Cash', '-100.00')], evidence=[target])
+
+        def apply():
+            return self.replay_document(store, before, path, [*before[1][path], row], operation,
+                                        evidence=[dict(action='copy', upload=upload, target=target)])
+
+        return store, before, operation, self.ledger / target, apply
+
+    def test_schema_change_during_upload_hash_leaves_save_untouched(self):
+        from format3_store import Compatibility
+        foreign_sql = self.foreign_sql
+
+        class ChangeSchema(Compatibility):
+            def file_sha256(self, path):
+                if path.name == 'fictional.txt' and path.parent.name == 'drafts':
+                    foreign_sql("""CREATE TRIGGER alter_ledger AFTER INSERT ON evidence_operations BEGIN
+                                   UPDATE ledger_settings SET body=json_set(body,'$.name','Unexpected name');
+                                   END""")
+                return Compatibility.file_sha256(path)
+
+        store, before, operation, destination, apply = self.prepare_evidence_copy(ChangeSchema())
+        with self.assertRaisesRegex(ValueError, 'trigger "alter_ledger"'):
+            apply()
+        self.assertEqual(store.snapshot(), before)
+        self.assertEqual(store.receipts(operation), [])
+        self.assertFalse(destination.exists())
+        self.assertEqual(self.foreign_sql('', 'SELECT id FROM evidence_operations'), [])
+
+    def test_analyze_after_evidence_install_allows_failure_cleanup(self):
+        from format3_store import Compatibility
+        foreign_sql = self.foreign_sql
+
+        class RefuseAfterAnalyze(Compatibility):
+            def fault(self, point):
+                if point == 'evidence_installed':
+                    foreign_sql('ANALYZE')
+                    raise ValueError('Fictional refusal after install')
+
+        store, before, operation, destination, apply = self.prepare_evidence_copy(RefuseAfterAnalyze())
+        with self.assertRaisesRegex(ValueError, 'Fictional refusal after install'):
+            apply()
+        self.assertEqual(store.snapshot(), before)
+        self.assertEqual(store.receipts(operation), [])
+        self.assertFalse(destination.exists())
+        self.assertEqual(self.foreign_sql('', 'SELECT state FROM evidence_operations'), [['cancelled']])
+
+    def test_late_evidence_collision_preserves_file_and_cancels_intent(self):
+        from format3_store import Compatibility, connect
+
+        class OccupyDestination(Compatibility):
+            def fault(self, point):
+                if point == 'evidence_staged':
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    destination.write_text('Unrelated file')
+
+        store, before, operation, destination, apply = self.prepare_evidence_copy(OccupyDestination())
+        with self.assertRaisesRegex(ValueError, 'destination (already exists|is occupied)'):
+            apply()
+        self.assertEqual(store.snapshot(), before)
+        self.assertEqual(store.receipts(operation), [])
+        self.assertEqual(self.foreign_sql('', 'SELECT state FROM evidence_operations'), [['cancelled']])
+        self.assertFalse((self.ledger / f'drafts/format3-evidence/{operation}-0').exists())
+        del store, apply
+        connect(self.ledger).recover_evidence()
+        self.assertEqual(destination.read_text(), 'Unrelated file')
+
     def test_replay_by_intake_key_and_refusal_of_another_request(self):
         self.activate_any()
         writer, operation = LedgerWriter(self.ledger), secrets.token_hex(16)
@@ -86,9 +271,10 @@ class LedgerWriterTests(WriterFixture):
 
     def test_imported_receipts_match_in_python_and_never_block_a_native_write(self):
         self.activate_any()
-        with closing(sqlite3.connect(self.ledger / 'ledger.sqlite3')) as db, db:
-            db.execute('INSERT INTO operation_receipts VALUES (?,?,?,?,?)', ('rule', 'a' * 32, None, None, '{"kept":true}'))
-            db.execute('INSERT INTO operation_receipts VALUES (?,?,?,?,?)', ('retention', 'a' * 32, None, 'body digest', '{"limits":{}}'))
+        # Seed the imported receipts with a foreign subprocess even before opening the writer.
+        operation = 'a' * 32
+        self.foreign_sql(f"""INSERT INTO operation_receipts VALUES ('rule','{operation}',NULL,NULL,'{{"kept":true}}');
+            INSERT INTO operation_receipts VALUES ('retention','{operation}',NULL,'body digest','{{"limits":{{}}}}');""")
         writer = LedgerWriter(self.ledger)
         with writer.session() as session:
             self.assertEqual(session.prior('a' * 32, 'body digest'), {'limits': {}})

@@ -109,12 +109,13 @@ def rename_format3(settings, name, trimmed):
     from format3_server import after_commit
     from ledger_writer import LedgerWriter
     with LedgerWriter(settings.ledger, post_commit=(after_commit(settings),)).session() as session:
-        if session.documents()['ledger.json']['name'] == trimmed:
+        documents = session.documents('ledger.json')
+        if documents['ledger.json']['name'] == trimmed:
             return session.committed(dict(name=trimmed, commit_id=session.revision))
         operation = secrets.token_hex(16)
         save = session.plan(
             'setup', dict(action='change_name', name=name),
-            lambda: dict(versions=session.versions('ledger'), documents=session.documents(),
+            lambda: dict(versions=session.versions('ledger'), documents=documents,
                          setup=dict(change_id='', canonical_manifest=True)),
             lambda: dict(time=stamp(), actor='user', operation_id=operation, audit_id=secrets.token_hex(16)),
             key=operation)
@@ -129,7 +130,7 @@ def update_weekly_review(settings, enabled, day, operation_id, today):
 
     def changes(inputs, session=None):
         from copy import deepcopy
-        manifest = deepcopy(session.documents()['ledger.json']) if session else read_json(path)
+        manifest = deepcopy(session.documents('ledger.json')['ledger.json']) if session else read_json(path)
         modules = manifest.setdefault('modules', {})
         activating = enabled and not modules.get('weeklyReview')
         enabled_on = today() if activating else None
@@ -200,10 +201,10 @@ def update_settings_format3(settings, get_changes, result, description, operatio
         if not changes:
             current = session.revision
             return session.committed(dict(result, commit_id=current), current=current)
+        documents = {path.relative_to(settings.ledger).as_posix(): value for path, value in changes.items()}
         save = session.plan(
-            'setup', dict(action='commit_settings', description=description, result=result,
-                          documents={path.relative_to(settings.ledger).as_posix(): value for path, value in changes.items()}),
-            lambda: dict(versions=session.versions('ledger'), documents=session.documents()),
+            'setup', dict(action='commit_settings', description=description, result=result, documents=documents),
+            lambda: dict(versions=session.versions('ledger'), documents=session.documents(*documents)),
             lambda: change_context('user', stamp(), operation), key=key)
         with step('commit'):
             return save()
@@ -306,7 +307,7 @@ def create_account(settings, kind, name, currency, *, intake=None):
 
     def changes(inputs, session=None):
         path = settings.ledger / 'data/accounts.json'
-        declared = session.documents()['data/accounts.json'] if session else read_json(path)
+        declared = session.documents('data/accounts.json')['data/accounts.json'] if session else read_json(path)
         metadata = dict(kind=kind, currency=currency, label=name, aliases=[name.lower()], statement=None)
         if session or planner():
             directive = commodity_directive(currency) if currency not in commodities(declared) else None

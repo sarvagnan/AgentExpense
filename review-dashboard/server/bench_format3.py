@@ -4,20 +4,21 @@ Activates a copy of the asha fixture, or a generated large fictional ledger, in 
 times, through the real server and its worker: startup (recovery and validation), the
 first export (cold) and a repeated one (warm), the first save after startup, saves with
 the publication keeping up (save p50/p95, lock wait, commit to fresh view), and rapid saves
-while publication is slowed (coalescing). Format 3 saves only rename and time limits so far,
-so every save is a rename. Fictional data only; nothing touches the network.
+while publication is slowed (coalescing). A rename uses the settings route. The Add-shaped
+plan uses the worker and writer with a prepared fictional expense, reading accounts, rules
+and the target year. Fictional data only; nothing touches the network.
 
     uv run --locked --offline --project review-dashboard/server python review-dashboard/server/bench_format3.py \\
-        [--fixture asha|large] [--entries N] [--saves 20] [--slow 1.0]
+        [--fixture asha|large] [--plan rename|add] [--entries N] [--saves 20] [--slow 1.0]
 """
 import argparse
 from contextlib import ExitStack, redirect_stdout
 import io
-import json
 import logging
 import math
 import os
 from pathlib import Path
+import secrets
 import shutil
 import statistics
 import subprocess
@@ -54,9 +55,45 @@ def ledger(root, fixture, entries):
     return target
 
 
+def add_expense(writer, description):
+    from audit import stamp
+    from draft_time import saved_local
+    from generate_large import posting, typed
+    from outcomes import draft_event
+    from save_timing import step
+    from transactions import payment
+
+    when, operation = stamp(), secrets.token_hex(16)
+    draft = dict(id=operation, text=description, saved_at=when, client_time=when, client_zone='UTC',
+                 files=[], questions=[], runs=[], check_errors=[])
+    audit = draft_event(draft, 'added')
+    day = '2026-12-01'
+    accounts_path, forecast_path, year_path = 'data/accounts.json', 'data/forecast.json', f'data/expenses/{day[:4]}.json'
+    with writer.session() as session:
+        def snapshot():
+            with step('snapshot'):
+                versions, documents = session.snapshot(accounts_path, forecast_path, year_path)
+            accounts = documents[accounts_path]['accounts']
+            currency = accounts['Assets:Cash']['currency']
+            row = typed(secrets.token_hex(8), day, description, [
+                posting('Expenses:Groceries', '12.00', currency), posting('Assets:Cash', '-12.00', currency)])
+            # A one-off expense with existing accounts and no recurring payment.
+            add = dict(entry=row, audit=audit, payment=payment(row, accounts), copies=[], questions=[], doubts=[],
+                       model='offline', effort='low', declarations_changed=False,
+                       recurring=dict(result=dict(rule=None, resume_rules=[], rule_changes=[])))
+            return dict(versions={'ledger': versions['ledger']}, documents=documents, add_edit=dict(add=add))
+
+        command = dict(add=dict(proposal_hash='bench', prepared_hash='bench', new_accounts=[], required_accounts=[]))
+        context = dict(time=when, actor='agent', operation_id=operation, audit_id=audit['id'], saved_local=saved_local(draft))
+        save = session.plan('add_edit', command, snapshot, lambda: context, key=operation)
+        with step('commit'):
+            return save()
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     parser.add_argument('--fixture', choices=('asha', 'large'), default='asha')
+    parser.add_argument('--plan', choices=('rename', 'add'), default='rename')
     parser.add_argument('--entries', type=int)
     parser.add_argument('--saves', type=int, default=20)
     parser.add_argument('--slow', type=float, default=1.0, help='seconds added to each publication build')
@@ -74,15 +111,18 @@ def main(argv=None):
         rows.append(('Activation', f'{time.perf_counter() - started:.2f} s'))
         from audit import stamp
         from ledger_writer import LedgerWriter
-        import secrets
-        with LedgerWriter(target).session() as session:  # A new revision, so the first export is cold.
-            started = time.perf_counter()
-            session.plan('setup', dict(action='change_name', name='Bench cold'),
-                         lambda: dict(versions=session.versions('ledger'), documents=session.documents(),
-                                      setup=dict(change_id='', canonical_manifest=True)),
-                         lambda: dict(time=stamp(), actor='user', operation_id=secrets.token_hex(16),
-                                      audit_id=secrets.token_hex(16)), key='bench')()
-            rows.append(('Save without the server (cold handle, no publication)', f'{(time.perf_counter() - started) * 1000:.0f} ms'))
+        writer = LedgerWriter(target)
+        started = time.perf_counter()  # A new revision, so the first export is cold.
+        if args.plan == 'add':
+            add_expense(writer, 'Bench cold')
+        else:
+            with writer.session() as session:
+                session.plan('setup', dict(action='change_name', name='Bench cold'),
+                             lambda: dict(versions=session.versions('ledger'), documents=session.documents('ledger.json'),
+                                          setup=dict(change_id='', canonical_manifest=True)),
+                             lambda: dict(time=stamp(), actor='user', operation_id=secrets.token_hex(16),
+                                          audit_id=secrets.token_hex(16)), key='bench')()
+        rows.append(('Save without the server (cold handle, no publication)', f'{(time.perf_counter() - started) * 1000:.0f} ms'))
         for label in ('Export, cold', 'Export, warm'):
             started = time.perf_counter()
             with pinned_export(target):
@@ -91,6 +131,7 @@ def main(argv=None):
         os.environ['DASHBOARD_DATA_DIR'] = str(root / 'dashboard')
         from fastapi.testclient import TestClient
         from app import create_app
+        from format3_server import after_commit
         from settings import Settings
         import save_timing
 
@@ -106,6 +147,7 @@ def main(argv=None):
             client = stack.enter_context(TestClient(create_app(settings, start_worker=True)))
             rows.append(('Server startup (recovery, validation)', f'{time.perf_counter() - started:.2f} s'))
             refresh = client.app.state.data_refresh
+            published_writer = LedgerWriter(target, post_commit=(after_commit(settings),))
 
             def idle(revision=None):
                 status = refresh.wait_idle(600) and refresh.status()
@@ -114,6 +156,9 @@ def main(argv=None):
 
             def save(name):
                 started = time.perf_counter()
+                if args.plan == 'add':
+                    result = client.app.state.worker.call(lambda: add_expense(published_writer, name), 'bench-add')
+                    return time.perf_counter() - started, result['commit_id']
                 response = client.post('/api/settings/name', json={'name': name})
                 if response.status_code != 200:
                     raise RuntimeError(f'{response.status_code} {response.text[:300]}')
@@ -122,16 +167,20 @@ def main(argv=None):
             elapsed, saved = save('Bench first')
             rows.append(('First save after startup', f'{elapsed * 1000:.0f} ms'))
             idle(saved)
-            saves, fresh, waits = [], [], []
+            saves, fresh, waits, snapshots = [], [], [], []
             for index in range(args.saves):
                 elapsed, saved = save(f'Bench {index}')
                 idle(saved)  # Commit to fresh view of exactly this save.
                 saves.append(elapsed)
                 fresh.append(refresh.fresh_seconds)
                 waits.append(lines[-1]['steps'].get('lock_wait', 0.0))
+                if args.plan == 'add':
+                    snapshots.append(lines[-1]['steps']['snapshot'])
             rows += [('Save, publication keeping up (p50 / p95)', summary(saves)),
                      ('Lock wait (p50 / p95)', summary(waits)),
                      ('Commit to fresh view (p50 / p95)', summary(fresh))]
+            if snapshots:
+                rows.append(('Add document snapshot (p50 / p95)', summary(snapshots)))
             original, builds = refresh.runner, []
 
             def slow(candidate):
@@ -147,11 +196,11 @@ def main(argv=None):
                      ('Rapid saves: last commit to fresh view', f'{refresh.fresh_seconds:.2f} s'),
                      ('Rapid saves: drain after the last save', f'{time.perf_counter() - started:.2f} s')]
         save_timing.LOG.removeHandler(handler)
-        print(f'# Format 3 save cost ({args.fixture}{f", {args.entries} entries" if args.entries else ""}, {args.saves} saves)\n')
+        print(f'# Format 3 {args.plan} save cost ({args.fixture}{f", {args.entries} entries" if args.entries else ""}, {args.saves} saves)\n')
         print('| Measure | Value |\n|---|---|')
         for label, value in rows:
             print(f'| {label} | {value} |')
-        print('\nMilliseconds are median / 95th percentile (nearest rank). Every save is a rename through the seam.')
+        print('\nMilliseconds are median / 95th percentile (nearest rank).')
     finally:
         shutil.rmtree(root, ignore_errors=True)
 

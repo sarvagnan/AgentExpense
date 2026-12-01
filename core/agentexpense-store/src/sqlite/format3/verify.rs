@@ -9,7 +9,7 @@ use agentexpense_core::{Decode, Definitions, parse_json};
 use serde_json::{Map, Value};
 
 use super::super::{BUILTIN, CURRENCIES, FUEL_LOG, PRICE_BOOK, price_key};
-use super::{Compatibility, Result, invalid};
+use super::{Compatibility, Result, invalid, same_json};
 
 pub(super) struct Checked {
     pub documents: Documents,
@@ -20,11 +20,32 @@ pub(super) fn prices_active(manifest: &Value) -> bool {
     manifest["modules"]["investments"].as_bool() != Some(false)
 }
 
+/// A rename changes no input to the cross-document checks. Still run the
+/// manifest decoder and the raw value check the full candidate would apply.
+pub(super) fn rename(before: &Value, after: &Value) -> Result<Option<String>> {
+    let Some(name) = after.get("name") else {
+        return Ok(None);
+    };
+    let mut expected = before.clone();
+    expected["name"] = name.clone();
+    if !same_json(&expected, after) {
+        return Ok(None);
+    }
+    let manifest = Manifest::decode(after.clone())?;
+    Documents::check_decimal_context(after)?;
+    Ok(Some(manifest.name))
+}
+
+pub(super) fn currencies(host: &impl Compatibility) -> Result<Vec<u8>> {
+    Ok(std::fs::read(host.application().join(&CURRENCIES[1..]))?)
+}
+
 pub(super) fn candidate(
     raw: &Map<String, Value>,
     files: &BTreeMap<String, Vec<u8>>,
     host: &impl Compatibility,
     previous: Option<&Checked>,
+    currencies: &[u8],
 ) -> Result<Checked> {
     let manifest = Manifest::decode(raw[MANIFEST].clone())?;
     let mut extensions = Definitions::new();
@@ -75,9 +96,7 @@ pub(super) fn candidate(
             .transpose()?,
         extensions,
     };
-    let codes = serde_json::from_slice::<Vec<String>>(&std::fs::read(
-        host.application().join(&CURRENCIES[1..]),
-    )?)?;
+    let codes = serde_json::from_slice::<Vec<String>>(currencies)?;
     ledger.validate(&codes)?;
 
     let previous_docs = previous.map(|old| &old.documents);

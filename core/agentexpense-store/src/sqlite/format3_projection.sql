@@ -1,9 +1,10 @@
 -- Assemble the compatibility documents from the normalized rows. Replacing
 -- null placeholders preserves the original field order in each object.
+WITH wanted(path) AS (SELECT value FROM json_each(?1))
 SELECT 'ledger.json', json_set(body,'$.extensions',json((
     SELECT json_group_object(name,json_object('ask',json(iif(ask,'true','false'))) ORDER BY position)
     FROM extensions
-))) FROM ledger_settings
+))) FROM ledger_settings WHERE ?1 IS NULL OR 'ledger.json' IN wanted
 UNION ALL
 SELECT 'data/accounts.json', json_object(
     'commodities',json((SELECT json_group_array(directive ORDER BY position) FROM commodity_directives)),
@@ -12,7 +13,7 @@ SELECT 'data/accounts.json', json_object(
             SELECT json_group_array(alias ORDER BY position) FROM account_aliases WHERE account_id=a.id
         ))) END
     ) ORDER BY a.position) FROM accounts a))
-)
+) WHERE ?1 IS NULL OR 'data/accounts.json' IN wanted
 UNION ALL
 SELECT d.path, (SELECT json_group_array(json(
     json_set(
@@ -29,7 +30,7 @@ SELECT d.path, (SELECT json_group_array(json(
             FROM duplicate_links WHERE entry_id=e.id))
     )
 ) ORDER BY e.position) FROM entries e WHERE e.path=d.path)
-FROM documents d WHERE d.path GLOB 'data/expenses/*.json'
+FROM documents d WHERE d.path GLOB 'data/expenses/*.json' AND (?1 IS NULL OR d.path IN wanted)
 UNION ALL
 SELECT 'data/forecast.json', (SELECT json_group_array(json(
     json_set(
@@ -51,6 +52,7 @@ SELECT 'data/forecast.json', (SELECT json_group_array(json(
         ))) WHERE json_type(r.body,'$.removal')='object'))
     )
 ) ORDER BY r.position) FROM rules r)
+WHERE ?1 IS NULL OR 'data/forecast.json' IN wanted
 UNION ALL
 SELECT 'data/card-statements.json', (SELECT json_group_array(json(
     json_set(
@@ -63,11 +65,12 @@ SELECT 'data/card-statements.json', (SELECT json_group_array(json(
         '$.source',(SELECT source FROM evidence_citations WHERE statement_id=s.id),'$.account',a.name
     )
 ) ORDER BY s.position) FROM statements s JOIN accounts a ON s.account_id=a.id)
+WHERE ?1 IS NULL OR 'data/card-statements.json' IN wanted
 UNION ALL
 SELECT path, json_object('never-automatic',json((
     SELECT json_group_array(prefix ORDER BY position) FROM never_automatic
-))) FROM documents WHERE path='data/recurring-settings.json'
+))) FROM documents WHERE path='data/recurring-settings.json' AND (?1 IS NULL OR path IN wanted)
 UNION ALL
 SELECT path, (SELECT json_group_array(json(body) ORDER BY position) FROM trash)
-FROM documents WHERE path='data/trash.json'
+FROM documents WHERE path='data/trash.json' AND (?1 IS NULL OR path IN wanted)
 ORDER BY 1
