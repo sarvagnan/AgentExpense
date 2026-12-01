@@ -63,14 +63,14 @@ def check_account_name(name):
 
 
 def account_changes(root, *, kind=None, label=None, currency=None, aliases=(), reader=None, identifier=None,
-                    account=None, readers=None, documents=None, manifest=None, mode="setup", inputs=None):
+                    account=None, readers=None, documents=None, manifest=None, mode="setup", inputs=None, session=None):
     """The changed accounts document for one new account, validated, not yet written.
 
     `documents` and `manifest` let a caller chain several changes in memory before
     one write (the first-run screens); by default both are read from the ledger.
     """
     path = root / 'data/accounts.json'
-    if inputs is None and planner():
+    if session is None and inputs is None and planner():
         inputs = WriteInputs(lambda: store_versions(root))
     documents = load(root) if documents is None else documents
     declared = deepcopy(documents[path])
@@ -111,15 +111,18 @@ def account_changes(root, *, kind=None, label=None, currency=None, aliases=(), r
                 raise ValueError(f'Unknown statement reader {reader!r}; known readers: {", ".join(sorted(known))}.')
             meta['statement'] = {'reader': reader, 'identifier': identifier.strip() if identifier else None, 'options': None}
     check_account_name(name)
-    if inputs and planner():
+    if session or (inputs and planner()):
         directive = (commodity_directive(meta['currency'])
                      if meta.get('currency') and meta['currency'] not in commodities(declared) else None)
-        native = plan_setup(root, 'declare', {path: declared}, versions=inputs.read, expected=inputs.expected,
+        native = plan_setup(root, 'declare', {path: declared}, inputs=inputs, session=session,
                             account=name, metadata=meta, directive=directive, mode=mode)
         if native:
             def checked(plan):
                 changes = documents_at(root, plan)
-                validate(documents | changes, root)
+                if session:
+                    session.validate_setup(documents | changes)
+                else:
+                    validate(documents | changes, root)
                 return changes, plan['receipt']['result']
             return native(checked)
     if name in declared['accounts']:
@@ -166,13 +169,13 @@ def amount_text(value, currency, *, points=False):
     return number, format(number.quantize(Decimal(1).scaleb(-max(places, 2))), 'f')
 
 
-def opening_changes(root, start, balances, *, documents=None, manifest=None, inputs=None):
+def opening_changes(root, start, balances, *, documents=None, manifest=None, inputs=None, session=None):
     """Changed documents for opening balances on `start`; validated, not yet written.
 
     Each balance is "ACCOUNT=AMOUNT" or an (account, amount) pair.
     """
     date.fromisoformat(start)
-    if inputs is None and planner():
+    if session is None and inputs is None and planner():
         inputs = WriteInputs(lambda: store_versions(root))
     documents = deepcopy(load(root) if documents is None else documents)
     accounts_path = root / 'data/accounts.json'
@@ -214,13 +217,16 @@ def opening_changes(root, start, balances, *, documents=None, manifest=None, inp
         identity = new_id(used)
         used.add(identity)
         prepared.append(dict(id=identity, account=name, currency=currency, held=text, equity=negated))
-    if inputs and planner():
+    if session or (inputs and planner()):
         native = plan_setup(root, 'opening', {accounts_path: declared, path: entries, root / 'ledger.json': manifest},
-                            versions=inputs.read, expected=inputs.expected, start=start, balances=prepared)
+                            inputs=inputs, session=session, start=start, balances=prepared)
         if native:
             def checked(plan):
                 changes = documents_at(root, plan)
-                validate(documents | changes, root)
+                if session:
+                    session.validate_setup(documents | changes)
+                else:
+                    validate(documents | changes, root)
                 return changes
             return native(checked)
     for row in prepared:
@@ -237,17 +243,17 @@ def opening_changes(root, start, balances, *, documents=None, manifest=None, inp
     return {accounts_path: declared, path: entries, root / 'ledger.json': ordered_manifest(manifest)}
 
 
-def first_run_changes(root, start, accounts, *, name=None, currency=None, inputs=None):
+def first_run_changes(root, start, accounts, *, name=None, currency=None, inputs=None, session=None):
     """Every change for the first-run "Start from today" screen, validated, not yet written.
 
     `accounts` holds dicts with kind, label, currency and balance (as the person
     typed it: owed for cards and loans). Accounts are declared, then opened on
     `start` in one set of documents, so the caller can commit them together.
     """
-    if inputs is None and planner():
+    if session is None and inputs is None and planner():
         inputs = WriteInputs(lambda: store_versions(root))
-    documents = deepcopy(load(root))
-    manifest = deepcopy(read_json(root / 'ledger.json'))
+    documents = deepcopy(session.absolute_documents() if session else load(root))
+    manifest = deepcopy(documents[root / 'ledger.json'] if session else read_json(root / 'ledger.json'))
     if name is not None:
         manifest['name'] = name
     if currency is not None:
@@ -266,11 +272,11 @@ def first_run_changes(root, start, accounts, *, name=None, currency=None, inputs
             account = account_name(kind, label)
         else:
             changed, account = account_changes(root, kind=kind, label=label, currency=row.get('currency'),
-                                               aliases=[label], documents=documents, manifest=manifest, inputs=inputs)
+                                               aliases=[label], documents=documents, manifest=manifest, inputs=inputs, session=session)
             documents.update(changed)
             declared = documents[root / 'data/accounts.json']['accounts']
         balances.append((account, str(row.get('balance', ''))))
-    changes = opening_changes(root, start, balances, documents=documents, manifest=manifest, inputs=inputs)
+    changes = opening_changes(root, start, balances, documents=documents, manifest=manifest, inputs=inputs, session=session)
     return changes
 
 

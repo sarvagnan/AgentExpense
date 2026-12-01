@@ -217,23 +217,27 @@ export async function runSuite({browser,engine,stage,expect,results,capture,chec
       assert.equal(formatterChecks,true,'All currency codes use the app minor-unit table in this engine');
       record('all currency minor units are explicit in the page formatter');
       if(stage.format3) {
-        // Format 3 saves only rename and time limits that move or remove nothing (ledger_writer.ACTIONS).
         const api=async(path)=>{const response=await fetch(base+'api/'+path);assert.ok(response.ok,`${path}: ${response.status}`);return response.json();};
         for(const route of routes){await go(route+'/');await overflow(route);}
         record('Format 3: every route renders from the committed store');
-        const before=await api('settings'),limits=await api('settings/retention');
-        const saveSettings=async(name,deleteDays)=>{
+        const before=await api('settings'),limits=await api('settings/retention'),weekly=await api('review/weekly?limit=1');
+        const saveSettings=async(name,currency,deleteDays,enabled)=>{
           await openSettings();await page.getByLabel('Name',{exact:true}).fill(name);
+          await page.getByLabel('Main currency',{exact:true}).selectOption(currency);
+          await page.getByLabel('Run a review every week').setChecked(enabled);
           await page.getByLabel('Delete an entry',{exact:true}).selectOption(String(deleteDays));
           await page.getByRole('button',{name:'Save changes',exact:true}).click();await expect(page.getByRole('dialog')).toHaveCount(0,{timeout:120000});
         };
         const deleteDays=limits.delete_days===30?14:30;  // Delete limits only change which entries can be deleted.
-        await saveSettings(before.name+' Test',deleteDays);
-        assert.equal((await api('settings')).name,before.name+' Test');assert.equal((await api('settings/retention')).delete_days,deleteDays);
-        await saveSettings(before.name,limits.delete_days);
+        const currency=before.currency==='EUR'?'USD':'EUR';
+        await saveSettings(before.name+' Test',currency,deleteDays,!weekly.enabled);
+        const saved=await api('settings');assert.equal(saved.name,before.name+' Test');assert.equal(saved.currency,currency);
+        assert.equal((await api('settings/retention')).delete_days,deleteDays);assert.equal((await api('review/weekly?limit=1')).enabled,!weekly.enabled);
+        await saveSettings(before.name,before.currency,limits.delete_days,weekly.enabled);
         assert.equal((await api('settings')).name,before.name);assert.deepEqual(await api('settings/retention'),limits);
-        record('Format 3: Settings rename and a longer Delete limit save through the seam and restore');
-        console.log(`  SKIP ${persona} ${engine} ${theme} ${width}: format 3 runs no other suite here; each needs a save R0 does not open (Add, Edit, statements, rules, review, Queue and Trash)`);
+        assert.equal((await api('settings')).currency,before.currency);assert.equal((await api('review/weekly?limit=1')).enabled,weekly.enabled);
+        record('Format 3: Name, main currency, weekly schedule and Delete limit save and restore');
+        console.log(`  SKIP ${persona} ${engine} ${theme} ${width}: remaining suites require unopened format 3 saves (Add, Edit, statements, rules, review, Queue and Trash)`);
         await quiesce();await directObserver.close();assert.deepEqual(errors,[],'No browser console errors or uncaught page errors');
         await context.tracing.stop();await context.close();await checkpoint();continue;
       }

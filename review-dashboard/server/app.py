@@ -182,7 +182,10 @@ def sniff(data, filename=None):
 
 
 # Format 3: routes that save one user action, and routes that change no ledger data.
-FORMAT3_ROUTES = {'/api/settings/name': 'rename'}
+FORMAT3_ROUTES = {'/api/settings/name': 'rename', '/api/settings/weekly-review': 'weekly-schedule',
+                  '/api/settings/default-currency': 'currency', '/api/accounts/currency': 'currency',
+                  '/api/accounts': 'add-account', '/api/setup/about': 'first-run',
+                  '/api/setup/accounts': 'first-run', '/api/setup/opening': 'first-run'}
 FORMAT3_READS = frozenset({'/api/data-refresh', '/api/ledger-check/run', '/api/settings/retention-preview',
                            '/api/add/interpret'})
 RETENTION_ACTIONS = {'settings': 'time-limits', 'delete': 'delete', 'restore': 'restore', 'remove': 'remove',
@@ -206,6 +209,12 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
 
     def committed_reader():
         return read_settings(settings) if active_sqlite else nullcontext(settings)
+
+    def settings_write(write, *args, **kwargs):
+        if active_sqlite:
+            return worker.call(lambda: write(settings, *args, **kwargs), kind='settings')
+        return write(settings, *args, **kwargs)
+
     import save_timing
     save_timing.configure_log()
     drafts = Drafts(settings.ledger, clock=agent_clock)
@@ -637,9 +646,7 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
     def ledger_name(body: NameChange):
         from currency_settings import update_name
         try:
-            if active_sqlite:
-                return worker.call(lambda: update_name(settings, body.name), kind='settings')
-            return update_name(settings, body.name)
+            return settings_write(update_name, body.name)
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
 
@@ -680,7 +687,7 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
     def default_currency(body: CurrencyChange):
         from currency_settings import update_currency
         try:
-            return update_currency(settings, body.currency)
+            return settings_write(update_currency, body.currency)
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
 
@@ -688,7 +695,7 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
     def account_currency_change(body: AccountCurrencyChange):
         from currency_settings import update_currency
         try:
-            return update_currency(settings, body.currency, body.account)
+            return settings_write(update_currency, body.currency, body.account)
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
 
@@ -696,7 +703,7 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
     def account_create(body: AccountCreate):
         from currency_settings import create_account
         try:
-            return create_account(settings, body.kind, body.name, body.currency)
+            return settings_write(create_account, body.kind, body.name, body.currency)
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
 
@@ -712,7 +719,7 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
     def first_run_about(body: dict = Body(...)):
         from first_run import save_about
         try:
-            return save_about(settings, body.get('name'), body.get('currency'))
+            return settings_write(save_about, body.get('name'), body.get('currency'))
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
 
@@ -720,7 +727,7 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
     def first_run_account(body: dict = Body(...)):
         from first_run import add_account
         try:
-            return add_account(settings, body.get('kind'), body.get('label'), body.get('currency'))
+            return settings_write(add_account, body.get('kind'), body.get('label'), body.get('currency'))
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
 
@@ -728,7 +735,7 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
     def first_run_opening(body: dict = Body(...)):
         from first_run import save_opening
         try:
-            return save_opening(settings, body.get('start'), body.get('accounts'),operation_id=body.get('operation_id'))
+            return settings_write(save_opening, body.get('start'), body.get('accounts'), operation_id=body.get('operation_id'))
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
 
@@ -1132,7 +1139,8 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
                         if staged_spec is not None and staged_spec != spec:
                             raise ValueError('An account was already created for this file. Choose that account before continuing.')
                         continue
-                account = create_account(settings, spec['kind'], spec['name'], spec['currency'])['account']
+                intake = {'intake': (identity, file_id)} if active_sqlite else {}
+                account = create_account(settings, spec['kind'], spec['name'], spec['currency'], **intake)['account']
                 with drafts.mutex:
                     # Keep the latest autosave/Trash metadata, even when this
                     # request must now refuse to dispatch its old interpretation.

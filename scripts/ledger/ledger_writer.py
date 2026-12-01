@@ -18,12 +18,12 @@ from write_format2 import WriteRefusal, plan_format2
 
 # Complete user actions that save on format 3. Every other action refuses in its route
 # before any side effect, and its queued items stay pending (`supported`).
-ACTIONS = frozenset({'rename', 'time-limits'})
+ACTIONS = frozenset({'rename', 'time-limits', 'first-run', 'currency', 'add-account', 'weekly-schedule'})
 # Every user action that saves. Activation waits until ACTIONS covers them all.
 ALL_ACTIONS = ACTIONS | frozenset({
     'add', 'hand-add', 'usual', 'bill', 'ledger-fix', 'continue', 'outcome', 'edit', 'receipt-details',
     'cancel-edit', 'delete', 'restore', 'remove', 'queue-discard', 'queue-restore', 'retention-sweep',
-    'time-limits-cleanup', 'rules', 'statement-apply', 'first-run', 'currency', 'add-account', 'weekly-schedule',
+    'time-limits-cleanup', 'rules', 'statement-apply',
     'review-action', 'keep', 'owner-message', 'reviewer-turn', 'weekly-review', 'attribute',
 })
 NEEDS_WRITER = 'This operation needs a format 3 writer.'
@@ -108,6 +108,14 @@ class LedgerWriter:
                 session.store = None
 
 
+def receipt_result(row):
+    """The saved result with the revision of its own native change."""
+    result = dict(row['result'])
+    if row['kind'] == 'format3':
+        result['commit_id'] = f"{row['incarnation']}-{row['change_number']:020}"
+    return result
+
+
 class Session:
     def __init__(self, writer, fd, leases):
         self.writer, self.fd, self.ledger, self.leases = writer, fd, writer.root, leases
@@ -138,6 +146,9 @@ class Session:
         from store import load
         return {path.relative_to(self.ledger).as_posix(): value for path, value in load(self.ledger).items()}
 
+    def absolute_documents(self):
+        return {self.ledger / path: value for path, value in self.documents().items()}
+
     def export(self):
         """The session revision as format 2 files, leased until the session ends (format 2: the root)."""
         if not self.format3:
@@ -147,7 +158,7 @@ class Session:
             self._export = self.leases.enter_context(pinned_export(self.ledger, self.revision))
         return self._export
 
-    def prior(self, operation, key):
+    def prior(self, operation, key, *, mismatch='This operation id was used for a different action'):
         """Format 3's one replay predicate: the saved result for (operation, key), None, or a refusal.
 
         Native receipts record the intake key; imported receipts keep the format 2 request hash,
@@ -155,12 +166,9 @@ class Session:
         rows = self.store.receipts(operation)
         for row in rows:
             if key is not None and row['request_hash'] == key:
-                result = dict(row['result'])
-                if row['kind'] == 'format3':
-                    result['commit_id'] = f"{row['incarnation']}-{row['change_number']:020}"
-                return result
+                return receipt_result(row)
         if rows:
-            raise ValueError('This operation id was used for a different action')
+            raise ValueError(mismatch)
         return None
 
     def plan(self, family, command, snapshot, context, *, key, read_versions=None, checks=()):
@@ -196,6 +204,25 @@ class Session:
             return self.committed(saved, current=saved['commit_id'] if fresh else None)
         return apply
 
+    def compute(self, family, command, snapshot, context):
+        """Compute one part of a format 3 save without applying it."""
+        plan, _ = self._plan(family, command, snapshot(), context())
+        return plan.inspect()
+
+    def validate_setup(self, documents):
+        """Validate intermediate setup documents with the active store's manifest and models."""
+        import json
+        from store import _models, validate
+
+        manifest = self.documents()['ledger.json']
+        listed = manifest['extensions']
+        definitions = self.store.extension_definitions() if listed else {}
+        try:
+            texts = tuple(definitions[f'{"@" if name == "fuel" else ""}extensions/{name}.json'] for name in listed)
+        except KeyError as missing:
+            raise ValueError(f'The format 3 store is missing the extension definition {missing.args[0]}.') from None
+        return validate(documents, self.ledger, manifest=manifest, models=_models(json.dumps(listed), texts))
+
     def _plan(self, family, command, snapshot, context):
         from agentexpense_core import plan_write
         plan, refusal = plan_write(dict(family=family, command=command), snapshot, context)
@@ -207,7 +234,7 @@ class Session:
         """The native receipt this writer recorded for (operation, key), with its commit."""
         for row in self.store.receipts(operation):
             if row['kind'] == 'format3' and row['request_hash'] == key:
-                return {**row['result'], 'commit_id': f"{row['incarnation']}-{row['change_number']:020}"}
+                return receipt_result(row)
         return None
 
     def committed(self, result, current=None):

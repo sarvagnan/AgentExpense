@@ -4,8 +4,9 @@ from decimal import Decimal
 import json
 import subprocess
 import threading
+from unittest import skipIf, skipUnless
 from unittest.mock import patch
-from support import Fixture, ready, entry as store_entry, posting, meta
+from support import FORMAT3, Fixture, format2_only, ready, entry as store_entry, posting, meta
 from transactions import to_store, check, ProposalError, clean
 from store import dump, load, read_json, entries
 from statement_pdf import parse_text, account_currency
@@ -80,27 +81,64 @@ class CurrencyTests(Fixture):
     def test_settings_api_commits_verified_change_under_write_rules_and_locks_activity(self):
         self.setup_currencies()
         opening=store_entry('1'*16,'2026-10-01','Opening',[posting(TRAVEL,'650.00','EUR',**{'assert':dict(amount='650.00',commodity='EUR')}),posting('Equity:Opening Balances','-650.00','EUR')])
-        dump(self.ledger/'data/expenses/2026.json',[opening]);self.checkpoint('Currency settings baseline')
+        activity=store_entry('2'*16,'2026-10-02','Fictional purchase',[posting('Expenses:Food','12.00','USD'),posting(BANK,'-12.00','USD')])
+        dump(self.ledger/'data/expenses/2026.json',[opening,activity]);self.checkpoint('Currency settings baseline')
         with self.client(worker=False) as client:
-            before=(self.ledger/'data/accounts.json').read_bytes()
+            before=(self.view/'data/accounts.json').read_bytes()
             response=client.post('/api/settings/default-currency',json={'currency':'GBP'})
-            self.assertEqual(response.status_code,200,response.text);self.assertTrue(clean(self.ledger))
-            self.assertEqual((self.ledger/'data/accounts.json').read_bytes(),before)
-            self.assertIn('Change default currency to GBP',self.jj('log','-r','@-','--no-graph','-T','description'))
+            self.assertEqual(response.status_code,200,response.text);self.assertTrue(self.ledger_clean())
+            self.assertEqual((self.view/'data/accounts.json').read_bytes(),before)
+            self.assertIn('Change default currency to GBP',self.last_change())
             response=client.post('/api/accounts/currency',json={'account':TRAVEL,'currency':'USD'})
-            self.assertEqual(response.status_code,200,response.text);self.assertTrue(clean(self.ledger))
-            row=entries(load(self.ledger))[0];self.assertEqual([p['commodity'] for p in row['postings']],['USD','USD']);self.assertEqual(row['postings'][0]['amount'],'650.00')
+            self.assertEqual(response.status_code,200,response.text);self.assertTrue(self.ledger_clean())
+            row=entries(load(self.view))[0];self.assertEqual([p['commodity'] for p in row['postings']],['USD','USD']);self.assertEqual(row['postings'][0]['amount'],'650.00')
             denied=client.post('/api/settings/default-currency',json={'currency':'EUR'},headers={'origin':'https://foreign.invalid'})
             self.assertEqual(denied.status_code,403)
-            (self.ledger/'uncommitted.txt').write_text('Unfinished work')
-            response=client.post('/api/settings/default-currency',json={'currency':'EUR'})
-            self.assertEqual(response.status_code,409);self.assertIn('uncommitted',response.text)
-        (self.ledger/'uncommitted.txt').unlink()
-        row['postings'][1]['account']='Expenses:Food';dump(self.ledger/'data/expenses/2026.json',[row]);self.checkpoint('Activity fixes currency')
-        with self.client(worker=False) as client:
-            response=client.post('/api/accounts/currency',json={'account':TRAVEL,'currency':'EUR'})
+            if not FORMAT3:
+                (self.ledger/'uncommitted.txt').write_text('Unfinished work')
+                response=client.post('/api/settings/default-currency',json={'currency':'EUR'})
+                self.assertEqual(response.status_code,409);self.assertIn('uncommitted',response.text)
+                (self.ledger/'uncommitted.txt').unlink()
+            response=client.post('/api/accounts/currency',json={'account':BANK,'currency':'EUR'})
             self.assertEqual(response.status_code,409);self.assertIn('fixed by transaction',response.text)
 
+    @skipUnless(FORMAT3, 'Format 3 currency setters are idempotent')
+    def test_currency_retries_keep_the_current_revision_and_shared_opening_postings(self):
+        self.setup_currencies()
+        equity = 'Equity:Opening Balances'
+        opening = store_entry('1'*16, '2026-10-01', 'Shared opening', [
+            posting(BANK, '40.00', 'USD'), posting(TRAVEL, '50.00', 'EUR'),
+            posting(equity, '-40.00', 'USD'), posting(equity, '-50.00', 'EUR'),
+        ])
+        dump(self.ledger/'data/expenses/2026.json', [opening])
+        self.checkpoint('Shared opening in two currencies')
+
+        with self.client(worker=False) as client:
+            for route, body in (
+                ('/api/accounts/currency', dict(account=TRAVEL, currency='USD')),
+                ('/api/settings/default-currency', dict(currency='GBP')),
+            ):
+                with self.subTest(route=route):
+                    previous = self.head()
+                    first = client.post(route, json=body)
+                    self.assertEqual(first.status_code, 200, first.text)
+                    current = self.head()
+                    self.assertNotEqual(current, previous)
+                    self.assertEqual(first.json()['commit_id'], current)
+                    before = self.bytes()
+                    with patch('ledger_writer.Session.compute', side_effect=AssertionError('Retry planned a currency change')):
+                        retry = client.post(route, json=body)
+                    self.assertEqual(retry.status_code, 200, retry.text)
+                    self.assertEqual(retry.json()['commit_id'], current)
+                    self.assertEqual(retry.json()['currency'], body['currency'])
+                    self.assertEqual(retry.json()['account'], body.get('account'))
+                    self.assertEqual(self.head(), current)
+                    self.assertEqual(self.bytes(), before)
+            saved = entries(load(self.view))[0]['postings']
+            self.assertEqual([(p['commodity'], p['amount']) for p in saved],
+                             [('USD', '40.00'), ('USD', '50.00'), ('USD', '-40.00'), ('USD', '-50.00')])
+
+    @format2_only('format2-transaction')
     def test_failed_settings_verification_rolls_back(self):
         self.setup_currencies();self.checkpoint('Currency baseline')
         before=self.bytes()
@@ -176,6 +214,7 @@ class CurrencyTests(Fixture):
         with self.assertRaisesRegex(ValueError,'explicit currency'):
             statement_result(answer)
 
+    @skipIf(FORMAT3, 'Format 3 Add is closed until R2')
     def test_currency_form_validates_rounds_commits_and_records_estimate_without_another_agent(self):
         self.setup_currencies()
         path=self.ledger/'data/accounts.json';declared=read_json(path);declared['commodities'].remove('EUR');declared['accounts'].pop(TRAVEL);dump(path,declared)
@@ -204,6 +243,7 @@ class CurrencyTests(Fixture):
             self.assertEqual(result['questions'][-1]['answer'],'51.48 USD charged (estimate)')
             self.assertTrue(clean(self.ledger))
 
+    @skipIf(FORMAT3, 'Format 3 Add is closed until R2')
     def test_transfer_form_saves_both_amounts(self):
         self.setup_currencies();self.checkpoint('Transfer form baseline')
         answer=self.proposal(cost=False);answer.update(status='question',question='How much arrived?')
@@ -237,9 +277,11 @@ class CurrencyTests(Fixture):
             for kind,name,currency in [('invalid','Willow','EUR'),('card','../bad:name','EUR'),('card','Willow','ZZZ')]:
                 self.assertEqual(client.post('/api/accounts',json=dict(kind=kind,name=name,currency=currency)).status_code,409)
             response=client.post('/api/accounts',json=dict(kind='card',name='Willow Card',currency='EUR'))
-            self.assertEqual(response.status_code,201,response.text);account=response.json()['account'];self.assertTrue(clean(self.ledger))
-            self.assertIn('Add Willow Card account (EUR)',self.jj('log','-r','@-','--no-graph','-T','description'))
+            self.assertEqual(response.status_code,201,response.text);account=response.json()['account'];self.assertTrue(self.ledger_clean())
+            self.assertIn('Add Willow Card account (EUR)',self.last_change())
             self.assertEqual(client.post('/api/accounts',json=dict(kind='card',name='Willow Card',currency='EUR')).status_code,409)
+        if FORMAT3:  # Statement Apply opens in R6.
+            return
         sessions.assign(session['id'],account);sessions.read(sessions.get(session['id']))
         saved=sessions.get(session['id']);self.assertEqual(saved['state'],'found');self.assertEqual(saved['statement']['account'],account)
         self.assertTrue(all(c['ok'] for c in saved['checks']))
@@ -253,6 +295,7 @@ class CurrencyTests(Fixture):
         self.assertEqual(opening['date'],'2026-01-01');self.assertIn(opening['id'],applied['result']['entry_ids'])
         self.assertTrue(clean(self.ledger))
 
+    @format2_only('format2-transaction')
     def test_account_creation_rolls_back_verification_failure_and_rejects_dirty_ledger(self):
         from currency_settings import create_account
         before=self.bytes()
@@ -267,24 +310,25 @@ class CurrencyTests(Fixture):
 
 class CommittedSettingsTests(Fixture):
     def test_current_settings_read_is_locked_committed_and_makes_no_commit(self):
-        before = self.jj('log', '-r', '@-', '--no-graph', '-T', 'commit_id')
         with self.client() as client:
+            before = self.head()
             response = client.get('/api/settings')
             self.assertEqual(response.status_code, 200, response.text)
             self.assertEqual(response.json()['commit_id'], before)
-            self.assertEqual(response.json()['name'], read_json(self.ledger / 'ledger.json')['name'])
-        self.assertEqual(self.jj('log', '-r', '@-', '--no-graph', '-T', 'commit_id'), before)
+            self.assertEqual(response.json()['name'], read_json(self.view / 'ledger.json')['name'])
+        self.assertEqual(self.head(), before)
 
     def test_current_settings_can_confirm_an_uncertain_name_write_without_writing_again(self):
         with self.client() as client:
             saved = client.post('/api/settings/name', json={'name': 'Fictional acknowledged ledger'})
             self.assertEqual(saved.status_code, 200, saved.text)
-            before = self.jj('log', '-r', '@-', '--no-graph', '-T', 'commit_id')
+            before = self.head()
             current = client.get('/api/settings').json()
             self.assertEqual(current['name'], 'Fictional acknowledged ledger')
             self.assertEqual(current['commit_id'], before)
-            self.assertEqual(self.jj('log', '-r', '@-', '--no-graph', '-T', 'commit_id'), before)
+            self.assertEqual(self.head(), before)
 
+    @format2_only('format2-transaction')
     def test_current_settings_never_acknowledges_an_uncommitted_candidate(self):
         from ledger_lock import ledger_lock
         with self.client() as client:

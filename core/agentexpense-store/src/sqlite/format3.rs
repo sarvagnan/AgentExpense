@@ -157,6 +157,16 @@ impl<H: Compatibility> Format3<H> {
         Ok((versions, docs))
     }
 
+    /// Exact definitions for the setup validators, including the stored built-in definition.
+    pub fn extension_definitions(&self) -> Result<std::collections::BTreeMap<String, String>> {
+        let mut query = self
+            .db
+            .prepare_cached("SELECT path, CAST(raw AS TEXT) FROM extension_documents")?;
+        Ok(query
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
     /// For a command that does not already supply a fingerprint in its plan.
     /// The caller hashes the request before planning, independently of the clock.
     pub fn request_fingerprint(&self, request: &[u8]) -> Result<String> {

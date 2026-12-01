@@ -550,7 +550,9 @@ and a build publishes only while its revision is still wanted).
   export holding it can finish; a longer wait raises `StoreBusy` (a `LedgerBusy`), and the
   route answers with a retry message. Worker retries for queued items arrive with Add (R2).
 - **Open actions.** `ledger_writer.ACTIONS` lists the user actions format 3 can save: rename,
-  and time limits that move or remove nothing. Other routes answer 409 before any change, and
+  time limits that move or remove nothing, first run without statement import, currencies,
+  account declarations and the weekly review schedule. Setup computes intermediate changes
+  from the snapshot before committing the documents and one audit row. Other routes answer 409 before any change, and
   the worker leaves their queued drafts, receipt readings and statements pending without
   waking for them (`supported`). `upgrade_ledger --to 3` refuses until `ACTIONS` covers every
   action, except with `--disposable` on a disposable copy.

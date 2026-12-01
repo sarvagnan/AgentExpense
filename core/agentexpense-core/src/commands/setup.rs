@@ -74,6 +74,11 @@ pub enum Command {
         message: String,
         paths_changed: Vec<Value>,
     },
+    CommitSettings {
+        description: String,
+        documents: Map<String, Value>,
+        result: Map<String, Value>,
+    },
     ChangeAudit {
         message: String,
         change_id: String,
@@ -108,7 +113,7 @@ pub struct Price {
     numeric: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct ItemVersions {
     before: BTreeMap<String, Map<String, Value>>,
     after: BTreeMap<String, Map<String, Value>>,
@@ -274,6 +279,28 @@ pub(super) fn plan(
             plan.message = Some(message);
             return Ok(plan);
         }
+        Command::CommitSettings {
+            description,
+            documents,
+            result,
+        } => {
+            let (paths_changed, entries, rules) = settings_facts(&snapshot.documents, &documents)?;
+            let mut plan = self::plan(
+                Command::ChangeAudit {
+                    message: format!("{description}\n\nDraft: {}", context.operation_id),
+                    change_id: String::new(),
+                    paths_changed,
+                    entries,
+                    rules,
+                    note: Some("Settings via dashboard".into()),
+                },
+                snapshot,
+                context,
+            )?;
+            plan.documents = documents;
+            plan.receipt.result = Value::Object(result);
+            return Ok(plan);
+        }
         Command::ChangeAudit {
             message,
             change_id,
@@ -308,6 +335,44 @@ pub(super) fn plan(
         }
     };
     Ok(output(snapshot, context, documents, result))
+}
+
+fn settings_facts(
+    before: &Map<String, Value>,
+    after: &Map<String, Value>,
+) -> Result<(Vec<Value>, ItemVersions, ItemVersions), Refusal> {
+    let (mut entries, mut rules) = (ItemVersions::default(), ItemVersions::default());
+    let mut paths = Vec::new();
+    for path in after.keys().collect::<BTreeSet<_>>() {
+        let (old, new) = (before.get(path), &after[path]);
+        if old == Some(new) {
+            continue;
+        }
+        let status = if old.is_some() { "modified" } else { "added" };
+        paths.push(json!({ "path": path, "status": status }));
+        let versions = if expense_path(path) {
+            &mut entries
+        } else if path == FORECAST {
+            &mut rules
+        } else {
+            continue;
+        };
+        for (image, index) in [
+            (old, &mut versions.before),
+            (Some(new), &mut versions.after),
+        ] {
+            if let Some(image) = image {
+                for row in image.as_array().ok_or_else(missing_facts)? {
+                    let id = row["id"].as_str().ok_or_else(missing_facts)?;
+                    index.insert(
+                        id.into(),
+                        row.as_object().ok_or_else(missing_facts)?.clone(),
+                    );
+                }
+            }
+        }
+    }
+    Ok((paths, entries, rules))
 }
 
 fn output(
@@ -904,6 +969,39 @@ fn item_changes(versions: ItemVersions, [added, edited, removed]: [&str; 3]) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn commit_settings_keeps_documents_audit_and_result_in_one_plan() {
+        let path = "data/expenses/2026.json";
+        let before = json!({ "ledger.json": { "name": "Cedar" }, (path): [] });
+        let document = json!([{ "id": "0123456789abcdef", "description": "Opening balance" }]);
+        let snapshot =
+            serde_json::from_value(json!({"versions": {"ledger": "v1"}, "documents": before}))
+                .unwrap();
+        let command = serde_json::from_value(json!({"action": "commit_settings", "description": "Open Cedar",
+            "documents": {"ledger.json": { "name": "Cedar" }, (path): document}, "result": {"start": "2026-10-01"}})).unwrap();
+        let context =
+            serde_json::from_value(json!({"time": "2026-10-01T12:00:00Z", "actor": "user",
+            "operation_id": "a".repeat(32), "audit_id": "b".repeat(32)}))
+            .unwrap();
+        let plan = plan(command, snapshot, context).unwrap();
+        assert_eq!(plan.versions["ledger"], "v1");
+        assert_eq!(plan.documents[path], document);
+        assert_eq!(plan.receipt.result, json!({"start": "2026-10-01"}));
+        assert_eq!(plan.audit.len(), 1);
+        assert_eq!(
+            plan.audit[0]["message"],
+            format!("Open Cedar\n\nDraft: {}", "a".repeat(32))
+        );
+        assert_eq!(
+            plan.audit[0]["paths"],
+            json!([{"path": path, "status": "modified"}])
+        );
+        assert_eq!(
+            plan.audit[0]["entries"],
+            json!([{"id": "0123456789abcdef", "action": "added", "entry": document[0]}])
+        );
+    }
 
     #[test]
     fn currency_relabel_splits_only_the_selected_opening_account() {

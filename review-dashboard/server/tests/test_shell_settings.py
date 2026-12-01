@@ -7,6 +7,20 @@ from transactions import clean
 
 
 class ShellSettingsTests(Fixture):
+    def test_weekly_schedule_replays_its_revision_after_another_save(self):
+        body = dict(enabled=False, day='Friday', request_id='b'*32)
+        with self.client() as client:
+            saved = client.post('/api/settings/weekly-review', json=body)
+            self.assertEqual(saved.status_code, 200, saved.text)
+            self.assertEqual(read_json(self.view/'ledger.json')['modules']['weeklyReviewDay'], 'Friday')
+            other = client.post('/api/settings/name', json={'name': 'Another fictional ledger'})
+            self.assertEqual(other.status_code, 200, other.text)
+            self.assertEqual(client.post('/api/settings/weekly-review', json=body).json()['commit_id'], saved.json()['commit_id'])
+            refused = client.post('/api/settings/weekly-review', json={**body, 'day': 'Monday'})
+            self.assertEqual(refused.status_code, 409)
+            self.assertEqual(refused.json()['detail'], 'This setup request changed. Check the saved accounts before starting again.')
+            self.assertEqual(self.head(), other.json()['commit_id'])
+
     def test_name_commits_and_preserves_accounts_under_existing_access_rules(self):
         before=(self.ledger/'data/accounts.json').read_bytes()
         with self.client(worker=False) as client:

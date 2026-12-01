@@ -185,6 +185,10 @@ impl SqliteCandidate {
         to_python(py, &self.0.snapshot().map_err(value_error)?)
     }
 
+    fn extension_definitions(&self) -> PyResult<std::collections::BTreeMap<String, String>> {
+        self.0.extension_definitions().map_err(value_error)
+    }
+
     #[pyo3(signature = (command, snapshot, context, *, before_apply=None))]
     fn apply<'py>(
         &mut self,

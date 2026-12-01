@@ -6,9 +6,10 @@ answers statement readings).
 from datetime import date, timedelta
 import json
 import threading
+from unittest import skipIf
 from unittest.mock import patch
 
-from support import Fixture
+from support import FORMAT3, Fixture, format2_only
 from statement_fixtures import statement_pdf
 from cited_statement_fixtures import answer, file_bytes
 from store import dump, entries, load, read_json
@@ -48,9 +49,6 @@ class FirstRun(Fixture):
         self.jj('commit', '-m', 'Fresh fictional ledger')
         self.jj('bookmark', 'set', 'main', '-r', '@-')
 
-    def description(self):
-        return self.jj('log', '-r', '@-', '--no-graph', '-T', 'description')
-
     def test_about_and_opening_balances_are_two_verified_commits(self):
         manifest = read_json(self.ledger/'ledger.json'); manifest['auditStart'] = {'after': self.jj('log', '-r', '@-', '--no-graph', '-T', 'commit_id')}
         dump(self.ledger/'ledger.json', manifest)
@@ -60,10 +58,10 @@ class FirstRun(Fixture):
             self.assertEqual(client.get('/api/setup').json(), dict(fresh=True, accounts=[]))
             response = client.post('/api/setup/about', json=dict(name='Jordan Lee', currency='USD'))
             self.assertEqual(response.status_code, 200, response.text)
-            manifest = read_json(self.ledger / 'ledger.json')
+            manifest = read_json(self.view / 'ledger.json')
             self.assertEqual((manifest['name'], manifest['defaultCurrency']), ('Jordan Lee', 'USD'))
-            self.assertIn('Set name and main currency in first run', self.description())
-            self.assertTrue(clean(self.ledger))
+            self.assertIn('Set name and main currency in first run', self.last_change())
+            self.assertTrue(self.ledger_clean())
             unchanged = client.post('/api/setup/about', json=dict(name='Jordan Lee', currency='USD')).json()
             self.assertTrue(unchanged['unchanged'])
             today = date.today().isoformat()
@@ -76,10 +74,11 @@ class FirstRun(Fixture):
             self.assertEqual(response.status_code, 200, response.text)
             self.assertTrue(client.app.state.data_refresh.wait_idle(30))
             self.assertFalse(client.app.state.data_refresh.status()['data_stale'])
-            self.assertIn('Record opening balances for 5 accounts in first run', self.description())
-            self.assertTrue(clean(self.ledger))
-            documents = load(self.ledger)
-            declared = documents[self.ledger / 'data/accounts.json']
+            self.assertIn('Record opening balances for 5 accounts in first run', self.last_change())
+            self.assertTrue(self.ledger_clean())
+            view = self.view
+            documents = load(view)
+            declared = documents[view / 'data/accounts.json']
             self.assertEqual(declared['accounts']['Assets:Bank:Meadow Savings'], dict(kind='bank', currency='EUR', label='Meadow Savings', aliases=['meadow savings'], statement=None))
             self.assertEqual(declared['accounts']['Assets:People:Casey Morgan']['kind'], 'person')
             self.assertIn('Assets:Cash', declared['accounts'])
@@ -90,10 +89,11 @@ class FirstRun(Fixture):
             self.assertEqual(opened['Assets:Bank:Meadow Savings']['assert'], dict(amount='4650.00', commodity='EUR'))
             self.assertEqual(opened['Assets:People:Casey Morgan']['amount'], '-75.00')
             self.assertTrue(all(e['date'] == today for e in entries(documents)))
-            self.assertEqual(read_json(self.ledger / 'ledger.json')['startDate'], today)
-            from audit_changes import unrecorded
-            self.assertEqual(unrecorded(self.ledger, records(self.ledger)), [])
-            change = next(r for r in records(self.ledger) if r['kind'] == 'change' and r['entries'])
+            self.assertEqual(read_json(view / 'ledger.json')['startDate'], today)
+            if not FORMAT3:
+                from audit_changes import unrecorded
+                self.assertEqual(unrecorded(view, records(view)), [])
+            change = next(r for r in records(view) if r['kind'] == 'change' and r['entries'])
             self.assertEqual(len(change['entries']), 5)
             self.assertTrue(all(e['action'] == 'added' for e in change['entries']))
             # Setup is over once entries exist: every first-run write refuses.
@@ -109,6 +109,7 @@ class FirstRun(Fixture):
         with self.client(worker=False) as client:
             first=client.post('/api/setup/opening',json=body)
             self.assertEqual(first.status_code,200,first.text)
+            self.assertEqual(client.post('/api/settings/name', json={'name': 'Another fictional ledger'}).status_code, 200)
             before=self.bytes()
             replay=client.post('/api/setup/opening',json=body)
             self.assertEqual(replay.status_code,200,replay.text)
@@ -117,14 +118,16 @@ class FirstRun(Fixture):
             self.assertEqual(read.status_code,200,read.text)
             self.assertEqual(read.json()['commit_id'],first.json()['commit_id'])
             changed={**body,'accounts':[dict(kind='bank',label='Other',currency='USD',balance='20.00')]}
-            self.assertEqual(client.post('/api/setup/opening',json=changed).status_code,409)
+            refused = client.post('/api/setup/opening', json=changed)
+            self.assertEqual(refused.status_code, 409)
+            self.assertEqual(refused.json()['detail'], 'This setup request changed. Check the saved accounts before starting again.')
             self.assertEqual(self.bytes(),before)
 
     def test_refused_openings_leave_the_ledger_unchanged(self):
         today = date.today()
         good = dict(kind='bank', label='Alder Checking', currency='USD', balance='10.00')
-        before = self.bytes()
         with self.client(worker=False) as client:
+            before = self.bytes()
             for start, rows, message in [
                 ((today + timedelta(days=3)).isoformat(), [good], 'future'),
                 ('not-a-date', [good], 'calendar date'),
@@ -144,8 +147,9 @@ class FirstRun(Fixture):
             for body in [dict(name='', currency='USD'), dict(name='Jordan\nLee', currency='USD'), dict(name='Jordan', currency='usd')]:
                 self.assertEqual(client.post('/api/setup/about', json=body).status_code, 409)
         self.assertEqual(self.bytes(), before)
-        self.assertTrue(clean(self.ledger))
+        self.assertTrue(self.ledger_clean())
 
+    @format2_only('format2-transaction')
     def test_verification_failure_rolls_back_every_file(self):
         before = self.bytes()
         import subprocess
@@ -158,19 +162,27 @@ class FirstRun(Fixture):
 
     def test_accounts_declared_earlier_are_opened_without_declaring_them_again(self):
         import setup_ledger
-        changes, account = setup_ledger.account_changes(self.ledger, kind='bank', label='Alder Checking', currency='USD', aliases=['checking'])
+        changes, account = setup_ledger.account_changes(self.ledger, kind='bank', label='Alder Checking',
+                                                        currency='USD', aliases=['checking'])
         for path, value in changes.items():
             dump(path, value)
         self.checkpoint('Account declared from the command line')
-        with self.client(worker=False) as client:
+        with self.client() as client:
             self.assertEqual(client.get('/api/setup').json(), dict(fresh=True, accounts=[account]))
             mismatch = client.post('/api/setup/opening', json=dict(start=date.today().isoformat(), accounts=[dict(kind='bank', label='Alder Checking', currency='EUR', balance='5')]))
             self.assertEqual(mismatch.status_code, 409)
             self.assertIn('already a bank account in USD', mismatch.json()['detail'])
             response = client.post('/api/setup/opening', json=dict(start=date.today().isoformat(), accounts=[dict(kind='bank', label='Alder Checking', currency='USD', balance='5')]))
             self.assertEqual(response.status_code, 200, response.text)
-        declared = read_json(self.ledger / 'data/accounts.json')['accounts'][account]
+        declared = read_json(self.view / 'data/accounts.json')['accounts'][account]
         self.assertEqual(declared['aliases'], ['checking'])
+
+    def test_first_run_import_remains_gated(self):
+        with self.client(worker=False) as client:
+            before = self.head()
+            response = client.post('/api/setup/import', json={'sessions': ['a'*32]})
+            self.assertEqual(response.status_code, 409 if FORMAT3 else 404, response.text)
+            self.assertEqual(self.head(), before)
 
     def work(self, client, rounds=20):
         sessions = client.app.state.statements
@@ -183,6 +195,7 @@ class FirstRun(Fixture):
         self.assertEqual(response.status_code, 201, response.text)
         return response.json()['id']
 
+    @skipIf(FORMAT3, 'Format 3 first-run statement import is closed')
     def test_import_creates_accounts_reads_files_and_applies_each_statement_in_order(self):
         january = card_pdf('USD', '2026-01-01', '2026-01-28', 0, [('2026-01-03', 'Paper Kite Market', '12.40'), ('2026-01-09', 'Copper Finch Cafe', '8.60')], 'LJ')
         february = card_pdf('USD', '2026-01-29', '2026-02-28', 21.00, [('2026-02-04', 'Lantern Printworks', '30.00')], 'LF')
@@ -201,7 +214,7 @@ class FirstRun(Fixture):
             self.assertEqual(card.status_code, 201, card.text)
             card = card.json()['account']
             self.assertEqual(card, 'Liabilities:Credit Cards:Lumen Card')
-            self.assertIn('Add Lumen Card account (USD) in first run', self.description())
+            self.assertIn('Add Lumen Card account (USD) in first run', self.last_change())
             again = client.post('/api/setup/accounts', json=dict(kind='card', label='Lumen Card', currency='USD'))
             self.assertIn('already exists', again.json()['detail'])
             # A mismatching assignment never starts a reading.
@@ -239,6 +252,7 @@ class FirstRun(Fixture):
         self.assertTrue(all(d.get('by') == 'first run' and d['action'] == 'pending' for r in audit for d in r['decisions']))
         self.assertTrue(clean(self.ledger))
 
+    @skipIf(FORMAT3, 'Format 3 first-run statement import is closed')
     def test_several_imports_rejoin_on_check_completion_without_a_maintenance_wait(self):
         from datetime import datetime, timezone
         from dataclasses import replace
@@ -305,6 +319,7 @@ class FirstRun(Fixture):
                 hold[0] = False
                 for release in releases:release.set()
 
+    @skipIf(FORMAT3, 'Format 3 first-run statement import is closed')
     def test_agent_reading_in_another_currency_waits_and_is_reused_for_the_right_account(self):
         self.set_answers(answer('EUR'))
         with self.client(worker=False) as client:
@@ -338,6 +353,7 @@ class FirstRun(Fixture):
             self.assertEqual(client.get(f'/api/statements/{identity}').json()['state'], 'applied')
         self.assertTrue(clean(self.ledger))
 
+    @skipIf(FORMAT3, 'Format 3 first-run statement import is closed')
     def test_replanning_never_asks_the_agent(self):
         self.set_answers(answer('USD'))
         with self.client(worker=False) as client:

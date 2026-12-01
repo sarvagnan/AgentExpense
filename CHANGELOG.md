@@ -16,6 +16,7 @@ that fails and keep its output.
 
 - `make test-server-format3` (`EXPENSES_TEST_FORMAT=3`) runs the server suite with every test ledger activated as format 3, and `BROWSER_LEDGER_FORMAT=3` (the Browsers workflow's `ledger_format` input) activates each browser case's ledger before its server starts. Format 2 remains the default.
 - Format 3 save seam (`scripts/ledger/ledger_writer.py`): rename and time limits that affect no items save on an activated ledger through one checked path (replay by intake key, runtime pins, a bounded evidence wait with the GIL released, background publication of the new revision); every other action still refuses before any side effect and its queued items stay pending; frozen format 2 files and jj history refuse reads after activation; `upgrade_ledger --to 3` refuses without `--disposable` until every action can save; `bench_format3.py` and `save_baseline.py` measure format 3 save cost and record a format 2 before/after baseline.
+- Activated format 3 ledgers can save first-run details and opening balances, declare accounts, change currencies and set the weekly review schedule. First-run statement import remains unavailable.
 
 ## [0.2.9] - 2026-11-30
 

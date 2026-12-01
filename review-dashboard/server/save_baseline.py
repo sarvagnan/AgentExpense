@@ -3,8 +3,9 @@
 Records a format 2 save baseline to compare one application tree with another.
 
 Runs `bench_save`'s representative saves (Add, Hand add, Edit, Delete, Restore, bill,
-statement Apply, review, rename) plus time limits once, through the real server of
-the tree given by --app, on a small generated fictional ledger in /tmp. It writes
+statement Apply, review, rename) and time limits on a generated ledger in /tmp. It
+also runs first-run and settings saves on a fresh ledger. Both use the real server
+from the tree given by --app and fictional data only. The driver writes
 normalized commit messages, audit lines, store documents, save timing phase names,
 the journal, four hledger reports and dashboard JSON (without meta.generatedAt).
 IDs and clock times are replaced by first-seen placeholders. Compare two runs with
@@ -15,6 +16,8 @@ IDs and clock times are replaced by first-seen placeholders. Compare two runs wi
 Set EXPENSES_CORE=0 for the Python reference planners.
 """
 import argparse
+from contextlib import ExitStack
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -49,8 +52,6 @@ def main(argv=None):
     app = args.app.resolve()
     sys.path[:0] = [str(app / 'review-dashboard/server'), str(app / 'scripts'), str(app / 'scripts/ledger')]
     from bench_save import Bench
-    from compare_outputs import dashboard_outputs, normalize
-    from contextlib import ExitStack
 
     root = Path(tempfile.mkdtemp(prefix='agentexpense-baseline-', dir='/tmp'))
     os.environ['BENCH_SKIP_BILL'] = '0'
@@ -90,7 +91,47 @@ def main(argv=None):
     bench.build = build
     bench.run()
 
-    ledger, out, norm = bench.ledger, args.out, Normalizer()
+    capture(bench, start_change, args.out)
+    setup_saves(app, bench, args.out / 'setup')
+    subprocess.run(['rm', '-rf', str(root)], check=True)
+    print(f'Format 2 saves recorded in {args.out}')
+
+
+def setup_saves(app, bench, out):
+    from bench_save import Bench
+
+    fresh = Bench(bench.root / 'setup', None, 1, None)
+    fresh.ledger = fresh.root / 'ledger'
+    fresh.root.mkdir()
+    subprocess.run([sys.executable, str(app / 'scripts/setup/new_ledger.py'), '--dir', str(fresh.ledger),
+                    '--name', 'Fictional baseline', '--currency', 'INR', '--vcs', 'jj'], check=True)
+    fresh.settings = replace(bench.settings, ledger=fresh.ledger, dashboard_data=fresh.root / 'dashboard',
+                             state_dir=fresh.root / 'state')
+    start = jj(fresh.ledger, 'log', '-r', 'main', '--no-graph', '-T', 'commit_id')
+    checking = dict(kind='bank', label='Fictional Checking', currency='USD')
+    with ExitStack() as stack:
+        fresh.start(stack)
+        for path, body, status, kind in (
+            ('/api/setup/about', dict(name='Fictional setup', currency='USD'), 200, 'settings'),
+            ('/api/setup/accounts', checking, 201, 'settings'),
+            ('/api/setup/opening', dict(start='2026-11-07', operation_id='a'*32,
+                                        accounts=[dict(checking, balance='42.00')]), 200, 'settings'),
+            ('/api/settings/default-currency', dict(currency='EUR'), 200, 'settings'),
+            ('/api/accounts/currency', dict(account='Assets:Bank:Fictional Checking', currency='EUR'), 200, 'settings'),
+            ('/api/accounts', dict(kind='card', name='Fictional Card', currency='GBP'), 201, 'settings'),
+            ('/api/settings/weekly-review', dict(enabled=False, day='Friday', request_id='b'*32), 200,
+             'weekly-review-schedule'),
+        ):
+            since = len(fresh.lines)
+            fresh.ok(fresh.client.post(path, json=body), status)
+            fresh.record(path, 0, {kind}, since)
+    capture(fresh, start, out)
+
+
+def capture(bench, start_change, out):
+    from compare_outputs import dashboard_outputs, normalize
+
+    ledger, norm = bench.ledger, Normalizer()
     out.mkdir(parents=True, exist_ok=False)
     template = 'description ++ "\\n----\\n"'
     (out / 'messages.txt').write_text(norm(jj(ledger, 'log', '-r', f'{start_change}::main ~ {start_change}', '--no-graph',
@@ -111,8 +152,6 @@ def main(argv=None):
         scratch = Path(stack.enter_context(tempfile.TemporaryDirectory(dir='/tmp')))
         dashboard = normalize(dashboard_outputs(ledger, scratch, environment={'DASHBOARD_TODAY': '2026-11-07'}), ())
         (out / 'dashboard.json').write_text(norm(json.dumps(dashboard, indent=1, sort_keys=True, ensure_ascii=False)) + '\n')
-    subprocess.run(['rm', '-rf', str(root)], check=True)
-    print(f'{len(bench.lines)} saves recorded in {out}')
 
 
 def jj(ledger, *args):

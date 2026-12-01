@@ -1300,11 +1300,18 @@ def weekly_review_issue(body: dict | None = None):
                                 suggestion_id=suggestion['id'], target=suggestion['target'], saved=baseline['entry']['description']))
 
 
-async def host(scope, receive, send):
-    """Mark this host's own controls, so format 3 admission does not treat them as ledger saves."""
-    if scope['type'] == 'http' and '/__test/' in scope['path']:
-        scope = {**scope, 'fixture_control': True}
-    await app(scope, receive, send)
+class FixtureControl:
+    """Mark this host's own controls, so format 3 admission does not treat them as ledger saves.
+    Outermost middleware, so `app` stays the FastAPI app that tests take from uvicorn.run."""
+
+    def __init__(self, inner):
+        self.inner = inner
+
+    async def __call__(self, scope, receive, send):
+        if scope['type'] == 'http' and '/__test/' in scope['path']:
+            scope = {**scope, 'fixture_control': True}
+        await self.inner(scope, receive, send)
 
 
-uvicorn.run(host,host='127.0.0.1',port=settings.port,log_level='warning',timeout_keep_alive=900)
+app.add_middleware(FixtureControl)
+uvicorn.run(app,host='127.0.0.1',port=settings.port,log_level='warning',timeout_keep_alive=900)

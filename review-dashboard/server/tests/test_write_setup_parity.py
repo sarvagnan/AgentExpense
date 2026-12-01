@@ -8,8 +8,10 @@ import shutil
 import sys
 from types import SimpleNamespace
 from uuid import UUID
+from unittest import skipUnless
 from unittest.mock import patch
 
+from support import FORMAT3, Fixture
 from write_parity import OPERATION, WriteParity, files
 from currency_settings import SettingsRecords, create_account, update_currency, update_name, update_weekly_review
 from first_run import add_account, save_about, save_opening, setup_ledger
@@ -23,6 +25,26 @@ from transactions import Transaction, jj
 from write_commands import versions
 
 PERSONA_SENSITIVE = True
+
+
+class Format3AccountIntake(Fixture):
+    @skipUnless(FORMAT3, 'Format 3 has native intake receipts')
+    def test_intake_replays_the_account_and_refuses_a_different_spec(self):
+        from format3_store import connect
+        from rules_service import digest
+
+        intake = ('a'*32, 'b'*32)
+        with self.client(worker=False):
+            result = create_account(self.settings, 'card', 'Fictional Intake Card', 'EUR', intake=intake)
+            again = create_account(self.settings, 'card', ' Fictional Intake Card ', 'EUR', intake=intake)
+            self.assertEqual(again['commit_id'], result['commit_id'])
+            with self.assertRaisesRegex(ValueError, 'This setup request changed'):
+                create_account(self.settings, 'card', 'Fictional Intake Card', 'GBP', intake=intake)
+            intake_digest = digest([*intake, 'account'])
+            receipt, = connect(self.ledger).receipts(intake_digest[:32])
+            self.assertEqual(receipt['request_hash'], digest([intake_digest, 'card', 'Fictional Intake Card', 'EUR']))
+            self.assertEqual(receipt['result']['account'], result['account'])
+            self.assertEqual(self.head(), result['commit_id'])
 
 
 class NameWriteParity(WriteParity):

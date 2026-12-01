@@ -9,12 +9,15 @@ import sys
 from settings import APPLICATION
 from transactions import Transaction, clean, jj, refresh
 from ledger_lock import ledger_lock, LOCK_FD_ENV
+from ledger_manifest import activated
 sys.path.insert(0, str(APPLICATION / 'scripts/ledger'))
 # The shared module uses a distinct name to avoid importing this API module again.
 from account_currency import currency_changes
 from store import commodities, commodity_directive, dump, read_json
 from setup_writes import change_context, documents_at, plan_setup
 from write_format2 import planner
+
+SETUP_REQUEST_CHANGED = 'This setup request changed. Check the saved accounts before starting again.'
 
 
 class SettingsRecords:
@@ -60,7 +63,8 @@ def current_settings(settings, account=None):
 
 
 def update_currency(settings, code, account=None):
-    return update_settings(settings, lambda inputs: currency_changes(settings.ledger, code, account, inputs=inputs),
+    return update_settings(settings, lambda inputs, session=None: currency_changes(
+        settings.ledger, code, account, inputs=inputs, session=session),
                            dict(currency=code, account=account),
                            f"Change {'account ' + account if account else 'default'} currency to {code}")
 
@@ -119,14 +123,15 @@ def update_weekly_review(settings, enabled, day, operation_id, today):
     from ledger_manifest import manifest_schema, validate_manifest
     path = settings.ledger / 'ledger.json'
 
-    def changes(inputs):
-        manifest = read_json(path)
+    def changes(inputs, session=None):
+        from copy import deepcopy
+        manifest = deepcopy(session.documents()['ledger.json']) if session else read_json(path)
         modules = manifest.setdefault('modules', {})
         activating = enabled and not modules.get('weeklyReview')
         enabled_on = today() if activating else None
-        if (planner() and isinstance(enabled, bool) and isinstance(day, str)
+        if ((session or planner()) and isinstance(enabled, bool) and isinstance(day, str)
                 and (not activating or isinstance(enabled_on, str))):
-            native = plan_setup(settings.ledger, 'schedule', {path: manifest}, versions=inputs.read, expected=inputs.expected,
+            native = plan_setup(settings.ledger, 'schedule', {path: manifest}, inputs=inputs, session=session,
                                 enabled=enabled, day=day, enabled_on=enabled_on)
             if native:
                 def checked(plan):
@@ -168,7 +173,35 @@ def account_details(settings, account):
 def update_settings(settings, get_changes, result, description, operation_id=None, request_hash=None, *, plan=None):
     from save_timing import operation
     with operation('settings'):
+        if activated(settings.ledger):
+            return update_settings_format3(settings, get_changes, result, description, operation_id, request_hash)
         return _update_settings(settings, get_changes, result, description, operation_id, request_hash, plan)
+
+
+def update_settings_format3(settings, get_changes, result, description, operation_id, request_hash):
+    from audit import stamp
+    from format3_server import after_commit
+    from ledger_writer import LedgerWriter
+    from save_timing import step
+
+    if operation_id and (not isinstance(operation_id, str) or not re.fullmatch(r'[0-9a-f]{32}', operation_id)):
+        raise ValueError('Invalid settings record identity')
+    operation = operation_id or secrets.token_hex(16)
+    key = request_hash or operation
+    with LedgerWriter(settings.ledger, post_commit=(after_commit(settings),)).session() as session:
+        if operation_id and (previous := session.prior(operation, key, mismatch=SETUP_REQUEST_CHANGED)) is not None:
+            return session.committed(previous)
+        changes = get_changes(None, session)
+        if not changes:
+            current = session.revision
+            return session.committed(dict(result, commit_id=current), current=current)
+        save = session.plan(
+            'setup', dict(action='commit_settings', description=description, result=result,
+                          documents={path.relative_to(settings.ledger).as_posix(): value for path, value in changes.items()}),
+            lambda: dict(versions=session.versions('ledger'), documents=session.documents()),
+            lambda: change_context('user', stamp(), operation), key=key)
+        with step('commit'):
+            return save()
 
 
 def _update_settings(settings, get_changes, result, description, operation_id, request_hash, plan):
@@ -183,7 +216,7 @@ def _update_settings(settings, get_changes, result, description, operation_id, r
             if path.exists():
                 previous=json.loads(path.read_text())
                 if previous.get('request_hash')!=request_hash:
-                    raise ValueError('This setup request changed. Check the saved accounts before starting again.')
+                    raise ValueError(SETUP_REQUEST_CHANGED)
                 if previous.get('committed_result'):
                     return refresh(settings,previous['committed_result'])
         draft = dict(id=operation_id or secrets.token_hex(16))
@@ -245,7 +278,7 @@ def commit_settings(transaction, fd, changes, result, message, *, audit_row=None
     return result
 
 
-def create_account(settings, kind, name, currency):
+def create_account(settings, kind, name, currency, *, intake=None):
     from transactions import reject_invisible
     reject_invisible(name)
     name = name.strip()
@@ -259,13 +292,13 @@ def create_account(settings, kind, name, currency):
         raise ValueError('Choose an account kind')
     account = parents[kind] + ':' + name
 
-    def changes(inputs):
+    def changes(inputs, session=None):
         path = settings.ledger / 'data/accounts.json'
-        declared = read_json(path)
+        declared = session.documents()['data/accounts.json'] if session else read_json(path)
         metadata = dict(kind=kind, currency=currency, label=name, aliases=[name.lower()], statement=None)
-        if planner():
+        if session or planner():
             directive = commodity_directive(currency) if currency not in commodities(declared) else None
-            native = plan_setup(settings.ledger, 'declare', {path: declared}, versions=inputs.read, expected=inputs.expected,
+            native = plan_setup(settings.ledger, 'declare', {path: declared}, inputs=inputs, session=session,
                                 account=account, metadata=metadata, directive=directive, mode='dashboard')
             if native:
                 return native(lambda plan: documents_at(settings.ledger, plan))
@@ -276,11 +309,29 @@ def create_account(settings, kind, name, currency):
             declared['commodities'].append(commodity_directive(currency))
         return {path: declared}
 
-    return update_settings(settings, changes, dict(account=account, currency=currency), f'Add {name} account ({currency})')
+    identity = key = None
+    if intake is not None and activated(settings.ledger):
+        from rules_service import digest
+        intake_digest = digest([*intake, 'account'])
+        identity = intake_digest[:32]  # Native operation IDs are 32 hex characters.
+        key = digest([intake_digest, kind, name, currency])
+    return update_settings(settings, changes, dict(account=account, currency=currency),
+                           f'Add {name} account ({currency})', identity, key)
 
 
 def setup_operation(settings, identity):
     """Read or recover an identified opening transaction without resubmitting it."""
+    if activated(settings.ledger):
+        from format3_server import after_commit
+        from ledger_writer import LedgerWriter, receipt_result
+
+        if not re.fullmatch(r'[0-9a-f]{32}', identity):
+            raise ValueError('Invalid settings record identity')
+        with LedgerWriter(settings.ledger, post_commit=(after_commit(settings),)).session() as session:
+            for row in session.store.receipts(identity):
+                if row['kind'] == 'format3' and 'start' in row['result'] and 'accounts' in row['result']:
+                    return session.committed(receipt_result(row))
+        return None
     records=SettingsRecords(settings.ledger)
     with ledger_lock(settings.ledger):
         path=records.folder(identity)/'record.json'

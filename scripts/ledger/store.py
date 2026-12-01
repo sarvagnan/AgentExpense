@@ -355,13 +355,13 @@ def extension_mismatch(documents: dict[Path, Any], root: Path, listed: list[str]
                          'NAME=' + (sorted(names)[0] if names else '<name>'))
 
 
-def validate(documents: dict[Path, Any], root: Path = ROOT) -> dict[Path, Any]:
+def validate(documents: dict[Path, Any], root: Path = ROOT, *, manifest=None, models=None) -> dict[Path, Any]:
     """Validate every document against the models, then the checks that span documents.
 
     Returns each document's validated model, so a caller can serialise it (``canonical``)
     without validating it again."""
-    manifest = read_manifest(root)
-    models = ledger_models(root)
+    manifest = read_manifest(root) if manifest is None else manifest
+    models = ledger_models(root) if models is None else models
     extension_mismatch(documents, root, list(manifest['extensions']))
     parsed = {}
     for path, document in documents.items():

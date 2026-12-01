@@ -14,20 +14,25 @@ def check_code(code):
         raise ValueError('Currency must be a three-letter uppercase code')
 
 
-def currency_changes(root, code, account=None, *, native=True, inputs=None):
+def currency_changes(root, code, account=None, *, native=True, inputs=None, session=None):
     if account is None:
         check_code(code)
     path = root / 'ledger.json'
-    if inputs is None and native and planner():
+    if session is None and inputs is None and native and planner():
         inputs = WriteInputs(lambda: store_versions(root))
-    documents = load(root)
-    manifest = read_json(path)
-    if inputs and native and planner():
+    documents = session.absolute_documents() if session else load(root)
+    manifest = documents[path] if session else read_json(path)
+    if session:
+        current = manifest['defaultCurrency'] if account is None else (
+            documents[root / 'data/accounts.json']['accounts'].get(account, {}).get('currency'))
+        if current is not None and code == current:
+            return {}
+    if session or (inputs and native and planner()):
         snapshot = {path: manifest}
         if account is not None:
             snapshot.update(documents)
             snapshot[Path('commodity_symbols')] = sorted(commodities(documents[root / 'data/accounts.json']))
-        native = plan_setup(root, 'currency', snapshot, versions=inputs.read, expected=inputs.expected, code=code, account=account)
+        native = plan_setup(root, 'currency', snapshot, inputs=inputs, session=session, code=code, account=account)
         if native:
             return native(lambda plan: documents_at(root, plan))
     documents = deepcopy(documents)
