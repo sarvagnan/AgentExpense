@@ -3,18 +3,45 @@ from decimal import Decimal
 from copy import deepcopy
 from pathlib import Path
 import re
+from subprocess import CalledProcessError
 from store import commodities, commodity_directive, load, read_json
 from setup_writes import documents_at, plan_setup
-from write_commands import store_versions
+from write_commands import store_versions, working_copy
 from write_format2 import WriteInputs, planner
 
 
+CURRENCY_CODE = re.compile(r'[A-Z]{3}')
+
+
 def check_code(code):
-    if not isinstance(code, str) or not re.fullmatch(r'[A-Z]{3}', code):
+    if not isinstance(code, str) or not CURRENCY_CODE.fullmatch(code):
         raise ValueError('Currency must be a three-letter uppercase code')
 
 
-def currency_changes(root, code, account=None, *, native=True, inputs=None, session=None):
+def can_skip_currency_change(root, baseline=None):
+    """Check for a clean published baseline under the ledger lock."""
+    if baseline is None:
+        repository = root / '.jj'
+        if not repository.is_dir() or repository.is_symlink():
+            return False
+        try:
+            baseline = working_copy(root)
+        except (OSError, ValueError, CalledProcessError):
+            return False
+    if not baseline['empty'] or baseline['parents'] != [baseline['main']]:
+        return False
+    drafts = root / 'drafts'
+    journals = (
+        '*/transaction.json', '*/audit-*.json',
+        'corrections/*/transaction.json', 'retention/*/transaction.json', 'review/*/transaction.json',
+        'rules/*/transaction.json', 'settings/*/transaction.json', 'statements/*/transaction.json',
+        'weekly-review/owner-transaction.json', 'weekly-review/*/*/transaction.json',
+    )
+    return not any(path for pattern in journals for path in drafts.glob(pattern))
+
+
+def currency_changes(root, code, account=None, *, native=True, inputs=None, session=None, skip_unchanged=False):
+    """Return changed documents, or None for an unchanged settings request."""
     if account is None:
         check_code(code)
     path = root / 'ledger.json'
@@ -22,11 +49,11 @@ def currency_changes(root, code, account=None, *, native=True, inputs=None, sess
         inputs = WriteInputs(lambda: store_versions(root))
     documents = session.absolute_documents() if session else load(root)
     manifest = documents[path] if session else read_json(path)
-    if session:
+    if session or skip_unchanged:
         current = manifest['defaultCurrency'] if account is None else (
             documents[root / 'data/accounts.json']['accounts'].get(account, {}).get('currency'))
-        if current is not None and code == current:
-            return {}
+        if current is not None and code == current and (session or CURRENCY_CODE.fullmatch(current)):
+            return None
     if session or (inputs and native and planner()):
         snapshot = {path: manifest}
         if account is not None:

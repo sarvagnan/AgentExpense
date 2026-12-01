@@ -582,8 +582,10 @@ class AshaSetupParity(WriteParity):
         self.assertEqual(len(observed['messages']), 1)
 
     def test_default_currency(self):
-        observed = self.compare_write(save_default, plans=2)
-        self.assertEqual(observed['result']['currency'], 'EUR')
+        current = read_json(self.ledger / 'ledger.json')['defaultCurrency']
+        currency = 'GBP' if current == 'EUR' else 'EUR'
+        observed = self.compare_write(lambda settings: update_currency(settings, currency), plans=2)
+        self.assertEqual(observed['result']['currency'], currency)
         self.assertEqual(len(observed['messages']), 1)
 
     def test_cli_setup_and_format_stage_without_audit(self):

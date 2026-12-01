@@ -12,7 +12,7 @@ from ledger_lock import ledger_lock, LOCK_FD_ENV
 from ledger_manifest import activated
 sys.path.insert(0, str(APPLICATION / 'scripts/ledger'))
 # The shared module uses a distinct name to avoid importing this API module again.
-from account_currency import currency_changes
+from account_currency import can_skip_currency_change, currency_changes
 from store import commodities, commodity_directive, dump, read_json
 from setup_writes import change_context, documents_at, plan_setup
 from write_format2 import planner
@@ -63,10 +63,14 @@ def current_settings(settings, account=None):
 
 
 def update_currency(settings, code, account=None):
-    return update_settings(settings, lambda inputs, session=None: currency_changes(
-        settings.ledger, code, account, inputs=inputs, session=session),
+    def changes(inputs, session=None, *, skip_unchanged=False):
+        return currency_changes(settings.ledger, code, account, inputs=inputs, session=session,
+                                skip_unchanged=skip_unchanged)
+
+    return update_settings(settings, changes,
                            dict(currency=code, account=account),
-                           f"Change {'account ' + account if account else 'default'} currency to {code}")
+                           f"Change {'account ' + account if account else 'default'} currency to {code}",
+                           check_unchanged=True)
 
 
 def update_name(settings, name):
@@ -170,12 +174,13 @@ def account_details(settings, account):
                 openingBalance=format(opening, 'f') if reason is None else None)
 
 
-def update_settings(settings, get_changes, result, description, operation_id=None, request_hash=None, *, plan=None):
+def update_settings(settings, get_changes, result, description, operation_id=None, request_hash=None, *,
+                    plan=None, check_unchanged=False):
     from save_timing import operation
     with operation('settings'):
         if activated(settings.ledger):
             return update_settings_format3(settings, get_changes, result, description, operation_id, request_hash)
-        return _update_settings(settings, get_changes, result, description, operation_id, request_hash, plan)
+        return _update_settings(settings, get_changes, result, description, operation_id, request_hash, plan, check_unchanged)
 
 
 def update_settings_format3(settings, get_changes, result, description, operation_id, request_hash):
@@ -204,7 +209,7 @@ def update_settings_format3(settings, get_changes, result, description, operatio
             return save()
 
 
-def _update_settings(settings, get_changes, result, description, operation_id, request_hash, plan):
+def _update_settings(settings, get_changes, result, description, operation_id, request_hash, plan, check_unchanged):
     records = SettingsRecords(settings.ledger)
     with ledger_lock(settings.ledger) as fd:
         for folder in records.root.iterdir():
@@ -231,9 +236,16 @@ def _update_settings(settings, get_changes, result, description, operation_id, r
                                        plan['message'], audit_row=plan['audit'][0])
             result = native(persist)
         else:
-            changes = get_changes(transaction.inputs)
-            if operation_id: draft['request_hash']=request_hash
-            result = commit_settings(transaction, fd, changes, result, f"{description}\n\n{transaction.marker}")
+            if check_unchanged and can_skip_currency_change(settings.ledger, transaction.baseline):
+                changes = get_changes(transaction.inputs, skip_unchanged=True)
+            else:
+                changes = get_changes(transaction.inputs)
+            if changes is None:
+                transaction.check_inputs()
+                result = dict(result, commit_id=transaction.baseline['main'])
+            else:
+                if operation_id: draft['request_hash']=request_hash
+                result = commit_settings(transaction, fd, changes, result, f"{description}\n\n{transaction.marker}")
     return refresh(settings, result)
 
 

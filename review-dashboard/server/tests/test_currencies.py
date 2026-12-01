@@ -2,13 +2,16 @@
 from copy import deepcopy
 from decimal import Decimal
 import json
+import os
 import subprocess
+import sys
 import threading
-from unittest import skipIf, skipUnless
+from unittest import skipIf
 from unittest.mock import patch
-from support import FORMAT3, Fixture, format2_only, ready, entry as store_entry, posting, meta
+from support import FORMAT3, SERVER, Fixture, format2_only, ready, entry as store_entry, posting, meta
 from transactions import to_store, check, ProposalError, clean
 from store import dump, load, read_json, entries
+from setup_writes import plan_setup
 from statement_pdf import parse_text, account_currency
 from statement_fixtures import TEXT, statement_pdf
 from statements import Statements
@@ -102,8 +105,7 @@ class CurrencyTests(Fixture):
             response=client.post('/api/accounts/currency',json={'account':BANK,'currency':'EUR'})
             self.assertEqual(response.status_code,409);self.assertIn('fixed by transaction',response.text)
 
-    @skipUnless(FORMAT3, 'Format 3 currency setters are idempotent')
-    def test_currency_retries_keep_the_current_revision_and_shared_opening_postings(self):
+    def seed_shared_opening(self):
         self.setup_currencies()
         equity = 'Equity:Opening Balances'
         opening = store_entry('1'*16, '2026-10-01', 'Shared opening', [
@@ -113,6 +115,9 @@ class CurrencyTests(Fixture):
         dump(self.ledger/'data/expenses/2026.json', [opening])
         self.checkpoint('Shared opening in two currencies')
 
+    def test_currency_retries_keep_the_current_revision_and_shared_opening_postings(self):
+        self.seed_shared_opening()
+        settings_records = self.ledger / 'drafts/settings'
         with self.client(worker=False) as client:
             for route, body in (
                 ('/api/accounts/currency', dict(account=TRAVEL, currency='USD')),
@@ -126,7 +131,8 @@ class CurrencyTests(Fixture):
                     self.assertNotEqual(current, previous)
                     self.assertEqual(first.json()['commit_id'], current)
                     before = self.bytes()
-                    with patch('ledger_writer.Session.compute', side_effect=AssertionError('Retry planned a currency change')):
+                    records = sorted(settings_records.rglob('*'))
+                    with patch('account_currency.plan_setup', wraps=plan_setup) as plan:
                         retry = client.post(route, json=body)
                     self.assertEqual(retry.status_code, 200, retry.text)
                     self.assertEqual(retry.json()['commit_id'], current)
@@ -134,9 +140,44 @@ class CurrencyTests(Fixture):
                     self.assertEqual(retry.json()['account'], body.get('account'))
                     self.assertEqual(self.head(), current)
                     self.assertEqual(self.bytes(), before)
+                    self.assertEqual(sorted(settings_records.rglob('*')), records)
+                    plan.assert_not_called()
             saved = entries(load(self.view))[0]['postings']
             self.assertEqual([(p['commodity'], p['amount']) for p in saved],
                              [('USD', '40.00'), ('USD', '50.00'), ('USD', '-40.00'), ('USD', '-50.00')])
+
+    @format2_only('format2-transaction')
+    def test_repeating_account_currency_cli_keeps_the_published_shared_opening(self):
+        self.seed_shared_opening()
+        command = ['make', '--no-print-directory', 'set-account-currency', f"ARGS='{TRAVEL}' USD"]
+        env = {**os.environ, 'LEDGER_DIR': str(self.ledger), 'LEDGER_PYTHON': sys.executable}
+        subprocess.run(command, cwd=self.application, env=env, capture_output=True, text=True, check=True)
+        self.checkpoint('Publish the staged currency change')
+        before = self.bytes()
+        retry = subprocess.run(command, cwd=self.application, env=env, capture_output=True, text=True, check=True)
+        self.assertIn('Nothing changed', retry.stdout)
+        self.assertEqual(self.bytes(), before)
+        postings = entries(load(self.ledger))[0]['postings']
+        self.assertEqual([(p['commodity'], p['amount']) for p in postings],
+                         [('USD', '40.00'), ('USD', '50.00'), ('USD', '-40.00'), ('USD', '-50.00')])
+
+    @format2_only('format2-transaction')
+    def test_account_currency_cli_refuses_the_current_points_code(self):
+        account = 'Assets:Points:Fern Rewards'
+        path = self.ledger / 'data/accounts.json'
+        declared = read_json(path)
+        declared['commodities'].append('FERNPTS')
+        declared['accounts'][account] = meta(kind='points', currency='FERNPTS')
+        dump(path, declared)
+        self.checkpoint('Declare a fictional points account')
+        before = self.bytes()
+
+        command = ['make', '--no-print-directory', 'set-account-currency', f"ARGS='{account}' FERNPTS"]
+        env = {**os.environ, 'LEDGER_DIR': str(self.ledger), 'LEDGER_PYTHON': sys.executable}
+        result = subprocess.run(command, cwd=self.application, env=env, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn('The programme code is fixed for a points account.', result.stderr)
+        self.assertEqual(self.bytes(), before)
 
     @format2_only('format2-transaction')
     def test_failed_settings_verification_rolls_back(self):
@@ -309,6 +350,56 @@ class CurrencyTests(Fixture):
 
 
 class CommittedSettingsTests(Fixture):
+    @format2_only('format2-transaction')
+    def test_currency_recovery_after_commit_before_main(self):
+        from audit import records
+
+        crash = '''
+import os, sys
+from pathlib import Path
+from currency_settings import update_currency
+from settings import Settings
+import commit
+
+jj = commit.jj
+def stop_before_bookmark(root, *args):
+    if args[:2] == ('bookmark', 'set'):
+        os._exit(73)
+    return jj(root, *args)
+
+commit.jj = stop_before_bookmark
+update_currency(Settings(ledger=Path(sys.argv[1]), state_dir=Path(sys.argv[2])), sys.argv[3])
+'''
+        env = {**os.environ, 'PYTHONPATH': os.pathsep.join(filter(None, (str(SERVER), os.environ.get('PYTHONPATH'))))}
+        with self.client(worker=False) as client:
+            previous = self.head()
+            audit_before = len(list(records(self.ledger)))
+            ran = subprocess.run([sys.executable, '-c', crash, str(self.ledger), str(self.base), 'GBP'],
+                                 env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(ran.returncode, 73, ran.stderr)
+            self.assertEqual(self.head(), previous)
+            unpublished = self.jj('log', '-r', '@-', '--no-graph', '-T', 'commit_id')
+            self.assertNotEqual(unpublished, previous)
+            self.jj('bookmark', 'create', 'keep-settings', '-r', unpublished)
+            journal, = (self.ledger / 'drafts/settings').rglob('transaction.json')
+            before = journal.read_bytes()
+
+            checked = client.get('/api/settings')
+            self.assertEqual(checked.status_code, 200, checked.text)
+            self.assertEqual(self.head(), previous)
+            self.assertEqual(journal.read_bytes(), before)
+
+            retry = client.post('/api/settings/default-currency', json={'currency': 'GBP'})
+            self.assertEqual(retry.status_code, 200, retry.text)
+            current = self.head()
+            self.assertNotIn(current, (previous, unpublished))
+            self.assertEqual(retry.json()['commit_id'], current)
+            self.assertEqual(self.jj('log', '-r', f'{unpublished} & ancestors(main)', '--no-graph', '-T', 'commit_id'),
+                             unpublished)
+            self.assertEqual(self.jj('log', '-r', 'keep-settings', '--no-graph', '-T', 'commit_id'), unpublished)
+            self.assertFalse(journal.exists())
+            self.assertEqual(len(list(records(self.ledger))), audit_before + 2)
+
     def test_current_settings_read_is_locked_committed_and_makes_no_commit(self):
         with self.client() as client:
             before = self.head()

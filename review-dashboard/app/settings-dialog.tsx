@@ -13,9 +13,11 @@ import {retentionOperation,type Limits} from './live/retention';
 import { AgentNotice, agentIdentity, type AgentStatus } from './live/agent-status';
 import { UpdateNotice, knownUpdateStatus, refreshUpdateStatus } from './live/update-notice';
 
+class SettingsRefreshError extends Error {}
+
 async function saveSetting(path:string,body:unknown,owner:WriteOwner) {
   const result=await request<{data_stale?:boolean;data_pending?:boolean}>(path,{...post(body),writeOwner:owner,clearRetained:retainedSnapshot(path==='settings/name'?['settings-name']:path==='settings/default-currency'?['settings-currency']:[])},120000);
-  if(result.data_stale&&!result.data_pending)throw new Error('The change was saved, but dashboard data could not refresh. Retry saving to refresh it.');
+  if(result.data_stale&&!result.data_pending)throw new SettingsRefreshError('The change was saved. Close this dialog and choose Retry refresh on the dashboard.');
 }
 const weekdays = ['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'];
 const post = (body: unknown): RequestInit => ({method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
@@ -103,7 +105,7 @@ export function SettingsDialog({onClose, agent}: {onClose:()=>void;agent:AgentSt
       if((e as Error).message.startsWith('Confirm the items'))recheckPreview(value=>value+1);
       // One field may already have committed; reload the actual ledger before retrying.
       await reloadData().catch(()=>undefined);
-      setError(`Could not finish saving settings. ${(e as Error).message}`);
+      setError(e instanceof SettingsRefreshError ? e.message : `Could not finish saving settings. ${(e as Error).message}`);
     } finally {setBusy(false);}
   }
   const close=()=>{clearRetained(['settings-name','settings-currency','settings-dirty','settings-limits']);onClose();};
