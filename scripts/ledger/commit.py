@@ -12,6 +12,8 @@ from step_timings import record, timed
 
 
 def jj(root, *args):
+    from store import require_jj_history
+    require_jj_history(root)
     with timed('commit_jj'):
         result = subprocess.check_output(['jj', '--config', 'snapshot.max-new-file-size=0', '-R', str(root), *args],
                                          text=True, stderr=subprocess.PIPE).strip()

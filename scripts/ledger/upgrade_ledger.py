@@ -384,6 +384,8 @@ def main():
     recovery.add_argument('--rollback', action='store_true', help='restore an interrupted activation checkpoint')
     recovery.add_argument('--from-recovery', action='store_true', help='restore format 2 before any format 3 writes')
     parser.add_argument('--rehearsal', action='store_true', help='include private-safe timings and database size')
+    parser.add_argument('--disposable', action='store_true',
+                        help='activate format 3 on a disposable copy before every action can save on it')
     parser.add_argument('--name', default='My ledger')
     parser.add_argument('--default-currency')
     parser.add_argument('--locale')
@@ -408,6 +410,10 @@ def main():
                 dry_run(args.root.resolve(), private_rehearsal=args.rehearsal)
             else:
                 from format3_activation import activate
+                from ledger_writer import activation_gate
+                if not (args.resume or args.rollback or args.disposable) and (missing := activation_gate()):
+                    parser.exit(1, f'FAIL · Format 3 cannot save {len(missing)} actions yet; '
+                                   'activate only a disposable copy, with --disposable\n')
                 activate(args.root, resume=args.resume, rollback=args.rollback)
         except (CandidateError, ValueError) as exc:
             parser.exit(1, f'FAIL · {exc}\n')

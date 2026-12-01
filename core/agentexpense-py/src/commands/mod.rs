@@ -45,6 +45,40 @@ impl WritePlan {
             ApplyError::Backend(error) => error,
         })
     }
+
+    /// The plan as plain values, for checks just before a format 3 write. It stays unconsumed.
+    fn inspect<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let plan = self
+            .0
+            .as_ref()
+            .ok_or_else(|| value_error("Write plan already consumed"))?;
+        to_python(py, plan)
+    }
+
+    /// Format 3: `before_apply(inspected plan)` runs first; then the store writes with the GIL
+    /// released, recording `key` (the caller's intake key) as the receipt's request hash.
+    /// Returns `(result with commit_id, fresh)`; `fresh` is false for a replayed receipt.
+    #[pyo3(signature = (store, key, before_apply=None))]
+    fn apply_format3<'py>(
+        &mut self,
+        py: Python<'py>,
+        store: &Bound<'py, crate::format3::SqliteCandidate>,
+        key: String,
+        before_apply: Option<&Bound<'py, PyAny>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        if key.is_empty() {
+            return Err(value_error("A format 3 write needs its intake key"));
+        }
+        if let Some(check) = before_apply {
+            check.call1((self.inspect(py)?,))?;
+        }
+        let mut plan = self
+            .0
+            .take()
+            .ok_or_else(|| value_error("Write plan already consumed"))?;
+        plan.receipt.request_hash = Some(key);
+        store.try_borrow_mut()?.write_receipt(py, plan)
+    }
 }
 
 #[pyfunction]

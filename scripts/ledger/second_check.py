@@ -182,6 +182,8 @@ SNAPSHOT_FILES = re.compile(r'^(ledger\.json|extensions/[^/]+\.json|data/(accoun
 
 def jj(root: Path, *args: str) -> str:
     """A read-only jj command: it never snapshots the working copy or waits for a save."""
+    from store import require_jj_history
+    require_jj_history(root)
     # Run from the ledger root: jj prints paths relative to the working directory.
     return subprocess.check_output(['jj', '--ignore-working-copy', '--color=never', '-R', str(root), *args],
                                    cwd=root, text=True, stderr=subprocess.PIPE)

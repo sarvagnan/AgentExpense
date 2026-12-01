@@ -14,6 +14,12 @@ from pathlib import Path
 import time
 
 LOCK_FD_ENV = 'EXPENSES_LEDGER_LOCK_FD'
+
+
+class LedgerBusy(ValueError):
+    """A checked operation may retry after unrelated ledger work finishes."""
+
+
 # An optional callable that receives each blocking acquisition's wait in seconds.
 # The server's step timings set it; it never changes how the lock behaves.
 wait_observer = None

@@ -1,8 +1,9 @@
-use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use agentexpense_core::commands::EvidenceOperation;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -53,7 +54,27 @@ fn dirs(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Another holder (an export, a backup or a write) kept the evidence guard past the bounded wait.
+#[derive(Debug)]
+pub struct EvidenceBusy;
+
+impl std::fmt::Display for EvidenceBusy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Evidence files are busy. Retry when the current export or save finishes.")
+    }
+}
+
+impl std::error::Error for EvidenceBusy {}
+
+const GUARD_WAIT: Duration = Duration::from_secs(10);
+
 pub(super) fn guard(root: &Path) -> Result<File> {
+    guard_within(root, GUARD_WAIT)
+}
+
+/// Wait with a capped backoff. Callers that hold the Python GIL release it first,
+/// because an export holding the guard needs the GIL for its digest callbacks.
+pub(super) fn guard_within(root: &Path, wait: Duration) -> Result<File> {
     let path = checked_path(root, &format!("{PRIVATE}/lock"))?;
     dirs(path.parent().expect("lock has a parent"))?;
     let file = OpenOptions::new()
@@ -63,9 +84,22 @@ pub(super) fn guard(root: &Path) -> Result<File> {
         .write(true)
         .mode(0o600)
         .open(path)?;
-    file.try_lock()
-        .map_err(|e| invalid(format!("Evidence files are busy: {e}")))?;
-    Ok(file)
+    let deadline = Instant::now() + wait;
+    let mut pause = Duration::from_millis(5);
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(TryLockError::WouldBlock) => {
+                let now = Instant::now();
+                if now >= deadline {
+                    return Err(Box::new(EvidenceBusy));
+                }
+                std::thread::sleep(pause.min(deadline - now));
+                pause = (pause * 2).min(Duration::from_millis(200));
+            }
+            Err(TryLockError::Error(error)) => return Err(error.into()),
+        }
+    }
 }
 
 const BACKUP_LEASE: &str = "backup-pin-";
@@ -622,6 +656,10 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    /// A child forked while another test holds a lease file shares that flock until it execs, so a
+    /// dropped pin can briefly look live. Tests that fork and tests that check liveness take turns.
+    static FORKS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn restart_finishes_cleanup_after_the_old_file_is_unlinked() {
         const CHILD: &str = "AGENTEXPENSE_TEST_EVIDENCE_CLEANUP";
@@ -649,6 +687,9 @@ mod tests {
         )
         .unwrap();
         drop(lease);
+        let forks = FORKS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let child = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
@@ -657,6 +698,7 @@ mod tests {
             .env(CHILD, &root)
             .output()
             .unwrap();
+        drop(forks);
         assert_eq!(child.status.code(), Some(91));
         assert!(!root.join(old).exists());
         assert!(stage.exists());
@@ -673,7 +715,28 @@ mod tests {
     }
 
     #[test]
+    fn guard_waits_for_another_holder_and_then_reports_busy() {
+        let root = std::env::temp_dir().join(format!("ae-guard-wait-{}", std::process::id()));
+        let held = guard(&root).unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(held);
+        });
+        let started = Instant::now();
+        let second = guard(&root).unwrap();
+        assert!(started.elapsed() >= Duration::from_millis(250));
+        release.join().unwrap();
+        let error = guard_within(&root, Duration::from_millis(50)).unwrap_err();
+        assert!(error.downcast_ref::<EvidenceBusy>().is_some());
+        drop(second);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn live_backup_pin_keeps_old_evidence_and_abandoned_pin_is_reaped() {
+        let _forks = FORKS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let root = std::env::temp_dir().join(format!("ae-backup-pin-{}", std::process::id()));
         let _guard = guard(&root).unwrap();
         let old = "Bills/example";

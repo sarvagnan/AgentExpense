@@ -23,7 +23,7 @@ from settings import APPLICATION
 from transactions import Transaction, jj, refresh
 from write_format2 import WriteInputs
 from ledger_lock import ledger_lock, LOCK_FD_ENV
-from store import commodities, load, entries, dump, empty_entry, new_id, posting as store_posting, store_paths
+from store import commodities, load, entries, dump, empty_entry, new_id, posting as store_posting, read_bytes, store_paths
 from add_entry import check_entry
 from audit import event, append, audit_path, records
 sys.path.insert(0, str(APPLICATION / 'scripts/statements'))
@@ -41,7 +41,7 @@ class _ReplanSession(dict):
 
 
 def fingerprint(root):
-    return sha256(b''.join(str(p.relative_to(root)).encode() + b'\0' + p.read_bytes() for p in [root/'ledger.json', *store_paths(root)])).hexdigest()
+    return sha256(b''.join(str(p.relative_to(root)).encode() + b'\0' + read_bytes(p) for p in [root/'ledger.json', *store_paths(root)])).hexdigest()
 
 
 def statement_opening(documents, root, statement):

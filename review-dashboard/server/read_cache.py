@@ -2,7 +2,7 @@
 from threading import Lock
 
 import ledger_lock
-from store import file_signature, store_signature
+from store import activated, file_signature, store_signature
 
 
 def audit_signature(root):
@@ -13,10 +13,16 @@ def ledger_signature(root):
     return store_signature(root), audit_signature(root)
 
 
+def revision_signature(root):
+    from format3_store import revision
+    return revision(root)
+
+
 class ReadCache:
     def __init__(self, root, *, signature=store_signature):
         self.root = root
-        self.signature = signature
+        # Format 3 root files are frozen at activation: the store revision is the signature.
+        self.signature = revision_signature if activated(root) else signature
         self.latest = None
         self.rebuild = Lock()
 

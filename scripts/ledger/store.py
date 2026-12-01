@@ -26,7 +26,7 @@ from typing import Any
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from project_paths import APPLICATION_ROOT, ledger_root
-from ledger_manifest import ordered_manifest, read_manifest
+from ledger_manifest import FrozenFile, activated, ordered_manifest, read_manifest, require_jj_history, require_live  # noqa: F401
 from pydantic import ValidationError
 import store_models as m
 
@@ -114,7 +114,13 @@ def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
+def read_bytes(path: Path) -> bytes:
+    require_live(path)
+    return Path(path).read_bytes()
+
+
 def read_json(path: Path) -> Any:
+    require_live(path)
     try:
         return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_object)
     except ValueError as error:

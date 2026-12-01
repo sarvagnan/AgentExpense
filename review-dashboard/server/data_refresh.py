@@ -29,6 +29,13 @@ _active = {}
 LOG = logging.getLogger(__name__)
 
 
+def newer(wanted, revision):
+    """Format 3 revisions ('<incarnation>-<number>') only move forward within one incarnation."""
+    if wanted and revision and wanted[:-21] == revision[:-21]:
+        return max(wanted, revision)
+    return revision
+
+
 def get(root):
     return _active.get(Path(root).resolve())
 
@@ -61,6 +68,12 @@ class DataRefresh:
         from daily_refresh import local_today
         self.today = local_today
         self.builder = None
+        # Format 3 publishes through one preparer thread (request); format 2 prepares under the save's lock.
+        from ledger_manifest import sqlite_identity
+        self.format3 = bool(sqlite_identity(self.root))
+        # Format 3: the one desired request (revision, force version, day) and the request the queued
+        # or running candidate serves. Every preparer and builder outcome is compared with `desired`.
+        self.preparer = self.desired = self.scheduled = None
 
     def builder_identity(self):
         application = self.settings.application
@@ -90,7 +103,7 @@ class DataRefresh:
         with self.condition:
             return dict(version=self.version, epoch=self.epoch, commit=self.wanted, ready=self.ready, generation=self.generation,
                         data_stale=self.stale,
-                        updating=bool(self.running or self.pending or self.prepared), refresh_error=self.error,
+                        updating=bool(self.running or self.pending or self.prepared or self.preparer), refresh_error=self.error,
                         seconds=self.fresh_seconds)
 
     def start(self):
@@ -154,6 +167,8 @@ class DataRefresh:
             text=True).strip()
 
     def prepare_current(self, **options):
+        if self.format3:
+            return self.request(current_commit(self.root), **options)
         pinned = self.prepare(**options)
         self.activate(self.committed(pinned or current_commit(self.root)))
 
@@ -161,6 +176,7 @@ class DataRefresh:
         with self.condition:
             self.closed = True
             self.condition.notify_all()
+            self.condition.wait_for(lambda: self.preparer is None, 130)
         if self.thread and self.thread.ident is not None:
             self.thread.join(timeout=130)
         if _active.get(self.root) is self:
@@ -168,6 +184,16 @@ class DataRefresh:
 
     def prepare(self, *, force=False, day=None):
         """Caller owns ledger lock. Snapshot only builder inputs, never evidence/auth."""
+        candidate = self.snapshot(force=force, day=day)
+        with self.condition:
+            self.prepared = candidate
+            self.error = None
+            self.stale = True
+            self.write()  # durable before jj commit
+        return candidate.pop('revision')
+
+    def snapshot(self, *, force=False, day=None):
+        """A candidate built from the committed inputs (format 3: a leased export of the current revision)."""
         check_source(self.settings.dashboard_data, self.root)
         if self.builder is None: self.builder = self.builder_identity()
         with self.condition:
@@ -210,13 +236,8 @@ class DataRefresh:
             if common: builders.append('build-review-data')
             if common or any(name in ('data/forecast.json', 'data/recurring-settings.json') or name.startswith('data/additions/') for name in changed): builders.append('build-add-patterns')
         (work / 'inputs.json').write_text(json.dumps(inputs))
-        with self.condition:
-            self.prepared = dict(id=identity, work=work, source=source, inputs=inputs, builders=builders,
-                                 provenance=provenance, force_version=force_version, full=full)
-            self.error = None
-            self.stale = True
-            self.write()  # durable before jj commit
-        return base.name if active_sqlite else None
+        return dict(id=identity, work=work, source=source, inputs=inputs, builders=builders, provenance=provenance,
+                    force_version=force_version, full=full, revision=base.name if active_sqlite else None)
 
     def committed(self, identity, *, at=None):
         with self.condition:
@@ -238,6 +259,88 @@ class DataRefresh:
             self.pending = candidate
             self.write()
             return candidate['id']
+
+    def request(self, revision, *, force=False, day=None):
+        """Format 3, after a commit (and for Retry, startup and the day change): publish this revision.
+
+        One preparer thread snapshots the current revision into its own candidate and hands it to the
+        builder only if it still matches the desired request; otherwise, also after a failure, it
+        continues with the desired one."""
+        with self.condition:
+            if self.closed:
+                return
+            if force:
+                self.force_version += 1
+            revision = newer(self.desired and self.desired[0], revision)
+            self.desired = revision, self.force_version, day
+            if (not force and self.ready == revision and not self.stale
+                    and (day is None or self.provenance.get('day') == day)):
+                return  # Already fresh: nothing to schedule.
+            self.wanted, self.committed_at, self.error, self.stale = revision, time.perf_counter(), None, True
+            self.safe_write()
+            if self.preparer is None:
+                self.preparer = threading.Thread(target=self.prepare_requests, name='dashboard-request', daemon=True)
+                try:
+                    self.preparer.start()
+                except Exception as exc:
+                    self.preparer, self.error = None, str(exc)
+                    self.safe_write()
+                    LOG.warning('Dashboard data request deferred', exc_info=True)
+
+    def prepare_requests(self):
+        try:
+            self.serve_requests()
+        except Exception as exc:  # Never leave waiters or close() behind an unexpected error.
+            with self.condition:
+                self.preparer, self.error, self.stale = None, str(exc), True
+                self.safe_write()
+            LOG.warning('Dashboard data request stopped', exc_info=True)
+
+    def serve_requests(self):
+        while True:
+            with self.condition:
+                # A schedule counts only while its candidate is queued or building.
+                if self.closed or self.scheduled == self.desired and (self.pending or self.running):
+                    self.preparer = None
+                    self.condition.notify_all()
+                    return
+                request, at = self.desired, self.committed_at
+            try:
+                candidate = self.snapshot(day=request[2])
+            except Exception as exc:
+                with self.condition:
+                    if self.desired == request or self.closed:  # Nothing newer to continue with.
+                        self.preparer, self.error, self.stale = None, str(exc), True
+                        self.safe_write()
+                        LOG.warning('Dashboard data request deferred', exc_info=True)
+                        return
+                continue
+            superseded, failed_launch = None, False
+            with self.condition:
+                revision, (_, force, day) = candidate.pop('revision'), self.desired
+                # The current revision serves the desired one when it is the same or newer.
+                installed = (not self.closed and candidate['force_version'] == force
+                             and (day is None or candidate['provenance']['day'] == day)
+                             and newer(self.desired[0], revision) == revision)
+                if installed:
+                    self.desired = self.scheduled = revision, force, day
+                    self.wanted = revision
+                    candidate.update(commit=revision, at=at, eligible=True)
+                    superseded, self.pending, self.latest_candidate = self.pending, candidate, candidate['id']
+                    self.safe_write()
+                    self.start_builder()
+                    if failed_launch := not self.running:  # Its error stands; a later request starts anew.
+                        self.preparer = None
+                        self.condition.notify_all()
+            for unused in ((superseded,) if installed else (candidate,)):
+                if unused:
+                    self.discard(unused)
+            if failed_launch:
+                return
+
+    def discard(self, candidate):
+        shutil.rmtree(candidate['work'], ignore_errors=True)
+        self.cleanup(candidate)
 
     def activate(self, candidate_id):
         """Acknowledge exactly this candidate after its durable receipt boundary."""
@@ -268,7 +371,7 @@ class DataRefresh:
             self.running = False
             self.error, self.stale = str(exc), True
             self.safe_write()
-            self.cleanup(candidate)
+            (self.discard if self.format3 else self.cleanup)(candidate)
 
     def failed_prepare(self, error):
         with self.condition:
@@ -307,7 +410,7 @@ class DataRefresh:
 
     def wait_idle(self, timeout=130):
         with self.condition:
-            return self.condition.wait_for(lambda: not self.running and not self.pending, timeout)
+            return self.condition.wait_for(lambda: not self.running and not self.pending and self.preparer is None, timeout)
 
     def retry(self):
         # No draft/statement mutex is held by this endpoint.
@@ -320,7 +423,7 @@ class DataRefresh:
     def tick(self):
         identity = current_commit(self.root)
         with self.condition:
-            if self.error or identity == self.wanted and (not self.stale or self.running or self.pending or self.prepared): return
+            if self.error or identity == self.wanted and (not self.stale or self.running or self.pending or self.prepared or self.preparer): return
         try:
             with ledger_lock(self.root, blocking=False):
                 if self.dirty(): return
@@ -366,7 +469,8 @@ class DataRefresh:
                 with self.condition:
                     self.runs += 1
                     if (candidate['eligible'] and not self.closed and candidate['id'] == self.latest_candidate
-                            and not self.prepared and candidate['force_version'] == self.force_version):
+                            and not self.prepared and candidate['force_version'] == self.force_version
+                            and self.serves_desired(candidate)):
                         (candidate['work'] / 'provenance.json').write_text(json.dumps(candidate['provenance']))
                         if self.generation and self.generation != candidate['id']:
                             # Give a reader the full retention window starting
@@ -399,12 +503,22 @@ class DataRefresh:
                     build=round(time.perf_counter()-started, 4), fresh=self.fresh_seconds)))
             except Exception as exc:
                 with self.condition:
-                    if candidate['id'] == self.latest_candidate:
+                    if candidate['id'] == self.latest_candidate and self.serves_desired(candidate):
                         self.error = str(exc)
                         self.stale = True
+                        if self.format3:
+                            self.scheduled = None  # A later request for this revision builds it again.
                         self.safe_write()
             finally:
                 self.cleanup(candidate)
+
+    def serves_desired(self, candidate):
+        """Caller owns the condition. A format 3 build counts only for the desired revision, force and day."""
+        if not self.format3:
+            return True
+        revision, force, day = self.desired or (None, None, None)
+        return ((candidate['commit'], candidate['force_version']) == (revision, force)
+                and (day is None or candidate['provenance']['day'] == day))
 
     def cleanup(self, candidate):
         # Neither input cleanup nor pruning may kill the background thread.

@@ -122,7 +122,8 @@ def _older_audit_view(record):
 
 
 def records(root=ROOT):
-    from store import _model_memos
+    from store import _model_memos, require_live
+    require_live(root / 'data/additions')
     memo = _model_memos.get(root.resolve())
     schema = read_json(SCHEMA)
     schema_key = hashlib.sha256(json.dumps(schema).encode()).digest() if memo else None

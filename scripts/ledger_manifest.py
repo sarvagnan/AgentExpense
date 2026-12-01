@@ -69,6 +69,57 @@ def sqlite_identity(root, *, maintenance=False, standalone=False):
         raise ValueError('The ledger format marker and SQLite database disagree.') from exc
 
 
+# Format 3 freezes the root copies of the store files at activation. Standard library only:
+# the isolated lookup server imports these too.
+class FrozenFile(ValueError):
+    """A read of a format 2 file that format 3 keeps in SQLite (frozen at activation)."""
+
+
+_markers = {}
+
+
+def activated(root):
+    """Whether root's ledger.json is the format 3 activation marker (exactly format 3 and an id) beside
+    the SQLite database. A full manifest never counts. Cached by file identity."""
+    path = Path(root) / 'ledger.json'
+    try:
+        info = path.stat()
+    except OSError:
+        return False
+    key = info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+    cached = _markers.get(path)
+    if cached is None or cached[0] != key:
+        try:
+            marker = json.loads(path.read_bytes())
+            value = marker.get('format') == 3 and set(marker) == {'format', 'id'}
+        except (OSError, ValueError, AttributeError):
+            value = False
+        cached = _markers[path] = key, value
+    return cached[1] and (Path(root) / SQLITE_DATABASE).is_file()
+
+
+def require_live(path):
+    """Refuse ledger.json, data/** (except Trash files) and extensions/** under the nearest activated root,
+    by the path as named and by its resolved target. The marker itself is read with read_manifest.
+
+    An export under .format3/exports/ has its own format 2 manifest, so its reads pass."""
+    path = Path(path).absolute()
+    for target in dict.fromkeys((path, path.resolve())):
+        for parent in target.parents:
+            if (parent / 'ledger.json').is_file():
+                parts = target.relative_to(parent).parts
+                if activated(parent) and (parts == ('ledger.json',) or parts[0] == 'extensions'
+                                          or parts[0] == 'data' and parts[1:2] != ('trash-files',)):
+                    raise FrozenFile(f'Format 3 keeps {"/".join(parts)} in SQLite; read the store or an export')
+                break
+
+
+def require_jj_history(root):
+    """jj history ends at activation: format 3 keeps saves as numbered changes in SQLite."""
+    if activated(root):
+        raise FrozenFile('Format 3 keeps the save history in SQLite; jj history ends at activation')
+
+
 def app_version():
     """The application version; its one source is the root VERSION file."""
     return (APPLICATION_ROOT / 'VERSION').read_text().strip()

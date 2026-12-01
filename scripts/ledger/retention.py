@@ -30,6 +30,9 @@ class AdditionTimes:
     def refresh(self):
         root = self.root
         # A fixture nested inside the application is not its own ledger repository.
+        from store import activated
+        if activated(root):
+            return  # Format 3 readers take addition times from the store's entry origins.
         if not (root / '.jj').is_dir():
             return
         head = subprocess.check_output(['jj', '--ignore-working-copy', '-R', str(root), 'log', '-r', '@-', '--no-graph', '-T', 'commit_id'], text=True, stderr=subprocess.PIPE).strip()

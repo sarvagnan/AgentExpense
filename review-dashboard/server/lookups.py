@@ -4,8 +4,13 @@ import re
 from datetime import date, timedelta
 from functools import cached_property
 from pathlib import Path
-from ledger_manifest import read_manifest, old_ledger_path
+from ledger_manifest import read_manifest, old_ledger_path, require_live
 
+
+def read(path):
+    """A store document, refused when it is a frozen format 3 root file."""
+    require_live(path)
+    return json.loads(path.read_text())
 
 class LookupStore:
     def __init__(self, ledger, old=None, cutoff='9999-12-31', exclude=(), *, review=None):
@@ -40,7 +45,7 @@ class LookupStore:
 
     @cached_property
     def ALL(self):
-        return [e for f in sorted((self.ledger / 'data/expenses').glob('*.json')) for e in json.loads(f.read_text())]
+        return [e for f in sorted((self.ledger / 'data/expenses').glob('*.json')) for e in read(f)]
 
     @cached_property
     def VISIBLE(self):
@@ -48,13 +53,13 @@ class LookupStore:
 
     @cached_property
     def DECLARED(self):
-        return json.loads((self.ledger / 'data/accounts.json').read_text())['accounts']
+        return read(self.ledger / 'data/accounts.json')['accounts']
 
     @cached_property
     def ACCOUNTS(self):
         used = {p['account'] for e in self.ALL for p in e['postings']}
         visible = {p['account'] for e in self.VISIBLE for p in e['postings']}
-        for rule in json.loads((self.ledger / 'data/forecast.json').read_text()):
+        for rule in read(self.ledger / 'data/forecast.json'):
             visible.update(p['account'] for p in rule.get('postings', []))
         return [a for a in self.DECLARED if a in visible or a not in used]
 
@@ -66,6 +71,7 @@ class LookupStore:
                 continue
             built_in = Path(__file__).resolve().parents[2] / 'extensions' / f'{name}.json'
             path = built_in if built_in.is_file() and name == 'fuel' else self.ledger / 'extensions' / f'{name}.json'
+            require_live(path)
             try:
                 fields = json.loads(path.read_text())['fields']
             except (OSError, ValueError, KeyError):

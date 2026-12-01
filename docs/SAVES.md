@@ -529,3 +529,41 @@ fix without local recovery goes directly to Discard. A resolved notice without
 local recovery or a retained claim also discards directly, without opening an
 edit claim. Kept edits still flush before Trash. If the worker has already
 started, Discard returns plain words and becomes available again when it finishes.
+
+## Format 3 saves
+
+Format 3 (an activated SQLite ledger) saves through one seam, `scripts/ledger/ledger_writer.py`.
+`LedgerWriter(root).session()` takes `.lock` once per entry point. On format 2, `session.plan`
+returns `plan_format2`'s callable unchanged, so format 2 saves, messages,
+audit lines and timing phase names stay as described above. On format 3 `session.plan` plans
+eagerly from the store snapshot (a refusal raises `WriteRefusal`), and the returned callable
+runs the family's `checks` and `session.pins` on the inspected plan, applies it with
+`WritePlan.apply_format3(store, key, before_apply)` and runs the post-commit hook, which asks
+the dashboard publication for the new revision (`DataRefresh.request(revision)`: saves coalesce
+and a build publishes only while its revision is still wanted).
+
+- **Replays.** The intake `key` is stored as the receipt's request hash. `session.prior(op, key)`
+  returns the saved result or refuses another request with the same operation ID; it also
+  matches receipts imported at activation. Rust rechecks only native receipts. After any error
+  the seam looks the receipt up again: a receipt means the save committed.
+- **Busy evidence.** The evidence guard waits up to 10 seconds with the GIL released, so an
+  export holding it can finish; a longer wait raises `StoreBusy` (a `LedgerBusy`), and the
+  route answers with a retry message. Worker retries for queued items arrive with Add (R2).
+- **Open actions.** `ledger_writer.ACTIONS` lists the user actions format 3 can save: rename,
+  and time limits that move or remove nothing. Other routes answer 409 before any change, and
+  the worker leaves their queued drafts, receipt readings and statements pending without
+  waking for them (`supported`). `upgrade_ledger --to 3` refuses until `ACTIONS` covers every
+  action, except with `--disposable` on a disposable copy.
+- **Frozen files.** After activation `store.read_json`, `store.read_bytes` and `audit.records`
+  refuse `ledger.json`, `data/` (except Trash files) and `extensions/` under the root, also
+  through a symbolic link, and the jj wrappers
+  refuse its history. Exports under `.format3/exports/` read normally. In format 3 test mode
+  the harness also makes those root files unreadable outside `checkpoint()` seeding.
+
+`review-dashboard/server/tests/test_ledger_writer.py` holds the seam tests and the format 2
+versus format 3 oracle: one request sequence on a format 2 ledger and its activated twin must
+give the same public results, documents, audit rows, save messages and Queue after a restart,
+apart from IDs, times, revisions and publication state. `bench_format3.py` times format 3
+saves on an activated copy (`--fixture asha` or `--fixture large`), and `save_baseline.py`
+records normalized format 2 save outputs from an application tree, to compare a change with
+its base (`diff -r`), with native planning on and with `EXPENSES_CORE=0`.

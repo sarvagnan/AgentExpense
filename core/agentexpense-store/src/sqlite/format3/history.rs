@@ -82,23 +82,71 @@ pub(super) fn legacy_revisions(db: &Connection, unrecorded: bool) -> Result<Vec<
         .collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
-pub(super) fn receipt(db: &Connection, operation: &str, hash: &str) -> Result<Option<Value>> {
-    let mut statement = db.prepare_cached(
-        "SELECT request_hash,result FROM operation_receipts WHERE operation_id=?
-         ORDER BY kind LIMIT 2",
-    )?;
-    let mut matches = statement.query([operation])?;
-    let Some(row) = matches.next()? else {
+/// The native recheck: only receipts this writer recorded, with the revision of their change.
+/// Imported rows never change after activation; the Python seam matches them under the ledger lock.
+pub(super) fn receipt(
+    db: &Connection,
+    operation: &str,
+    hash: &str,
+) -> Result<Option<(Value, String)>> {
+    let row = db
+        .query_row(
+            "SELECT r.request_hash,r.result,c.incarnation||'-'||format('%020d',c.number) FROM operation_receipts r
+             LEFT JOIN audit_events e ON r.audit_id=e.id
+             LEFT JOIN changes c ON c.number=coalesce(e.change_number,
+                 (SELECT max(number) FROM changes WHERE operation_id=r.operation_id))
+             WHERE r.kind='format3' AND r.operation_id=?",
+            [operation],
+            |r| {
+                Ok((
+                    r.get::<_, Option<String>>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((previous, result, revision)) = row else {
         return Ok(None);
     };
-    let previous: Option<String> = row.get(0)?;
-    let result: String = row.get(1)?;
-    if previous.as_deref() != Some(hash) || matches.next()?.is_some() {
+    if previous.as_deref() != Some(hash) {
         return Err(invalid(
             "Operation ID already belongs to a different request",
         ));
     }
-    Ok(Some(serde_json::from_str(&result)?))
+    let revision = revision.ok_or_else(|| invalid("A receipt without its change"))?;
+    Ok(Some((serde_json::from_str(&result)?, revision)))
+}
+
+/// Every receipt for an operation, native or imported, with the change that recorded it.
+pub(super) fn receipts(db: &Connection, operation: &str) -> Result<Vec<Value>> {
+    let mut query = db.prepare_cached(
+        "SELECT r.kind,r.request_hash,e.body,r.result,c.number,c.incarnation FROM operation_receipts r
+         LEFT JOIN audit_events e ON r.audit_id=e.id
+         LEFT JOIN changes c ON c.number=coalesce(e.change_number, CASE WHEN r.kind='format3'
+             THEN (SELECT max(number) FROM changes WHERE operation_id=r.operation_id) END)
+         WHERE r.operation_id=? ORDER BY r.kind",
+    )?;
+    let rows = query.query_map([operation], |r| {
+        Ok((
+            r.get::<_, Option<String>>(0)?,
+            r.get::<_, Option<String>>(1)?,
+            r.get::<_, Option<String>>(2)?,
+            r.get::<_, String>(3)?,
+            r.get::<_, Option<i64>>(4)?,
+            r.get::<_, Option<String>>(5)?,
+        ))
+    })?;
+    rows.map(|row| {
+        let (kind, hash, audit, result, number, incarnation) = row?;
+        Ok(json!({
+            "kind": kind, "request_hash": hash,
+            "audit": audit.map(|body| serde_json::from_str::<Value>(&body)).transpose()?,
+            "result": serde_json::from_str::<Value>(&result)?,
+            "change_number": number, "incarnation": incarnation,
+        }))
+    })
+    .collect()
 }
 
 pub(super) struct Change<'a> {
@@ -278,5 +326,67 @@ impl<'a> Change<'a> {
         }
         db.execute("UPDATE ledger_state SET change_number=?", [self.number])?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn database() -> Connection {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(super::super::CREATE_SCHEMA).unwrap();
+        db.execute_batch(
+            "PRAGMA foreign_keys=OFF;
+             INSERT INTO changes(number,incarnation,time,actor,kind,message) VALUES (1,'first','t','application','baseline','');
+             INSERT INTO changes(number,incarnation,time,actor,kind,message,operation_id) VALUES (2,'second','t','user','change','', 'op');
+             INSERT INTO audit_events(id,legacy_year,legacy_position,raw,body,change_number)
+                 VALUES ('a1',2026,0,X'',json_object('kind','retention','id','a1','time','t'),1);
+             INSERT INTO operation_receipts VALUES ('retention','old','a1',NULL,'{\"kept\":1}');
+             INSERT INTO operation_receipts VALUES ('review-action','old',NULL,'h','{}');
+             INSERT INTO operation_receipts VALUES ('format3','op',NULL,'key','{\"saved\":2}');",
+        )
+        .unwrap();
+        db
+    }
+
+    #[test]
+    fn receipts_carry_kind_hash_audit_and_recorded_change() {
+        let db = database();
+        let imported = receipts(&db, "old").unwrap();
+        assert_eq!(imported.len(), 2);
+        assert_eq!(imported[0]["kind"], "retention");
+        assert_eq!(imported[0]["request_hash"], Value::Null);
+        assert_eq!(imported[0]["audit"]["id"], "a1");
+        assert_eq!(imported[0]["result"]["kept"], 1);
+        assert_eq!(
+            (
+                imported[0]["change_number"].as_i64(),
+                imported[0]["incarnation"].as_str()
+            ),
+            (Some(1), Some("first"))
+        );
+        assert_eq!(imported[1]["audit"], Value::Null);
+        let native = receipts(&db, "op").unwrap();
+        assert_eq!(
+            (
+                native[0]["change_number"].as_i64(),
+                native[0]["incarnation"].as_str()
+            ),
+            (Some(2), Some("second"))
+        );
+    }
+
+    #[test]
+    fn native_recheck_ignores_imported_rows_and_refuses_another_key() {
+        let db = database();
+        assert_eq!(receipt(&db, "old", "anything").unwrap(), None);
+        let (result, revision) = receipt(&db, "op", "key").unwrap().unwrap();
+        assert_eq!(
+            (result["saved"].as_i64(), revision.as_str()),
+            (Some(2), "second-00000000000000000002")
+        );
+        assert!(receipt(&db, "op", "other").is_err());
+        assert_eq!(receipt(&db, "new", "key").unwrap(), None);
     }
 }

@@ -89,7 +89,7 @@ async function staging(persona) {
   await run('npm',['--prefix','review-dashboard','run','data'],{cwd:app,env,log:join(root,'data.log')});
   await run('npm',['--prefix','review-dashboard','run','build'],{cwd:app,env,log:join(root,'build.log')});
   // The app's own activation, as make upgrade-ledger ARGS="--to 3" runs it; it needs the native wheel (make core).
-  if(ledgerFormat==='3')await run(python,[join(app,'scripts/ledger/upgrade_ledger.py'),'--root',ledger,'--to','3'],{cwd:app,env,log:join(root,'format3.log')});
+  if(ledgerFormat==='3')await run(python,[join(app,'scripts/ledger/upgrade_ledger.py'),'--root',ledger,'--to','3','--disposable'],{cwd:app,env,log:join(root,'format3.log')});
   // Activation changes the format 2 working copy (the format marker and ignore rules) by design.
   const activated=ledgerFormat==='3'?execFileSync('jj',['-R',ledger,'diff','--summary'],{env,encoding:'utf8'}).trim():'';
   env.EXPENSES_PORT=String(await port());

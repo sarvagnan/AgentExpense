@@ -751,6 +751,8 @@ def ledger_extensions(root: Path, listed: dict) -> tuple[LedgerExtension, ...]:
             path = own
         if not path.is_file():
             raise ValueError(f'ledger.json lists the extension "{name}", but extensions/{name}.json is missing')
+        from ledger_manifest import require_live
+        require_live(path)
         try:
             definition = read_definition(path)
         except ValueError as error:

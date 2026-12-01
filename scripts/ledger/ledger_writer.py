@@ -1,0 +1,228 @@
+"""One complete save for both ledger formats (docs/SAVES.md, "Format 3 saves").
+
+Format 2 keeps today's checked writer: `plan` returns `plan_format2`'s
+callable (or None for the Python path) unchanged. Format 3 plans eagerly from the
+store snapshot, checks runtime pins and the family's checks on the inspected plan
+just before the native write, and applies with the GIL released; SQLite is the final
+judge. A save is found again by its intake key: the key is the receipt's request hash.
+"""
+from contextlib import ExitStack, contextmanager
+from functools import cached_property
+import logging
+from pathlib import Path
+from threading import local
+
+from ledger_lock import LedgerBusy, ledger_lock
+from ledger_manifest import ACTIVATION, sqlite_identity
+from write_format2 import WriteRefusal, plan_format2
+
+# Complete user actions that save on format 3. Every other action refuses in its route
+# before any side effect, and its queued items stay pending (`supported`).
+ACTIONS = frozenset({'rename', 'time-limits'})
+# Every user action that saves. Activation waits until ACTIONS covers them all.
+ALL_ACTIONS = ACTIONS | frozenset({
+    'add', 'hand-add', 'usual', 'bill', 'ledger-fix', 'continue', 'outcome', 'edit', 'receipt-details',
+    'cancel-edit', 'delete', 'restore', 'remove', 'queue-discard', 'queue-restore', 'retention-sweep',
+    'time-limits-cleanup', 'rules', 'statement-apply', 'first-run', 'currency', 'add-account', 'weekly-schedule',
+    'review-action', 'keep', 'owner-message', 'reviewer-turn', 'weekly-review', 'attribute',
+})
+NEEDS_WRITER = 'This operation needs a format 3 writer.'
+
+
+class StoreBusy(LedgerBusy):
+    """Format 3 only: evidence files stayed busy past the store's bounded wait. Retry the save."""
+
+
+def supported(action, format3):
+    return not format3 or action in ACTIONS
+
+
+def activation_gate():
+    """Actions a format 3 ledger could not save yet (`upgrade_ledger --to 3` refuses while any remain)."""
+    return sorted(ALL_ACTIONS - ACTIONS)
+
+
+def revision(root, format3=None):
+    """The committed revision: the store's '<incarnation>-<number>', or jj's main commit."""
+    root = Path(root)
+    if format3 is None:
+        format3 = sqlite_identity(root) is not None
+    if format3:
+        from format3_store import revision as store_revision
+        return store_revision(root)
+    from audit_changes import identity
+    return identity(root, 'main')['commit']
+
+
+_thread = local()
+
+
+def store(root):
+    """This thread's validated handle (the worker keeps one), or a new connection."""
+    if (root / ACTIVATION / 'update').exists():
+        raise ValueError('The ledger is in maintenance during a release update.')
+    cached = getattr(_thread, 'backend', None)
+    if cached and cached[0] == root:
+        return cached[1]
+    from format3_store import connect
+    return connect(root)
+
+
+def retain(root, handle):
+    _thread.backend = root, handle
+
+
+class Pins:
+    """Runtime inputs outside the store domains, read again just before the write."""
+    def __init__(self):
+        self.reads = {}
+
+    def add(self, name, read):
+        self.reads[name] = read, read()
+
+    def check(self):
+        for read, expected in self.reads.values():
+            if read() != expected:
+                from agentexpense_core import WriteConflict
+                raise WriteConflict('The ledger changed before the write could be applied.')
+
+
+class LedgerWriter:
+    def __init__(self, root, *, post_commit=()):
+        self.root = Path(root)
+        self.format3 = sqlite_identity(self.root) is not None
+        self.post_commit = tuple(post_commit)
+
+    @contextmanager
+    def session(self, held=None):
+        """Take the ledger lock once per entry point; nested code passes the held session."""
+        if held is not None:
+            yield held
+            return
+        with ledger_lock(self.root) as fd, ExitStack() as leases:
+            session = Session(self, fd, leases)
+            try:
+                yield session
+            finally:
+                # The handle is thread-bound: free it here, not in a later collection on another thread.
+                session.store = None
+
+
+class Session:
+    def __init__(self, writer, fd, leases):
+        self.writer, self.fd, self.ledger, self.leases = writer, fd, writer.root, leases
+        self.format3 = writer.format3
+        self.pins = Pins()
+        self.store = store(self.ledger) if self.format3 else None
+        self._snapshot = self._export = None
+
+    @cached_property
+    def revision(self):
+        """The committed revision under the session's lock (format 2 asks jj only when read)."""
+        return revision(self.ledger, self.format3)
+
+    def snapshot(self):
+        if self._snapshot is None:
+            self._snapshot = self.store.snapshot()
+        return self._snapshot
+
+    def versions(self, *names):
+        """Format 3 store domain tokens for a plan's versions."""
+        versions = self.snapshot()[0]
+        return {name: versions[name] for name in names}
+
+    def documents(self):
+        """Store documents by ledger-relative path: the format 3 snapshot, or the format 2 files."""
+        if self.format3:
+            return self.snapshot()[1]
+        from store import load
+        return {path.relative_to(self.ledger).as_posix(): value for path, value in load(self.ledger).items()}
+
+    def export(self):
+        """The session revision as format 2 files, leased until the session ends (format 2: the root)."""
+        if not self.format3:
+            return self.ledger
+        if self._export is None:
+            from format3_store import pinned_export
+            self._export = self.leases.enter_context(pinned_export(self.ledger, self.revision))
+        return self._export
+
+    def prior(self, operation, key):
+        """Format 3's one replay predicate: the saved result for (operation, key), None, or a refusal.
+
+        Native receipts record the intake key; imported receipts keep the format 2 request hash,
+        which is the same body digest for the families that use one."""
+        rows = self.store.receipts(operation)
+        for row in rows:
+            if key is not None and row['request_hash'] == key:
+                result = dict(row['result'])
+                if row['kind'] == 'format3':
+                    result['commit_id'] = f"{row['incarnation']}-{row['change_number']:020}"
+                return result
+        if rows:
+            raise ValueError('This operation id was used for a different action')
+        return None
+
+    def plan(self, family, command, snapshot, context, *, key, read_versions=None, checks=()):
+        """Plan eagerly (a refusal raises WriteRefusal here) and return the apply callable.
+
+        Format 3 calls `apply()`; format 2 passes its checked persist callback as today."""
+        if not self.format3:
+            return plan_format2(family, command, snapshot, context, read_versions)
+        plan, operation = self._plan(family, command, snapshot(), context())
+
+        def before_apply(inspected):
+            self.pins.check()
+            for check in checks:
+                check(inspected)
+
+        def apply(_persist_format2=None):
+            from agentexpense_core import EvidenceBusy
+            try:
+                # The receipt with the revision of its own change, also when this replays an earlier save.
+                saved, fresh = plan.apply_format3(self.store, key, before_apply)
+            except Exception as exc:
+                # Look for the receipt before classifying the error: a receipt means the save committed.
+                try:
+                    saved = self.saved(operation, key)
+                except Exception:
+                    saved = None
+                if saved is None:
+                    if isinstance(exc, EvidenceBusy):
+                        raise StoreBusy(str(exc)) from exc
+                    raise
+                fresh = False
+            # A fresh save is the current revision; a replay or recovered receipt asks for the current one.
+            return self.committed(saved, current=saved['commit_id'] if fresh else None)
+        return apply
+
+    def _plan(self, family, command, snapshot, context):
+        from agentexpense_core import plan_write
+        plan, refusal = plan_write(dict(family=family, command=command), snapshot, context)
+        if refusal:
+            raise WriteRefusal(refusal)
+        return plan, context['operation_id']
+
+    def saved(self, operation, key):
+        """The native receipt this writer recorded for (operation, key), with its commit."""
+        for row in self.store.receipts(operation):
+            if row['kind'] == 'format3' and row['request_hash'] == key:
+                return {**row['result'], 'commit_id': f"{row['incarnation']}-{row['change_number']:020}"}
+        return None
+
+    def committed(self, result, current=None):
+        """Best effort after the durable receipt: nothing here can refuse the save. Hooks get the current
+        revision (a replay asks to publish it) and startup recovers what they miss."""
+        if not self.writer.post_commit:
+            return result
+        if current is None:
+            try:
+                current = revision(self.ledger, True)
+            except Exception:
+                current = result.get('commit_id')
+        for hook in self.writer.post_commit:
+            try:
+                result = hook(result, current)
+            except Exception:
+                logging.getLogger(__name__).exception('A post-commit step was deferred')
+        return result

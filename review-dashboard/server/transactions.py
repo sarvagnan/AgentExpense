@@ -27,7 +27,7 @@ from ledger_manifest import read_manifest
 from strict_check import account_problem
 import account_metadata
 from account_metadata import infer_kind, is_balance_sheet
-from ledger_lock import ledger_lock, LOCK_FD_ENV
+from ledger_lock import LedgerBusy, ledger_lock, LOCK_FD_ENV
 from node_toolchain import node_environment
 from dashboard_data import check_source
 from write_format2 import WriteInputs
@@ -41,10 +41,6 @@ class AccountError(ValueError):
     def __init__(self, message, *, field=None):
         super().__init__(message)
         self.field = field
-
-
-class LedgerBusy(ValueError):
-    """A checked operation may retry after unrelated ledger work finishes."""
 
 
 class ProposalError(ValueError):
@@ -64,6 +60,8 @@ class ProposalError(ValueError):
 
 
 def jj(root, *args):
+    from store import require_jj_history
+    require_jj_history(root)
     # PDF evidence may exceed jj's default 1 MiB limit. Snapshot it, and
     # detect unrelated large files when checking for a clean working copy.
     with save_timing.step('jj'):

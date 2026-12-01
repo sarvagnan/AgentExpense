@@ -6,7 +6,7 @@ import threading
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
-from support import Fixture
+from support import FORMAT3, Fixture, ready
 from drafts import Drafts
 from worker import Worker
 from statements import Statements
@@ -49,6 +49,29 @@ class WorkerWakeTests(Fixture):
                 worker.loop()
                 self.assertEqual(fired,[expected])
                 self.assertEqual(drafts.get(identity)['state'],'added')
+
+    def test_format3_leaves_unopened_items_queued_without_spinning_or_blocking_later_work(self):
+        if not FORMAT3:
+            from contextlib import redirect_stdout
+            import io
+            from format3_activation import activate
+            from support import ledger_files
+            if self.jj('diff', '--summary'):
+                self.checkpoint('Fixture setup before format 3 activation')
+            with redirect_stdout(io.StringIO()):
+                activate(self.ledger)
+            self.format3_files = ledger_files(self.ledger)
+        with self.client() as client:
+            worker, drafts = client.app.state.worker, client.app.state.drafts
+            draft = drafts.create('Fictional lunch')
+            draft.update(state='queued', queued_at=draft['created_at'], proposal=ready(new=False))
+            drafts.put(draft)
+            worker.wake.set()
+            # A later supported action runs past the older Add, which Format 3 cannot save yet.
+            response = client.post('/api/settings/name', json={'name': 'River Ledger'})
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(drafts.get(draft['id'])['state'], 'queued')
+            self.assertGreater(worker.idle_delay(worker.clock() + 30), 1)
 
     def test_finished_pause_recheck_wakes_the_worker(self):
         wall = [datetime.now(timezone.utc)]

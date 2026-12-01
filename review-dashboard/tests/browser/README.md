@@ -286,7 +286,7 @@ account dialogs and all step 4B Add/Queue and group-5 Review states. `CAPTURE=0 
 WebKit trace screenshots are always disabled.
 `ENGINES` and `PERSONA` accept comma-separated subsets.
 `BROWSER_LEDGER_FORMAT=3` activates each seeded ledger as format 3 (SQLite) with
-`upgrade_ledger.py --to 3` before its server starts; it needs `make core`. The
+`upgrade_ledger.py --to 3 --disposable` before its server starts; it needs `make core`. The
 "Browsers and update" workflow takes the same choice as its `ledger_format` input (default 2).
 
 `BROWSER_FOCUS=account-create` isolates inline account creation. It holds the

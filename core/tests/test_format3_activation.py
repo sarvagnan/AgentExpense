@@ -169,7 +169,7 @@ class Activation(unittest.TestCase):
                           if original.get(path) != restored.get(path)], [])
 
     def test_switch_back_refuses_a_write_or_a_held_export(self):
-        from format3_server import change_name
+        from currency_settings import update_name as change_name
 
         root = copy_fixture('empty', self.work / 'written')
         activate(root)
@@ -208,7 +208,7 @@ class Activation(unittest.TestCase):
             store.apply(*request)
 
     def test_compatibility_exports_share_evidence_and_prune_after_release(self):
-        from format3_server import change_name
+        from currency_settings import update_name as change_name
 
         root = copy_fixture('asha', self.work / 'shared')
         activate(root)
@@ -393,7 +393,7 @@ class Activation(unittest.TestCase):
             connect(root).validate()
 
     def test_release_rollback_restores_database_and_evidence(self):
-        from format3_server import change_name
+        from currency_settings import update_name as change_name
         from update import Ledger
         root = copy_fixture('asha', self.work / 'release')
         activate(root)
@@ -466,7 +466,10 @@ class Activation(unittest.TestCase):
         incarnation = '00000000-0000-4000-8000-000000000001'
         payment = dict(kind='draft', outcome='added', incarnation=incarnation, change_number=2)
         receipt = dict(kind='correction', receipt={'choice': 'keep'})
-        rows = {draft['id']: [(payment, saved)], operation: [(receipt, saved)]}
+
+        def native(audit):
+            return dict(kind='format3', request_hash='key', audit=audit, result=saved, change_number=2, incarnation=incarnation)
+        rows = {draft['id']: [native(payment)], operation: [native(receipt)]}
         store = SimpleNamespace(receipts=lambda identity: rows.get(identity, []))
         finish_drafts(store, drafts)
         after = drafts.get(draft['id'])
@@ -514,9 +517,8 @@ class Activation(unittest.TestCase):
     def test_time_limit_save_checks_expiry_at_sqlite_apply(self):
         from datetime import datetime, timedelta, timezone
         from drafts import Drafts
-        from format3_server import set_time_limits
+        from ledger_writer import Session
         from retention_service import Retention
-        from unittest.mock import Mock
 
         root = copy_fixture('empty', self.work / 'limits')
         activate(root)
@@ -526,19 +528,17 @@ class Activation(unittest.TestCase):
         drafts = Drafts(root, clock=lambda: clock - timedelta(hours=12, seconds=-1))
         draft = drafts.create('Fictional saved work')
         service = Retention(settings, drafts, lambda: clock)
-        store = connect(root)
-        held = Mock(wraps=store)
+        planned = Session._plan
 
-        def release(*args, **kwargs):
+        def plan_then_wait(*args):
             nonlocal clock
-            clock += timedelta(seconds=2)
-            return store.apply(*args, **kwargs)
+            result = planned(*args)
+            clock += timedelta(seconds=2)  # The saved work expires between planning and the write.
+            return result
 
-        held.apply.side_effect = release
-        with (patch('format3_server.write_store', return_value=held),
+        with (patch.object(Session, '_plan', plan_then_wait),
               self.assertRaisesRegex(ValueError, 'need format 3 Queue and Trash cleanup')):
-            set_time_limits(settings, service, 'a' * 32,
-                            dict(action='settings', limits=dict(delete_days=1, trash_days=7, saved_hours=12)))
+            service.limits_format3('a' * 32, dict(action='settings', limits=dict(delete_days=1, trash_days=7, saved_hours=12)))
         self.assertEqual(revision(root), before)
         self.assertEqual(drafts.get(draft['id']), draft)
 

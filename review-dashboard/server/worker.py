@@ -14,12 +14,19 @@ from daily_refresh import DailyRefresh
 from outcomes import queue_outcome, OutcomeTransaction
 from agent import now
 from transactions import BalanceRefusal, Transaction, AccountError, ProposalError, LedgerBusy, clean, command_failure, ledger_lock, refresh
+from ledger_writer import supported
 import save_timing
 
 
 # FileNotFoundError passes through too: endpoints answer a missing item with their own 404 or 409.
 # So does HTTPException, which an operation raises for its own answer (intake's state checks).
 REFUSALS = (ValueError, TypeError, KeyError, ArithmeticError, FileNotFoundError, HTTPException)
+
+
+def draft_kind(draft):
+    """The user action a queued draft saves (its save timing kind)."""
+    return ('ledger-fix' if draft.get('ledger_fix') else 'bill' if draft.get('bill_request') else 'usual' if draft.get('usual_payment')
+            else 'hand-add' if draft.get('finished_by') else 'add')
 
 
 class SaveFailed(ValueError):
@@ -202,13 +209,15 @@ class Worker:
                 if claim := draft.get('claim'):
                     delays.append(max(0, (datetime.fromisoformat(claim['expires_at']) - at).total_seconds()))
                 elif (draft['state'] == 'queued' and not draft.get('discard_requested') and
+                      supported(draft_kind(draft), self.active_sqlite) and
                       (draft.get('bill_request') or draft.get('finished_by') or draft.get('proposal') or not self.pause.blocked())):
                     # all() can expire a claim between work inspection and this
                     # deadline calculation. Rescan that now-ready item at once.
                     delays.append(0)
         if statements := getattr(self, 'statements', None):
             with statements.mutex:
-                if any(s['state'] == 'applying' and s.get('waiting') and not s.get('discarded_until') for s in statements.all()):
+                if supported('statement-apply', self.active_sqlite) and any(
+                        s['state'] == 'applying' and s.get('waiting') and not s.get('discarded_until') for s in statements.all()):
                     delays.append(.5)
         return min(delays)
 
@@ -216,7 +225,7 @@ class Worker:
         if self.active_sqlite:
             try:
                 from format3_server import initialize
-                initialize(self.settings.ledger, self.drafts, retain=True)
+                initialize(self.settings.ledger, self.drafts, retain_handle=True)
             except BaseException as exc:
                 self.sqlite_error = exc
                 return
@@ -262,18 +271,19 @@ class Worker:
             if not self.active_sqlite:
                 self.flush_audits()
             with self.drafts.mutex:
-                queued = sorted((d for d in self.drafts.all() if d['state'] == 'queued' and not d.get('claim') and not d.get('discard_requested') and (d.get('bill_request') or d.get('finished_by') or d.get('proposal') or not self.pause.blocked())),
+                # Format 3 leaves items of unopened actions queued; they neither spin this loop nor block others.
+                queued = sorted((d for d in self.drafts.all() if d['state'] == 'queued' and not d.get('claim') and not d.get('discard_requested') and supported(draft_kind(d), self.active_sqlite) and (d.get('bill_request') or d.get('finished_by') or d.get('proposal') or not self.pause.blocked())),
                                 key=lambda d: (d['queued_at'], d['id']))
-                draft = queued[0] if queued and not self.active_sqlite else None
+                draft = queued[0] if queued else None
                 job = self.calls[0] if self.calls else None
                 if job and draft and draft['queued_at'] <= job['queued_at']: job=None
                 before=job['queued_at'] if job else draft['queued_at'] if draft else None
-                readings=sorted((d for d in self.drafts.all() if d.get('receipt_reading',{}).get('state') in ('queued','ready') and not self.pause.blocked()),key=lambda d:(d['receipt_reading']['queued_at'],d['id']))
-                reading=readings[0] if readings and not self.active_sqlite and (not before or readings[0]['receipt_reading']['queued_at']<before) else None
+                readings=sorted((d for d in self.drafts.all() if d.get('receipt_reading',{}).get('state') in ('queued','ready') and not self.pause.blocked() and supported('receipt-details', self.active_sqlite)),key=lambda d:(d['receipt_reading']['queued_at'],d['id']))
+                reading=readings[0] if readings and (not before or readings[0]['receipt_reading']['queued_at']<before) else None
                 if reading: before=reading['receipt_reading']['queued_at']
             # Statement extraction/apply can take time. Keep draft reads and
             # cancellation available while this single worker performs it.
-            if not self.active_sqlite and getattr(self, 'statements', None) and self.statements.work(self.stop_event, before=before):
+            if supported('statement-apply', self.active_sqlite) and getattr(self, 'statements', None) and self.statements.work(self.stop_event, before=before):
                 continue
             if reading:
                 try:
@@ -335,7 +345,7 @@ class Worker:
                 self.wake.wait(min(delay, weekly.delay()) if weekly else delay)
                 continue
             try:
-                kind='ledger-fix' if draft.get('ledger_fix') else 'bill' if draft.get('bill_request') else 'usual' if draft.get('usual_payment') else 'hand-add' if draft.get('finished_by') else 'add'
+                kind=draft_kind(draft)
                 with save_timing.operation(kind,queued_at=draft.get('queued_at'),queue=timing):
                     self.process(draft)
             except Exception as exc:

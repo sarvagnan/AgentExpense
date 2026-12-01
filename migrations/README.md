@@ -281,7 +281,9 @@ Format 2 is still the default. To rehearse Format 3, build the native wheel
 with `make core` and select a quiesced disposable Format 2 copy that includes
 its own repository history. Run `make upgrade-ledger ARGS="--dry-run --to 3 --rehearsal"`
 to compare the candidate, journal, hledger reports and dashboard. Run
-`make upgrade-ledger ARGS="--to 3"` to test the switch on that copy.
+`make upgrade-ledger ARGS="--to 3 --disposable"` to test the switch on that copy.
+Without `--disposable` the switch refuses until every dashboard action can
+save on Format 3 (`ACTIONS` in `scripts/ledger/ledger_writer.py`).
 The switch keeps the Format 2 tree and its repository in `.format3/recovery`.
 Matching historical evidence can share bytes inside `.format3/`. The recovery
 copy has its own bytes independent of live filed evidence.

@@ -70,6 +70,9 @@ def update_name(settings, name):
     if not trimmed or any(char in trimmed for char in '\r\n'):
         raise ValueError('Enter a name on one line')
     root = settings.ledger
+    from ledger_manifest import sqlite_identity
+    if sqlite_identity(root):
+        return rename_format3(settings, name, trimmed)
     path = root / 'ledger.json'
 
     def changes(_):
@@ -90,6 +93,26 @@ def update_name(settings, name):
             inputs=transaction.inputs)
 
     return update_settings(settings, changes, dict(name=trimmed), 'Change ledger name', plan=plan)
+
+
+def rename_format3(settings, name, trimmed):
+    """The setter is state-idempotent: each request is its own operation, and the current name saves nothing."""
+    from audit import stamp
+    from format3_server import after_commit
+    from ledger_writer import LedgerWriter
+    with LedgerWriter(settings.ledger, post_commit=(after_commit(settings),)).session() as session:
+        if session.documents()['ledger.json']['name'] == trimmed:
+            return session.committed(dict(name=trimmed, commit_id=session.revision))
+        operation = secrets.token_hex(16)
+        save = session.plan(
+            'setup', dict(action='change_name', name=name),
+            lambda: dict(versions=session.versions('ledger'), documents=session.documents(),
+                         setup=dict(change_id='', canonical_manifest=True)),
+            lambda: dict(time=stamp(), actor='user', operation_id=operation, audit_id=secrets.token_hex(16)),
+            key=operation)
+        from save_timing import step
+        with step('commit'):
+            return save()
 
 
 def update_weekly_review(settings, enabled, day, operation_id, today):

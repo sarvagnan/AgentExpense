@@ -6,6 +6,7 @@ pub const SCHEMA_VERSION: i64 = 2;
 pub const CREATE_SCHEMA: &str = include_str!("schema_v3.sql");
 
 mod evidence;
+pub use evidence::EvidenceBusy;
 mod export;
 mod history;
 mod projection;
@@ -197,22 +198,8 @@ impl<H: Compatibility> Format3<H> {
         Ok(())
     }
 
-    pub fn receipts(&self, operation: &str) -> Result<Vec<(Value, Value)>> {
-        let mut query = self.db.prepare_cached(
-            "SELECT coalesce(e.body,'{}'),r.result FROM operation_receipts r
-             LEFT JOIN audit_events e ON r.audit_id=e.id WHERE r.operation_id=? ORDER BY r.kind",
-        )?;
-        let rows = query.query_map([operation], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-        })?;
-        rows.map(|row| {
-            let (event, result) = row?;
-            Ok((
-                serde_json::from_str(&event)?,
-                serde_json::from_str(&result)?,
-            ))
-        })
-        .collect()
+    pub fn receipts(&self, operation: &str) -> Result<Vec<Value>> {
+        history::receipts(&self.db, operation)
     }
 
     pub fn publish(&self, output: &Path) -> Result<PathBuf> {
@@ -298,13 +285,17 @@ impl<H: Compatibility> WriteStore for &mut Format3<H> {
     }
 
     fn apply(self, plan: Plan) -> std::result::Result<Value, ApplyError<Error>> {
-        self.write(plan)
+        self.write(plan).map(|(result, _, _)| result)
     }
 }
 
 impl<H: Compatibility> Format3<H> {
-    fn write(&mut self, plan: Plan) -> std::result::Result<Value, ApplyError<Error>> {
-        type Outcome = std::result::Result<Value, ApplyError<Error>>;
+    /// The receipt's result, the revision of the change that recorded it, and whether this call made it.
+    pub fn write(
+        &mut self,
+        plan: Plan,
+    ) -> std::result::Result<(Value, String, bool), ApplyError<Error>> {
+        type Outcome = std::result::Result<(Value, String, bool), ApplyError<Error>>;
         fn backend(result: Result<Outcome>) -> Outcome {
             result.map_err(ApplyError::Backend)?
         }
@@ -330,7 +321,7 @@ impl<H: Compatibility> Format3<H> {
                 if !plan.evidence.is_empty() {
                     self.recover_evidence()?;
                 }
-                return Ok(Ok(receipt));
+                return Ok(Ok((receipt.0, receipt.1, false)));
             }
 
             let mut prepared = None;
@@ -340,7 +331,7 @@ impl<H: Compatibility> Format3<H> {
                 evidence_guard = Some(guard);
                 evidence::recover(&self.db, &self.root, &self.host, Some(op))?;
                 if let Some(receipt) = history::receipt(&self.db, op, &hash)? {
-                    return Ok(Ok(receipt));
+                    return Ok(Ok((receipt.0, receipt.1, false)));
                 }
                 prepared = Some(evidence::Prepared::copy(
                     &mut self.db,
@@ -356,7 +347,7 @@ impl<H: Compatibility> Format3<H> {
                 .transaction_with_behavior(TransactionBehavior::Immediate)?;
             writable(&self.root, &self.database)?;
             if let Some(receipt) = history::receipt(&tx, op, &hash)? {
-                return Ok(Ok(receipt));
+                return Ok(Ok((receipt.0, receipt.1, false)));
             }
             if plan.versions.is_empty() || versions(&tx, plan.versions.keys())? != plan.versions {
                 return Ok(Err(ApplyError::Stale));
@@ -527,12 +518,13 @@ impl<H: Compatibility> Format3<H> {
             change.finish(&plan, &hash, affected)?;
             self.host.fault("receipt")?;
             tx.commit()?;
+            let revision = format!("{incarnation}-{number:020}");
             self.baseline = Some((incarnation, number, checked));
             self.host.fault("committed")?;
             if evidence_guard.is_some() {
                 evidence::recover(&self.db, &self.root, &self.host, None)?;
             }
-            Ok(Ok(plan.receipt.result))
+            Ok(Ok((plan.receipt.result, revision, true)))
         })());
         if result.is_err() && evidence_guard.is_some() {
             evidence::recover(&self.db, &self.root, &self.host, None)

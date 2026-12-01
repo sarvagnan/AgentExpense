@@ -3,13 +3,21 @@ use std::path::{Path, PathBuf};
 use agentexpense_core::Decode;
 use agentexpense_core::commands::{self, Plan, plan};
 use agentexpense_core::documents::Posting;
-use agentexpense_store::sqlite::format3::{Compatibility, Format3, Result, identity};
+use agentexpense_store::sqlite::format3::{
+    Compatibility, EvidenceBusy as Busy, Format3, Result, identity,
+};
 use agentexpense_store::write::{ApplyError, WriteStore};
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 use serde_json::Value;
 
 use crate::{encode_python, to_python, value_error};
+
+pyo3::create_exception!(
+    agentexpense_core,
+    EvidenceBusy,
+    pyo3::exceptions::PyValueError
+);
 
 struct Host {
     application: PathBuf,
@@ -90,12 +98,20 @@ impl Compatibility for Host {
     }
 }
 
+fn store_error(error: agentexpense_store::sqlite::format3::Error) -> PyErr {
+    if error.downcast_ref::<Busy>().is_some() {
+        EvidenceBusy::new_err(error.to_string())
+    } else {
+        value_error(error)
+    }
+}
+
 fn apply_error(error: ApplyError<agentexpense_store::sqlite::format3::Error>) -> PyErr {
     match error {
         ApplyError::Stale => crate::commands::WriteConflict::new_err(
             "The ledger changed before the write could be applied.",
         ),
-        ApplyError::Backend(error) => value_error(error),
+        ApplyError::Backend(error) => store_error(error),
     }
 }
 
@@ -109,6 +125,40 @@ impl PostingList {
 
 #[pyclass(unsendable, module = "agentexpense_core")]
 pub(crate) struct SqliteCandidate(Format3<Host>);
+
+impl SqliteCandidate {
+    /// Apply with the GIL released: an export holding the evidence guard needs
+    /// the GIL for its digest callbacks while this write waits for the guard.
+    pub(crate) fn write<'py>(
+        &mut self,
+        py: Python<'py>,
+        plan: Plan,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let store = &mut self.0;
+        let result = py
+            .allow_threads(|| store.apply(plan))
+            .map_err(apply_error)?;
+        to_python(py, &result)
+    }
+
+    /// A format 3 save: `(receipt result with commit_id, made by this call)`; commit_id is its own change.
+    pub(crate) fn write_receipt<'py>(
+        &mut self,
+        py: Python<'py>,
+        plan: Plan,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let store = &mut self.0;
+        let (mut result, revision, fresh) = py
+            .allow_threads(move || store.write(plan))
+            .map_err(apply_error)?;
+        if let Some(fields) = result.as_object_mut() {
+            fields.insert("commit_id".into(), Value::String(revision));
+        }
+        Ok((to_python(py, &result)?, fresh)
+            .into_pyobject(py)?
+            .into_any())
+    }
+}
 
 #[pymethods]
 impl SqliteCandidate {
@@ -157,8 +207,7 @@ impl SqliteCandidate {
         if let Some(check) = before_apply {
             check.call0()?;
         }
-        let result = self.0.apply(plan).map_err(apply_error)?;
-        to_python(py, &result)
+        self.write(py, plan)
     }
 
     /// Maintenance only (`scripts/ledger/format3_replay.py`): apply an already
@@ -166,39 +215,56 @@ impl SqliteCandidate {
     /// its routes never call this; a raw plan carries its own request fingerprint.
     fn replay_plan<'py>(&mut self, py: Python<'py>, plan: &str) -> PyResult<Bound<'py, PyAny>> {
         let plan: Plan = serde_json::from_str(plan).map_err(value_error)?;
-        if plan.receipt.request_hash.as_deref().is_none_or(str::is_empty) {
+        if plan
+            .receipt
+            .request_hash
+            .as_deref()
+            .is_none_or(str::is_empty)
+        {
             return Err(value_error("A raw plan needs its own request fingerprint"));
         }
-        let result = self.0.apply(plan).map_err(apply_error)?;
-        to_python(py, &result)
+        self.write(py, plan)
     }
 
-    fn recover_evidence(&self) -> PyResult<()> {
-        self.0.recover_evidence().map_err(value_error)
+    fn recover_evidence(&mut self, py: Python<'_>) -> PyResult<()> {
+        let store = &mut self.0;
+        py.allow_threads(move || store.recover_evidence())
+            .map_err(store_error)
     }
 
-    fn validate(&mut self) -> PyResult<()> {
-        self.0.validate().map_err(value_error)
+    fn validate(&mut self, py: Python<'_>) -> PyResult<()> {
+        let store = &mut self.0;
+        py.allow_threads(move || store.validate())
+            .map_err(store_error)
     }
 
+    /// Kind, request hash, audit body, result, change number and that change's incarnation.
     fn receipts<'py>(&self, py: Python<'py>, operation: &str) -> PyResult<Bound<'py, PyAny>> {
         to_python(py, &self.0.receipts(operation).map_err(value_error)?)
     }
 
-    fn publish(&self, output: PathBuf) -> PyResult<PathBuf> {
-        self.0.publish(&output).map_err(value_error)
+    fn publish(&mut self, py: Python<'_>, output: PathBuf) -> PyResult<PathBuf> {
+        let store = &mut self.0;
+        py.allow_threads(move || store.publish(&output))
+            .map_err(store_error)
     }
 
-    fn backup(&self, output: PathBuf) -> PyResult<PathBuf> {
-        self.0.backup(&output).map_err(value_error)
+    fn backup(&mut self, py: Python<'_>, output: PathBuf) -> PyResult<PathBuf> {
+        let store = &mut self.0;
+        py.allow_threads(move || store.backup(&output))
+            .map_err(store_error)
     }
 
-    fn drain_writer(&mut self) -> PyResult<()> {
-        self.0.drain_writer().map_err(value_error)
+    fn drain_writer(&mut self, py: Python<'_>) -> PyResult<()> {
+        let store = &mut self.0;
+        py.allow_threads(move || store.drain_writer())
+            .map_err(value_error)
     }
 
-    fn check_switch_back(&mut self, expected_uuid: &str) -> PyResult<()> {
-        self.0.check_switch_back(expected_uuid).map_err(value_error)
+    fn check_switch_back(&mut self, py: Python<'_>, expected_uuid: &str) -> PyResult<()> {
+        let store = &mut self.0;
+        py.allow_threads(move || store.check_switch_back(expected_uuid))
+            .map_err(store_error)
     }
 
     fn review_revision<'py>(&self, py: Python<'py>, audit_id: &str) -> PyResult<Bound<'py, PyAny>> {
@@ -209,8 +275,17 @@ impl SqliteCandidate {
         self.0.review_diff(audit_id, position).map_err(value_error)
     }
 
-    fn review_source<'py>(&self, py: Python<'py>, revision: &str, path: &str) -> PyResult<Option<Bound<'py, PyBytes>>> {
-        Ok(self.0.review_source(revision, path).map_err(value_error)?.map(|bytes| PyBytes::new(py, &bytes)))
+    fn review_source<'py>(
+        &self,
+        py: Python<'py>,
+        revision: &str,
+        path: &str,
+    ) -> PyResult<Option<Bound<'py, PyBytes>>> {
+        Ok(self
+            .0
+            .review_source(revision, path)
+            .map_err(value_error)?
+            .map(|bytes| PyBytes::new(py, &bytes)))
     }
 
     fn legacy_revisions(&self, unrecorded: bool) -> PyResult<Vec<String>> {

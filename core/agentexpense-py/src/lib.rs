@@ -1,6 +1,8 @@
 //! Python bindings for the shared ledger logic.
 
 mod commands;
+#[path = "format3/binding.rs"]
+mod format3;
 mod response;
 mod save;
 mod snapshot;

@@ -240,6 +240,15 @@ class Fixture(unittest.TestCase):
         self.format3_files = ledger_files(self.ledger)
         self.format3_leases = ExitStack()
         self.addCleanup(self.format3_leases.close)
+        self.freeze(0)
+
+    def freeze(self, mode):
+        """Tripwire: format 3 keeps data/ (except Trash files) and extensions/ in SQLite, so after
+        activation their root copies are unreadable (mode 000), except while checkpoint() seeds."""
+        for folder in ('data', 'extensions'):
+            for path in (self.ledger / folder).rglob('*'):
+                if path.is_file() and not path.is_symlink() and path.relative_to(self.ledger).parts[:2] != ('data', 'trash-files'):
+                    path.chmod(mode)
 
     @property
     def view(self):
@@ -337,10 +346,17 @@ class Fixture(unittest.TestCase):
 
     def checkpoint(self, message, *, at=None):
         """Publish deliberate fixture setup; raw jj remains available for history tests."""
-        if self.format3_files is not None and at is None:
-            self.seed_format3(message)
-        result = self.jj('commit', '-m', message, at=at)
-        self.jj('bookmark', 'set', 'main', '-r', '@-', at=at)
+        frozen = self.format3_files is not None and at is None
+        if frozen:
+            self.freeze(0o644)
+        try:
+            if frozen:
+                self.seed_format3(message)
+            result = self.jj('commit', '-m', message, at=at)
+            self.jj('bookmark', 'set', 'main', '-r', '@-', at=at)
+        finally:
+            if frozen:
+                self.freeze(0)
         return result
 
     def seed_format3(self, message):

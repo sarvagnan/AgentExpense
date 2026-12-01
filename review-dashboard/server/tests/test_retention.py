@@ -8,7 +8,7 @@ import shutil
 import subprocess
 from unittest.mock import patch
 
-from support import Fixture, ready, entry as store_entry, posting
+from support import FORMAT3, Fixture, ready, entry as store_entry, posting
 from audit import records
 from drafts import Drafts
 from retention_service import Retention, AdditionTimes
@@ -164,6 +164,33 @@ class RetentionTests(Fixture):
         self.assertTrue((self.ledger/e['evidence'][0]).is_file())
         self.op('remove',items=[first['item_id']]);self.assertTrue((self.ledger/e['evidence'][0]).is_file())
         self.op('restore',item_id=second['item_id']);self.assertEqual(entries(load(self.ledger)),[other]);self.assertTrue(clean(self.ledger))
+
+    def test_time_limits_route_saves_replays_and_leaves_other_work_alone_in_both_formats(self):
+        values = dict(delete_days=30, trash_days=30, saved_hours=168)
+        body = dict(action='settings', limits=values, reason='Fictional review', client_time='2026-11-07T10:00:00+05:30', client_zone='Asia/Kolkata')
+        self.now -= timedelta(days=2)
+        saved = self.drafts.create('Fictional saved words')  # Two days old: shorter saved limits would move it.
+        with self.client(worker=False) as client:
+            path = '/api/retention/operations/' + secrets.token_hex(16)
+            response = client.post(path, json=body)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()['limits'], values)
+            self.assertTrue(client.post(path, json=body).json()['replayed'])
+            self.assertEqual(client.post(path, json={**body, 'reason': 'Another reason'}).status_code, 409)
+            self.assertEqual(client.get('/api/settings/retention').json(), values)
+            self.assertIn('Change time limits via dashboard', self.last_change())
+            head = self.head()
+            shorter = dict(body, limits=dict(values, saved_hours=12))
+            response = client.post('/api/retention/operations/' + secrets.token_hex(16), json=shorter)
+            self.assertEqual(response.status_code, 409)
+            self.assertIn('cleanup' if FORMAT3 else 'Confirm', response.json()['detail'])
+            if FORMAT3:  # Other retention actions wait for their format 3 writer, before any side effect.
+                response = client.post('/api/retention/operations/' + secrets.token_hex(16), json=dict(action='queue-discard', item_id=saved['id']))
+                self.assertEqual(response.json()['detail'], 'This retention operation needs a format 3 writer.')
+                self.assertEqual(client.post(path, json=dict(body, action=['settings'])).status_code, 409)
+            self.assertEqual(self.head(), head)
+            current = client.app.state.drafts.get(saved['id'])
+            self.assertEqual((current['state'], current.get('trashed_at'), current.get('discard_requested')), ('editing', None, None))
 
     def test_settings_preview_immediate_effects_and_permanent_removal(self):
         e=self.add();out=self.delete(e);self.now+=timedelta(days=2)

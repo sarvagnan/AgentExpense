@@ -365,6 +365,43 @@ class Retention:
                              for source in removed_sources if (root/source).is_file()]
         return facts
 
+    def limits_format3(self, op_id, body):
+        """Format 3 time limits through the save seam. Limits that move or remove items wait for Queue cleanup."""
+        from format3_server import after_commit, retention_reader
+        from ledger_writer import LedgerWriter
+        cleanup = 'These time limits need format 3 Queue and Trash cleanup.'
+        if not re.fullmatch('[a-f0-9]{32}', op_id): raise ValueError('Use a unique operation id')
+        if body.get('action') != 'settings' or set(body) - {'action', 'reason', 'limits', 'confirmation_token', 'client_time', 'client_zone'}:
+            raise ValueError('This retention operation needs a format 3 writer.')
+        reason = body.get('reason', '')
+        if not isinstance(reason, str) or len(reason) > 10000: raise ValueError('Enter a short reason')
+        hashed, when = digest(body), utc(self.clock).isoformat()
+        local = client_context(body.get('client_time'), body.get('client_zone'))
+        writer = LedgerWriter(self.settings.ledger, post_commit=(after_commit(self.settings),))
+        with writer.session() as session:
+            if (prior := session.prior(op_id, hashed)) is not None:
+                return session.committed({**prior, 'replayed': True})  # Also asks again to publish the current revision.
+            documents = session.documents()
+            with retention_reader(self, self.settings, session.export()) as reader:
+                projection = {reader.settings.ledger / path: value for path, value in documents.items()}
+                preview = reader.preview(body.get('limits'), documents=projection)
+                if preview['move_to_trash'] or preview['remove_now']: raise ValueError(cleanup)
+
+                def unchanged_expiry(_plan):
+                    _, _, token = reader.affected_limits(preview['after'], preview['before'], projection, utc(reader.clock))
+                    if token != preview['confirmation_token']: raise ValueError(cleanup)
+
+                save = session.plan(
+                    'retention', dict(action='set_time_limits', limits=body['limits'], reason=reason,
+                                      confirmation_token=body.get('confirmation_token'), request_hash=hashed),
+                    lambda: dict(versions=session.versions('ledger'), documents=documents, retention=preview),
+                    lambda: dict(time=when, **local, actor='user', operation_id=op_id, audit_id=secrets.token_hex(16),
+                                 saved_local=saved_local(dict(created_at=when, **local))),
+                    key=hashed, checks=(unchanged_expiry,))
+                from save_timing import step
+                with step('commit'):
+                    return save()
+
     def operate(self, op_id, body):
         if not re.fullmatch('[a-f0-9]{32}',op_id): raise ValueError('Use a unique operation id')
         if not isinstance(body,dict) or set(body)-{'action','entry_id','version','item_id','items','reason','limits','confirmation_token','client_time','client_zone'}: raise ValueError('Unknown retention field')

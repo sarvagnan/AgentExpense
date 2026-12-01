@@ -34,6 +34,7 @@ from dashboard_data import public_data
 from ledger_manifest import app_version, read_manifest, sqlite_identity
 from worker import Worker
 from transactions import BalanceRefusal, ledger_lock
+from ledger_writer import NEEDS_WRITER, supported
 from statements import Statements
 
 def error_detail(exc):
@@ -178,6 +179,13 @@ def sniff(data, filename=None):
     if suffix == '.xls' and data.startswith(bytes.fromhex('d0cf11e0a1b11ae1')):
         return '.xls', 'application/vnd.ms-excel'
     raise HTTPException(415, 'Choose a valid photo, PDF, CSV or spreadsheet file')
+
+
+# Format 3: routes that save one user action, and routes that change no ledger data.
+FORMAT3_ROUTES = {'/api/settings/name': 'rename'}
+FORMAT3_READS = frozenset({'/api/data-refresh', '/api/ledger-check/run', '/api/settings/retention-preview'})
+RETENTION_ACTIONS = {'settings': 'time-limits', 'delete': 'delete', 'restore': 'restore', 'remove': 'remove',
+                     'queue-discard': 'queue-discard', 'queue-restore': 'queue-restore'}
 
 
 class DashboardGZipMiddleware(GZipMiddleware):
@@ -345,10 +353,10 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
             return JSONResponse({'detail': str(exc)}, status_code=409)
         if active_sqlite and request.method not in ('GET', 'HEAD', 'OPTIONS'):
             endpoint = request.scope['path']
-            if (endpoint not in ('/api/settings/name', '/api/data-refresh', '/api/ledger-check/run',
-                                 '/api/settings/retention-preview')
-                    and not re.fullmatch(r'/api/retention/operations/[a-f0-9]{32}', endpoint)):
-                return JSONResponse({'detail': 'This operation needs a format 3 writer.'}, status_code=409)
+            # Format 3 opens complete actions (ledger_writer.ACTIONS); the retention route checks its body's action.
+            retention_route = re.fullmatch(r'/api/retention/operations/[a-f0-9]{32}', endpoint)
+            if not (endpoint in FORMAT3_READS or retention_route or supported(FORMAT3_ROUTES.get(endpoint), True)):
+                return JSONResponse({'detail': NEEDS_WRITER}, status_code=409)
         return await call_next(request)
 
     def get(identity, **kwargs):
@@ -627,8 +635,7 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
         from currency_settings import update_name
         try:
             if active_sqlite:
-                from format3_server import change_name
-                return worker.call(lambda: change_name(settings, body.name), kind='settings')
+                return worker.call(lambda: update_name(settings, body.name), kind='settings')
             return update_name(settings, body.name)
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
@@ -914,8 +921,12 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
             from audit_changes import identity
             from review_decisions import queue as review_queue_snapshot
             from review_followup import queue
-            committed = review_queue_snapshot(settings, identity(settings.ledger, 'main')['commit'])
-            return conditional_json(request, dict(drafts=listed, review=queue(worker.weekly, committed, review_issue_id, review_offset, review_limit)))
+            # Format 3: one leased export keeps the revision's generation for both reads.
+            with committed_reader() as reader:
+                revision = reader.ledger.name if active_sqlite else identity(settings.ledger, 'main')['commit']
+                committed = review_queue_snapshot(settings, revision)
+                review = queue(worker.weekly, committed, review_issue_id, review_offset, review_limit)
+            return conditional_json(request, dict(drafts=listed, review=review))
         return conditional_json(request, listed)
 
     @app.get('/api/drafts/{identity}')
@@ -1498,9 +1509,10 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
         prepared=None
         try:
             if active_sqlite:
-                from format3_server import set_time_limits
-                return worker.call(lambda: set_time_limits(settings, retention, operation_id, body),
-                                   kind='retention-settings')
+                action = body.get('action')
+                if not supported(RETENTION_ACTIONS.get(action) if isinstance(action, str) else None, True):
+                    raise ValueError('This retention operation needs a format 3 writer.')
+                return worker.call(lambda: retention.limits_format3(operation_id, body), kind='retention-settings')
             if body.get('action')=='queue-discard':
                 with drafts.mutex:
                     try: current=drafts.get(body.get('item_id',''),include_discarded=True)

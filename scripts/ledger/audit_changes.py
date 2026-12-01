@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 import subprocess
 
-from store import _unique_object
+from store import _unique_object, read_bytes
 
 
 class HistoryUnavailable(ValueError):
@@ -27,6 +27,8 @@ def require_repository(root):
 
 
 def read_jj(root, *args, limit=None):
+    from store import require_jj_history
+    require_jj_history(root)
     require_repository(root)
     try:
         command = ['jj', '--ignore-working-copy', '--no-pager', '--color=never', '-R', str(root), *args]
@@ -323,7 +325,7 @@ def document_facts(root, documents):
         for path in sorted(documents):
             if path.is_symlink():
                 raise ValueError(f'Refusing to replace symlink: {path}')
-            yield (str(path.relative_to(root)), path.read_bytes() if path.exists() else None,
+            yield (str(path.relative_to(root)), read_bytes(path) if path.exists() else None,
                    serialize(path, documents[path], root).encode('utf-8'))
 
     return _document_versions(images())

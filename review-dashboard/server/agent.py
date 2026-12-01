@@ -90,8 +90,15 @@ PAYMENT_KINDS = frozenset({'bank', 'card', 'cash', 'wallet', 'loan', 'person', '
 RECEIPT_KINDS = frozenset({'bank', 'card', 'cash', 'wallet', 'points'})
 
 
+def guarded_json(path):
+    """The previous parser (the last duplicate key wins), refused for a frozen format 3 root file."""
+    from ledger_manifest import require_live
+    require_live(path)
+    return json.loads(path.read_text())
+
+
 def account_context(settings, kinds):
-    declared = json.loads((settings.ledger / 'data/accounts.json').read_text())['accounts']
+    declared = guarded_json(settings.ledger / 'data/accounts.json')['accounts']
     return [dict(account=account, label=meta.get('label') or account.split(':')[-1],
                  kind=meta['kind'], currency=meta['currency'], aliases=meta.get('aliases') or [])
             for account, meta in declared.items() if meta.get('kind') in kinds]
@@ -265,7 +272,7 @@ def ledger_fix_prompt(settings, draft):
                          'If it does not explain the finding, ask before proposing a change.')
     finding = task['title'] if task.get('kind') == 'other' else f"{task['title']}: {task['summary']}"
     finding = re.sub('hledger', 'Ledger check', finding, flags=re.IGNORECASE)
-    declared = json.loads((settings.ledger / 'data/accounts.json').read_text())['accounts']
+    declared = guarded_json(settings.ledger / 'data/accounts.json')['accounts']
     accounts = {account: meta.get('currency') for account, meta in declared.items()}
     return '\n\n'.join(filter(None, [
         instructions, section('Declared accounts and their currencies', json_text(accounts) if accounts else ''),
