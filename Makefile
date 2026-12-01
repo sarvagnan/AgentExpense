@@ -43,15 +43,18 @@ LEDGER_PYTHON ?= uv run --locked --project review-dashboard/server python
 ledger:
 	$(LEDGER_PYTHON) scripts/ledger/generate_ledger.py
 
-test-inside: check-version test-add-policy test-browser-box-quick test-ledger test-migrations test-server
+test-inside: check-version lint test-add-policy test-browser-box-quick test-ledger test-migrations test-server
 
-.PHONY: doctor check-version test-add-policy
+.PHONY: doctor check-version lint test-add-policy
 # Offline prerequisites table; exits non-zero only for blocking problems.
 doctor:
 	@HLEDGER="$(HLEDGER)" python3 scripts/doctor.py
 
 check-version:
 	@python3 scripts/check_version.py
+
+lint:
+	@uv run --locked --offline --project review-dashboard/server python scripts/lint.py
 
 .PHONY: core test-core bench-core bench-reads rehearse-sqlite
 # Keep the development wheel separate from the packages managed by uv sync.

@@ -12,6 +12,10 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+### Added
+
+- `make lint` checks Python and JavaScript/TypeScript with pinned Ruff, ty, Oxlint and Oxfmt in local tests and CI, with a baseline for existing findings.
+
 ### Changed
 
 - Format 3 saves read the documents their planners need, reuse the validated ledger at the current revision, and check the normalized projections affected by the save.

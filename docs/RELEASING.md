@@ -155,6 +155,16 @@ Opening Settings never contacts the remote.
 
 ## Continuous integration
 
+`make lint` also runs as part of `make test`. After installing the locked development
+dependencies, the checks run offline and report new Ruff, ty and Oxlint diagnostics
+and unformatted files outside the formatter exemption lists. Listed files can be edited
+until the mechanical reformat clears those lists. A diagnostic can move to a different
+line without changing its baseline entry. To shrink [the baseline](../tools/lint-baseline.json)
+after fixing findings, run `make lint` first, then
+`uv run --locked --offline --project review-dashboard/server python scripts/lint.py --write-baseline`
+and review the baseline diff. Dashboard TypeScript still has its own check in
+`npm --prefix review-dashboard run lint` and the build.
+
 `.github/workflows/` holds five workflows, which run once the repository is published.
 `make check-workflows` checks their structure offline, including that every third-party
 action is pinned to a full commit SHA (the release it came from is noted beside it), that
@@ -168,6 +178,7 @@ up the release's commit SHA or archive digest and change both together.
   empty list made in the job (the real list stays private), the scanner's own tests, a
   pinned gitleaks secret scan, then for each fictional persona `make doctor`,
   `make dashboard`, the server tests, the dashboard tests and `make test-scanner`.
+  The Asha job also runs `make lint` once for the checkout.
   These install no browser, so the browser cleanup probe in `make test-scanner` is
   skipped with its reason.
 - **Browsers and update** (`browsers.yml`), on `v*` tags, by hand (`workflow_dispatch`,

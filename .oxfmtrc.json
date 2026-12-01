@@ -1,0 +1,12 @@
+{
+  "$schema": "./review-dashboard/node_modules/oxfmt/configuration_schema.json",
+  "printWidth": 120,
+  "singleQuote": true,
+  "jsxSingleQuote": false,
+  "semi": true,
+  "trailingComma": "all",
+  "ignorePatterns": [
+    "review-dashboard/app/data/", "review-dashboard/public/data/", "/schema/",
+    "/ledger/", "/tmp/", "**/fixtures/", "**/vendor/", "**/vendored/"
+  ]
+}

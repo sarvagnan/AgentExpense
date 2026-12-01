@@ -125,6 +125,9 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: ./.github/actions/setup
       - run: make doctor
+      - name: Lint, type and format checks
+        if: matrix.persona == 'asha'
+        run: make lint
       - name: Verify, test migrations and build
         run: make dashboard
       - name: Server tests

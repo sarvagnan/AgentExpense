@@ -1,0 +1,19 @@
+[environment]
+python = "review-dashboard/server/.venv"
+python-version = "3.15"
+python-platform = "all"
+# These are the import roots used by CLI launchers and test runners.
+extra-paths = [
+  "scripts", "scripts/fixtures", "scripts/ledger", "scripts/ledger/tests",
+  "scripts/receipts", "scripts/setup", "scripts/statements", "scripts/tests",
+  "review-dashboard/server", "review-dashboard/server/tests",
+  "review-dashboard/tests/browser", "tools/browser-box",
+]
+
+[analysis]
+# The optional PyO3 binding has no stubs. Use the same types with or without it.
+replace-imports-with-any = ["agentexpense_core"]
+
+[src]
+include = ["scripts", "review-dashboard/server", "migrations", "tools"]
+exclude = ["/fixtures/", "**/vendor/", "**/vendored/"]

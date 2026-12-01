@@ -24,6 +24,8 @@ Keep experiments in ignored `tmp/`; maintained code belongs in `scripts/`, `revi
 
 Before committing run the personal-data scan: `make scan LIST=/path/to/private-identifiers.tsv`.
 
+`make lint` runs the offline Ruff, ty, Oxlint and formatter checks with the locked development dependencies. For baseline updates and CI, see [docs/RELEASING.md](docs/RELEASING.md#continuous-integration).
+
 ## Queue, locking and agent isolation
 
 `review-dashboard/server/` owns the API and one FIFO worker per ledger. Queue items, uploads, run records and rollback journals live under `LEDGER_DIR/drafts/`; they are temporary and ignored, as is `.lock`. Completed drafts last 24 hours, disappear from ordinary lists and lose uploads on completion. Pending drafts are not expenses.
