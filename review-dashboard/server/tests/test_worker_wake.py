@@ -1,4 +1,6 @@
 """Worker deadlines and check completion use controlled clocks/events, not sleeps."""
+from importlib.util import find_spec
+import unittest
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import secrets
@@ -50,6 +52,7 @@ class WorkerWakeTests(Fixture):
                 self.assertEqual(fired,[expected])
                 self.assertEqual(drafts.get(identity)['state'],'added')
 
+    @unittest.skipUnless(find_spec('agentexpense_core'), 'optional core wheel unavailable')
     def test_format3_leaves_unopened_items_queued_without_spinning_or_blocking_later_work(self):
         if not FORMAT3:
             from contextlib import redirect_stdout

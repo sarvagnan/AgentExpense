@@ -24,9 +24,8 @@ from ledger_lock import LedgerBusy
 from ledger_writer import ACTIONS, LedgerWriter, Session, StoreBusy, activation_gate, revision
 from store import FrozenFile, dump, read_json
 
-if not find_spec('agentexpense_core'):
-    # Every test here activates a format 3 ledger, which needs the optional Rust core.
-    raise unittest.SkipTest('optional core wheel unavailable')
+# Every test here activates a format 3 ledger, which needs the optional Rust core.
+needs_core = unittest.skipUnless(find_spec('agentexpense_core'), 'optional core wheel unavailable')
 
 
 class WriterFixture(Fixture):
@@ -67,6 +66,7 @@ class WriterFixture(Fixture):
             key=key)
 
 
+@needs_core
 class LedgerWriterTests(WriterFixture):
     def test_replay_by_intake_key_and_refusal_of_another_request(self):
         self.activate_any()
@@ -440,6 +440,7 @@ class LedgerWriterTests(WriterFixture):
             self.assertEqual(refresh.status()['ready'], revision(self.ledger))
 
 
+@needs_core
 class Format3OracleTests(WriterFixture):
     """One request sequence on a format 2 ledger and on its activated twin: the same public results,
     documents, audit rows, save messages and Queue after a restart, apart from these representations."""
