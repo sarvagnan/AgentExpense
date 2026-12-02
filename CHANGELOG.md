@@ -12,6 +12,8 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+## [0.2.11] - 2026-12-02
+
 ### Added
 
 - `make lint` checks Python and JavaScript/TypeScript with pinned Ruff, ty, Oxlint and Oxfmt in local tests and CI, with a baseline for existing findings.
@@ -28,6 +30,12 @@ that fails and keep its output.
 
 - On Add, a tall image's preview stays inside its thumbnail instead of covering the upload controls.
 - Format 3 save timing logs mark the return of a fresh SQLite receipt and measure the rest of the server response.
+
+### Upgrade notes
+
+1. Update with `make update ARGS="--yes"`.
+2. For a static dashboard without a running server, run `make build-dashboard` to rebuild it.
+3. Developers: `make lint` needs the locked development dependencies (`uv sync --locked` in `review-dashboard/server` and `npm ci --ignore-scripts` in `review-dashboard`). Add the formatting commit to `git blame` with `git config blame.ignoreRevsFile .git-blame-ignore-revs`.
 
 ## [0.2.10] - 2026-12-01
 
