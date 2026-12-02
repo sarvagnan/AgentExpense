@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {execFileSync,spawnSync} from 'node:child_process';
-import {cp,readFile,writeFile,mkdir,symlink,readdir,realpath} from 'node:fs/promises';
+import {cp,readFile,writeFile,symlink,readdir,realpath,rm} from 'node:fs/promises';
 import {join,relative} from 'node:path';
 import {disposableDashboard,temporaryDirectory,sourceApplication,snapshotData} from './test-isolation.mjs';
 
@@ -25,7 +25,20 @@ test('each standalone data script refuses a different ledger before changing any
  const f=await fixture();f.build();
  const other=join(f.application,'other');await cp(f.ledger,other,{recursive:true});
  const before=await bytes(f.out);
- for(const script of scripts){const r=f.run(script,{LEDGER_DIR:other});assert.notEqual(r.status,0,script);assert.match(r.stderr,/DASHBOARD_DATA_DIR.*DASHBOARD_DATA_REPLACE=1/);assert.deepEqual(await bytes(f.out),before,script);}
+ for(const script of scripts){const r=f.run(script,{LEDGER_DIR:other});assert.notEqual(r.status,0,script);assert.match(r.stderr,script==='check-dashboard-data'? /DASHBOARD_DATA_DIR belongs to a different ledger/: /DASHBOARD_DATA_DIR.*DASHBOARD_DATA_REPLACE=1/);assert.deepEqual(await bytes(f.out),before,script);}
+});
+test('standalone validation leaves missing and foreign source stamps untouched',async()=>{
+ const f=await fixture();f.build();
+ const stamp=join(f.out,'app/data/.source-ledger.json'), replace={DASHBOARD_DATA_REPLACE:'1'};
+ await rm(stamp);
+ const unstamped=await bytes(f.out), valid=f.run('check-dashboard-data',replace);
+ assert.equal(valid.status,0,valid.stderr);
+ assert.deepEqual(await bytes(f.out),unstamped);
+ await writeFile(stamp,JSON.stringify({format:1,ledger:join(f.application,'other')}));
+ const foreign=await bytes(f.out), refused=f.run('check-dashboard-data',replace);
+ assert.notEqual(refused.status,0);
+ assert.match(refused.stderr,/DASHBOARD_DATA_DIR belongs to a different ledger/);
+ assert.deepEqual(await bytes(f.out),foreign);
 });
 test('redirected outputs leave defaults identical; replacement removes old data and updates provenance',async()=>{
  const f=await fixture(),before=snapshotData(f.application);f.build();assert.deepEqual(snapshotData(f.application),before);

@@ -1,5 +1,5 @@
 import {dashboardDataPath, guardDashboardData} from '../../scripts/dashboard-data.mjs';
-guardDashboardData();
+guardDashboardData({checkOnly: true});
 import {auditRecords} from './audit-provenance.mjs';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';

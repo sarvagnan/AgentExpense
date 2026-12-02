@@ -1,5 +1,6 @@
 """Refresh and serving obey the same private provenance boundary as builders."""
 from dataclasses import replace
+import hashlib
 import json
 import os
 from unittest.mock import patch
@@ -8,6 +9,42 @@ from transactions import refresh
 
 
 class DataOutputTests(Fixture):
+    def test_name_only_reuse_refuses_relevant_or_rewritten_audit(self):
+        from data_refresh import rename_inputs
+
+        root = self.ledger
+        name = 'data/additions/2026.jsonl'
+        audit = root / name
+        audit.parent.mkdir(exist_ok=True)
+        original = b'{"kind":"change"}\n'
+        audit.write_bytes(original)
+        previous = {name: hashlib.sha256(original).hexdigest()}
+        reuse, _ = rename_inputs(root, previous, {}, set(), {})
+        manifest = root / 'ledger.json'
+        manifest.write_text(json.dumps(dict(json.loads(manifest.read_bytes()), name='New fixture name')))
+        for raw, expected in (
+            (original + b'{"kind":"change"}\n', True),
+            (original + b'{"kind":"draft"}\n', False),
+            (b'{"kind":"draft"}\n' + original, False),
+        ):
+            with self.subTest(raw=raw):
+                audit.write_bytes(raw)
+                _, allowed = rename_inputs(root, previous, previous, {'ledger.json', name}, reuse)
+                self.assertEqual(allowed, expected)
+
+        audit.write_bytes(original + b'{"kind":"change"}\n')
+        changed = {'ledger.json', name}
+        price_name = 'data/prices/fictional.json'
+        price = root / price_name
+        price.parent.mkdir(exist_ok=True)
+        price.write_bytes(b'{"kind":"change"}\n')
+        inputs = {**previous, price_name: hashlib.sha256(price.read_bytes()).hexdigest()}
+        _, allowed = rename_inputs(root, inputs, previous, changed | {price_name}, reuse)
+        self.assertFalse(allowed, 'A changed price file requires a rebuild')
+        manifest.write_text(json.dumps(dict(json.loads(manifest.read_bytes()), locale='sv-SE')))
+        _, allowed = rename_inputs(root, previous, previous, changed, reuse)
+        self.assertFalse(allowed, 'A change to any other manifest field requires a rebuild')
+
     def test_refresh_refusal_changes_no_output_and_reports_failure(self):
         settings=replace(self.settings,dashboard_data=self.base/'published-output')
         output=settings.dashboard_data

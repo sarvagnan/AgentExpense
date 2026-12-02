@@ -4,9 +4,11 @@ Every test activates its own disposable ledger, so the module runs the same in b
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, redirect_stdout
 from dataclasses import replace
+import gzip
 from importlib.util import find_spec
 import io
 import json
+import os
 from pathlib import Path
 import re
 import secrets
@@ -600,6 +602,183 @@ with sqlite3.connect(sys.argv[1]) as db:
         builtin.write_text(json.dumps(dict(read_json(builtin), description='Fictional later definition')))
         refresh.build(staged)
         self.assertEqual(read_json(published)['meta']['extensions'], before)
+
+    def stage_dashboard_rename(self):
+        from data_refresh import DataRefresh
+
+        self.activate_any()
+        refresh = DataRefresh(self.settings)
+        first = refresh.snapshot()
+        refresh.build(first)
+        refresh.generation, refresh.inputs, refresh.provenance = first['id'], first['inputs'], first['provenance']
+        with LedgerWriter(self.ledger).session() as session:
+            self.rename(session, 'River Ledger', secrets.token_hex(16), 'key')()
+        rename = refresh.snapshot()
+        self.assertTrue(rename['rename_only'])
+        self.assertEqual(rename['builders'], [])
+        return refresh, first, rename
+
+    def test_name_only_dashboard_build_matches_full_build(self):
+        clock = self.base / 'freeze.cjs'
+        clock.write_text("""
+const Clock = Date;
+global.Date = class extends Clock {
+  constructor(...args) { super(...(args.length ? args : ['2026-12-01T12:00:00Z'])); }
+};
+""")
+        with patch.dict(os.environ, {'NODE_OPTIONS': f'--require={clock}', 'DASHBOARD_TODAY': '2026-12-01'}):
+            refresh, first, _ = self.stage_dashboard_rename()
+            (first['work'] / 'public/data/add-patterns.json.gz').write_bytes(gzip.compress(b'{}'))
+            rename = refresh.snapshot()
+            self.assertTrue(rename['rename_only'])
+            with patch('data_refresh.subprocess.run', wraps=subprocess.run) as calls:
+                refresh.build(rename)
+            node_calls = [call for call in calls.call_args_list if call.args[0][:2] == ['node', 'review-dashboard/scripts/build-data.mjs']]
+            self.assertEqual(len(node_calls), 1, 'Rename build should pass whole validation without a full retry')
+            full = refresh.snapshot(force=True)
+            self.assertFalse(full['rename_only'])
+            refresh.build(full)
+
+            def payloads(candidate):
+                work = candidate['work']
+                return {file.relative_to(work): file.read_bytes() for folder in ('app/data', 'public/data')
+                        for file in (work / folder).iterdir() if not file.name.startswith('.')}
+
+            expected = payloads(full)
+            self.assertEqual(payloads(rename), expected)
+
+            (rename['work'] / 'app/data/add-patterns.json').write_text('{}\n')
+            with self.assertLogs('data_refresh', level='WARNING') as log, patch('data_refresh.subprocess.run', wraps=subprocess.run) as calls:
+                refresh.build(rename)
+            self.assertIn('Add patterns match the selected expense store', '\n'.join(log.output))
+            node_calls = [call for call in calls.call_args_list if call.args[0][:2] == ['node', 'review-dashboard/scripts/build-data.mjs']]
+            self.assertEqual(len(node_calls), 2, 'Whole validation should force a rebuild of invalid reused data')
+            self.assertEqual(payloads(rename), expected)
+
+    def test_name_only_dashboard_rechecks_builder_before_snapshot_and_launch(self):
+        refresh, first, rename = self.stage_dashboard_rename()
+        builder = self.application / 'review-dashboard/scripts/build-dashboard-data.mjs'
+        with builder.open('a') as script:
+            script.write("\nconsole.log('Updated fictional dashboard builder');\n")
+        current = refresh.snapshot()
+        self.assertFalse(current['rename_only'])
+        self.assertNotEqual(current['provenance']['builder'], first['provenance']['builder'])
+        with patch('data_refresh.subprocess.run', wraps=subprocess.run) as calls:
+            refresh.build(rename)
+        node = next(call for call in calls.call_args_list if call.args[0][:2] == ['node', 'review-dashboard/scripts/build-data.mjs'])
+        self.assertEqual(node.kwargs['env']['EXPENSES_DATA_RENAME_ONLY'], '0')
+        self.assertEqual(rename['provenance']['builder'], current['provenance']['builder'])
+
+    def test_name_only_dashboard_rechecks_effective_node_locale(self):
+        with patch.dict(os.environ, {'LC_ALL': 'en_US.UTF-8'}):
+            refresh, first, rename = self.stage_dashboard_rename()
+        with patch.dict(os.environ, {'LC_ALL': 'sv_SE.UTF-8'}):
+            with patch.object(refresh, 'build_identity', side_effect=AssertionError('The snapshot must use the cached runtime')):
+                self.assertTrue(refresh.snapshot()['rename_only'])
+            refresh.build(rename)
+            current = refresh.snapshot()
+            self.assertFalse(current['rename_only'])
+        before, after = first['provenance']['runtime'], current['provenance']['runtime']
+        self.assertEqual((before['locale'], after['locale']), ('en-US', 'sv-SE'))
+        self.assertEqual(before['node'], after['node'])
+        self.assertTrue(after['icu'])
+        self.assertTrue(after['zlib'])
+        self.assertFalse(rename['rename_only'])
+        self.assertEqual(rename['provenance']['runtime'], after)
+
+    def test_name_only_dashboard_rebuilds_after_plain_fuel_log_is_replaced(self):
+        dump(self.ledger / 'data/fuel-log.json', {'meta': {}, 'entries': [
+            dict(id='reading', date='2026-12-01', ledgerStatus='Unlinked', litres=1, tripKm=10, cost=100, currency='INR'),
+        ]})
+        refresh, first, _ = self.stage_dashboard_rename()
+        fuel = 'app/data/fuel-log.json'
+        published = first['work'] / fuel
+        original = published.read_bytes()
+        expected = json.loads(original)
+        self.assertEqual(len(expected['entries']), 1)
+        dump(published, {'meta': {}, 'entries': []})
+        rename = refresh.snapshot()
+        self.assertFalse(rename['rename_only'])
+        self.assertEqual(len(rename['builders']), 4)
+        refresh.build(rename)
+        self.assertEqual(read_json(rename['work'] / fuel), expected)
+        published.write_bytes(original)
+        baseline = first['work'] / 'rename-inputs.json'
+        metadata = read_json(baseline)
+        del metadata['outputs']
+        dump(baseline, metadata)
+        self.assertFalse(refresh.snapshot()['rename_only'])
+
+    def test_dashboard_builder_edit_during_build_is_visible_and_retry_republishes(self):
+        self.activate_any()
+        builder = self.application / 'review-dashboard/scripts/build-dashboard-data.mjs'
+        run = subprocess.run
+
+        def edit_during_build(command, *args, **kwargs):
+            result = run(command, *args, **kwargs)
+            if command[:2] == ['node', 'review-dashboard/scripts/build-data.mjs']:
+                with builder.open('a') as script:
+                    script.write('\n// Edited during the fictional dashboard build.\n')
+            return result
+
+        with self.client(worker=False) as client:
+            refresh = client.app.state.data_refresh
+            self.assertTrue(refresh.wait_idle(60))
+            previous = refresh.status()['generation']
+            with patch('data_refresh.subprocess.run', side_effect=edit_during_build):
+                save = client.post('/api/settings/name', json={'name': 'River Ledger'})
+                self.assertEqual(save.status_code, 200, save.text)
+                self.assertTrue(refresh.wait_idle(60))
+            failed = client.get('/api/data-status').json()
+            self.assertEqual(failed['generation'], previous)
+            self.assertTrue(failed['data_stale'])
+            self.assertEqual(failed['refresh_error'], 'Dashboard builder files changed during the build')
+            self.assertEqual(client.post('/api/data-refresh').status_code, 200)
+            self.assertTrue(refresh.wait_idle(60))
+            ready = client.get('/api/data-status').json()
+            self.assertIsNone(ready['refresh_error'])
+            self.assertEqual(ready['ready'], save.json()['commit_id'])
+            self.assertNotEqual(ready['generation'], previous)
+
+    def test_dashboard_node_swapped_on_path_after_preflight_refuses_publication(self):
+        self.activate_any()
+        bin_dir = self.base / 'bin'
+        bin_dir.mkdir()
+        for locale in ('en_US.UTF-8', 'sv_SE.UTF-8'):
+            wrapper = bin_dir / locale
+            wrapper.write_text(f'#!/bin/sh\nLC_ALL={locale} exec "$EXPENSES_TEST_NODE" "$@"\n')
+            wrapper.chmod(0o755)
+        node = bin_dir / 'node'
+        node.symlink_to(bin_dir / 'en_US.UTF-8')
+        env = dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ['PATH'],
+                   EXPENSES_TEST_NODE=shutil.which('node'))
+
+        with patch('data_refresh.node_environment', side_effect=lambda _: env.copy()), self.client(worker=False) as client:
+            refresh = client.app.state.data_refresh
+            self.assertTrue(refresh.wait_idle(60))
+            previous = refresh.status()['generation']
+            self.assertEqual(refresh.provenance['runtime']['locale'], 'en-US')
+            preflight = refresh.build_identity
+
+            def swap_after_preflight(build_env):
+                identity = preflight(build_env)
+                node.unlink()
+                node.symlink_to(bin_dir / 'sv_SE.UTF-8')
+                return identity
+
+            with patch.object(refresh, 'build_identity', side_effect=swap_after_preflight):
+                saved = client.post('/api/settings/name', json={'name': 'River Ledger'})
+                self.assertEqual(saved.status_code, 200, saved.text)
+                self.assertTrue(refresh.wait_idle(60))
+            failed = client.get('/api/data-status').json()
+            self.assertEqual(failed['generation'], previous)
+            self.assertTrue(failed['data_stale'])
+            self.assertEqual(failed['refresh_error'], 'Dashboard Node runtime changed between preflight and build')
+            self.assertEqual(client.post('/api/data-refresh').status_code, 200)
+            self.assertTrue(refresh.wait_idle(60))
+            self.assertEqual(refresh.status()['ready'], saved.json()['commit_id'])
+            self.assertIsNone(refresh.status()['refresh_error'])
+            self.assertEqual(refresh.provenance['runtime']['locale'], 'sv-SE')
 
     def test_publication_installs_only_the_newest_request(self):
         """Preparation of save A is held while B saves or Retry runs; A then finishes or fails."""

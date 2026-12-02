@@ -141,14 +141,20 @@ At most one dashboard build runs and one waits. A newer waiting snapshot replace
 the previous waiting one. Only the newest requested snapshot can publish. The Node
 builders share one process and one validated store load. Dependencies select the
 builders affected by changed inputs; unchanged output documents are carried forward.
-Every generation still runs dashboard data validation and gzip publication
-(level 6; decompressed JSON is unchanged).
-Published `provenance.json` records the build day and builder identity, including
-shared Node helpers. A forced rebuild remains outstanding across superseding
-candidates until a generation satisfying it publishes. Old outputs are reused
-only when their day and builder match. Unexpected startup failures become refresh
-errors while the server remains available. Async daily failures back off for ten
-minutes, and maintenance never replaces an in-progress Retry.
+For a format 3 rename, the previous full build or verified rename supplies the
+derived JSON when its digests match and the ledger name and append-only hand-change
+audit rows are the only input changes. The build refreshes the dashboard metadata
+and retries all builders if reuse fails validation. Every generation validates the
+dashboard data and publishes freshly compressed compact JSON at gzip level 6.
+Published `provenance.json` records the build day, the fingerprint of the builder
+and shared helpers, and the effective Node version, default locale, collation,
+ICU and zlib versions. Staging uses the last observed runtime, and the builder
+checks the effective runtime at launch. If builder files change during a run,
+publication fails with a refresh error and the next save or Retry rebuilds.
+A forced rebuild stays outstanding until a generation satisfying it publishes.
+Unexpected startup failures become refresh errors while the server remains
+available. Async daily failures back off for ten minutes, and maintenance never
+replaces an in-progress Retry.
 
 The browser first reads `GET api/data-status`, then pins every file to the same
 immutable `GET api/data/<generation>/<name>.json.gz`. Whole files and a complete
