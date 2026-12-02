@@ -1,5 +1,6 @@
 """Live expense backend. Run from this directory with uv run app.py."""
 from contextlib import asynccontextmanager, nullcontext
+import asyncio
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
@@ -34,6 +35,7 @@ from dashboard_data import public_data
 from ledger_manifest import app_version, read_manifest, sqlite_identity
 from worker import Worker
 from transactions import BalanceRefusal, ledger_lock
+from ledger_lock import LedgerLockTimeout, REQUEST_LOCK_WAIT, ledger_contended, request_deadline
 from ledger_writer import NEEDS_WRITER, supported
 from statements import Statements
 
@@ -61,6 +63,15 @@ def conditional_json(request, value, *, revision=None):
 
 MAX_FILES = 50
 MAX_FILES_PER_REQUEST = 10
+LOCK_WARNING_SECONDS = 60
+API_READ_SLOTS = 16
+API_WRITE_SLOTS = 8
+API_TYPING_SLOTS = 4
+TYPING_ROUTES = {
+    'GET': re.compile(r'/api/(?:rules/match|drafts/[a-f0-9]{32})'),
+    'POST': re.compile(r'/api/(?:add/interpret|drafts(?:/[a-f0-9]{32}/interpret)?)'),
+    'PATCH': re.compile(r'/api/drafts/[a-f0-9]{32}'),
+}
 FORMATS = {'JPEG': ('.jpg', 'image/jpeg'), 'PNG': ('.png', 'image/png'), 'WEBP': ('.webp', 'image/webp')}
 
 
@@ -243,10 +254,10 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
     from save_service import SaveService
     from data_refresh import DataRefresh
     from core_reads import SqliteReads, core_status, read_live, sqlite_backend
-    from read_cache import ReadCache, audit_signature, ledger_signature
+    from read_cache import ReadCache, audit_signature, history_signature, ledger_signature
     saves, data_refresh = SaveService(settings), DataRefresh(settings)
     rules_cache = ReadCache(settings.ledger, signature=ledger_signature)
-    review_cache = ReadCache(settings.ledger, signature=lambda root: (ledger_signature(root), retention.history.head))
+    review_cache = ReadCache(settings.ledger, signature=lambda root: (history_signature(root), retention.history.head))
     receipt_audit_cache = ReadCache(settings.ledger, signature=audit_signature)
     rule_match_cache = ReadCache(settings.ledger)
     account_details_cache = ReadCache(settings.ledger)
@@ -254,6 +265,22 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
     sqlite_reads = SqliteReads(settings.ledger)
     setup_cache = ReadCache(settings.ledger)
     statement_metadata_cache = ReadCache(settings.ledger)
+    trash_cache = ReadCache(settings.ledger)
+    edit_status_cache = ReadCache(settings.ledger)
+    lock_seen_at = None
+    # Leave AnyIO threads available for static responses and unrelated work.
+    read_slots = asyncio.Semaphore(API_READ_SLOTS)
+    write_slots = asyncio.Semaphore(API_WRITE_SLOTS)
+    typing_slots = asyncio.Semaphore(API_TYPING_SLOTS)
+
+    async def monitor_lock():
+        nonlocal lock_seen_at
+        while True:
+            if ledger_contended(settings.ledger):
+                if lock_seen_at is None: lock_seen_at = time.monotonic()
+            else:
+                lock_seen_at = None
+            await asyncio.sleep(1)
 
     @asynccontextmanager
     async def lifespan(app):
@@ -276,9 +303,12 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
             worker.start()
         # hledger's background second check: one check now, then after each commit.
         ledger_check.start()
+        monitor = asyncio.create_task(monitor_lock())
         try:
             yield
         finally:
+            monitor.cancel()
+            await asyncio.gather(monitor, return_exceptions=True)
             gate.close()
             ledger_check.close()
             if start_worker:
@@ -315,6 +345,13 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
     app.add_middleware(DashboardGZipMiddleware, minimum_size=1024)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(settings.hosts))
 
+    @app.exception_handler(LedgerLockTimeout)
+    async def ledger_busy(request, _exc):
+        read = request.method in ('GET', 'HEAD', 'OPTIONS')
+        message = 'The ledger is busy; this page will retry.' if read else 'The ledger is busy. Try this action again.'
+        return JSONResponse({'detail': message}, status_code=503 if read else 409,
+                            headers={'Retry-After': str(REQUEST_LOCK_WAIT)})
+
     @app.middleware('http')
     async def access(request: Request, call_next):
         if request.method == 'POST':
@@ -348,6 +385,9 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
                     valid = False
                 if not valid:
                     return JSONResponse({'detail': 'Foreign Origin'}, status_code=403)
+        endpoint = request.scope['path']
+        if not endpoint.startswith('/api/') or endpoint in ('/api/health', '/api/data-status') or endpoint.startswith('/api/data/'):
+            return await call_next(request)
         try:
             live_sqlite = bool(sqlite_identity(settings.ledger))
             if live_sqlite != active_sqlite:
@@ -361,15 +401,35 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
                 return await call_next(request)
             from fastapi.responses import JSONResponse
             return JSONResponse({'detail': str(exc)}, status_code=409)
-        if active_sqlite and request.method not in ('GET', 'HEAD', 'OPTIONS'):
-            endpoint = request.scope['path']
+        reading = request.method in ('GET', 'HEAD', 'OPTIONS')
+        if active_sqlite and not reading:
             # Format 3 opens complete actions (ledger_writer.ACTIONS); the retention route checks its body's action.
             retention_route = re.fullmatch(r'/api/retention/operations/[a-f0-9]{32}', endpoint)
             # `fixture_control` is set only by the disposable browser-test host, for its own controls.
             if not (endpoint in FORMAT3_READS or retention_route or supported(FORMAT3_ROUTES.get(endpoint), True)
                     or request.scope.get('fixture_control')):
                 return JSONResponse({'detail': NEEDS_WRITER}, status_code=409)
-        return await call_next(request)
+        typing_route = TYPING_ROUTES.get(request.method)
+        if typing_route and typing_route.fullmatch(endpoint):
+            # Autosave and hints wait independently of checked writes and polling.
+            api_slots = typing_slots
+            await api_slots.acquire()
+            deadline = time.monotonic() + REQUEST_LOCK_WAIT
+        else:
+            api_slots = read_slots if reading else write_slots
+            deadline = time.monotonic() + REQUEST_LOCK_WAIT
+            try:
+                await asyncio.wait_for(api_slots.acquire(), REQUEST_LOCK_WAIT)
+            except TimeoutError:
+                if not reading:
+                    return JSONResponse({'detail': 'Too many actions are waiting. Try this action again.'}, status_code=409)
+                return await ledger_busy(request, None)
+        token = request_deadline.set(deadline)
+        try:
+            return await call_next(request)
+        finally:
+            request_deadline.reset(token)
+            api_slots.release()
 
     def get(identity, **kwargs):
         try:
@@ -420,20 +480,14 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
                    d['result'].get('resume_rules') for d in values):
             return [public(d, receipt_lines=False) for d in values]
         from audit import records
-        if active_sqlite:
-            with committed_reader() as reader:
-                lines = records(reader.ledger)
-            return [public(d, receipt_lines=lines) for d in values]
-        deadline = time.monotonic() + 1
-        while True:
-            try:
-                # Use one audit snapshot for the response, with a bounded wait for a miss.
-                lines = receipt_audit_cache.get(lambda: records(settings.ledger), blocking=False)
-                break
-            except BlockingIOError:
-                if time.monotonic() >= deadline:
-                    return [public(d, receipt_lines=False) for d in values]
-                time.sleep(.01)
+        try:
+            if active_sqlite:
+                with committed_reader() as reader:
+                    lines = records(reader.ledger)
+            else:
+                lines = receipt_audit_cache.get(lambda: records(settings.ledger))
+        except LedgerLockTimeout:
+            lines = False
         return [public(d, receipt_lines=lines) for d in values]
 
     @app.get('/api/rules')
@@ -552,14 +606,15 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
         try:
             return worker.call(lambda: apply(settings,entry_id,operation_id,body,drafts=drafts,defer=defer),
                                kind='edit',after_reply=projections)
-        except (ValueError,TypeError,KeyError,ArithmeticError,FileNotFoundError) as exc:
+        except (ValueError,TypeError,KeyError,ArithmeticError,FileNotFoundError,LedgerLockTimeout) as exc:
             if identity:
-                with ledger_lock(settings.ledger), drafts.mutex:
+                with drafts.mutex:
                     try:
                         draft=drafts.get(identity)
                         if draft.get('correction_save')==operation_id and draft['state']!='added':
                             draft.pop('correction_save',None);drafts.put(draft)
                     except FileNotFoundError: pass
+            if isinstance(exc, LedgerLockTimeout): raise
             raise HTTPException(409,'This edit was cancelled; open the saved entry to start again' if isinstance(exc,FileNotFoundError) else error_detail(exc)) from exc
 
     @app.post('/api/drafts/{identity}/receipt-choice')
@@ -578,9 +633,11 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
         except (ValueError,TypeError,KeyError,ArithmeticError,FileNotFoundError) as exc: raise HTTPException(409,error_detail(exc)) from exc
 
     @app.get('/api/health')
-    def health():
+    async def health():
+        held = int(time.monotonic() - lock_seen_at) if lock_seen_at is not None else 0
         return {'ok': True, 'base_path': settings.base_path, 'worker': bool(worker.thread and worker.thread.is_alive()),
-                'agent': gate.status(), 'agent_pause': worker.pause.status(), 'data': data_refresh.status()}
+                'agent': gate.status(), 'agent_pause': worker.pause.status(), 'data': data_refresh.status(),
+                'ledger_lock': {'held_seconds': held} if lock_seen_at is not None and held >= LOCK_WARNING_SECONDS else None}
 
     @app.get('/api/update')
     def update_status():
@@ -1191,7 +1248,16 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
                 worker.wake.set()
                 return result
         try: return await run_in_threadpool(worker.call,dispatch,'intake')
-        except ValueError as exc: raise HTTPException(409,str(exc)) from None
+        except (ValueError, LedgerLockTimeout, HTTPException) as exc:
+            with drafts.mutex:
+                try: accounts = drafts.get(identity, include_discarded=True).get('intake_accounts', {})
+                except FileNotFoundError: accounts = {}
+            if accounts:
+                saved = ', '.join(sorted(set(accounts.values())))
+                reason = 'The ledger is busy.' if isinstance(exc, LedgerLockTimeout) else (getattr(exc, 'detail', None) or str(exc))
+                raise HTTPException(409, f'{reason} Accounts already saved: {saved}. Continue resumes the remaining files.') from None
+            if isinstance(exc, ValueError): raise HTTPException(409,str(exc)) from None
+            raise
 
     @app.post('/api/drafts/{identity}/save')
     def save(identity: str, body: SaveTime | None = None):
@@ -1333,15 +1399,19 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
 
     @app.get('/api/drafts/{identity}/edit-status')
     def edit_status(identity: str):
-        from ledger_lock import ledger_lock
         from store import load, entries
         from replacements import entry_hash
-        with ledger_lock(settings.ledger):
-            draft=get(identity)
-            info=draft.get('correction')
-            if not info: raise HTTPException(409,'This item is not an entry edit')
-            current=next((e for e in entries(load(settings.ledger)) if e['id']==info['entry_id']),None)
-            return dict(changed=not current or entry_hash(current)!=info['version'], entry_id=info['entry_id'], date=current['date'] if current else None)
+        info = get(identity).get('correction')
+        if not info: raise HTTPException(409, 'This item is not an entry edit')
+        entry_id = info['entry_id']
+
+        def current_entry():
+            with committed_reader() as reader:
+                return next((e for e in entries(load(reader.ledger)) if e['id'] == entry_id), None)
+
+        current = current_entry() if active_sqlite else edit_status_cache.get(current_entry, key=entry_id)
+        return dict(changed=not current or entry_hash(current)!=info['version'], entry_id=entry_id,
+                    date=current['date'] if current else None)
 
     @app.post('/api/drafts/{identity}/cancel-edit')
     def cancel_edit(identity: str, body: dict):
@@ -1475,7 +1545,10 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
             from format3_server import retention_reader
             with retention_reader(retention, settings) as reader:
                 return reader.listing()
-        with ledger_lock(settings.ledger): return retention.listing()
+        from retention_service import limits
+        from store import load
+        documents, values = trash_cache.get(lambda: (load(settings.ledger), limits(read_manifest(settings.ledger))))
+        return retention.listing(documents=documents, settings=values)
 
     @app.get('/api/settings/retention')
     def retention_settings():
@@ -1495,24 +1568,23 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
 
     def prepare_discard(identity, claim_token=None):
         with drafts.mutex:
-            draft=get(identity)
+            draft=get(identity, release_expired_claim=False)
+            if draft.get('discard_requested'): raise HTTPException(409,'This item is already waiting to move to Trash')
             if draft.get('correction_save'):raise HTTPException(409,'Save is in progress; check its result before discarding this item')
             if draft['state']=='working':
                 raise HTTPException(409,'The agent is already working on this item. Discard will be available when it finishes.')
             if draft['state']=='added' and not draft.get('statement_file'):
                 raise HTTPException(409,'Added entries leave the Queue; use the entry inspector')
-            if draft.get('claim'):
-                try:drafts.require_claim(draft,claim_token or '')
+            if draft.get('claim') and datetime.fromisoformat(draft['claim']['expires_at']) > drafts.clock():
+                try:drafts.require_claim(draft,claim_token or '',renew=False)
                 except ValueError as exc:raise HTTPException(409,'Another editor holds this item; finish or leave that editor before discarding it') from exc
-            # Keep a claimed queued item protected until the skip marker and
-            # release are recorded together. There is no release/wake gap.
-            drafts.release_claim(draft)
+            # Keep ownership until the checked operation moves the item to Trash.
             draft['discard_requested']=True;drafts.put(draft)
 
     def clear_discard_request(identity):
         with drafts.mutex:
             try:
-                latest=drafts.get(identity,include_discarded=True)
+                latest=drafts.get(identity,include_discarded=True,release_expired_claim=False)
                 if latest.pop('discard_requested',None):drafts.put(latest)
             except FileNotFoundError:pass
 
@@ -1527,7 +1599,7 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
                 return worker.call(lambda: retention.limits_format3(operation_id, body), kind='retention-settings')
             if body.get('action')=='queue-discard':
                 with drafts.mutex:
-                    try: current=drafts.get(body.get('item_id',''),include_discarded=True)
+                    try: current=drafts.get(body.get('item_id',''),include_discarded=True,release_expired_claim=False)
                     except FileNotFoundError: current=None
                     if current and not current.get('trashed_at'):
                         prepare_discard(current['id']);prepared=current['id']
@@ -1547,7 +1619,7 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
         # Durable Trash keeps GET safe for an already in-flight poll. All writers
         # still require an active item, so a late autosave cannot resurrect it.
         prepare_discard(identity,(body or {}).get('claim_token'))
-        try: worker.call(lambda: retention.operate(secrets.token_hex(16), dict(action='queue-discard', item_id=identity)), kind='retention-queue-discard')
+        try: worker.call(lambda: retention.operate(secrets.token_hex(16), dict(action='queue-discard', item_id=identity), claim_token=(body or {}).get('claim_token','')), kind='retention-queue-discard')
         except ValueError as exc: raise HTTPException(409, str(exc))
         finally: clear_discard_request(identity)
 
@@ -1730,12 +1802,15 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
         with statements.mutex:
             saved=statement_get(identity)
             if saved.get('apply_started') or saved['state']=='applying': raise HTTPException(409,'The checked apply has started')
-            saved.update(cancelled=True,generation=saved.get('generation',0)+1)
-            statements.put(saved,force=True)
+            if identity in statements.discard_pending: raise HTTPException(409,'This statement is already waiting to move to Trash')
+            statements.discard_pending.add(identity)
         try:
             worker.call(lambda: retention.operate(secrets.token_hex(16),dict(action='queue-discard',item_id=identity)),kind='retention-queue-discard')
         except ValueError as exc:
             raise HTTPException(409, str(exc))
+        finally:
+            with statements.mutex: statements.discard_pending.discard(identity)
+            worker.wake.set()
 
     @app.post('/api/statements/{identity}/keep')
     def keep_statement(identity: str):

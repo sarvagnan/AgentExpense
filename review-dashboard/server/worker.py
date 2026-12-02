@@ -14,13 +14,14 @@ from daily_refresh import DailyRefresh
 from outcomes import queue_outcome, OutcomeTransaction
 from agent import now
 from transactions import BalanceRefusal, Transaction, AccountError, ProposalError, LedgerBusy, clean, command_failure, ledger_lock, refresh
+from ledger_lock import LedgerLockTimeout, REQUEST_LOCK_WAIT, ledger_contended, remaining_wait, request_deadline
 from ledger_writer import supported
 import save_timing
 
 
 # FileNotFoundError passes through too: endpoints answer a missing item with their own 404 or 409.
 # So does HTTPException, which an operation raises for its own answer (intake's state checks).
-REFUSALS = (ValueError, TypeError, KeyError, ArithmeticError, FileNotFoundError, HTTPException)
+REFUSALS = (ValueError, TypeError, KeyError, ArithmeticError, FileNotFoundError, HTTPException, LedgerLockTimeout)
 
 
 def draft_kind(draft):
@@ -76,13 +77,27 @@ class Worker:
             try:
                 with save_timing.operation(kind): return operation()
             except Exception as exc: raise refusal(exc, kind) from exc
-        job=dict(queued_at=now(), operation=operation, done=threading.Event(), kind=kind, after_reply=after_reply,
-                 timing=save_timing.queued())
+        done = threading.Event()
+        job=dict(queued_at=now(), operation=operation, done=done, kind=kind, after_reply=after_reply,
+                 timing=save_timing.queued(), request=request_deadline.get() is not None)
         with self.drafts.mutex:
             if self.stop_event.is_set(): raise ValueError('The server is stopping; retry this action')
             self.calls.append(job)
-        self.wake.set();job['done'].wait()
-        if 'error' in job: raise refusal(job['error'], kind) from job['error']
+        self.wake.set()
+        wait = remaining_wait()
+        contended_once = False
+        while not done.wait(wait):
+            contended = ledger_contended(self.settings.ledger, external_only=True)
+            with self.drafts.mutex:
+                if job not in self.calls: break
+                if contended and contended_once:
+                    self.calls.remove(job)
+                    raise LedgerLockTimeout
+            contended_once = contended
+            wait = 1 if contended else REQUEST_LOCK_WAIT
+        done.wait()  # A picked-up operation reports its checked result.
+        error = job.get('error')
+        if isinstance(error, Exception): raise refusal(error, kind) from error
         return job['result']
 
     def cancel_receipt(self, entry_id):
@@ -308,6 +323,7 @@ class Worker:
                 with self.drafts.mutex:
                     if job not in self.calls: continue
                     self.calls.remove(job)
+                token = request_deadline.set(time.monotonic() + REQUEST_LOCK_WAIT if job['request'] else None)
                 try:
                     while not self.stop_event.is_set():
                         try:
@@ -315,10 +331,15 @@ class Worker:
                                 job['result']=job['operation']()
                             break
                         except LedgerBusy:
-                            self.stop_event.wait(self.retry_interval)
+                            remaining = remaining_wait()
+                            if remaining == 0:
+                                raise LedgerLockTimeout from None
+                            self.stop_event.wait(self.retry_interval if remaining is None else min(self.retry_interval, remaining))
                     if 'result' not in job: raise ValueError('The server stopped before this correction; retry it')
                 except Exception as exc: job['error']=exc
-                finally: job['done'].set()
+                finally:
+                    request_deadline.reset(token)
+                    job['done'].set()
                 if 'result' in job:
                     for project in job['after_reply']:
                         try:

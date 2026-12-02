@@ -7,17 +7,60 @@ Server lock order is ledger lock → drafts.mutex → statements.mutex. Acquire 
 the locks needed, in that order; release a draft/statement mutex before beginning
 a ledger operation. The checker's condition must never wait for either mutex.
 """
+from collections import Counter
 from contextlib import contextmanager
+from contextvars import ContextVar
 import fcntl
 import os
 from pathlib import Path
+from threading import Lock
 import time
 
 LOCK_FD_ENV = 'EXPENSES_LEDGER_LOCK_FD'
+REQUEST_LOCK_WAIT = 3
+request_deadline: ContextVar[float | None] = ContextVar('ledger_request_deadline', default=None)
+_local_holders = Counter()
+_holders_mutex = Lock()
 
 
 class LedgerBusy(ValueError):
     """A checked operation may retry after unrelated ledger work finishes."""
+
+
+class LedgerLockTimeout(Exception):
+    """A request ran out of time waiting to begin ledger work."""
+
+
+def remaining_wait():
+    deadline = request_deadline.get()
+    return None if deadline is None else max(0, deadline - time.monotonic())
+
+
+def ledger_contended(root, *, external_only=False):
+    try:
+        with (root / '.lock').open('rb') as handle:
+            stat = os.fstat(handle.fileno())
+            with _holders_mutex:
+                if external_only and _local_holders[stat.st_dev, stat.st_ino]:
+                    return False
+                fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except OSError as exc:
+        return isinstance(exc, BlockingIOError)
+    return False
+
+
+def acquire_flock(fd, mode, *, blocking=True):
+    if not blocking:
+        return fcntl.flock(fd, mode | fcntl.LOCK_NB)
+    if request_deadline.get() is None:
+        return fcntl.flock(fd, mode)
+    while True:
+        try:
+            return fcntl.flock(fd, mode | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if not (remaining := remaining_wait()):
+                raise LedgerLockTimeout from None
+            time.sleep(min(.05, remaining))
 
 
 # An optional callable that receives each blocking acquisition's wait in seconds.
@@ -53,14 +96,21 @@ def ledger_lock(root: Path, *, blocking=True):
         yield fd
         return
     with path.open('a+b') as handle:
+        stat = os.fstat(handle.fileno())
+        key = stat.st_dev, stat.st_ino
         start = time.perf_counter()
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
-        if blocking and wait_observer is not None:
-            wait_observer(time.perf_counter() - start)
+        acquire_flock(handle.fileno(), fcntl.LOCK_EX, blocking=blocking)
+        with _holders_mutex:
+            _local_holders[key] += 1
         try:
+            if blocking and wait_observer is not None:
+                wait_observer(time.perf_counter() - start)
             yield handle.fileno()
         finally:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            with _holders_mutex:
+                _local_holders[key] -= 1
+                if not _local_holders[key]: del _local_holders[key]
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
 if __name__ == '__main__':

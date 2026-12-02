@@ -1,10 +1,12 @@
 """Fix-round lifecycle contracts; all writes go to disposable ledgers."""
 from datetime import datetime, timedelta, timezone
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 import io
 import threading
 from unittest.mock import patch
 from pypdf import PdfWriter
-from support import Fixture, meta
+from support import Fixture, meta, external_locks, format2_only
 from statement_fixtures import TEXT
 from statements import Statements
 
@@ -18,6 +20,33 @@ class StatementFixTests(Fixture):
         s.update(state='review', plan={'items': []}, fingerprint='stale')
         sessions.put(s)
         return sessions, s
+
+    @format2_only('unopened-action')
+    def test_cancel_reading_waits_for_free_fifo_and_preserves_read_on_lock_refusal(self):
+        for held in (False, True):
+            with self.subTest(held=held), self.client() as client, ThreadPoolExecutor(1) as pool:
+                _, session = self.session()
+                statements = client.app.state.statements
+                entered, release = threading.Event(), threading.Event()
+                def read(s, *, entered=entered, release=release, held=held, statements=statements, **_):
+                    entered.set()
+                    self.assertTrue(release.wait(5))
+                    if held: statements.put({**s, 'state':'wrong_file'})
+                with patch.object(statements,'read',side_effect=read) as reading, patch('app.REQUEST_LOCK_WAIT', .2), patch('worker.REQUEST_LOCK_WAIT', .2, create=True):
+                    session.update(state='reading', queued_at=session['created_at']);statements.put(session,force=True)
+                    client.app.state.worker.wake.set()
+                    self.assertTrue(entered.wait(5))
+                    try:
+                        with external_locks(self.ledger / '.lock') if held else nullcontext():
+                            cancelling=pool.submit(client.delete, '/api/statements/'+session['id'])
+                            if held:
+                                self.assertEqual(cancelling.result(timeout=2).status_code,409)
+                                self.assertTrue(statements.current_generation(session))
+                            else:
+                                with self.assertRaises(TimeoutError): cancelling.result(timeout=.5)
+                    finally: release.set()
+                    if not held: self.assertEqual(cancelling.result(timeout=5).status_code,204)
+                    self.assertEqual(reading.call_count,1)
 
     def test_discard_uses_shared_trash_and_restores_as_saved_with_pdf(self):
         sessions, s = self.session()

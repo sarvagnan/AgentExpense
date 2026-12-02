@@ -12,7 +12,7 @@ import time
 from audit import event, records
 from currency_settings import SettingsRecords
 from draft_time import client_context, saved_local
-from ledger_lock import ledger_lock
+from ledger_lock import LedgerLockTimeout, ledger_lock
 from ledger_manifest import read_manifest
 from recurring import occurrence
 from replacements import entry_hash, require_version, safe_evidence, cited, statement_locked
@@ -219,6 +219,7 @@ class Retention:
                     import shutil
                     shutil.rmtree(self.drafts.folder(draft['id']))
                 else:
+                    if change['values'].get('trashed_at'): self.drafts.release_claim(draft)
                     for key in change.get('remove_keys',[]): draft.pop(key,None)
                     draft.update(change['values']);self.drafts.put(draft)
 
@@ -402,7 +403,7 @@ class Retention:
                 with step('commit'):
                     return save()
 
-    def operate(self, op_id, body):
+    def operate(self, op_id, body, *, claim_token=''):
         if not re.fullmatch('[a-f0-9]{32}',op_id): raise ValueError('Use a unique operation id')
         if not isinstance(body,dict) or set(body)-{'action','entry_id','version','item_id','items','reason','limits','confirmation_token','client_time','client_zone'}: raise ValueError('Unknown retention field')
         if not isinstance(body.get('reason',''),str) or len(body.get('reason',''))>10000: raise ValueError('Enter a short reason')
@@ -427,6 +428,10 @@ class Retention:
                 runtime_inputs = WriteInputs(
                     lambda: {'retention_runtime': digest(self.write_runtime(body))},
                     expected={'retention_runtime': digest(runtime_state)})
+                if claim_token and action == 'queue-discard' and runtime_state and runtime_state['kind'] == 'queue':
+                    draft = runtime_state['record']
+                    if draft.get('claim'): self.drafts.require_claim(draft, claim_token, renew=False)
+                    self.drafts.release_claim(draft)  # Project the checked discard in memory.
             inputs = (WriteInputs(lambda: tx.inputs.read() | runtime_inputs.read(),
                                   expected=tx.inputs.expected | runtime_inputs.expected)
                       if runtime_inputs else tx.inputs)
@@ -523,7 +528,7 @@ class Retention:
                     trash.remove(item);details=dict(entry=entry,files_restored=[f['original'] for f in item['files']],rule_changes=rule_changes(before_rules,docs[root/'data/forecast.json']));event_action='restored';title=f"Restore {entry['description']} via dashboard";result=dict(entry_id=entry['id'],description=entry['description'],item_id=item['id'])
             elif action in ('queue-discard','queue-restore'):
                 with self.drafts.mutex:
-                    try: d=self.drafts.get(body.get('item_id',''),include_discarded=True);kind='queue'
+                    try: d=self.drafts.get(body.get('item_id',''),include_discarded=True,release_expired_claim=False);kind='queue'
                     except FileNotFoundError:
                         if not self.statements: raise ValueError('Unknown Queue item')
                         try: d=self.statements.get(body.get('item_id',''),include_discarded=True);kind='statement'
@@ -531,7 +536,7 @@ class Retention:
                     if d['state'] in ('applied','already_filed') or d['state']=='added' and not d.get('statement_file') or d.get('intake_complete'): raise ValueError('Added entries leave the Queue; use the entry inspector')
                     if kind=='statement' and (d.get('apply_started') or d['state']=='applying'): raise ValueError('The checked apply has started; wait for it to finish')
                     if kind=='queue' and action=='queue-discard' and d.get('correction_save'):raise ValueError('Save is in progress; check its result before discarding this item')
-                    if kind=='queue' and (d['state']=='working' or d.get('claim')): raise ValueError('Release the form or wait for the reading to finish')
+                    if kind=='queue' and (d['state']=='working' or runtime_state is None or runtime_state['record'].get('claim')): raise ValueError('Release the form or wait for the reading to finish')
                     restore=action=='queue-restore'
                     if restore != bool(d.get('trashed_at')): raise ValueError('The item is not in the expected location')
                     values=dict(state='editing',updated_at=now.isoformat(),trashed_at=None,discarded_until=None,trash_reason=None,claim=None,proposal=None,usual_payment=None,bill_request=None,hand_form=None,correction=None,refusal=None,waiting=None,error=None,result=None) if restore else dict(trashed_at=now.isoformat(),discarded_until=(now+timedelta(days=limits(read_manifest(root))['trash_days'])).isoformat(),trash_reason=reason or 'Discarded')
@@ -672,4 +677,4 @@ class Retention:
             expired=[i['id'] for i in self.listing()['items'] if datetime.fromisoformat(i['expires_at'])<=now
                      and (approved_trash is None or i['id'] in approved_trash)]
             if expired: self.operate(secrets.token_hex(16),dict(action='remove',items=expired,reason='Trash limit expired'))
-        except (BlockingIOError,LedgerBusy): return
+        except (BlockingIOError, LedgerBusy, LedgerLockTimeout): return

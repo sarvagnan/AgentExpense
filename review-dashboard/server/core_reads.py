@@ -126,8 +126,12 @@ class SqliteReads:
 
 
 def attempt(query):
+    from ledger_lock import LedgerLockTimeout
+
     try:
         return query()
+    except LedgerLockTimeout:
+        raise
     except Exception as exc:
         changed = getattr(sys.modules.get('agentexpense_core'), 'SnapshotChanged', ())
         if not isinstance(exc, changed):

@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 from pypdf import PdfReader, PdfWriter
-from support import Fixture, png, meta
+from support import Fixture, png, meta, format2_only
 from store import dump, load
 from test_readers import CSV, OPTIONS
 from test_statements import statement_pdf
@@ -183,9 +183,10 @@ class AddIntake(Fixture):
             choices = {files[0]['id']: dict(new_account=dict(kind='bank', name='New Current'))}
             retention = client.app.state.retention
             listing = retention.listing
-            def trash():
-                trash_locked.set()  # The HTTP route already owns the ledger lock.
-                return listing()
+            def trash(**kwargs):
+                with ledger_lock(self.ledger):
+                    trash_locked.set()
+                    return listing(**kwargs)
             def request(key, path, **kwargs):
                 try: results[key] = getattr(client, 'post' if kwargs else 'get')(path, **kwargs)
                 except Exception as exc: results[key] = exc
@@ -232,3 +233,23 @@ class AddIntake(Fixture):
                     self.assertEqual(retried.status_code, 200, retried.text)
                     for session in retried.json()['statements']:
                         client.app.state.statements.discard(session['id'])
+
+    @format2_only('unopened-action')
+    def test_continue_names_saved_accounts_if_the_next_declaration_is_busy(self):
+        from currency_settings import create_account
+        from ledger_lock import LedgerLockTimeout
+        self.checkpoint('Declare fictional account')
+        with self.client(worker=False) as client:
+            identity, files = self.attach(client, 'everyday January', [(name+'.csv', CSV, 'text/csv') for name in ('Alder', 'Maple')])
+            body = dict(choices={file['id']: dict(new_account=dict(kind='bank',name=name)) for file,name in zip(files, ('Alder','Maple'), strict=True)})
+            def create(settings, kind, name, currency):
+                if name == 'Maple': raise LedgerLockTimeout
+                return create_account(settings, kind, name, currency)
+            path = f'/api/drafts/{identity}/continue'
+            with patch('currency_settings.create_account', side_effect=create):
+                refused = client.post(path, json=body)
+            self.assertEqual(refused.status_code, 409, refused.text)
+            self.assertIn('Assets:Bank:Alder', refused.json()['detail'])
+            with patch('currency_settings.create_account', wraps=create_account) as created:
+                self.assertEqual(client.post(path, json=body).status_code, 200)
+                self.assertEqual([call.args[2] for call in created.call_args_list], ['Maple'])

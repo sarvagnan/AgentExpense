@@ -9,6 +9,7 @@ import re
 import shutil
 
 from ledger_manifest import ACTIVATION, SQLITE_DATABASE, read_manifest, sqlite_identity
+from ledger_lock import acquire_flock, LedgerLockTimeout
 from project_paths import APPLICATION_ROOT
 
 
@@ -68,7 +69,7 @@ def revision(root, *, maintenance=False):
 @contextmanager
 def export_lock(root):
     with (root / ACTIVATION / 'export.lock').open('a+b') as lease:
-        fcntl.flock(lease.fileno(), fcntl.LOCK_EX)
+        acquire_flock(lease.fileno(), fcntl.LOCK_EX)
         yield
 
 
@@ -81,7 +82,7 @@ def generations(output):
 def generation_lock(path, operation):
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        fcntl.flock(fd, operation)
+        acquire_flock(fd, operation & ~fcntl.LOCK_NB, blocking=not operation & fcntl.LOCK_NB)
         yield
     finally:
         os.close(fd)
@@ -145,5 +146,5 @@ def pinned_export(root, requested=None, *, maintenance=False):
                         current = revision(root)
                         if current and current != generation.name and (output / current).is_dir():
                             prune_exports(output, current)
-            except FileNotFoundError:
-                pass  # A completed switch-back removed the entire export tree.
+            except (FileNotFoundError, LedgerLockTimeout):
+                pass  # Switch-back removed the tree, or a later publisher can prune it.

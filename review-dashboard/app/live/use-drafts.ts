@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { reloadData, observeDataStatus } from '../data';
-import { api, type Draft, request, isRemoved, rememberRemoved } from './api';
+import { api, type ApiError, type Draft, request, isRemoved, rememberRemoved } from './api';
 import type {ReviewQueue} from '../review/weekly-api';
 import type { AgentStatus } from './agent-status';
 import { statementsApi, type StatementSession } from './statements-api';
@@ -59,7 +59,10 @@ export function useDrafts() {
         catch { if (mounted.current) setReloadError('The entry was added, but the dashboard could not refresh. Retry refresh below.'); }
       }
     } catch (e) { if (mounted.current && !again.current && !controller.current?.signal.aborted) {
-      failures.current++;
+      const responseError = e as ApiError | null;
+      if (responseError?.status === 503) {
+        setOnline(old=>old===false?null:old); setError(responseError.message);
+      } else failures.current++;
       if (failures.current >= 2) { clearTimeout(retry.current); retry.current=undefined; setOnline(false); setError(e instanceof Error ? e.message : String(e)); }
       else { clearTimeout(retry.current); retry.current=setTimeout(() => { retry.current=undefined; void refresh(); }, OFFLINE_RETRY_MS); }
     } }

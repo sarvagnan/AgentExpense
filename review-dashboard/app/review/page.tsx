@@ -61,7 +61,8 @@ export default function Review({live,agent,foreground,section,setSection}:{live:
      <button type="button" className="button" aria-current={active==='history'?'page':undefined} onClick={()=>setSection('history')}>Change history</button>
    </nav>
    {active==='weekly'?<WeeklyReview agent={agent} foreground={foreground}/>:active==='history'?<section className="server-review-content panel panel-body review-history"><h2>Change history</h2>
-     {live.data?<ReviewChanges data={live.data}/>:<p role={live.error?'alert':'status'}>{live.error||'Loading history…'}</p>}
+     {live.ledgerBusy&&live.data&&<p className="live-notice" role="status">{live.error}</p>}
+     {live.data?<ReviewChanges data={live.data}/>:<p role={live.error&&!live.ledgerBusy?'alert':'status'}>{live.error||'Loading history…'}</p>}
    </section>:<EntryReview live={live}/>}
  </section>;
 }
@@ -69,7 +70,7 @@ function ReviewChanges({data}:{data:Snapshot}){
  return <>{!!data.weekly_history?.length&&<ReviewEvents items={data.weekly_history}/>} {data.history.length===0?(data.weekly_history?.length?null:<p className="live-hint">No review changes yet.</p>):data.history.map(h=><div key={h.id}><strong>{h.action==='undo-separate'?'Separation undone':h.action==='separate'?'Marked as separate':h.action==='merge'?'Same expense settled':h.action==='import'?'Imported decisions':h.action==='followup'?'Follow-up recorded':'Review saved'}</strong><span className="live-hint"> · {formatTimestamp(h.time)}</span>{h.changes.map((c,i)=><p key={i}>{data.entries[c.kept_id||c.entry_id]?.description||'Reviewed entry'}{c.decision?.notes?` · ${c.decision.notes}`:''}</p>)}</div>)}</>;
 }
 export function EntryReview({live}:{live:ReturnType<typeof useReview>}){
- const {data,error,refresh}=live;
+ const {data,error,ledgerBusy,refresh}=live;
  const guard=useActionGuard();
  const entryForId=(id:string)=>data&&Object.hasOwn(data.entries,id)?data.entries[id]:undefined;
  const keys=reviewKeys(dashboard.meta.ledger),outboxKey=keys.decisions+':outbox';
@@ -122,7 +123,7 @@ export function EntryReview({live}:{live:ReturnType<typeof useReview>}){
  const draft=selected?drafts[selected.id]||(acknowledgedDraft?.id===selected.id?acknowledgedDraft.value:null)||data?.decisions[selected.id]||blank:blank;
  const saveDecision=(action:'resolve'|'followup')=>{if(!selected)return;void run({request_id:requestId(),action,entry_id:selected.id,versions:{[selected.id]:drafts[selected.id]?.version||(acknowledgedDraft?.id===selected.id?acknowledgedDraft.value.version:undefined)||selected.version},decision:{status:action==='resolve'?'resolved':'followup',account:draft.account,label:draft.label,notes:draft.notes,updatedAt:new Date().toISOString()}});};
  const open=(entry:Entry)=>{setAcknowledgedDraft(null);setSelected(entry);setNoticeFor(entry.id);setNotice('');};
- if(!data)return <div className="panel empty"><p role={error?'alert':'status'}>{error||'Loading review…'}</p>{error&&<button className="button" onClick={()=>void refresh()}>Retry</button>}</div>;
+ if(!data)return <div className="panel empty"><p role={error&&!ledgerBusy?'alert':'status'}>{error||'Loading review…'}</p>{error&&!ledgerBusy&&<button className="button" onClick={()=>void refresh()}>Retry</button>}</div>;
  const important=data.items.filter(i=>i.important),ordinary=data.items.filter(i=>!i.important);
  const fresh=data.count===0&&data.history.length===0&&pendingLegacy.length===0&&Object.keys(drafts).length===0&&!outbox;
  const kept=merge?.entries.find(e=>e.id===merge.kept_id),removed=merge?.entries.find(e=>e.id!==merge.kept_id);
@@ -137,7 +138,7 @@ export function EntryReview({live}:{live:ReturnType<typeof useReview>}){
        {!fresh&&<><button className="button" onClick={exportWork}>Export decisions</button><button className="button plain" disabled={busy} onClick={()=>file.current?.click()}>Import</button></>}
      </div>
    </div>}
-   {error&&<p className="message error" role="alert">{error}<button className="button" onClick={()=>void refresh()}>Refresh</button></p>}
+   {error&&(ledgerBusy?<p className="live-notice" role="status">{error}</p>:<p className="message error" role="alert">{error}<button className="button" onClick={()=>void refresh()}>Refresh</button></p>)}
    {storageError&&<p className="message error" role="alert">{storageError}<button className="button" onClick={exportWork}>Export recovery copy</button></p>}
    {pendingLegacy.length>0&&!later&&<section className="panel review-recovery"><strong>Move {pendingLegacy.length} saved decisions into the ledger?</strong><p>Your browser’s saved decisions can be previewed before they are applied.</p><div className="review-action-row"><button className="button primary" disabled={busy} onClick={()=>void stagePreview(exportPayload(),true)}>Preview saved decisions</button><button className="button plain" onClick={()=>{setLater(true);persist(keys.decisions+':later',true);}}>Keep for later</button></div></section>}
    {pendingLegacy.length>0&&later&&<button className="button plain" onClick={()=>void stagePreview(exportPayload(),true)}>Move {pendingLegacy.length} saved decisions…</button>}

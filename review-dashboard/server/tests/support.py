@@ -45,7 +45,23 @@ FORMAT2_ONLY = {
     'migration': 'format markers, migrations or upgrades of a format 2 ledger',
     'parity': 'compares format 2 writers on format 2 copies (format 3 writer parity is in core/tests)',
     'sqlite-shadow': 'reads a SQLite shadow while format 2 still writes',
+    'unopened-action': 'the required intake, Queue, or Statement action has no format 3 writer yet',
 }
+
+
+@contextmanager
+def external_locks(*paths):
+    command = 'import fcntl, sys; files = [open(p, "ab") for p in sys.argv[1:]]; [fcntl.flock(f, fcntl.LOCK_EX) for f in files]; print("ready", flush=True); sys.stdin.read()'
+    with subprocess.Popen([sys.executable, '-c', command, *map(str, paths)],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as holder:
+        stdin, stdout = holder.stdin, holder.stdout
+        assert stdin is not None and stdout is not None
+        try:
+            if stdout.readline().strip() != 'ready': raise RuntimeError('External lock holder did not start')
+            yield
+        finally:
+            stdin.close()
+            holder.wait(timeout=5)
 
 
 def format2_only(reason):

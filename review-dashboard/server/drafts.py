@@ -153,7 +153,7 @@ class Drafts:
             self.put(draft)
             return draft['claim']['token']
 
-    def require_claim(self, draft, token):
+    def require_claim(self, draft, token, *, renew=True):
         if not isinstance(token,str) or not token.isascii() or not draft.get('claim') or not secrets.compare_digest(draft['claim']['token'], token):
             raise ValueError('This page no longer owns the item; reopen Finish it yourself')
-        self.claim(draft, token)
+        if renew: self.claim(draft, token)

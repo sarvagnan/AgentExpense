@@ -1,5 +1,6 @@
 """Retention uses disposable repositories, real checks, and offline doubles only."""
 from copy import deepcopy
+from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
@@ -8,7 +9,7 @@ import shutil
 import subprocess
 from unittest.mock import patch
 
-from support import FORMAT3, Fixture, ready, entry as store_entry, posting
+from support import FORMAT3, Fixture, ready, entry as store_entry, posting, external_locks, format2_only
 from audit import records
 from drafts import Drafts
 from retention_service import Retention, AdditionTimes
@@ -208,6 +209,35 @@ class RetentionTests(Fixture):
         self.assertEqual([item['id'] for item in self.service.listing()['items']], [saved['id']])
         self.assertEqual(read_manifest(self.ledger)['retention'], values)
         self.assertTrue(clean(self.ledger))
+
+    @format2_only('format2-transaction')
+    def test_time_limits_acknowledge_commit_when_forced_sweep_loses_the_lock(self):
+        self.now -= timedelta(hours=18)
+        draft = self.drafts.create('Fictional saved words')
+        values = dict(delete_days=7, trash_days=7, saved_hours=12)
+        with self.client(worker=False) as client:
+            service = client.app.state.retention
+            sweep, expired = service.sweep, service.expired_saved
+            with ExitStack() as holder:
+                def hold_after_check(*args, **kwargs):
+                    items = expired(*args, **kwargs)
+                    holder.enter_context(external_locks(self.ledger / '.lock'))
+                    return items
+                def forced(*args, **kwargs):
+                    with patch.object(service, 'expired_saved', side_effect=hold_after_check):
+                        return sweep(*args, **kwargs)
+                preview = client.post('/api/settings/retention-preview', json=values).json()
+                path = '/api/retention/operations/' + secrets.token_hex(16)
+                body = dict(action='settings', limits=values, confirmation_token=preview['confirmation_token'])
+                with patch.object(service, 'sweep', side_effect=forced):
+                    response = client.post(path, json=body)
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json()['limits'], values)
+                self.assertFalse(service.drafts.get(draft['id']).get('trashed_at'))
+            self.assertTrue(client.post(path, json=body).json()['replayed'])
+            service.next_sweep = 0
+            service.sweep()
+            self.assertTrue(service.drafts.get(draft['id'], include_discarded=True)['trashed_at'])
 
     def test_sweep_thirty_second_clock_and_saved_then_trash_deadlines(self):
         d=self.drafts.create('Willow saved words')

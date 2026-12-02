@@ -1,6 +1,6 @@
 import {useCallback,useEffect,useRef,useState} from 'react';
 import type {ReviewEvent} from './weekly-api';
-import {readSnapshot,request,type SnapshotRead} from '../live/api';
+import {readSnapshot,request,type ApiError,type SnapshotRead} from '../live/api';
 import {dashboard,subscribeData} from '../data';
 export type Decision={status:'resolved'|'followup'|'unreviewed';account:string;label:string;notes:string;updatedAt:string};
 export type Entry={id:string;version:string;date:string;originalDate:string;description:string;amount:string;signedAmount?:string;signedAmounts?:Record<string,string>;amounts?:Record<string,string>;currency:string;account:string;accountLabel:string;currentAccount:string;kind:string;sources:string[];source:string;sourceReference:string;statement:boolean;notes:string[];status:string;postings:{account:string;amount:string;commodity:string}[]};
@@ -11,7 +11,7 @@ export type Snapshot={weekly_history?:ReviewEvent[];export_entries:Record<string
 export type Preview={drafts:number;valid:number;unknown:number;changed:number;already:number;token:string};
 type Counts=Pick<Snapshot,'count'|'important'>;
 export function useReview(detailed:boolean){
- const [data,setData]=useState<Snapshot|null>(null),[error,setError]=useState('');
+ const [data,setData]=useState<Snapshot|null>(null),[failure,setFailure]=useState<{message:string;busy:boolean}|null>(null);
  const [counts,setCounts]=useState<Counts>({count:0,important:0});
  const path=detailed?'review':'review?summary=true';
  // Polls and post-action refreshes overlap. Publish only a read issued after the one
@@ -36,10 +36,10 @@ export function useReview(detailed:boolean){
    const {count,important}=detailed&&details?details.value:next.value;
    setCounts(old=>old.count===count&&old.important===important?old:{count,important});
    if(detailed&&details)setData(details.value);
-   setError('');
+   setFailure(null);
    return details?.value??null;
   }catch(e){
-   if(!signal.aborted&&ticket>shown.current)setError(e instanceof Error?e.message:String(e));
+   if(!signal.aborted&&ticket>shown.current)setFailure({message:e instanceof Error?e.message:String(e),busy:(e as ApiError|null)?.status===503});
    return null;
   }
  },[detailed,path]);
@@ -77,7 +77,7 @@ export function useReview(detailed:boolean){
    window.removeEventListener('direct-write-saved',saved);
   };
  },[detailed,refresh]);
- return {data,error,refresh,counts};
+ return {data,error:failure?.message||'',ledgerBusy:failure?.busy??false,refresh,counts};
 }
 export const postReview=<T,>(path:string,body:unknown)=>request<T>('review/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)},180000);
 export const requestId=()=>crypto.randomUUID().replaceAll('-','');

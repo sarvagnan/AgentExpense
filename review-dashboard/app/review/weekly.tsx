@@ -15,14 +15,15 @@ export function WeeklyReview({agent,foreground}:{agent:AgentStatus;foreground:bo
   const [value,setValue]=useState<WeeklyStatus|null>(null),[pages,setPages]=useState<FinishedRun[]>([]);
   const [next,setNext]=useState<number|null>(null),[report,setReport]=useQueryState('report','');
   const [error,setError]=useState(''),[busy,setBusy]=useState(false),[paging,setPaging]=useState(false);
+  const [pollError,setPollError]=useState('');
   const version=useRef(0),generation=useRef<AbortController|null>(null),operation=useRef({action:'',id:''});
   async function refresh(signal?:AbortSignal) {
     const ticket=++version.current;
     try {
       const status=await request<WeeklyStatus>('review/weekly',{signal});
-      if(ticket===version.current && !signal?.aborted)setValue(status);
+      if(ticket===version.current && !signal?.aborted){setValue(status);setPollError('');}
     } catch(e) {
-      if(ticket===version.current && !signal?.aborted)setError((e as Error).message);
+      if(ticket===version.current && !signal?.aborted)setPollError((e as Error).message);
     }
   }
   useEffect(()=>{
@@ -59,6 +60,7 @@ export function WeeklyReview({agent,foreground}:{agent:AgentStatus;foreground:bo
   const action=!active?'start':active.state==='failed'?active.retry_action||'retry':null;
   const diagnostics=active||history[0];
   return <div className="server-review-content weekly-review">
+      {pollError&&<p className="live-notice" role="status">{pollError}</p>}
       {error&&<p className="live-error" role="alert">{error} <button className="button" onClick={()=>{setError('');void refresh(generation.current?.signal);}}>Refresh</button></p>}
       {selected?.report?<><button className="button" onClick={()=>setReport('')}>All runs</button><RunReport run={selected}/></>:<>
         <section className="panel panel-body weekly-status" aria-label="Review status"><div role="status">

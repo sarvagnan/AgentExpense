@@ -117,6 +117,7 @@ class Statements:
         self.mutex = threading.RLock()
         self.changed = threading.Condition(self.mutex)
         self.in_flight = set()
+        self.discard_pending = set()
         self.cleanup_candidates = {}
 
     def folder(self, identity):
@@ -879,7 +880,7 @@ class Statements:
                     and not other.get('discarded_until')
                     and (other.get('statement') or {}).get('account') == (s.get('statement') or {}).get('account')
                     and (other['queued_at'],other['id']) < (s['queued_at'],s['id']) for other in sessions)
-            available = [s for s in sessions if not s.get('discarded_until') and not prior_import(s)]
+            available = [s for s in sessions if not s.get('discarded_until') and s['id'] not in self.discard_pending and not prior_import(s)]
             queued = sorted((s for s in available if s['state'] in ('reading','applying') and not s.get('waiting')), key=lambda s:(s['queued_at'],s['id']))
             # Waiting sessions periodically rejoin; they must not block other work.
             if not queued:

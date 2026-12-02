@@ -13,6 +13,10 @@ def ledger_signature(root):
     return store_signature(root), audit_signature(root)
 
 
+def history_signature(root):
+    return ledger_signature(root), file_signature(sorted((root/'.jj/repo/op_heads/heads').glob('*')))
+
+
 def revision_signature(root):
     from format3_store import revision
     return revision(root)
@@ -42,8 +46,12 @@ class ReadCache:
     def snapshot(self, build, *, key=None, usable=lambda value: True, blocking=True):
         if latest := self.hit(key, usable):
             return latest
-        if not self.rebuild.acquire(blocking=blocking):
+        if not blocking and not self.rebuild.acquire(blocking=False):
             raise BlockingIOError('A ledger read is already rebuilding')
+        if blocking:
+            remaining = ledger_lock.remaining_wait()
+            if not self.rebuild.acquire(timeout=-1 if remaining is None else remaining):
+                raise ledger_lock.LedgerLockTimeout
         try:
             if latest := self.hit(key, usable):
                 return latest

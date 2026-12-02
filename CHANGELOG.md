@@ -20,6 +20,7 @@ that fails and keep its output.
 
 - Format 3 saves read the documents their planners need, reuse the validated ledger at the current revision, and check the normalized projections affected by the save.
 - Format 3 saves reuse unchanged entry models and check shared evidence once per write. Dashboard refreshes build from inputs pinned to one SQLite revision.
+- Keep dashboard pages responsive while a ledger writer holds the lock, retry busy reads, and report prolonged lock contention in `/api/health`.
 
 ## [0.2.10] - 2026-12-01
 

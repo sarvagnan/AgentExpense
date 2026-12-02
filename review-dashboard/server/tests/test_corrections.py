@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 from app import create_app
-from support import Fixture, ready, png, entry as store_entry, posting, rule as store_rule
+from support import Fixture, png, entry as store_entry, posting, rule as store_rule, format2_only
 from store import load, entries, dump
 from drafts import Drafts
 from corrections import apply, open_form, wire_entry
@@ -354,21 +354,29 @@ class CorrectionTests(Fixture):
                         refused=client.request(method,path,json=body);self.assertEqual(refused.status_code,409,refused.text);self.assertIn('Save',refused.text)
             claim=client.post(url+'/claim',json={});self.assertEqual(claim.status_code,409,claim.text);self.assertIn('Save',claim.text)
 
+    @format2_only('unopened-action')
     def test_discard_keeps_queued_fix_claim_until_its_skip_marker_is_recorded(self):
+        from ledger_lock import LedgerLockTimeout
         e=self.seed();drafts=Drafts(self.ledger);d=open_form(self.settings,drafts,e['id'])
         d.update(state='queued',queued_at=datetime.now(timezone.utc).isoformat(),ledger_fix=dict(state='queued',title='Fictional fix'));drafts.put(d)
         with self.client(worker=False) as client:
             token=client.post('/api/drafts/'+d['id']+'/claim',json={}).json()['claim_token']
             worker=client.app.state.worker;original=worker.call;observed=[]
+            before=drafts.get(d['id']);before.update(account_consent={'id':'fixture'},hand_checks={'ok':True});drafts.put(before)
+            path='/api/drafts/'+d['id'];body={'claim_token':token}
+            with patch.object(worker,'call',side_effect=LedgerLockTimeout):
+                self.assertEqual(client.request('DELETE',path,json=body).status_code,409)
+            self.assertEqual(drafts.get(d['id']),before)
             def check_flag(operation,**kwargs):
                 current=drafts.get(d['id']);observed.append(current.get('discard_requested'))
-                self.assertTrue(current.get('discard_requested'));self.assertNotIn('claim',current)
+                self.assertTrue(current.get('discard_requested'));self.assertEqual(current['claim'],before['claim'])
                 self.assertGreater(worker.idle_delay(worker.clock()+10),0,'The worker skips the marked queued item')
                 return original(operation,**kwargs)
             with patch.object(worker,'call',side_effect=check_flag):
-                response=client.request('DELETE','/api/drafts/'+d['id'],json={'claim_token':token})
+                response=client.request('DELETE',path,json=body)
             self.assertEqual(response.status_code,204,response.text);self.assertEqual(observed,[True])
-            self.assertTrue(drafts.get(d['id'],include_discarded=True)['trashed_at'])
+            saved=drafts.get(d['id'],include_discarded=True);self.assertTrue(saved['trashed_at'])
+            self.assertFalse({'claim','account_consent','hand_checks'} & saved.keys())
 
     def test_cancel_removes_temporary_edit_without_commit_trash_or_audit(self):
         e=self.seed()

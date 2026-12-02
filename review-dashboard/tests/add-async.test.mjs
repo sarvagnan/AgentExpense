@@ -383,10 +383,14 @@ test('An autosave resumed after usual Retry must not put next-expense words on t
 
 for(const completion of ['before','after'])test(`A usual bill Retry must not autosave its frozen payment or retain a Queue error (${completion} completion)`,async()=>{
  const edit=deferred();edit.promise.catch(()=>{});let edits=0;
- const f=composerFixture({transport:{request:async()=>{throw new ApiError(422,'Fictional refusal before commit');}}}),{h}=f;
+ const f=composerFixture({transport:{request:async()=>{throw new ApiError(409,'Too many actions are waiting. Try this action again.');}}}),{h}=f;
  try{
   await h.settle();f.type('Hearth Energy bill');await h.advance(350);
-  assert.equal(await h.current.save({rule_id:'hearth',date:'2026-11-02',bill_only:true}),false);await h.settle();
+  assert.equal(await h.current.save({rule_id:'hearth',date:'2026-11-02',bill_only:true,pay_by:'2026-11-20'}),false);await h.settle();
+  assert.equal(h.current.form.text,'Hearth Energy bill');
+  assert.equal(h.current.form.id,id);
+  assert.equal(h.current.directPath,`drafts/${id}/bill`);
+  assert.match(h.current.error,/Too many actions are waiting/);
   f.api.edit=()=>{edits++;return edit.promise;};await h.advance(350);
   const saved=()=>h.events.dispatchEvent(Object.assign(new Event('direct-write-saved'),{detail:{path:'drafts/'+id+'/bill',result:{...f.record,state:'added',result:{outcome:'bill'}}}}));
   if(completion==='before'){saved();await h.settle();}

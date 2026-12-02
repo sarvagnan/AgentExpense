@@ -16,7 +16,9 @@ const hooks={
  useEffect(fn,deps){const i=index++;if(!slots[i]||changed(slots[i].deps,deps)){const old=slots[i];slots[i]={deps,cleanup:null};effects.push(()=>{old?.cleanup?.();slots[i].cleanup=fn();});}},
 };
 const exports={};
-vm.runInNewContext(source,{exports,window,document,Event,AbortController,setTimeout:(fn,delay)=>{const id=++timerId;timers.set(id,{fn,delay});return id;},clearTimeout:id=>timers.delete(id),require:name=>name==='react'?hooks:name==='../data'?{reloadData:async()=>{reloads++;}}:name==='./statements-api'?{statementsApi:{list:async()=>({sessions:statements})}}:{isRemoved:()=>false,rememberRemoved(){},request:async path=>path==='trash'?{items:[]}:path==='ledger-check'?(ledgerCheck instanceof Error?Promise.reject(ledgerCheck):ledgerCheck):({state:'ready',reason:null}),api:{health:async()=>healthWait || ({ok:true}),queue:async()=>{calls++;const snapshot=review;return {drafts:listWait.length?await listWait.shift():records,review:snapshot};}}}});
+class ApiError extends Error { status=503; }
+let statementsError=null;
+vm.runInNewContext(source,{exports,window,document,Event,AbortController,setTimeout:(fn,ms)=>{const id=++timerId;timers.set(id,{fn,delay:ms});return id;},clearTimeout:id=>timers.delete(id),require:name=>name==='react'?hooks:name==='../data'?{reloadData:async()=>{reloads++;}}:name==='./statements-api'?{statementsApi:{list:async()=>{if(statementsError)throw statementsError;return {sessions:statements};}}}:{ApiError,isRemoved:()=>false,rememberRemoved(){},request:async path=>path==='trash'?{items:[]}:path==='ledger-check'?(ledgerCheck instanceof Error?Promise.reject(ledgerCheck):ledgerCheck):({state:'ready',reason:null}),api:{health:async()=>healthWait || ({ok:true}),queue:async()=>{calls++;const snapshot=review;return {drafts:listWait.length?await listWait.shift():records,review:snapshot};}}}});
 const render=()=>{index=0;dirty=false;current=exports.useDrafts();while(effects.length)effects.shift()();};
 async function settle(){for(let n=0;n<8;n++){await new Promise(r=>setImmediate(r));if(dirty)render();}}
 function delay(){assert.equal(timers.size,1,'Exactly one poll timer must exist');return [...timers.values()][0].delay;}
@@ -57,5 +59,9 @@ const pending=current.refresh();await settle();review={revision:'fresh',items:[]
 assert.equal(current.attention,0,'A superseded review revision cannot restore an old badge');
 assert.equal(current.drafts.some(d=>d.id==='obsolete'),false,'A poll superseded by an action cannot publish its older rows');
 releaseNew([draft('editing')]);await pending;await settle();assert.equal(current.drafts[0].state,'editing');
+statementsError=new ApiError('The ledger is busy; this page will retry.');fire();await settle();
+assert.equal(current.online,true);assert.equal(current.error,statementsError.message);assert.equal(current.drafts[0].state,'editing');
+assert.equal([...timers.values()][0].delay,exports.OFFLINE_RETRY_MS);
+statementsError=null;fire();await settle();assert.equal(current.error,'');
 for(const slot of slots)slot?.cleanup?.();assert.equal(timers.size,0,'Unmount removes polling');
 console.log('Draft polling: initial active draft, answer/retry interval transitions, one timer, visibility pause, focus refresh, one reload per addition cleanup and held poll superseded by an action passed.');

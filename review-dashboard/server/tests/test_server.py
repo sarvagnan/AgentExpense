@@ -1,3 +1,5 @@
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 import gzip
 import io
@@ -11,7 +13,7 @@ from unittest.mock import patch
 
 from PIL import Image
 
-from support import Fixture, ready, png, SERVER, fake_oxipng, format2_only, metadata
+from support import FORMAT3, Fixture, ready, png, external_locks, fake_oxipng, format2_only, metadata
 from agent import command_for, prompt_for, prepare
 from transactions import ledger_lock, Transaction, clean, jj
 
@@ -458,6 +460,168 @@ class SafetyTests(Fixture):
 
 
 class ApiTests(Fixture):
+    def test_external_ledger_lock_keeps_health_and_static_available(self):
+        import fcntl
+        from app import API_READ_SLOTS
+        from audit import records
+        from ledger_lock import request_deadline
+        waiting, flock = threading.Event(), fcntl.flock
+        shared_misses = []
+        def observe(fd, mode):
+            try: return flock(fd, mode)
+            except BlockingIOError:
+                if request_deadline.get() is not None:
+                    waiting.set()
+                    if mode & fcntl.LOCK_SH: shared_misses.append(fd)
+                raise
+        dash = self.application / 'review-dashboard' / 'dist'
+        dash.mkdir()
+        (dash / 'index.html').write_text('<html>Fixture</html>')
+        schedule = {'enabled': False, 'day': 'Friday', 'request_id': '1' * 32}
+        with (self.client() as client, ThreadPoolExecutor(max_workers=55) as pool, ExitStack() as cleanup, patch('app.LOCK_WARNING_SECONDS', 1),
+              patch('fcntl.flock', side_effect=observe)):
+            self.assertEqual(client.get('/api/statements').status_code, 200)
+            self.assertTrue(client.app.state.data_refresh.wait_idle(30))
+            generation = client.get('/api/data-status').json()['generation']
+            before = self.head(), records(self.view)
+            started, release = threading.Event(), threading.Event()
+            cleanup.callback(release.set)
+            def hold_fifo():
+                started.set()
+                self.assertTrue(release.wait(25))
+            blocker = pool.submit(client.app.state.worker.call, hold_fifo)
+            self.assertTrue(started.wait(5))
+            locks = [self.ledger / '.lock'] + ([self.ledger / '.format3/export.lock'] if FORMAT3 else [])
+            with external_locks(*locks):
+                try:
+                    cold = '/api/statements'
+                    if not FORMAT3:
+                        self.assertEqual(client.get(cold).status_code, 200)
+                        os.utime(self.ledger / 'data/accounts.json', None)
+                    statements = client.app.state.statements
+                    purge = statements.purge
+                    admitted, slots_full = set(), threading.Event()
+                    def observe_admission():
+                        if request_deadline.get() is not None:
+                            admitted.add(threading.get_ident())
+                            if len(admitted) == API_READ_SLOTS: slots_full.set()
+                        return purge()
+                    cleanup.enter_context(patch.object(statements, 'purge', side_effect=observe_admission))
+                    barrier = threading.Barrier(51)
+                    def poll():
+                        barrier.wait(timeout=5)
+                        return client.get(cold)
+                    polls = [pool.submit(poll) for _ in range(50)]
+                    barrier.wait(timeout=5)
+                    self.assertTrue(waiting.wait(2) and slots_full.wait(2), 'All read slots reached the held ledger')
+                    probes = {path: pool.submit(client.get, path) for path in ('/api/health', '/', '/api/data-status', f'/api/data/{generation}/dashboard.json.gz')}
+                    for future in probes.values(): self.assertEqual(future.result(timeout=2).status_code, 200)
+                    self.assertEqual(probes['/'].result().text, '<html>Fixture</html>')
+                    for future in polls:
+                        response = future.result(timeout=5)
+                        self.assertEqual(response.status_code, 503, response.text)
+                        self.assertEqual(response.json()['detail'], 'The ledger is busy; this page will retry.')
+                        self.assertGreater(int(response.headers['Retry-After']), 0)
+                    self.assertGreaterEqual(client.get('/api/health').json()['ledger_lock']['held_seconds'], 1)
+                    write = pool.submit(client.post, '/api/settings/weekly-review', json=schedule)
+                    self.assertEqual(write.result(timeout=6).status_code, 409)
+                    self.assertEqual(len(shared_misses), 2)
+                finally:
+                    release.set()
+            blocker.result(timeout=5)
+            self.assertEqual((self.head(), records(self.view)), before)
+            self.assertEqual(client.get(cold).status_code, 200)
+            self.assertEqual(client.post('/api/settings/weekly-review', json=schedule).status_code, 200)
+
+    def test_fifo_wait_ignores_a_server_held_ledger_lock(self):
+        from ledger_lock import ledger_contended
+        sampled, release = threading.Event(), threading.Event()
+        samples = []
+        def probe(root, **kwargs):
+            result = ledger_contended(root, **kwargs)
+            samples.append(result)
+            sampled.set()
+            return result
+        with self.client() as client, ThreadPoolExecutor(2) as pool:
+            started = threading.Event()
+            def finish_reading():
+                started.set()
+                self.assertTrue(release.wait(10))
+            blocker = pool.submit(client.app.state.worker.call, finish_reading)
+            try:
+                self.assertTrue(started.wait(5))
+                with ledger_lock(self.ledger), patch('app.REQUEST_LOCK_WAIT', .2), patch('worker.ledger_contended', side_effect=probe):
+                    save = pool.submit(client.post, '/api/settings/weekly-review',
+                                       json=dict(enabled=False, day='Friday', request_id='2'*32))
+                    self.assertTrue(sampled.wait(3))
+                    self.assertFalse(samples[0])
+                    with self.assertRaises(TimeoutError): save.result(timeout=1)
+            finally:
+                release.set()
+            blocker.result(timeout=5)
+            self.assertEqual(save.result(timeout=15).status_code, 200)
+
+    def test_queue_read_has_capacity_while_sixteen_writes_wait(self):
+        import asyncio
+        from save_timing import request_started
+        started, release, all_writes = threading.Event(), threading.Event(), threading.Event()
+        acquire = asyncio.Semaphore.acquire
+        attempts = 0
+        async def observe(semaphore):
+            nonlocal attempts
+            if request_started.get() is not None:
+                attempts += 1
+                if attempts == 16: all_writes.set()
+            return await acquire(semaphore)
+        def finish_reading():
+            started.set()
+            self.assertTrue(release.wait(10))
+        with self.client() as client, ThreadPoolExecutor(18) as pool:
+            blocker = pool.submit(client.app.state.worker.call, finish_reading)
+            with patch.object(asyncio.Semaphore, 'acquire', observe), patch('currency_settings.update_weekly_review', return_value={}):
+                try:
+                    self.assertTrue(started.wait(5))
+                    writes = [pool.submit(client.post, '/api/settings/weekly-review',
+                                         json=dict(enabled=False, day='Friday', request_id=f'{i:032x}')) for i in range(16)]
+                    self.assertTrue(all_writes.wait(5))
+                    self.assertEqual(pool.submit(client.get, '/api/drafts').result(timeout=2).status_code, 200)
+                finally:
+                    release.set()
+                self.assertTrue(all(write.result(timeout=5).status_code == 200 for write in writes))
+            blocker.result(timeout=5)
+
+    def test_add_typing_requests_keep_capacity_during_a_waiting_save(self):
+        entered, release = threading.Event(), threading.Event()
+
+        def save_settings(*args, **kwargs):
+            entered.set()
+            self.assertTrue(release.wait(10))
+            return {}
+
+        schedule = dict(enabled=False, day='Friday', request_id='3'*32)
+        with (patch('app.API_WRITE_SLOTS', 1), patch('app.REQUEST_LOCK_WAIT', .3),
+              patch('currency_settings.update_weekly_review', side_effect=save_settings),
+              self.client() as client, ThreadPoolExecutor(1) as pool):
+            first = pool.submit(client.post, '/api/settings/weekly-review', json=schedule)
+            try:
+                self.assertTrue(entered.wait(5))
+                response = client.post('/api/settings/weekly-review', json={**schedule, 'request_id': '4'*32})
+                self.assertEqual(response.status_code, 409, response.text)
+                self.assertIn('Too many actions', response.json()['detail'])
+                words = {'text': 'Hearth Energy 125.25 INR'}
+                response = client.post('/api/add/interpret', json=words)
+                self.assertEqual(response.status_code, 200, response.text)
+                if not FORMAT3:
+                    response = client.post('/api/drafts', json=words)
+                    self.assertEqual(response.status_code, 201, response.text)
+                    path = '/api/drafts/' + response.json()['id']
+                    response = client.patch(path, json={'text': 'Hearth Energy 126.25 INR'})
+                    self.assertEqual(response.status_code, 200, response.text)
+                    self.assertEqual(client.get(path).json()['text'], 'Hearth Energy 126.25 INR')
+            finally:
+                release.set()
+            self.assertEqual(first.result(timeout=5).status_code, 200)
+
     def test_upload_types_names_remove_and_limits(self):
         with self.client(worker=False) as client:
             identity = self.create(client)

@@ -5,11 +5,12 @@ import {deferred,hookHarness} from './hook-harness.mjs';
 
 // Review, rules, receipt and statement screens: each test holds the real hook's I/O open,
 // acts, releases it late and checks that the newer state survives.
+class BusyApiError extends Error { status=503; }
 function reviewHarness(detailed=true){
  const requests=[];
  const h=hookHarness('../app/review/api.ts',{
   '../data':{subscribeData:()=>()=>{}},
-  '../live/api':{readSnapshot:(path,previous,signal,timeout)=>{
+  '../live/api':{ApiError:BusyApiError,readSnapshot:(path,previous,signal,timeout)=>{
    const hold=deferred();requests.push({path,previous,signal,timeout,...hold});return hold.promise;
   }},
  });
@@ -32,6 +33,16 @@ test('Review polls after two seconds, skips details after 304 and stops on depar
   assert.equal(requests.length,3);assert.equal(h.current.data,displayed);
   await h.advance(2000);assert.equal(requests.length,4);
   h.close();await h.advance(4000);assert.equal(requests.length,4,'Leaving stops the poll');assert.equal(requests[3].signal.aborted,true);
+ }finally{h.close();}
+});
+
+test('Review retains its snapshot during ledger contention and recovers on the next poll',async()=>{
+ const {h,requests,answer}=reviewHarness();try{
+  await answer(0,snapshot(1,['a']));await h.advance(2000);
+  requests[2].reject(new BusyApiError('The ledger is busy; this page will retry.'));await h.settle();
+  assert.equal(h.current.ledgerBusy,true);assert.equal(h.current.data.count,1);
+  await h.advance(2000);await answer(3,snapshot(0,[]));
+  assert.equal(h.current.ledgerBusy,false);assert.equal(h.current.error,'');assert.equal(h.current.data.count,0);
  }finally{h.close();}
 });
 

@@ -523,8 +523,8 @@ cleared only after Retry is acknowledged. An unchanged baseline retries directly
 Queue Discard is disabled, with a reason, while this item's Save is active,
 unknown or already acknowledged. The API also refuses an accepted Save before
 queuing any Trash work. A claimed discard flushes its complete form and keeps the
-claim until DELETE records `discard_requested` and releases ownership in the same
-drafts-mutex critical section. The worker skips that marker. An unclaimed queued
+claim while DELETE records `discard_requested` under the drafts mutex. The worker
+skips that marker. Checked Trash releases ownership after commit. An unclaimed queued
 fix without local recovery goes directly to Discard. A resolved notice without
 local recovery or a retained claim also discards directly, without opening an
 edit claim. Kept edits still flush before Trash. If the worker has already
