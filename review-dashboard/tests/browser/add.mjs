@@ -224,6 +224,42 @@ export async function runAdd({
   await words.fill("");
   assert.equal(await position(), top);
   record("Add as usual waits for a late payment date choice, then saves with This payment only");
+  // A tall phone screenshot stays inside its preview box instead of covering the controls below.
+  await quiesce();
+  await resetDrafts({ persona, empty: true });
+  await go("add/");
+  await words.fill("Fictional tall screenshot");
+  const tall = Buffer.from(
+    await page.evaluate(() => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 400;
+      canvas.height = 4000;
+      const context = canvas.getContext("2d");
+      context.fillStyle = "#3a7";
+      context.fillRect(0, 0, 400, 4000);
+      return canvas.toDataURL("image/png").split(",")[1];
+    }),
+    "base64",
+  );
+  await page
+    .getByLabel("Upload files", { exact: true })
+    .setInputFiles({ name: "Tall-screenshot.png", mimeType: "image/png", buffer: tall });
+  await expect(page.locator(".pending-upload")).toHaveCount(0);
+  const tallPreview = page.locator(".attachment-preview").filter({ has: page.locator("img") });
+  await expect
+    .poll(() =>
+      tallPreview.locator("img").evaluate((image) => image.complete && image.naturalHeight > 0),
+    )
+    .toBe(true);
+  const previewBox = await tallPreview.boundingBox(),
+    imageBox = await tallPreview.locator("img").boundingBox();
+  assert.ok(previewBox.height <= 56.5 && previewBox.width <= 48.5, JSON.stringify(previewBox));
+  assert.ok(
+    imageBox.y >= previewBox.y - 0.5 &&
+      imageBox.y + imageBox.height <= previewBox.y + previewBox.height + 0.5,
+    `The tall image stays inside its preview: ${JSON.stringify({ previewBox, imageBox })}`,
+  );
+  record("A tall image's preview stays inside its 48x56 box");
   // Both choices use the production correction transaction, with the filed receipt kept.
   for (const answer of ["keep", "use"]) {
     await quiesce();

@@ -26,6 +26,7 @@ that fails and keep its output.
 
 ### Fixed
 
+- On Add, a tall image's preview stays inside its thumbnail instead of covering the upload controls.
 - Format 3 save timing logs mark the return of a fresh SQLite receipt and measure the rest of the server response.
 
 ## [0.2.10] - 2026-12-01
