@@ -157,13 +157,13 @@ Opening Settings never contacts the remote.
 
 `make lint` also runs as part of `make test`. After installing the locked development
 dependencies, the checks run offline and report new Ruff, ty and Oxlint diagnostics
-and unformatted files outside the formatter exemption lists. Listed files can be edited
-until the mechanical reformat clears those lists. A diagnostic can move to a different
-line without changing its baseline entry. To shrink [the baseline](../tools/lint-baseline.json)
+and source files that differ from the Ruff or Oxfmt default formatting (Markdown is
+not formatted). A diagnostic can move to a different line without changing its baseline entry. To shrink [the baseline](../tools/lint-baseline.json)
 after fixing findings, run `make lint` first, then
 `uv run --locked --offline --project review-dashboard/server python scripts/lint.py --write-baseline`
 and review the baseline diff. Dashboard TypeScript still has its own check in
 `npm --prefix review-dashboard run lint` and the build.
+Run `git config blame.ignoreRevsFile .git-blame-ignore-revs` to skip the formatting commit in `git blame`.
 
 `.github/workflows/` holds five workflows, which run once the repository is published.
 `make check-workflows` checks their structure offline, including that every third-party

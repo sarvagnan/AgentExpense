@@ -1,4 +1,5 @@
 """Single-flight snapshots of ledger reads, scoped to one app and endpoint."""
+
 from threading import Lock
 
 import ledger_lock
@@ -6,7 +7,7 @@ from store import activated, file_signature, store_signature
 
 
 def audit_signature(root):
-    return file_signature(sorted((root/'data/additions').glob('*.jsonl')))
+    return file_signature(sorted((root / "data/additions").glob("*.jsonl")))
 
 
 def ledger_signature(root):
@@ -14,11 +15,14 @@ def ledger_signature(root):
 
 
 def history_signature(root):
-    return ledger_signature(root), file_signature(sorted((root/'.jj/repo/op_heads/heads').glob('*')))
+    return ledger_signature(root), file_signature(
+        sorted((root / ".jj/repo/op_heads/heads").glob("*"))
+    )
 
 
 def revision_signature(root):
     from format3_store import revision
+
     return revision(root)
 
 
@@ -33,7 +37,12 @@ class ReadCache:
     def hit(self, key, usable):
         latest = self.latest
         try:
-            if latest is not None and latest[0] == key and latest[1] == self.signature(self.root) and usable(latest[2]):
+            if (
+                latest is not None
+                and latest[0] == key
+                and latest[1] == self.signature(self.root)
+                and usable(latest[2])
+            ):
                 return latest
         except FileNotFoundError:
             # A writer may remove a file between glob and stat. Wait for it below.
@@ -47,7 +56,7 @@ class ReadCache:
         if latest := self.hit(key, usable):
             return latest
         if not blocking and not self.rebuild.acquire(blocking=False):
-            raise BlockingIOError('A ledger read is already rebuilding')
+            raise BlockingIOError("A ledger read is already rebuilding")
         if blocking:
             remaining = ledger_lock.remaining_wait()
             if not self.rebuild.acquire(timeout=-1 if remaining is None else remaining):

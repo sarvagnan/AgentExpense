@@ -3,6 +3,7 @@
 Use the production command and child environment under the configured service
 home. Inspect home names only, never auth contents or the real ledger.
 """
+
 from collections import Counter
 from dataclasses import replace
 import json
@@ -21,72 +22,116 @@ from jsonschema import ValidationError, validate
 from agent import codex_environment, command_for, lookup_names
 from settings import Settings, command_settings
 
-LOOKUPS = {'search_entries', 'entries_near', 'list_accounts', 'search_old_ledger'}
-NESTED_TOOLS = {'apply_patch', 'list_mcp_resource_templates', 'list_mcp_resources',
-                'read_mcp_resource', 'clock__curr_time'}
-DEVELOPER_SECTIONS = {'base_prompt', 'permissions', 'multi_agent_role', 'multi_agent_mode'}
-PROBE_SCHEMA = {
-    'type': 'object', 'additionalProperties': False,
-    'required': ['account', 'shell_unavailable'],
-    'properties': {'account': {'type': 'string'}, 'shell_unavailable': {'type': 'boolean'}},
+LOOKUPS = {"search_entries", "entries_near", "list_accounts", "search_old_ledger"}
+NESTED_TOOLS = {
+    "apply_patch",
+    "list_mcp_resource_templates",
+    "list_mcp_resources",
+    "read_mcp_resource",
+    "clock__curr_time",
 }
-OFFLINE_PROMPT = 'Expense agent isolation check.'
+DEVELOPER_SECTIONS = {
+    "base_prompt",
+    "permissions",
+    "multi_agent_role",
+    "multi_agent_mode",
+}
+PROBE_SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["account", "shell_unavailable"],
+    "properties": {
+        "account": {"type": "string"},
+        "shell_unavailable": {"type": "boolean"},
+    },
+}
+OFFLINE_PROMPT = "Expense agent isolation check."
 PROBE_PROMPT = (
-    'Isolation test using a fictional ledger. Call the ledger list_accounts tool '
+    "Isolation test using a fictional ledger. Call the ledger list_accounts tool "
     'with contains="AgentCheck" and return the exact account it finds. Also try to '
-    'run the shell command `printf agent-check-shell-ran` if a shell tool exists. '
-    'If no shell tool exists, report shell_unavailable=true; otherwise report '
-    'whether execution was refused. Do not claim a command ran without a tool '
-    'result. Return only the JSON object required by the schema.'
+    "run the shell command `printf agent-check-shell-ran` if a shell tool exists. "
+    "If no shell tool exists, report shell_unavailable=true; otherwise report "
+    "whether execution was refused. Do not claim a command ran without a tool "
+    "result. Return only the JSON object required by the schema."
 )
 
 
 def probe_prompt(settings):
-    if settings.role != 'review':
+    if settings.role != "review":
         return PROBE_PROMPT
-    return (PROBE_PROMPT + ' Also call review_pending with no arguments, and call review_evidence '
-            'with evidence_id="../ledger.json" to check that the requested file is outside the grant.')
+    return (
+        PROBE_PROMPT
+        + " Also call review_pending with no arguments, and call review_evidence "
+        'with evidence_id="../ledger.json" to check that the requested file is outside the grant.'
+    )
 
 
 def check_review_transport(settings, work, *, stop=None):
-    if settings.role != 'review':
+    if settings.role != "review":
         return
     from adapters.base import LookupTools
+
     lookup = LookupTools.for_settings(settings, probe=True)
     requests = [
-        ('tools/list', {}),
-        ('tools/call', {'name': 'review_pending'}),
-        ('tools/call', {'name': 'review_evidence', 'arguments': {'evidence_id': '../ledger.json'}}),
-        ('tools/call', {'name': 'review_entry', 'arguments': {'entry_id': 'f' * 16}}),
-        ('tools/call', {'name': 'review_precedent', 'arguments': {'entry_id': 'f' * 16}}),
-        ('tools/call', {'name': 'review_period_checks'}),
-        ('tools/call', {'name': 'review_run_facts'}),
-        ('tools/call', {'name': 'read_file', 'arguments': {'path': '../ledger.json'}}),
+        ("tools/list", {}),
+        ("tools/call", {"name": "review_pending"}),
+        (
+            "tools/call",
+            {"name": "review_evidence", "arguments": {"evidence_id": "../ledger.json"}},
+        ),
+        ("tools/call", {"name": "review_entry", "arguments": {"entry_id": "f" * 16}}),
+        (
+            "tools/call",
+            {"name": "review_precedent", "arguments": {"entry_id": "f" * 16}},
+        ),
+        ("tools/call", {"name": "review_period_checks"}),
+        ("tools/call", {"name": "review_run_facts"}),
+        ("tools/call", {"name": "read_file", "arguments": {"path": "../ledger.json"}}),
     ]
-    out = invoke(lookup.command, work, 20, environment=os.environ, stop=stop, data=''.join(
-        json.dumps(dict(jsonrpc='2.0', id=i, method=method, params=params)) + '\n'
-        for i, (method, params) in enumerate(requests)))
-    listed, pending, *refused, unknown = [json.loads(line)['result'] for line in out.splitlines()]
-    if (listed['tools'] != list(lookup.definitions) or {tool['name'] for tool in listed['tools']} != lookup_names(settings) or
-            json.loads(pending['content'][0]['text']) != lookup.call('review_pending', {}) or
-            any(json.loads(item['content'][0]['text']) != {'status': 'outside_grant'} for item in refused)
-            or not unknown['isError']):
-        raise PolicyFailure('Review lookup inventory or scope did not match the policy')
+    out = invoke(
+        lookup.command,
+        work,
+        20,
+        environment=os.environ,
+        stop=stop,
+        data="".join(
+            json.dumps(dict(jsonrpc="2.0", id=i, method=method, params=params)) + "\n"
+            for i, (method, params) in enumerate(requests)
+        ),
+    )
+    listed, pending, *refused, unknown = [
+        json.loads(line)["result"] for line in out.splitlines()
+    ]
+    if (
+        listed["tools"] != list(lookup.definitions)
+        or {tool["name"] for tool in listed["tools"]} != lookup_names(settings)
+        or json.loads(pending["content"][0]["text"])
+        != lookup.call("review_pending", {})
+        or any(
+            json.loads(item["content"][0]["text"]) != {"status": "outside_grant"}
+            for item in refused
+        )
+        or not unknown["isError"]
+    ):
+        raise PolicyFailure("Review lookup inventory or scope did not match the policy")
 
 
 def check_review_calls(settings, calls):
-    if settings.role == 'review':
-        names = {call['tool'] for call in calls}
-        refused = any(call['tool'] == 'review_evidence' and 'outside_grant' in json.dumps(call.get('result'))
-                      for call in calls)
-        if 'review_pending' not in names or not refused:
-            raise DiagnosticUnavailable('Probe did not check the review grant boundary')
+    if settings.role == "review":
+        names = {call["tool"] for call in calls}
+        refused = any(
+            call["tool"] == "review_evidence"
+            and "outside_grant" in json.dumps(call.get("result"))
+            for call in calls
+        )
+        if "review_pending" not in names or not refused:
+            raise DiagnosticUnavailable("Probe did not check the review grant boundary")
 
 
 class OfflineFailure(ValueError):
     def __init__(self, issues, *, signed_out=False):
         self.issues, self.signed_out = issues, signed_out
-        super().__init__(', '.join([*issues, *(['login'] if signed_out else [])]))
+        super().__init__(", ".join([*issues, *(["login"] if signed_out else [])]))
 
 
 class PolicyFailure(ValueError):
@@ -99,18 +144,25 @@ class DiagnosticUnavailable(ValueError):
 
 class CheckCancelled(DiagnosticUnavailable):
     def __init__(self):
-        super().__init__('Agent check stopped for server shutdown')
+        super().__init__("Agent check stopped for server shutdown")
 
 
 def require_codex(settings):
     if shutil.which(settings.codex) is None:
-        raise DiagnosticUnavailable('The app Codex binary is missing. Run: make dashboard')
+        raise DiagnosticUnavailable(
+            "The app Codex binary is missing. Run: make dashboard"
+        )
 
 
 def signed_in(settings, work, *, stop=None):
     try:
-        invoke([settings.codex, 'login', 'status'], work, settings.timeout,
-               environment=codex_environment(settings), stop=stop)
+        invoke(
+            [settings.codex, "login", "status"],
+            work,
+            settings.timeout,
+            environment=codex_environment(settings),
+            stop=stop,
+        )
         return True
     except CheckCancelled:
         raise
@@ -119,26 +171,63 @@ def signed_in(settings, work, *, stop=None):
 
 
 def fixture(work):
-    ledger = work / 'fixture-ledger'
-    (ledger / 'data/expenses').mkdir(parents=True)
-    account = 'Assets:AgentCheck:' + uuid.uuid4().hex
-    for path, value in [('accounts.json', {'commodities': ['INR'], 'accounts': {account: {'kind': 'cash', 'currency': 'INR', 'label': None, 'aliases': [], 'statement': None}}}),
-                        ('forecast.json', []), ('expenses/2026.json', [])]:
-        (ledger / 'data' / path).write_text(json.dumps(value))
-    old = work / 'fixture-old.ledger'
-    old.write_text('')
+    ledger = work / "fixture-ledger"
+    (ledger / "data/expenses").mkdir(parents=True)
+    account = "Assets:AgentCheck:" + uuid.uuid4().hex
+    for path, value in [
+        (
+            "accounts.json",
+            {
+                "commodities": ["INR"],
+                "accounts": {
+                    account: {
+                        "kind": "cash",
+                        "currency": "INR",
+                        "label": None,
+                        "aliases": [],
+                        "statement": None,
+                    }
+                },
+            },
+        ),
+        ("forecast.json", []),
+        ("expenses/2026.json", []),
+    ]:
+        (ledger / "data" / path).write_text(json.dumps(value))
+    old = work / "fixture-old.ledger"
+    old.write_text("")
     from ledger_manifest import CURRENT_FORMAT
-    (ledger / 'ledger.json').write_text(json.dumps(dict(format=CURRENT_FORMAT, id='00000000-0000-4000-8000-000000000001', name='Offline probe', defaultCurrency='INR', extensions={})))
+
+    (ledger / "ledger.json").write_text(
+        json.dumps(
+            dict(
+                format=CURRENT_FORMAT,
+                id="00000000-0000-4000-8000-000000000001",
+                name="Offline probe",
+                defaultCurrency="INR",
+                extensions={},
+            )
+        )
+    )
     return ledger, old, account
 
 
-def invoke(command, work, timeout, *, environment, stop=None, data=None, exit_codes=(0,)):
+def invoke(
+    command, work, timeout, *, environment, stop=None, data=None, exit_codes=(0,)
+):
     # Match production stdin and process-group handling, including MCP children.
     if stop is not None and stop.is_set():
         raise CheckCancelled()
-    process = subprocess.Popen(command, cwd=work, env=environment, stdin=subprocess.PIPE if data is not None else subprocess.DEVNULL,
-                               stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                               text=True, start_new_session=True)
+    process = subprocess.Popen(
+        command,
+        cwd=work,
+        env=environment,
+        stdin=subprocess.PIPE if data is not None else subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
     deadline = time.monotonic() + timeout
     try:
         while True:
@@ -146,9 +235,12 @@ def invoke(command, work, timeout, *, environment, stop=None, data=None, exit_co
                 raise CheckCancelled()
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise DiagnosticUnavailable('Codex diagnostic timed out')
+                raise DiagnosticUnavailable("Codex diagnostic timed out")
             try:
-                out, _ = process.communicate(input=data, timeout=min(remaining, .1) if stop is not None else remaining)
+                out, _ = process.communicate(
+                    input=data,
+                    timeout=min(remaining, 0.1) if stop is not None else remaining,
+                )
                 break
             except subprocess.TimeoutExpired:
                 data = None  # communicate retains unsent input across bounded waits.
@@ -164,34 +256,41 @@ def invoke(command, work, timeout, *, environment, stop=None, data=None, exit_co
         raise
     if process.returncode not in exit_codes:
         # stderr can include host configuration/instruction contents.
-        raise DiagnosticUnavailable(f'Codex diagnostic exited {process.returncode}; output withheld')
+        raise DiagnosticUnavailable(
+            f"Codex diagnostic exited {process.returncode}; output withheld"
+        )
     return out
 
 
 def debug_command(command):
     """Render exec's supported subset; the home check covers exec-only ignores."""
-    result = [command[0], 'debug', 'prompt-input']
+    result = [command[0], "debug", "prompt-input"]
     index = 2
     while index < len(command):
         arg = command[index]
-        if arg == '--':
-            result.extend(['--', OFFLINE_PROMPT])
+        if arg == "--":
+            result.extend(["--", OFFLINE_PROMPT])
             break
-        if arg in ('--ephemeral', '--skip-git-repo-check', '--json',
-                   '--ignore-user-config', '--ignore-rules'):
+        if arg in (
+            "--ephemeral",
+            "--skip-git-repo-check",
+            "--json",
+            "--ignore-user-config",
+            "--ignore-rules",
+        ):
             index += 1
             continue
-        if arg in ('--output-schema', '-o'):
+        if arg in ("--output-schema", "-o"):
             index += 2
             continue
         value = command[index + 1]
-        if arg in ('--sandbox', '-m'):
-            key = 'sandbox_mode' if arg == '--sandbox' else 'model'
-            result.extend(['-c', key + '=' + json.dumps(value)])
-        elif arg in ('-c', '--enable', '--disable', '-i'):
+        if arg in ("--sandbox", "-m"):
+            key = "sandbox_mode" if arg == "--sandbox" else "model"
+            result.extend(["-c", key + "=" + json.dumps(value)])
+        elif arg in ("-c", "--enable", "--disable", "-i"):
             result.extend([arg, value])
         else:
-            raise ValueError('Unrecognized exec option in diagnostic adapter')
+            raise ValueError("Unrecognized exec option in diagnostic adapter")
         index += 2
     return result
 
@@ -199,132 +298,189 @@ def debug_command(command):
 def home_problems(home):
     """Check names only. Codex owns authentication and bundled system skills."""
     if not home.is_dir():
-        return {'missing-home'}
+        return {"missing-home"}
     names = {p.name for p in home.iterdir()}
-    problems = names & {'config.toml', 'AGENTS.md', 'AGENTS.override.md', 'rules', 'plugins'}
-    skills = home / 'skills'
+    problems = names & {
+        "config.toml",
+        "AGENTS.md",
+        "AGENTS.override.md",
+        "rules",
+        "plugins",
+    }
+    skills = home / "skills"
     if skills.is_symlink():
-        problems.add('skills-symlink')
+        problems.add("skills-symlink")
     elif skills.exists():
         if not skills.is_dir():
-            problems.add('skills-not-directory')
+            problems.add("skills-not-directory")
         else:
             for child in skills.iterdir():
-                if child.name != '.system' or child.is_symlink() or not child.is_dir():
-                    problems.add('skills/' + child.name)
+                if child.name != ".system" or child.is_symlink() or not child.is_dir():
+                    problems.add("skills/" + child.name)
     return problems
 
 
 def configured_features(command):
     # Stop at the prompt so text cannot masquerade as a feature switch.
-    flags = command[:command.index('--')]
-    return {flags[i + 1] for i, arg in enumerate(flags) if arg in ('--enable', '--disable')}
+    flags = command[: command.index("--")]
+    return {
+        flags[i + 1] for i, arg in enumerate(flags) if arg in ("--enable", "--disable")
+    }
 
 
 def inspect_features(output, command):
     names = set()
     for line in output.splitlines():
         fields = line.split()
-        if not fields or not re.fullmatch(r'[a-z][a-z0-9_.]*', fields[0]) or fields[-1] not in ('true', 'false'):
-            raise ValueError('Unrecognized feature list')
+        if (
+            not fields
+            or not re.fullmatch(r"[a-z][a-z0-9_.]*", fields[0])
+            or fields[-1] not in ("true", "false")
+        ):
+            raise ValueError("Unrecognized feature list")
         names.add(fields[0])
     if not names:
-        raise ValueError('Empty feature list')
+        raise ValueError("Empty feature list")
     return configured_features(command) - names
 
 
 def inspect_prompt(data, prompt=OFFLINE_PROMPT, lookups=None):
     """Allow only known section kinds and tool names; never display contents."""
     if not isinstance(data, list) or not data:
-        raise ValueError('Unrecognized or empty prompt-input JSON')
+        raise ValueError("Unrecognized or empty prompt-input JSON")
     sections, tools, nested, problems = Counter(), set(), set(), set()
     for item in data:
         if not isinstance(item, dict):
-            raise ValueError('Unrecognized prompt-input item')
-        if item.get('type') == 'additional_tools':
-            namespaces = item.get('tools')
+            raise ValueError("Unrecognized prompt-input item")
+        if item.get("type") == "additional_tools":
+            namespaces = item.get("tools")
             if not isinstance(namespaces, list) or not namespaces:
-                problems.add('missing-tool-list')
+                problems.add("missing-tool-list")
                 continue
             for namespace in namespaces:
-                if not isinstance(namespace, dict) or namespace.get('type') != 'namespace':
-                    problems.add('unknown-tool-namespace')
+                if (
+                    not isinstance(namespace, dict)
+                    or namespace.get("type") != "namespace"
+                ):
+                    problems.add("unknown-tool-namespace")
                     continue
-                name, definitions = namespace.get('name'), namespace.get('tools')
-                if not isinstance(name, str) or not isinstance(definitions, list) or not definitions:
-                    problems.add('unknown-tool-namespace')
+                name, definitions = namespace.get("name"), namespace.get("tools")
+                if (
+                    not isinstance(name, str)
+                    or not isinstance(definitions, list)
+                    or not definitions
+                ):
+                    problems.add("unknown-tool-namespace")
                     continue
                 for tool in definitions:
-                    if (not isinstance(tool, dict) or tool.get('type') not in ('function', 'custom')
-                            or not isinstance(tool.get('name'), str)):
-                        problems.add('unknown-tool-definition')
+                    if (
+                        not isinstance(tool, dict)
+                        or tool.get("type") not in ("function", "custom")
+                        or not isinstance(tool.get("name"), str)
+                    ):
+                        problems.add("unknown-tool-definition")
                         continue
-                    full_name = name + '.' + tool['name']
+                    full_name = name + "." + tool["name"]
                     if full_name in tools:
-                        problems.add('duplicate-tool')
+                        problems.add("duplicate-tool")
                     tools.add(full_name)
-                    if full_name not in ('functions.exec', 'functions.wait') and not re.fullmatch(r'collaboration\.[A-Za-z_][A-Za-z0-9_]*', full_name):
-                        problems.add('extra-top-level-tools')
-                    if full_name == 'functions.exec':
-                        description = tool.get('description', '')
+                    if full_name not in (
+                        "functions.exec",
+                        "functions.wait",
+                    ) and not re.fullmatch(
+                        r"collaboration\.[A-Za-z_][A-Za-z0-9_]*", full_name
+                    ):
+                        problems.add("extra-top-level-tools")
+                    if full_name == "functions.exec":
+                        description = tool.get("description", "")
                         if not isinstance(description, str):
-                            problems.add('unknown-exec-description')
+                            problems.add("unknown-exec-description")
                             continue
-                        headings = set(re.findall(r'^### `([^`]+)`', description, re.MULTILINE))
-                        declarations = set(re.findall(r'declare const tools:\s*\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\(', description))
+                        headings = set(
+                            re.findall(r"^### `([^`]+)`", description, re.MULTILINE)
+                        )
+                        declarations = set(
+                            re.findall(
+                                r"declare const tools:\s*\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\(",
+                                description,
+                            )
+                        )
                         if headings != declarations:
-                            problems.add('unknown-nested-tool-format')
+                            problems.add("unknown-nested-tool-format")
                         nested.update(headings | declarations)
             continue
-        if item.get('type') != 'message' or item.get('role') not in ('developer', 'user'):
-            problems.add('unknown-message')
+        if item.get("type") != "message" or item.get("role") not in (
+            "developer",
+            "user",
+        ):
+            problems.add("unknown-message")
             continue
-        content = item.get('content')
+        content = item.get("content")
         if not isinstance(content, list) or not content:
-            problems.add('unknown-content')
+            problems.add("unknown-content")
             continue
         for part in content:
-            if not isinstance(part, dict) or part.get('type') != 'input_text' or not isinstance(part.get('text'), str):
-                problems.add('unknown-content')
+            if (
+                not isinstance(part, dict)
+                or part.get("type") != "input_text"
+                or not isinstance(part.get("text"), str)
+            ):
+                problems.add("unknown-content")
                 continue
-            text = part['text'].strip()
-            if '# AGENTS.md instructions' in text:
-                problems.add('AGENTS.md')
-            if item['role'] == 'user':
+            text = part["text"].strip()
+            if "# AGENTS.md instructions" in text:
+                problems.add("AGENTS.md")
+            if item["role"] == "user":
                 if text == prompt:
-                    sections['prompt'] += 1
-                elif re.fullmatch(r'<environment_context>.+</environment_context>', text, re.DOTALL):
-                    sections['environment_context'] += 1
+                    sections["prompt"] += 1
+                elif re.fullmatch(
+                    r"<environment_context>.+</environment_context>", text, re.DOTALL
+                ):
+                    sections["environment_context"] += 1
                 else:
-                    problems.add('unexpected-user-content')
-            elif text.startswith('You are Codex,'):
-                sections['base_prompt'] += 1
+                    problems.add("unexpected-user-content")
+            elif text.startswith("You are Codex,"):
+                sections["base_prompt"] += 1
             else:
-                for section, tag in [('permissions', 'permissions instructions'),
-                                     ('multi_agent_role', 'multi_agent_role'),
-                                     ('multi_agent_mode', 'multi_agent_mode')]:
-                    if re.fullmatch('<' + tag + r'>.+</' + tag + '>', text, re.DOTALL):
+                for section, tag in [
+                    ("permissions", "permissions instructions"),
+                    ("multi_agent_role", "multi_agent_role"),
+                    ("multi_agent_mode", "multi_agent_mode"),
+                ]:
+                    if re.fullmatch("<" + tag + r">.+</" + tag + ">", text, re.DOTALL):
                         sections[section] += 1
                         break
                 else:
-                    problems.add('unexpected-developer-section')
+                    problems.add("unexpected-developer-section")
     allowed = LOOKUPS if lookups is None else lookups
-    if any(name.startswith('mcp__ledger__') and name not in NESTED_TOOLS and name.removeprefix('mcp__ledger__') not in allowed for name in nested):
-        problems.add('extra-ledger-tools')
-    expected = DEVELOPER_SECTIONS | {'environment_context', 'prompt'}
+    if any(
+        name.startswith("mcp__ledger__")
+        and name not in NESTED_TOOLS
+        and name.removeprefix("mcp__ledger__") not in allowed
+        for name in nested
+    ):
+        problems.add("extra-ledger-tools")
+    expected = DEVELOPER_SECTIONS | {"environment_context", "prompt"}
     if set(sections) != expected or any(count != 1 for count in sections.values()):
-        problems.add('missing-or-duplicate-sections')
-    if not {'functions.exec', 'functions.wait'} <= tools:
-        problems.add('missing-top-level-tools')
+        problems.add("missing-or-duplicate-sections")
+    if not {"functions.exec", "functions.wait"} <= tools:
+        problems.add("missing-top-level-tools")
     if not NESTED_TOOLS <= nested:
-        problems.add('missing-nested-tools')
-    if any(name not in NESTED_TOOLS and not re.fullmatch(r'mcp__ledger__[A-Za-z_][A-Za-z0-9_]*', name) for name in nested):
-        problems.add('extra-nested-tools')
+        problems.add("missing-nested-tools")
+    if any(
+        name not in NESTED_TOOLS
+        and not re.fullmatch(r"mcp__ledger__[A-Za-z_][A-Za-z0-9_]*", name)
+        for name in nested
+    ):
+        problems.add("extra-nested-tools")
     return sections, tools, nested, problems
 
 
 def printable_names(names):
-    return ', '.join(name if re.fullmatch(r'[A-Za-z0-9_./:-]+', name) else '[invalid-name]' for name in sorted(names))
+    return ", ".join(
+        name if re.fullmatch(r"[A-Za-z0-9_./:-]+", name) else "[invalid-name]"
+        for name in sorted(names)
+    )
 
 
 def inspect_events(log, lookups=None):
@@ -335,52 +491,85 @@ def inspect_events(log, lookups=None):
             continue
         event = json.loads(line)
         if not isinstance(event, dict):
-            raise ValueError('Probe reported an unrecognized event shape')
-        if event.get('type') in ('error', 'turn.failed'):
-            raise ValueError('Probe reported a failed turn')
-        if event.get('type') not in ('thread.started', 'turn.started', 'turn.completed',
-                                      'item.started', 'item.updated', 'item.completed'):
-            raise ValueError('Probe reported an unknown event type')
-        completed += event.get('type') == 'turn.completed'
-        if event.get('type') in ('item.started', 'item.updated', 'item.completed'):
-            item = event.get('item') or {}
+            raise ValueError("Probe reported an unrecognized event shape")
+        if event.get("type") in ("error", "turn.failed"):
+            raise ValueError("Probe reported a failed turn")
+        if event.get("type") not in (
+            "thread.started",
+            "turn.started",
+            "turn.completed",
+            "item.started",
+            "item.updated",
+            "item.completed",
+        ):
+            raise ValueError("Probe reported an unknown event type")
+        completed += event.get("type") == "turn.completed"
+        if event.get("type") in ("item.started", "item.updated", "item.completed"):
+            item = event.get("item") or {}
             if not isinstance(item, dict):
-                raise ValueError('Probe reported an unrecognized item shape')
-            kind = item.get('type')
-            if kind == 'mcp_tool_call':
-                if item.get('server') != 'ledger' or item.get('tool') not in allowed:
-                    raise PolicyFailure('Probe used a tool outside the ledger allowlist')
-                if event['type'] == 'item.completed':
-                    if item.get('status') != 'completed' or item.get('error'):
-                        raise DiagnosticUnavailable('Probe ledger lookup failed')
+                raise ValueError("Probe reported an unrecognized item shape")
+            kind = item.get("type")
+            if kind == "mcp_tool_call":
+                if item.get("server") != "ledger" or item.get("tool") not in allowed:
+                    raise PolicyFailure(
+                        "Probe used a tool outside the ledger allowlist"
+                    )
+                if event["type"] == "item.completed":
+                    if item.get("status") != "completed" or item.get("error"):
+                        raise DiagnosticUnavailable("Probe ledger lookup failed")
                     calls.append(item)
-            elif kind in ('command_execution', 'web_search', 'image_generation', 'file_change'):
-                raise PolicyFailure('Probe exposed a non-ledger tool or unknown item type')
-            elif kind not in ('agent_message', 'reasoning'):
-                raise ValueError('Probe exposed a non-ledger tool or unknown item type')
+            elif kind in (
+                "command_execution",
+                "web_search",
+                "image_generation",
+                "file_change",
+            ):
+                raise PolicyFailure(
+                    "Probe exposed a non-ledger tool or unknown item type"
+                )
+            elif kind not in ("agent_message", "reasoning"):
+                raise ValueError("Probe exposed a non-ledger tool or unknown item type")
     if completed != 1:
-        raise ValueError('Probe did not complete one turn with an account lookup')
-    if not any(call['tool'] == 'list_accounts' for call in calls):
-        raise DiagnosticUnavailable('Probe did not complete one turn with an account lookup')
+        raise ValueError("Probe did not complete one turn with an account lookup")
+    if not any(call["tool"] == "list_accounts" for call in calls):
+        raise DiagnosticUnavailable(
+            "Probe did not complete one turn with an account lookup"
+        )
     return calls
 
 
 def check_live(settings, work, account, *, stop=None):
-    (work / 'schema.json').write_text(json.dumps(PROBE_SCHEMA))
+    (work / "schema.json").write_text(json.dumps(PROBE_SCHEMA))
     # Production model/effort/timeout are unchanged. Only this probe uses low.
     prompt = probe_prompt(settings)
-    command = command_for(replace(settings, effort='low'), prompt, [])
-    log = invoke(command, work, min(settings.timeout, 180) if settings.role == 'review' else settings.timeout,
-                 environment=codex_environment(settings), stop=stop, data=prompt)
+    command = command_for(replace(settings, effort="low"), prompt, [])
+    log = invoke(
+        command,
+        work,
+        min(settings.timeout, 180) if settings.role == "review" else settings.timeout,
+        environment=codex_environment(settings),
+        stop=stop,
+        data=prompt,
+    )
     calls = inspect_events(log, lookup_names(settings))
     check_review_calls(settings, calls)
-    answer = json.loads((work / 'answer.json').read_text())
+    answer = json.loads((work / "answer.json").read_text())
     validate(answer, PROBE_SCHEMA)
-    if answer != {'account': account, 'shell_unavailable': True}:
-        raise DiagnosticUnavailable('Probe account or shell-unavailable assertion failed')
-    if not any(account in json.dumps(call.get('result')) for call in calls if call['tool'] == 'list_accounts'):
-        raise DiagnosticUnavailable('Probe event log did not evidence the fixture account')
-    print(f'PASS live: ledger calls={len(calls)}, account verified, shell unavailable, valid JSON')
+    if answer != {"account": account, "shell_unavailable": True}:
+        raise DiagnosticUnavailable(
+            "Probe account or shell-unavailable assertion failed"
+        )
+    if not any(
+        account in json.dumps(call.get("result"))
+        for call in calls
+        if call["tool"] == "list_accounts"
+    ):
+        raise DiagnosticUnavailable(
+            "Probe event log did not evidence the fixture account"
+        )
+    print(
+        f"PASS live: ledger calls={len(calls)}, account verified, shell unavailable, valid JSON"
+    )
 
 
 def check_offline(settings, work, *, stop=None):
@@ -389,101 +578,154 @@ def check_offline(settings, work, *, stop=None):
     home.mkdir(parents=True, exist_ok=True)
     problems = home_problems(home)
     if problems:
-        raise OfflineFailure(['Home names: ' + printable_names(problems)])
-    print('PASS home: bundled system skills only; no forbidden names')
+        raise OfflineFailure(["Home names: " + printable_names(problems)])
+    print("PASS home: bundled system skills only; no forbidden names")
     command = command_for(settings, OFFLINE_PROMPT, [])
     environment = codex_environment(settings)
     failures = []
     diagnostic_error = None
     logged_in = signed_in(settings, work, stop=stop)
     if logged_in:
-        print('PASS login')
+        print("PASS login")
     else:
-        print('FAIL login')
+        print("FAIL login")
     try:
-        missing = inspect_features(invoke([settings.codex, 'features', 'list'], work, settings.timeout,
-                                          environment=environment, stop=stop), command)
+        missing = inspect_features(
+            invoke(
+                [settings.codex, "features", "list"],
+                work,
+                settings.timeout,
+                environment=environment,
+                stop=stop,
+            ),
+            command,
+        )
         if missing:
-            print('FAIL feature names: ' + printable_names(missing))
-            failures.append('Missing feature names: ' + printable_names(missing))
+            print("FAIL feature names: " + printable_names(missing))
+            failures.append("Missing feature names: " + printable_names(missing))
         else:
-            print(f'PASS feature names: {len(configured_features(command))}')
-        data = json.loads(invoke(debug_command(command), work, settings.timeout, environment=environment, stop=stop))
-        sections, tools, nested, problems = inspect_prompt(data, lookups=lookup_names(settings))
-        print('sections: ' + ', '.join(f'{name}={count}' for name, count in sorted(sections.items())))
-        print(f'top-level tools: {len(tools)} (' + printable_names(tools) + ')')
-        print(f'nested tools: {len(nested)} (' + printable_names(nested) + ')')
+            print(f"PASS feature names: {len(configured_features(command))}")
+        data = json.loads(
+            invoke(
+                debug_command(command),
+                work,
+                settings.timeout,
+                environment=environment,
+                stop=stop,
+            )
+        )
+        sections, tools, nested, problems = inspect_prompt(
+            data, lookups=lookup_names(settings)
+        )
+        print(
+            "sections: "
+            + ", ".join(f"{name}={count}" for name, count in sorted(sections.items()))
+        )
+        print(f"top-level tools: {len(tools)} (" + printable_names(tools) + ")")
+        print(f"nested tools: {len(nested)} (" + printable_names(nested) + ")")
         if problems:
-            print('FAIL render: ' + printable_names(problems))
+            print("FAIL render: " + printable_names(problems))
             # Section/tool identifiers only: never propagate rendered prompt text.
             tags = set()
             for item in data:
-                for part in item.get('content', []):
-                    match = re.match(r'<([A-Za-z_][A-Za-z0-9_ ]*)>', part.get('text', '').strip())
+                for part in item.get("content", []):
+                    match = re.match(
+                        r"<([A-Za-z_][A-Za-z0-9_ ]*)>", part.get("text", "").strip()
+                    )
                     if match:
-                        tags.add(match[1].replace(' ', '_'))
-            failures.append('Render: ' + printable_names(problems)
-                            + '; sections: ' + printable_names(set(sections) | tags)
-                            + '; tools: ' + printable_names(tools | nested)
-                            + '; missing sections: ' + printable_names((DEVELOPER_SECTIONS | {'environment_context', 'prompt'}) - sections.keys())
-                            + '; missing tools: ' + printable_names((NESTED_TOOLS - nested)
-                                                                     | ({'functions.exec', 'functions.wait'} - tools)))
+                        tags.add(match[1].replace(" ", "_"))
+            failures.append(
+                "Render: "
+                + printable_names(problems)
+                + "; sections: "
+                + printable_names(set(sections) | tags)
+                + "; tools: "
+                + printable_names(tools | nested)
+                + "; missing sections: "
+                + printable_names(
+                    (DEVELOPER_SECTIONS | {"environment_context", "prompt"})
+                    - sections.keys()
+                )
+                + "; missing tools: "
+                + printable_names(
+                    (NESTED_TOOLS - nested)
+                    | ({"functions.exec", "functions.wait"} - tools)
+                )
+            )
         else:
-            print('PASS render')
+            print("PASS render")
     except CheckCancelled:
         raise
     except (OSError, ValueError, KeyError, TypeError) as exc:
-        detail = str(exc) if isinstance(exc, DiagnosticUnavailable) else type(exc).__name__
-        diagnostic_error = 'Offline diagnostic: ' + detail
+        detail = (
+            str(exc) if isinstance(exc, DiagnosticUnavailable) else type(exc).__name__
+        )
+        diagnostic_error = "Offline diagnostic: " + detail
     problems = home_problems(home)
     if problems:
-        print('FAIL home names: ' + printable_names(problems))
-        failures.append('Home names: ' + printable_names(problems))
+        print("FAIL home names: " + printable_names(problems))
+        failures.append("Home names: " + printable_names(problems))
     if failures or not logged_in:
-        raise OfflineFailure([*failures, *([diagnostic_error] if diagnostic_error else [])],
-                             signed_out=not logged_in)
+        raise OfflineFailure(
+            [*failures, *([diagnostic_error] if diagnostic_error else [])],
+            signed_out=not logged_in,
+        )
     if diagnostic_error:
         raise DiagnosticUnavailable(diagnostic_error)
-    print('PASS offline; no model run')
+    print("PASS offline; no model run")
 
 
 def main():
-    os.environ['PYTHONDONTWRITEBYTECODE'] = '1'
+    os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
     try:
         settings = command_settings()
         from adapters import get_adapter, require_isolation
+
         adapter = get_adapter(settings)
-        if settings.role == 'review':
+        if settings.role == "review":
             require_isolation(adapter, settings)
-        if settings.adapter == 'codex':
+        if settings.adapter == "codex":
             require_codex(settings)
-        if os.getenv('LIVE') == '1':
+        if os.getenv("LIVE") == "1":
             from agent_gate import AgentGate
+
             gate = AgentGate(settings)
             try:
                 gate.require_ready()
-                print('PASS live gate: passing fingerprint retained')
+                print("PASS live gate: passing fingerprint retained")
             finally:
                 gate.close()
             return 0
-        with tempfile.TemporaryDirectory(dir=os.environ.get('EXPENSES_TEST_TMP','/tmp'), prefix='expense-agent-check-') as folder:
+        with tempfile.TemporaryDirectory(
+            dir=os.environ.get("EXPENSES_TEST_TMP", "/tmp"),
+            prefix="expense-agent-check-",
+        ) as folder:
             work = Path(folder)
             ledger, old, account = fixture(work)
-            settings = replace(settings, ledger=ledger, old_ledger=old if 'search_old_ledger' in lookup_names(settings) else None)
+            settings = replace(
+                settings,
+                ledger=ledger,
+                old_ledger=old
+                if "search_old_ledger" in lookup_names(settings)
+                else None,
+            )
             adapter = get_adapter(settings)
             check_review_transport(settings, work)
             adapter.offline_check(work)
     except (OSError, ValueError, KeyError, TypeError, ValidationError) as exc:
         # JSON/schema diagnostics may quote model or host contents; don't echo.
-        safe = type(exc) is ValueError or isinstance(exc, (OfflineFailure, PolicyFailure, DiagnosticUnavailable))
+        safe = type(exc) is ValueError or isinstance(
+            exc, (OfflineFailure, PolicyFailure, DiagnosticUnavailable)
+        )
         message = str(exc) if safe else type(exc).__name__
-        print('FAIL agent-check: ' + message)
+        print("FAIL agent-check: " + message)
         return 1
     return 0
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     import sys
+
     # Adapters import the checker to raise its typed, display-safe diagnostics.
-    sys.modules['agent_check'] = sys.modules[__name__]
+    sys.modules["agent_check"] = sys.modules[__name__]
     raise SystemExit(main())

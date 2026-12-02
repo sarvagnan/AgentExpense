@@ -1,4 +1,5 @@
 """Checked weekly-review suggestions and owner decisions."""
+
 from copy import deepcopy
 from dataclasses import replace
 from functools import lru_cache
@@ -22,17 +23,25 @@ import answers
 import audit
 
 
-QUESTION = {'kind': 'question-only'}
-STALE = 'Suggestion is out of date'
+QUESTION = {"kind": "question-only"}
+STALE = "Suggestion is out of date"
 REFUSALS = (ValueError, TypeError, KeyError, OSError, ArithmeticError, StopIteration)
 CHOICE_LENGTH = 60
 INTERNAL_PROSE = (
-    (r'\b(?:Bills|data)/|\b[\w-]+\.jsonl?\b', 'ledger file names or paths'),
-    (r'\b[a-z][\w-]*(?:\.[a-z][\w-]*)+\b', 'field paths'),
-    (r'''["'][\w-]+["']\s*:|\b(?:[a-z]+(?:_[a-z]+)+|order-id|original-amount|anchor-day|new-accounts)\b''',
-     'JSON keys'),
-    (r'\b(?:[a-f0-9]{16,64}|[k-z]{32}|(?=[a-f0-9]*[0-9])(?=[a-f0-9]*[a-f])[a-f0-9]{7,15})\b', 'record or change IDs'),
-    (r'\b(?:assertions?|postings?|revisions?|commits?|change IDs?)\b', 'internal ledger terms'),
+    (r"\b(?:Bills|data)/|\b[\w-]+\.jsonl?\b", "ledger file names or paths"),
+    (r"\b[a-z][\w-]*(?:\.[a-z][\w-]*)+\b", "field paths"),
+    (
+        r"""["'][\w-]+["']\s*:|\b(?:[a-z]+(?:_[a-z]+)+|order-id|original-amount|anchor-day|new-accounts)\b""",
+        "JSON keys",
+    ),
+    (
+        r"\b(?:[a-f0-9]{16,64}|[k-z]{32}|(?=[a-f0-9]*[0-9])(?=[a-f0-9]*[a-f])[a-f0-9]{7,15})\b",
+        "record or change IDs",
+    ),
+    (
+        r"\b(?:assertions?|postings?|revisions?|commits?|change IDs?)\b",
+        "internal ledger terms",
+    ),
 )
 
 
@@ -41,141 +50,220 @@ class OwnerProseError(ValueError):
 
 
 def check_owner_prose(field, text):
-    if field == 'decide' and text.count('?') != 1:
-        raise OwnerProseError('decide must ask one question')
-    if field == 'text' and text.count('?') > 1:
-        raise OwnerProseError('text can ask at most one question')
-    if field == 'choices' and len(text) > CHOICE_LENGTH:
-        raise OwnerProseError(f'choices must be at most {CHOICE_LENGTH} characters each')
+    if field == "decide" and text.count("?") != 1:
+        raise OwnerProseError("decide must ask one question")
+    if field == "text" and text.count("?") > 1:
+        raise OwnerProseError("text can ask at most one question")
+    if field == "choices" and len(text) > CHOICE_LENGTH:
+        raise OwnerProseError(
+            f"choices must be at most {CHOICE_LENGTH} characters each"
+        )
     for pattern, constraint in INTERNAL_PROSE:
         if re.search(pattern, text, re.IGNORECASE):
-            raise OwnerProseError(f'{field} must use owner language without {constraint}')
+            raise OwnerProseError(
+                f"{field} must use owner language without {constraint}"
+            )
 
 
 @lru_cache(maxsize=4)
 def published(root, revision):
     from review_lookup import committed_snapshot
+
     with TemporaryDirectory() as work:
-        return audit.records(committed_snapshot(root, Path(work), revision, audit_only=True))
+        return audit.records(
+            committed_snapshot(root, Path(work), revision, audit_only=True)
+        )
 
 
 def open_issues(rows):
-    closed = {row.get('review_issue_id') for row in rows if row['kind'] in ('review-resolution', 'correction', 'rule')}
-    updated = {row['review_issue_id']: row['suggestion'] for row in rows
-               if row['kind'] == 'review-message' and 'suggestion' in row}
-    return {row['id']: {**row, 'suggestion': updated[row['id']]} if row['id'] in updated else row
-            for row in rows if row['kind'] == 'review' and row['verdict'] == 'issue' and row['id'] not in closed}
+    closed = {
+        row.get("review_issue_id")
+        for row in rows
+        if row["kind"] in ("review-resolution", "correction", "rule")
+    }
+    updated = {
+        row["review_issue_id"]: row["suggestion"]
+        for row in rows
+        if row["kind"] == "review-message" and "suggestion" in row
+    }
+    return {
+        row["id"]: {**row, "suggestion": updated[row["id"]]}
+        if row["id"] in updated
+        else row
+        for row in rows
+        if row["kind"] == "review"
+        and row["verdict"] == "issue"
+        and row["id"] not in closed
+    }
 
 
 def display_evidence(files, base):
-    return [dict(file, href=base + 'bills/' + quote(file['path'][len('Bills/'):])) if file['path'].startswith('Bills/')
-            else file for file in files]
+    return [
+        dict(file, href=base + "bills/" + quote(file["path"][len("Bills/") :]))
+        if file["path"].startswith("Bills/")
+        else file
+        for file in files
+    ]
 
 
 def source_title(row):
-    return (row.get('description') or (row.get('result') or {}).get('description') or
-            (row.get('after') or {}).get('description') or row.get('text'))
+    return (
+        row.get("description")
+        or (row.get("result") or {}).get("description")
+        or (row.get("after") or {}).get("description")
+        or row.get("text")
+    )
 
 
 def display_event(row, base):
-    if row['kind'] == 'review-message':
-        return dict(row, message_evidence=display_evidence(row.get('message_evidence', []), base))
-    if row['kind'] in ('review-resolution', 'correction', 'rule'):
-        return dict(row, title=source_title(row), source_href=base + 'api/review/sources/' + row['id'])
+    if row["kind"] == "review-message":
+        return dict(
+            row,
+            message_evidence=display_evidence(row.get("message_evidence", []), base),
+        )
+    if row["kind"] in ("review-resolution", "correction", "rule"):
+        return dict(
+            row,
+            title=source_title(row),
+            source_href=base + "api/review/sources/" + row["id"],
+        )
     return row
 
 
 def issue_history(rows, issues, offset=0, limit=20, *, base=None):
-    history = [r for r in rows if r['kind'] != 'review' and r.get('review_issue_id') in issues]
+    history = [
+        r for r in rows if r["kind"] != "review" and r.get("review_issue_id") in issues
+    ]
     end = offset + limit
     page = history[offset:end]
-    return dict(items=[display_event(row, base) for row in page] if base else page,
-                next_offset=end if end < len(history) else None)
+    return dict(
+        items=[display_event(row, base) for row in page] if base else page,
+        next_offset=end if end < len(history) else None,
+    )
 
 
 def entry_issues(rows):
-    issues, by_id = {}, {r['id']: r for r in rows}
+    issues, by_id = {}, {r["id"]: r for r in rows}
     for r in rows:
-        if r['kind'] == 'review' and r['verdict'] == 'issue':
-            related = {r['entry_id']} if r.get('entry_id') else targets(by_id.get(r['line_id'], {}))[0]
+        if r["kind"] == "review" and r["verdict"] == "issue":
+            related = (
+                {r["entry_id"]}
+                if r.get("entry_id")
+                else targets(by_id.get(r["line_id"], {}))[0]
+            )
             for entry in related:
-                issues.setdefault(entry, set()).add(r['id'])
+                issues.setdefault(entry, set()).add(r["id"])
     return issues
 
 
 def current_suggestion(rows, link, *, kind=None, target=None):
-    issue = open_issues(rows).get(link.get('review_issue_id'), {})
-    suggestion = issue.get('suggestion', QUESTION)
-    if (suggestion['kind'] == 'question-only' or suggestion['id'] != link.get('review_suggestion_id') or
-            kind is not None and (suggestion['kind'], suggestion['target']) != (kind, target)):
+    issue = open_issues(rows).get(link.get("review_issue_id"), {})
+    suggestion = issue.get("suggestion", QUESTION)
+    if (
+        suggestion["kind"] == "question-only"
+        or suggestion["id"] != link.get("review_suggestion_id")
+        or kind is not None
+        and (suggestion["kind"], suggestion["target"]) != (kind, target)
+    ):
         raise ValueError(STALE)
     return suggestion
 
 
 def open_suggestion(settings, link, *, kind=None, target=None):
     root = settings.ledger
-    suggestion = current_suggestion(published(root, identity(root, 'main')['commit']), link, kind=kind, target=target)
+    suggestion = current_suggestion(
+        published(root, identity(root, "main")["commit"]),
+        link,
+        kind=kind,
+        target=target,
+    )
     try:
-        version, baseline = preview(settings, suggestion['kind'], suggestion['target'], suggestion['form'])
+        version, baseline = preview(
+            settings, suggestion["kind"], suggestion["target"], suggestion["form"]
+        )
     except REFUSALS:
         raise ValueError(STALE) from None
-    if version != suggestion['version']:
+    if version != suggestion["version"]:
         raise ValueError(STALE)
-    return {**suggestion, 'baseline': baseline}
+    return {**suggestion, "baseline": baseline}
 
 
 def save_link(rows, body, kind, target, version, form, *, extras=False):
-    link = {key: body[key] for key in ('review_issue_id', 'review_suggestion_id') if key in body}
+    link = {
+        key: body[key]
+        for key in ("review_issue_id", "review_suggestion_id")
+        if key in body
+    }
     if link:
         suggestion = current_suggestion(rows, link, kind=kind, target=target)
-        if version != suggestion['version'] or body.get('version') != version:
+        if version != suggestion["version"] or body.get("version") != version:
             raise ValueError(STALE)
-        link['review_suggestion_edited'] = extras or form != suggestion['form']
-    if 'review_direct' in body and (body['review_direct'] is not True or not link or link['review_suggestion_edited']):
-        raise ValueError('Direct Apply requires the exact displayed suggestion. Use Edit first to make changes.')
+        link["review_suggestion_edited"] = extras or form != suggestion["form"]
+    if "review_direct" in body and (
+        body["review_direct"] is not True
+        or not link
+        or link["review_suggestion_edited"]
+    ):
+        raise ValueError(
+            "Direct Apply requires the exact displayed suggestion. Use Edit first to make changes."
+        )
     return link
 
 
 def entry_card_limit(entry, form, baseline, new_accounts):
-    proposed = form['entry']
-    if entry['date'] != proposed['date'] and any(Path(path).parent == Path('Bills', entry['date']) for path in entry['evidence']):
-        return 'Changing the date can move filed evidence.'
-    if entry['rule']:
-        return 'Saving can also change the linked rule.'
-    if proposed['postings'] != baseline['entry']['postings'] and any(
-            p['assert'] or p['notes'] or (p['cost'] or {}).get('per') == 'unit' for p in entry['postings']):
-        return 'Changing these postings can affect their prices, notes, or balance checks.'
-    if form.get('account-metadata') or any(account.startswith(('Assets:', 'Liabilities:')) for account in new_accounts):
-        return 'New account settings need review.'
+    proposed = form["entry"]
+    if entry["date"] != proposed["date"] and any(
+        Path(path).parent == Path("Bills", entry["date"]) for path in entry["evidence"]
+    ):
+        return "Changing the date can move filed evidence."
+    if entry["rule"]:
+        return "Saving can also change the linked rule."
+    if proposed["postings"] != baseline["entry"]["postings"] and any(
+        p["assert"] or p["notes"] or (p["cost"] or {}).get("per") == "unit"
+        for p in entry["postings"]
+    ):
+        return (
+            "Changing these postings can affect their prices, notes, or balance checks."
+        )
+    if form.get("account-metadata") or any(
+        account.startswith(("Assets:", "Liabilities:")) for account in new_accounts
+    ):
+        return "New account settings need review."
     return None
 
 
 def rule_card_limit(rule, form):
-    if set(form) != EDIT_FIELDS or not isinstance(form['schedule'], dict):
-        return 'Some rule details need review in the editor.'
-    if 'varies' in (rule['amount'], form['amount']):
-        return 'Saving can recalculate the rule’s variable amount.'
-    if form['date'] != form['schedule'].get('from'):
-        return 'The schedule can change the rule’s date.'
+    if set(form) != EDIT_FIELDS or not isinstance(form["schedule"], dict):
+        return "Some rule details need review in the editor."
+    if "varies" in (rule["amount"], form["amount"]):
+        return "Saving can recalculate the rule’s variable amount."
+    if form["date"] != form["schedule"].get("from"):
+        return "The schedule can change the rule’s date."
     return None
 
 
 def targets(source):
     """Target IDs come from typed audit relationships on the issue's source."""
-    entry_ids = {source.get('entry_id'), *source.get('entry_ids', []),
-                 *(change['id'] for change in source.get('entries', []))}
-    if source.get('retention_action') in ('deleted', 'restored', 'removed-for-good'):
-        entry_ids.update(source.get('selected', []))
-    rule_ids = {source.get('rule_id'), *(change['id'] for change in source.get('rule_changes', [])),
-                *(change['id'] for change in source.get('rules', []))}
+    entry_ids = {
+        source.get("entry_id"),
+        *source.get("entry_ids", []),
+        *(change["id"] for change in source.get("entries", [])),
+    }
+    if source.get("retention_action") in ("deleted", "restored", "removed-for-good"):
+        entry_ids.update(source.get("selected", []))
+    rule_ids = {
+        source.get("rule_id"),
+        *(change["id"] for change in source.get("rule_changes", [])),
+        *(change["id"] for change in source.get("rules", [])),
+    }
     return entry_ids - {None}, rule_ids - {None}
 
 
 def issue_target(source, suggestion):
     entry_ids, rule_ids = targets(source)
-    for kind, identities in [('entry', entry_ids), ('rule', rule_ids)]:
-        if suggestion['kind'] == kind and suggestion['target'] in identities:
-            return kind, suggestion['target']
+    for kind, identities in [("entry", entry_ids), ("rule", rule_ids)]:
+        if suggestion["kind"] == kind and suggestion["target"] in identities:
+            return kind, suggestion["target"]
         if len(identities) == 1:
             return kind, next(iter(identities))
         if identities:
@@ -186,18 +274,35 @@ def issue_target(source, suggestion):
 def preview(settings, kind, target, form, *, check_source=safe_evidence):
     root = settings.ledger
     documents = load(root)
-    if kind == 'entry':
-        entry = next(e for e in entries(documents) if e['id'] == target)
+    if kind == "entry":
+        entry = next(e for e in entries(documents) if e["id"] == target)
         version = entry_hash(entry)
-        draft = dict(id=target, files=[], hand_form=form, correction=dict(entry_id=target, version=version))
-        Transaction(settings, None, draft, journal=root / 'unused').prepare(form, person=True, check_source=check_source)
+        draft = dict(
+            id=target,
+            files=[],
+            hand_form=form,
+            correction=dict(entry_id=target, version=version),
+        )
+        Transaction(settings, None, draft, journal=root / "unused").prepare(
+            form, person=True, check_source=check_source
+        )
         return version, wire_entry(settings, entry)
-    rule = next(r for r in documents[root / 'data/forecast.json'] if r['id'] == target and r['lifecycle'] != 'removed')
+    rule = next(
+        r
+        for r in documents[root / "data/forecast.json"]
+        if r["id"] == target and r["lifecycle"] != "removed"
+    )
     baseline = {k: deepcopy(rule[k]) for k in EDIT_FIELDS}
     version = digest(rule)
     ignored = ignored_entries(audit.records(root))
-    prepare_edit(documents, root, rule, form, [e for e in entries(documents) if e['id'] not in ignored],
-                 documents[root / 'data/accounts.json']['accounts'])
+    prepare_edit(
+        documents,
+        root,
+        rule,
+        form,
+        [e for e in entries(documents) if e["id"] not in ignored],
+        documents[root / "data/accounts.json"]["accounts"],
+    )
     return version, baseline
 
 
@@ -205,60 +310,95 @@ def frozen_preview(settings, review, suggestion, form):
     from review_lookup import evidence_path, git
 
     def committed_source(root, path):
-        row = git(review.root, 'ls-tree', '-z', review.grant.revision, '--', str(evidence_path(path)))
-        if not row.startswith((b'100644 blob ', b'100755 blob ')):
-            raise ValueError('A saved evidence file is unavailable')
+        row = git(
+            review.root,
+            "ls-tree",
+            "-z",
+            review.grant.revision,
+            "--",
+            str(evidence_path(path)),
+        )
+        if not row.startswith((b"100644 blob ", b"100755 blob ")):
+            raise ValueError("A saved evidence file is unavailable")
 
-    return preview(replace(settings, ledger=review.ledger), suggestion['kind'], suggestion['target'],
-                   form, check_source=committed_source)
+    return preview(
+        replace(settings, ledger=review.ledger),
+        suggestion["kind"],
+        suggestion["target"],
+        form,
+        check_source=committed_source,
+    )
 
 
 def rule_form_schema():
     from store_models import Rule, wire_schema
+
     schema = wire_schema(Rule)
-    fields = {key: schema['properties'][key] for key in sorted(EDIT_FIELDS)}
-    return dict(type='object', properties=fields, required=list(fields), additionalProperties=False,
-                **{'$defs': {key: schema['$defs'][key] for key in ('Cost', 'Assertion', 'Posting', 'Schedule')}})
+    fields = {key: schema["properties"][key] for key in sorted(EDIT_FIELDS)}
+    return dict(
+        type="object",
+        properties=fields,
+        required=list(fields),
+        additionalProperties=False,
+        **{
+            "$defs": {
+                key: schema["$defs"][key]
+                for key in ("Cost", "Assertion", "Posting", "Schedule")
+            }
+        },
+    )
 
 
 def check_suggestion(settings, review, item):
-    proposal = item['suggestion']
-    kind = proposal['kind']
-    if kind == 'question-only':
+    proposal = item["suggestion"]
+    kind = proposal["kind"]
+    if kind == "question-only":
         return proposal
     try:
-        entry_ids, rule_ids = targets(review.lines[item['line']])
-        if kind == 'entry':
+        entry_ids, rule_ids = targets(review.lines[item["line"]])
+        if kind == "entry":
             allowed = entry_ids
-            answers.check(proposal['answer'], review.ledger, form=False)
-            form = answers.to_form(proposal['answer'], review.ledger)
+            answers.check(proposal["answer"], review.ledger, form=False)
+            form = answers.to_form(proposal["answer"], review.ledger)
         else:
-            related = (e['rule']['id'] for e in entries(review.documents) if e['id'] in entry_ids and e['rule'])
+            related = (
+                e["rule"]["id"]
+                for e in entries(review.documents)
+                if e["id"] in entry_ids and e["rule"]
+            )
             allowed = rule_ids.union(related)
-            form = proposal['form']
+            form = proposal["form"]
             if not Draft202012Validator(rule_form_schema()).is_valid(form):
-                raise ValueError('Invalid rule form')
-        if proposal['target'] not in allowed:
-            raise ValueError('Target outside the source')
+                raise ValueError("Invalid rule form")
+        if proposal["target"] not in allowed:
+            raise ValueError("Target outside the source")
         version, _ = frozen_preview(settings, review, proposal, form)
-        return dict(kind=kind, target=proposal['target'], form=form, version=version, id=secrets.token_hex(16))
+        return dict(
+            kind=kind,
+            target=proposal["target"],
+            form=form,
+            version=version,
+            id=secrets.token_hex(16),
+        )
     except REFUSALS as exc:
-        reason = 'The proposed entry did not pass the correction checks.'
-        if kind == 'rule':
-            reason = 'The proposed rule did not pass the forecast checks.'
-        elif str(exc).startswith('This entry belongs to a filed statement.'):
-            reason = 'The filed statement locks the proposed financial changes.'
+        reason = "The proposed entry did not pass the correction checks."
+        if kind == "rule":
+            reason = "The proposed rule did not pass the forecast checks."
+        elif str(exc).startswith("This entry belongs to a filed statement."):
+            reason = "The filed statement locks the proposed financial changes."
         return dict(QUESTION, reason=reason)
 
 
 def suggestions_current(settings, review, answer):
-    for row in answer['lines']:
-        suggestion = row.get('suggestion', QUESTION)
-        if suggestion['kind'] == 'question-only':
+    for row in answer["lines"]:
+        suggestion = row.get("suggestion", QUESTION)
+        if suggestion["kind"] == "question-only":
             continue
         try:
-            version, _ = frozen_preview(settings, review, suggestion, suggestion['form'])
-            if version != suggestion['version']:
+            version, _ = frozen_preview(
+                settings, review, suggestion, suggestion["form"]
+            )
+            if version != suggestion["version"]:
                 return False
         except REFUSALS:
             return False
@@ -267,9 +407,15 @@ def suggestions_current(settings, review, answer):
 
 @lru_cache(maxsize=4)
 def queue(settings, revision):
-    from review_lookup import committed_snapshot, entry_statements, evidence_paths, statement_matches
+    from review_lookup import (
+        committed_snapshot,
+        entry_statements,
+        evidence_paths,
+        statement_matches,
+    )
     from rules_service import review_proposals
     from transactions import payment_details
+
     root, base = settings.ledger, settings.base_path
     with TemporaryDirectory() as work:
         snapshot = committed_snapshot(root, Path(work), revision)
@@ -277,119 +423,223 @@ def queue(settings, revision):
         documents = load(snapshot)
         try:
             import format3_review as archive
+
             if archive.activated(root):
-                history = [dict(commit=commit, reason='No audit record at cutover')
-                           for commit in archive.revisions(root, unrecorded=True)]
+                history = [
+                    dict(commit=commit, reason="No audit record at cutover")
+                    for commit in archive.revisions(root, unrecorded=True)
+                ]
             else:
                 history = unrecorded(root, rows, snapshot=snapshot, revision=revision)
         except HistoryUnavailable as exc:
-            history = [dict(commit='history', reason=str(exc))]
-    by_id = {row['id']: row for row in rows}
+            history = [dict(commit="history", reason=str(exc))]
+    by_id = {row["id"]: row for row in rows}
     questions, carried, covered = {}, set(), {}
     for row in rows:
-        if row['kind'] == 'review-carry-over':
-            questions[row['review_issue_id']] = row['decide']
-            carried.add(row['review_issue_id'])
-        elif row['kind'] == 'review-message' and row['actor'] == 'reviewer':
-            questions.pop(row['review_issue_id'], None)
-        elif row.get('verdict') == 'covered':
-            covered.setdefault(row['review_issue_id'], []).append(row['line_id'])
-    rules = {r['id']: r for r in documents[snapshot / 'data/forecast.json'] if r['lifecycle'] != 'removed'}
-    actual = {e['id']: e for e in entries(documents)}
-    accounts = documents[snapshot / 'data/accounts.json']['accounts']
-    statements = documents[snapshot / 'data/card-statements.json']
+        if row["kind"] == "review-carry-over":
+            questions[row["review_issue_id"]] = row["decide"]
+            carried.add(row["review_issue_id"])
+        elif row["kind"] == "review-message" and row["actor"] == "reviewer":
+            questions.pop(row["review_issue_id"], None)
+        elif row.get("verdict") == "covered":
+            covered.setdefault(row["review_issue_id"], []).append(row["line_id"])
+    rules = {
+        r["id"]: r
+        for r in documents[snapshot / "data/forecast.json"]
+        if r["lifecycle"] != "removed"
+    }
+    actual = {e["id"]: e for e in entries(documents)}
+    accounts = documents[snapshot / "data/accounts.json"]["accounts"]
+    statements = documents[snapshot / "data/card-statements.json"]
     items = []
     for row in open_issues(rows).values():
-        source_id = row['line_id']
-        source = by_id.get(source_id, {'kind': 'unknown'})
+        source_id = row["line_id"]
+        source = by_id.get(source_id, {"kind": "unknown"})
         entry_ids, rule_ids = targets(source)
-        links = [dict(href=base + 'explorer/?' + urlencode(dict(month=actual[i]['date'][:7], entry=i)),
-                      kind='entry', id=i, label=actual[i]['description'],
-                      balance_check=any(p['assert'] for p in actual[i]['postings'])) for i in sorted(entry_ids & actual.keys())]
-        links.extend(dict(href=base + 'forecast/?section=rules#rule-' + i, kind='rule', id=i,
-                          label=rules[i]['description']) for i in sorted(rule_ids & rules.keys()))
-        filed = {(s['id'], None): (s, {}) for s in statements if statement_matches(source, s)}
+        links = [
+            dict(
+                href=base
+                + "explorer/?"
+                + urlencode(dict(month=actual[i]["date"][:7], entry=i)),
+                kind="entry",
+                id=i,
+                label=actual[i]["description"],
+                balance_check=any(p["assert"] for p in actual[i]["postings"]),
+            )
+            for i in sorted(entry_ids & actual.keys())
+        ]
+        links.extend(
+            dict(
+                href=base + "forecast/?section=rules#rule-" + i,
+                kind="rule",
+                id=i,
+                label=rules[i]["description"],
+            )
+            for i in sorted(rule_ids & rules.keys())
+        )
+        filed = {
+            (s["id"], None): (s, {}) for s in statements if statement_matches(source, s)
+        }
         for identity in sorted(entry_ids & actual.keys()):
             for summary, members in entry_statements(actual[identity], statements):
                 for member in members or [{}]:
-                    filed[summary['id'], member.get('serial')] = (summary, member)
+                    filed[summary["id"], member.get("serial")] = (summary, member)
         for (identity, serial), (summary, member) in filed.items():
-            citation = member.get('citation') or {}
-            label = accounts[summary['account']].get('label') or summary['account'].split(':')[-1]
-            place = (f"row {citation['row']}" if 'row' in citation else
-                     f"page {citation['page']}, line {citation['line']}" if 'line' in citation else
-                     f'row {serial}' if serial else None)
-            query = dict(filed=summary['end'], account=summary['account'])
+            citation = member.get("citation") or {}
+            label = (
+                accounts[summary["account"]].get("label")
+                or summary["account"].split(":")[-1]
+            )
+            place = (
+                f"row {citation['row']}"
+                if "row" in citation
+                else f"page {citation['page']}, line {citation['line']}"
+                if "line" in citation
+                else f"row {serial}"
+                if serial
+                else None
+            )
+            query = dict(filed=summary["end"], account=summary["account"])
             if serial:
-                query['statement_row'] = serial
-            links.append(dict(href=base + 'queue/?' + urlencode(query), kind='statement', id=identity,
-                              label=f'{label} statement · {place}' if place else f'{label} statement'))
-        if source.get('commit'):
-            links.append(dict(kind='change', id=source['commit'], href=base + 'api/review/sources/' + source_id))
-        evidence = row.get('evidence_refs', [dict(path=p) for p in sorted(evidence_paths(source))])
-        target = ('entry', row['entry_id']) if row.get('entry_id') else issue_target(
-            source, by_id[row['id']].get('suggestion', QUESTION))
-        primary = next((link for link in links if (link['kind'], link['id']) == target), None)
+                query["statement_row"] = serial
+            links.append(
+                dict(
+                    href=base + "queue/?" + urlencode(query),
+                    kind="statement",
+                    id=identity,
+                    label=f"{label} statement · {place}"
+                    if place
+                    else f"{label} statement",
+                )
+            )
+        if source.get("commit"):
+            links.append(
+                dict(
+                    kind="change",
+                    id=source["commit"],
+                    href=base + "api/review/sources/" + source_id,
+                )
+            )
+        evidence = row.get(
+            "evidence_refs", [dict(path=p) for p in sorted(evidence_paths(source))]
+        )
+        target = (
+            ("entry", row["entry_id"])
+            if row.get("entry_id")
+            else issue_target(source, by_id[row["id"]].get("suggestion", QUESTION))
+        )
+        primary = next(
+            (link for link in links if (link["kind"], link["id"]) == target), None
+        )
         details = {}
         if primary:
-            details['heading'] = primary
-            if primary['kind'] == 'entry':
-                entry = actual[primary['id']]
+            details["heading"] = primary
+            if primary["kind"] == "entry":
+                entry = actual[primary["id"]]
                 totals, used = payment_details(entry, accounts)
-                details['entry'] = dict(date=entry['date'], totals={code: str(value) for code, value in totals.items()},
-                                        accounts=used)
-        suggestion = row.get('suggestion', QUESTION)
-        suggested_target = suggestion.get('target')
-        if suggestion['kind'] == 'entry' and suggested_target in actual:
+                details["entry"] = dict(
+                    date=entry["date"],
+                    totals={code: str(value) for code, value in totals.items()},
+                    accounts=used,
+                )
+        suggestion = row.get("suggestion", QUESTION)
+        suggested_target = suggestion.get("target")
+        if suggestion["kind"] == "entry" and suggested_target in actual:
             entry = actual[suggested_target]
             baseline = wire_entry(settings, entry)
-            form = suggestion['form']
-            new_accounts = sorted(set(form['new-accounts']) - accounts.keys())
-            suggestion = dict(suggestion, baseline=baseline,
-                              outdated=entry_hash(entry) != suggestion['version'],
-                              new_accounts=new_accounts, direct_limit=entry_card_limit(entry, form, baseline, new_accounts))
-        elif suggestion['kind'] == 'rule' and suggested_target in rules:
+            form = suggestion["form"]
+            new_accounts = sorted(set(form["new-accounts"]) - accounts.keys())
+            suggestion = dict(
+                suggestion,
+                baseline=baseline,
+                outdated=entry_hash(entry) != suggestion["version"],
+                new_accounts=new_accounts,
+                direct_limit=entry_card_limit(entry, form, baseline, new_accounts),
+            )
+        elif suggestion["kind"] == "rule" and suggested_target in rules:
             rule = rules[suggested_target]
-            suggestion = dict(suggestion, baseline={key: rule[key] for key in EDIT_FIELDS},
-                              outdated=digest(rule) != suggestion['version'], direct_limit=rule_card_limit(rule, suggestion['form']))
-        items.append(dict(id=row['id'], kind='review-issue', time=row['time'], note=row['note'],
-                          title=(primary and primary['label']) or source_title(source), finding_title=row.get('title'),
-                          points=row.get('points'), target=':'.join(target) if target else None,
-                          first_raised=row['time'] if row['id'] in carried else None,
-                          decide=questions.get(row['id'], row.get('decide', 'Review the cited record.')),
-                          choices=None if row['id'] in questions else row.get('choices'),
-                          suggestion=suggestion, evidence=display_evidence(evidence, base), links=links,
-                          source_href=base + 'api/review/sources/' + source_id,
-                          related_sources=[dict(id=i, href=base + 'api/review/sources/' + i)
-                                           for i in covered.get(row['id'], [])], **details))
+            suggestion = dict(
+                suggestion,
+                baseline={key: rule[key] for key in EDIT_FIELDS},
+                outdated=digest(rule) != suggestion["version"],
+                direct_limit=rule_card_limit(rule, suggestion["form"]),
+            )
+        items.append(
+            dict(
+                id=row["id"],
+                kind="review-issue",
+                time=row["time"],
+                note=row["note"],
+                title=(primary and primary["label"]) or source_title(source),
+                finding_title=row.get("title"),
+                points=row.get("points"),
+                target=":".join(target) if target else None,
+                first_raised=row["time"] if row["id"] in carried else None,
+                decide=questions.get(
+                    row["id"], row.get("decide", "Review the cited record.")
+                ),
+                choices=None if row["id"] in questions else row.get("choices"),
+                suggestion=suggestion,
+                evidence=display_evidence(evidence, base),
+                links=links,
+                source_href=base + "api/review/sources/" + source_id,
+                related_sources=[
+                    dict(id=i, href=base + "api/review/sources/" + i)
+                    for i in covered.get(row["id"], [])
+                ],
+                **details,
+            )
+        )
     reviews, _ = review_proposals(rows)
-    items.extend(dict(id=row['id'], kind='rule-removal', time=row['time'], rule_id=rule, note=row['reason'],
-                      title=rules[rule]['description'],
-                      href=base + 'forecast/?section=rules#rule-' + rule, source_href=base + 'api/review/sources/' + row['id'])
-                 for rule, row in reviews.items() if rule in rules and row['rule_verdict'] == 'propose-removal')
+    items.extend(
+        dict(
+            id=row["id"],
+            kind="rule-removal",
+            time=row["time"],
+            rule_id=rule,
+            note=row["reason"],
+            title=rules[rule]["description"],
+            href=base + "forecast/?section=rules#rule-" + rule,
+            source_href=base + "api/review/sources/" + row["id"],
+        )
+        for rule, row in reviews.items()
+        if rule in rules and row["rule_verdict"] == "propose-removal"
+    )
     for row in history:
-        if row.get('reason'):
-            items.append(dict(id=row['commit'], kind='history-diagnostic', note=row['reason']))
+        if row.get("reason"):
+            items.append(
+                dict(id=row["commit"], kind="history-diagnostic", note=row["reason"])
+            )
         else:
-            items.append(dict(id=row['commit'], kind='missing-actor', decide='Who made this change?',
-                              note=row['message'].rstrip(), actors=['user', 'agent']))
+            items.append(
+                dict(
+                    id=row["commit"],
+                    kind="missing-actor",
+                    decide="Who made this change?",
+                    note=row["message"].rstrip(),
+                    actors=["user", "agent"],
+                )
+            )
     return dict(revision=revision, items=items, needs_you=len(items))
 
 
 def owner_transaction(settings):
-    path = settings.ledger / 'drafts/weekly-review/owner-transaction.json'
-    return Transaction(settings, None, {'id': 'review-owner'}, journal=path)
+    path = settings.ledger / "drafts/weekly-review/owner-transaction.json"
+    return Transaction(settings, None, {"id": "review-owner"}, journal=path)
 
 
 def recover_owner(tx):
     if not tx.journal.exists():
         return
     root = tx.root
-    revision = identity(root, 'main')['commit']
+    revision = identity(root, "main")["commit"]
     journal = json.loads(tx.journal.read_text())
-    pending = {json.loads(line)['id'] for suffix in journal.get('audit_suffix', {}).values()
-               for line in suffix.splitlines()}
-    if pending and pending <= {row['id'] for row in published(root, revision)}:
+    pending = {
+        json.loads(line)["id"]
+        for suffix in journal.get("audit_suffix", {}).values()
+        for line in suffix.splitlines()
+    }
+    if pending and pending <= {row["id"] for row in published(root, revision)}:
         tx.finish_commit()
     else:
         tx.recover_audit(revision)
@@ -399,15 +649,15 @@ def owner_records(tx):
     root = tx.root
     recover_owner(tx)
     if not tx.clean(on_main=True):
-        raise LedgerBusy('Waiting for a clean ledger before saving the decision')
+        raise LedgerBusy("Waiting for a clean ledger before saving the decision")
     tx.journal.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     return audit.records(root)
 
 
 def keep(settings, issue_id, operation_id, note):
-    if not re.fullmatch('[0-9a-f]{32}', operation_id) or len(note) > 2000:
-        raise ValueError('Supply an operation ID and a note of up to 2,000 characters')
-    reject_invisible(note, allow='\n')
+    if not re.fullmatch("[0-9a-f]{32}", operation_id) or len(note) > 2000:
+        raise ValueError("Supply an operation ID and a note of up to 2,000 characters")
+    reject_invisible(note, allow="\n")
     note = note.strip()
     tx = owner_transaction(settings)
     from review_write import audit_key, plan_review
@@ -415,37 +665,65 @@ def keep(settings, issue_id, operation_id, note):
     with ledger_lock(settings.ledger) as fd:
         rows = owner_records(tx)
         for row in rows:
-            if row['kind'] == 'review-resolution' and row['operation_id'] == operation_id:
-                if (row['review_issue_id'], row.get('note', '')) != (issue_id, note):
-                    raise ValueError('This operation id was used for a different payload')
-                return dict(audit_id=row['id'], replayed=True)
+            if (
+                row["kind"] == "review-resolution"
+                and row["operation_id"] == operation_id
+            ):
+                if (row["review_issue_id"], row.get("note", "")) != (issue_id, note):
+                    raise ValueError(
+                        "This operation id was used for a different payload"
+                    )
+                return dict(audit_id=row["id"], replayed=True)
         opened = issue_id in open_issues(rows)
-        row = audit.event('review-resolution', operation_id=operation_id, review_issue_id=issue_id, actor='user',
-                          **({'note': note} if note else {}))
-        command = dict(action='keep', issue=issue_id, note=note)
-        if planned := plan_review(command, inputs=tx.inputs, key=audit_key(row), state=lambda: dict(open=opened),
-                                  operation=operation_id, actor='user'):
+        row = audit.event(
+            "review-resolution",
+            operation_id=operation_id,
+            review_issue_id=issue_id,
+            actor="user",
+            **({"note": note} if note else {}),
+        )
+        command = dict(action="keep", issue=issue_id, note=note)
+        if planned := plan_review(
+            command,
+            inputs=tx.inputs,
+            key=audit_key(row),
+            state=lambda: dict(open=opened),
+            operation=operation_id,
+            actor="user",
+        ):
+
             def publish(plan):
-                tx.publish_audit(plan['audit'], plan['message'], fd, lines=rows)
-                return plan['receipt']['result']
+                tx.publish_audit(plan["audit"], plan["message"], fd, lines=rows)
+                return plan["receipt"]["result"]
+
             return planned(publish)
         if not opened:
-            raise ValueError('This review issue is already closed or unavailable')
-        tx.publish_audit([row], 'Keep as is after weekly review', fd, lines=rows)
-        return dict(audit_id=row['id'])
+            raise ValueError("This review issue is already closed or unavailable")
+        tx.publish_audit([row], "Keep as is after weekly review", fd, lines=rows)
+        return dict(audit_id=row["id"])
 
 
 def attribute(settings, commit, actor):
-    stale = 'This commit is no longer waiting for attribution'
-    if not re.fullmatch('[0-9a-f]{40}', commit) or actor not in ('user', 'agent'):
+    stale = "This commit is no longer waiting for attribution"
+    if not re.fullmatch("[0-9a-f]{40}", commit) or actor not in ("user", "agent"):
         raise ValueError(stale)
     tx = owner_transaction(settings)
     with ledger_lock(tx.root) as fd:
         rows = owner_records(tx)
-        if prior := next((r for r in rows if r['kind'] == 'change' and r['commit'] == commit), None):
-            return dict(audit_id=prior['id'], actor=prior['actor'], replayed=True)
-        if not any(r['commit'] == commit and not r.get('reason') for r in unrecorded(tx.root, rows)):
+        if prior := next(
+            (r for r in rows if r["kind"] == "change" and r["commit"] == commit), None
+        ):
+            return dict(audit_id=prior["id"], actor=prior["actor"], replayed=True)
+        if not any(
+            r["commit"] == commit and not r.get("reason")
+            for r in unrecorded(tx.root, rows)
+        ):
             raise ValueError(stale)
-        _, (audit_id,) = audit.record(tx.root, [dict(commit=commit, actor=actor)], lock_fd=fd,
-                                      publish=tx.publish_audit, inputs=tx.inputs)
+        _, (audit_id,) = audit.record(
+            tx.root,
+            [dict(commit=commit, actor=actor)],
+            lock_fd=fd,
+            publish=tx.publish_audit,
+            inputs=tx.inputs,
+        )
         return dict(audit_id=audit_id, actor=actor)

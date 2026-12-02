@@ -1,4 +1,5 @@
 """Atomic, ignored draft records, protected from concurrent API/worker updates."""
+
 from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
 import json
@@ -19,7 +20,7 @@ MAX_RUNS = 50
 class Drafts:
     def __init__(self, root, clock=None):
         self.clock = clock or (lambda: datetime.now(timezone.utc))
-        self.root = root / 'drafts'
+        self.root = root / "drafts"
         self.root.mkdir(exist_ok=True, parents=True)
         # Server order: ledger lock → drafts.mutex → statements.mutex. Never
         # acquire the ledger lock while holding this mutex (including responses).
@@ -31,19 +32,25 @@ class Drafts:
         self.cleanup_candidates = {}
 
     def folder(self, identity):
-        if not re.fullmatch('[0-9a-f]{32}', identity):
-            raise FileNotFoundError('Unknown item')
+        if not re.fullmatch("[0-9a-f]{32}", identity):
+            raise FileNotFoundError("Unknown item")
         folder = self.root / identity
         if folder.is_symlink():
-            raise FileNotFoundError('Invalid item')
+            raise FileNotFoundError("Invalid item")
         return folder
 
     def get(self, identity, *, include_discarded=False, release_expired_claim=True):
         with self.mutex:
-            draft = json.loads((self.folder(identity) / 'draft.json').read_text())
-            if (draft.get('trashed_at') or draft.get('discarded_until')) and not include_discarded:
-                raise FileNotFoundError('Item in Trash')
-            if release_expired_claim and draft.get('claim') and datetime.fromisoformat(draft['claim']['expires_at']) <= self.clock():
+            draft = json.loads((self.folder(identity) / "draft.json").read_text())
+            if (
+                draft.get("trashed_at") or draft.get("discarded_until")
+            ) and not include_discarded:
+                raise FileNotFoundError("Item in Trash")
+            if (
+                release_expired_claim
+                and draft.get("claim")
+                and datetime.fromisoformat(draft["claim"]["expires_at"]) <= self.clock()
+            ):
                 self.release_claim(draft)
                 self.put(draft)
             return ensure_context(draft)
@@ -51,33 +58,50 @@ class Drafts:
     def put(self, draft):
         with self.mutex:
             # Keep recent diagnostics for both Add and saved receipt readings.
-            for item in (draft, draft.get('receipt_reading', {})):
-                for key in ('runs', 'attempt_runs'):
-                    if key in item: item[key] = item[key][-MAX_RUNS:]
-            folder = self.folder(draft['id'])
+            for item in (draft, draft.get("receipt_reading", {})):
+                for key in ("runs", "attempt_runs"):
+                    if key in item:
+                        item[key] = item[key][-MAX_RUNS:]
+            folder = self.folder(draft["id"])
             folder.mkdir(exist_ok=True)
-            path = folder / 'draft.json'
-            if draft['state']=='editing':
-                previous=json.loads(path.read_text()) if path.exists() else None
-                if previous is None or any(previous.get(key)!=draft.get(key) for key in ('text','pieces','files')):
-                    draft['updated_at']=self.clock().isoformat()
-            temporary = path.with_suffix('.tmp')
-            with temporary.open('w') as handle:
+            path = folder / "draft.json"
+            if draft["state"] == "editing":
+                previous = json.loads(path.read_text()) if path.exists() else None
+                if previous is None or any(
+                    previous.get(key) != draft.get(key)
+                    for key in ("text", "pieces", "files")
+                ):
+                    draft["updated_at"] = self.clock().isoformat()
+            temporary = path.with_suffix(".tmp")
+            with temporary.open("w") as handle:
                 json.dump(draft, handle, indent=2, ensure_ascii=False, allow_nan=False)
-                handle.write('\n')
+                handle.write("\n")
                 handle.flush()
                 os.fsync(handle.fileno())
             temporary.replace(path)
             self.changed.notify_all()
 
-    def create(self, text='', pieces=None, client_time=None, client_zone=None):
-        draft = dict(id=secrets.token_hex(16), state='editing', text=text, pieces=pieces,
-                     created_at=self.clock().isoformat(), saved_at=None, queued_at=None, files=[], runs=[],
-                     questions=[], check_errors=[], result=None, error=None, waiting=None,
-                     **client_context(client_time, client_zone))
+    def create(self, text="", pieces=None, client_time=None, client_zone=None):
+        draft = dict(
+            id=secrets.token_hex(16),
+            state="editing",
+            text=text,
+            pieces=pieces,
+            created_at=self.clock().isoformat(),
+            saved_at=None,
+            queued_at=None,
+            files=[],
+            runs=[],
+            questions=[],
+            check_errors=[],
+            result=None,
+            error=None,
+            waiting=None,
+            **client_context(client_time, client_zone),
+        )
         with self.mutex:
             self.put(draft)
-            (self.folder(draft['id']) / 'files').mkdir()
+            (self.folder(draft["id"]) / "files").mkdir()
         return draft
 
     def save_time(self, draft, client_time=None, client_zone=None):
@@ -86,74 +110,141 @@ class Drafts:
 
     def all(self, *, include_discarded=False, release_expired_claim=True):
         with self.mutex:
-            records = [self.get(path.parent.name, include_discarded=True, release_expired_claim=release_expired_claim)
-                       for path in sorted(self.root.glob('*/draft.json'))]
-            return records if include_discarded else [d for d in records if not d.get('discarded_until') and not d.get('intake_complete')]
+            records = [
+                self.get(
+                    path.parent.name,
+                    include_discarded=True,
+                    release_expired_claim=release_expired_claim,
+                )
+                for path in sorted(self.root.glob("*/draft.json"))
+            ]
+            return (
+                records
+                if include_discarded
+                else [
+                    d
+                    for d in records
+                    if not d.get("discarded_until") and not d.get("intake_complete")
+                ]
+            )
 
     def purge(self, at=None):
         at = at or datetime.now(timezone.utc)
         uploads = []
         with self.mutex:
             for draft in self.all(include_discarded=True):
-                if draft.get('intake_complete'):
-                    if datetime.fromisoformat(draft['updated_at'] if 'updated_at' in draft else draft['created_at']) <= at - timedelta(hours=24):
-                        shutil.rmtree(self.folder(draft['id']))
+                if draft.get("intake_complete"):
+                    if datetime.fromisoformat(
+                        draft["updated_at"]
+                        if "updated_at" in draft
+                        else draft["created_at"]
+                    ) <= at - timedelta(hours=24):
+                        shutil.rmtree(self.folder(draft["id"]))
                     continue
-                if draft.get('trashed_at'):
+                if draft.get("trashed_at"):
                     continue  # The checked retention service owns expiry and audit.
-                if draft.get('discarded_until'):
-                    if datetime.fromisoformat(draft['discarded_until']) <= at:
-                        if not draft.get('discard_audit_queued'):
+                if draft.get("discarded_until"):
+                    if datetime.fromisoformat(draft["discarded_until"]) <= at:
+                        if not draft.get("discard_audit_queued"):
                             from outcomes import queue_outcome
-                            queue_outcome(draft, 'discarded')
-                            draft['discard_audit_queued'] = True
+
+                            queue_outcome(draft, "discarded")
+                            draft["discard_audit_queued"] = True
                             self.put(draft)
-                        if not draft.get('audit_pending'):
-                            shutil.rmtree(self.folder(draft['id']))
+                        if not draft.get("audit_pending"):
+                            shutil.rmtree(self.folder(draft["id"]))
                     continue
-                if draft['state'] == 'added':
-                    folder = self.folder(draft['id'])
-                    if draft.get('statement_file') or (folder/'transaction.json').exists():
+                if draft["state"] == "added":
+                    folder = self.folder(draft["id"])
+                    if (
+                        draft.get("statement_file")
+                        or (folder / "transaction.json").exists()
+                    ):
                         continue
-                    retained = draft.get('audit_pending') or draft.get('receipt_reading',{}).get('state') in ('queued','reading','ready','question','failed')
-                    if not retained and datetime.fromisoformat(draft['completed_at']) <= at - timedelta(hours=24):
+                    retained = draft.get("audit_pending") or draft.get(
+                        "receipt_reading", {}
+                    ).get("state") in (
+                        "queued",
+                        "reading",
+                        "ready",
+                        "question",
+                        "failed",
+                    )
+                    if not retained and datetime.fromisoformat(
+                        draft["completed_at"]
+                    ) <= at - timedelta(hours=24):
                         shutil.rmtree(folder)
-                    elif (folder/'files').exists():
-                        uploads.append(folder/'files')
+                    elif (folder / "files").exists():
+                        uploads.append(folder / "files")
         for folder in uploads:
             shutil.rmtree(folder, ignore_errors=True)
 
     def completed(self, draft, result):
         with self.mutex:
-            draft.pop('correction_save',None)
-            draft.update(state='added', result=result, completed_at=now(), waiting=None, error=None)
-            if result.get('outcome') == 'not_expense':
+            draft.pop("correction_save", None)
+            draft.update(
+                state="added",
+                result=result,
+                completed_at=now(),
+                waiting=None,
+                error=None,
+            )
+            if result.get("outcome") == "not_expense":
                 from outcomes import queue_outcome
-                queue_outcome(draft, 'not_expense')
-            if draft.get('usual_payment') and result.get('entry_id') and result.get('sources') and not draft.get('receipt_reading'):
-                draft['receipt_reading']=dict(state='queued',queued_at=now(),sources=result['sources'],entry_id=result['entry_id'])
+
+                queue_outcome(draft, "not_expense")
+            if (
+                draft.get("usual_payment")
+                and result.get("entry_id")
+                and result.get("sources")
+                and not draft.get("receipt_reading")
+            ):
+                draft["receipt_reading"] = dict(
+                    state="queued",
+                    queued_at=now(),
+                    sources=result["sources"],
+                    entry_id=result["entry_id"],
+                )
             self.put(draft)  # The worker's next purge removes uploads.
 
     def release_claim(self, draft):
-        draft.pop('claim', None)
-        draft.pop('account_consent', None)
-        draft.pop('hand_checks', None)
+        draft.pop("claim", None)
+        draft.pop("account_consent", None)
+        draft.pop("hand_checks", None)
 
     def claim(self, draft, token=None, previous_token=None):
         with self.mutex:
-            if draft['state'] not in ('queued','failed','question'):
-                raise ValueError('Only queued, failed or question items can be finished by hand')
-            previous = draft.get('claim')
-            if previous and previous['token'] != token and previous['token'] != previous_token:
-                raise ValueError('Another page is finishing this item')
-            if token is not None and (not isinstance(token,str) or not re.fullmatch('[0-9a-f]{64}',token)):
-                raise ValueError('Invalid form claim token')
-            draft['claim'] = dict(token=token or secrets.token_hex(32),
-                                  expires_at=(self.clock()+timedelta(minutes=30)).isoformat())
+            if draft["state"] not in ("queued", "failed", "question"):
+                raise ValueError(
+                    "Only queued, failed or question items can be finished by hand"
+                )
+            previous = draft.get("claim")
+            if (
+                previous
+                and previous["token"] != token
+                and previous["token"] != previous_token
+            ):
+                raise ValueError("Another page is finishing this item")
+            if token is not None and (
+                not isinstance(token, str) or not re.fullmatch("[0-9a-f]{64}", token)
+            ):
+                raise ValueError("Invalid form claim token")
+            draft["claim"] = dict(
+                token=token or secrets.token_hex(32),
+                expires_at=(self.clock() + timedelta(minutes=30)).isoformat(),
+            )
             self.put(draft)
-            return draft['claim']['token']
+            return draft["claim"]["token"]
 
     def require_claim(self, draft, token, *, renew=True):
-        if not isinstance(token,str) or not token.isascii() or not draft.get('claim') or not secrets.compare_digest(draft['claim']['token'], token):
-            raise ValueError('This page no longer owns the item; reopen Finish it yourself')
-        if renew: self.claim(draft, token)
+        if (
+            not isinstance(token, str)
+            or not token.isascii()
+            or not draft.get("claim")
+            or not secrets.compare_digest(draft["claim"]["token"], token)
+        ):
+            raise ValueError(
+                "This page no longer owns the item; reopen Finish it yourself"
+            )
+        if renew:
+            self.claim(draft, token)

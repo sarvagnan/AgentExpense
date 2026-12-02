@@ -4,13 +4,20 @@ Standard library only. A release tag is `vMAJOR.MINOR.PATCH`, optionally with a
 semantic-versioning pre-release suffix (`v0.3.0-rc.1`). Pre-releases sort before
 their release and are ignored unless asked for.
 """
+
 from __future__ import annotations
 import re
 
-_IDENTIFIER = r'(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)'
-TAG = re.compile(r'^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(' + _IDENTIFIER + r'(?:\.' + _IDENTIFIER + r')*))?$')
-HEADING = re.compile(r'^## \[([^\]]+)\]')
-LINK = re.compile(r'^\[[^\]]+\]:\s')  # Link references at the end of the file
+_IDENTIFIER = r"(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)"
+TAG = re.compile(
+    r"^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-("
+    + _IDENTIFIER
+    + r"(?:\."
+    + _IDENTIFIER
+    + r")*))?$"
+)
+HEADING = re.compile(r"^## \[([^\]]+)\]")
+LINK = re.compile(r"^\[[^\]]+\]:\s")  # Link references at the end of the file
 
 
 class Version:
@@ -19,9 +26,9 @@ class Version:
     def __init__(self, text):
         match = TAG.match(text.strip())
         if not match:
-            raise ValueError(f'Not a release version: {text}')
+            raise ValueError(f"Not a release version: {text}")
         self.major, self.minor, self.patch = (int(part) for part in match.groups()[:3])
-        self.pre = tuple(match.group(4).split('.')) if match.group(4) else ()
+        self.pre = tuple(match.group(4).split(".")) if match.group(4) else ()
 
     @property
     def prerelease(self):
@@ -29,7 +36,17 @@ class Version:
 
     def key(self):
         # A release sorts after its pre-releases; numeric identifiers sort before others.
-        pre = (0, tuple((0, int(part), '') if part.isdigit() else (1, 0, part) for part in self.pre)) if self.pre else (1, ())
+        pre = (
+            (
+                0,
+                tuple(
+                    (0, int(part), "") if part.isdigit() else (1, 0, part)
+                    for part in self.pre
+                ),
+            )
+            if self.pre
+            else (1, ())
+        )
         return (self.major, self.minor, self.patch, pre)
 
     def __eq__(self, other):
@@ -51,11 +68,13 @@ class Version:
         return hash(self.key())
 
     def __str__(self):
-        return f'{self.major}.{self.minor}.{self.patch}' + ('-' + '.'.join(self.pre) if self.pre else '')
+        return f"{self.major}.{self.minor}.{self.patch}" + (
+            "-" + ".".join(self.pre) if self.pre else ""
+        )
 
     @property
     def tag(self):
-        return 'v' + str(self)
+        return "v" + str(self)
 
 
 def parse(text):
@@ -68,8 +87,12 @@ def parse(text):
 
 def releases(tags, *, pre=False):
     """Release versions among tag names, newest first; tags must start with v."""
-    found = {version for name in tags if name.startswith('v') and (version := parse(name))}
-    return sorted((version for version in found if pre or not version.prerelease), reverse=True)
+    found = {
+        version for name in tags if name.startswith("v") and (version := parse(name))
+    }
+    return sorted(
+        (version for version in found if pre or not version.prerelease), reverse=True
+    )
 
 
 def newer(tags, current, *, pre=False):
@@ -82,9 +105,9 @@ def ls_remote_tags(output):
     """Tag names from `git ls-remote --tags --refs` output."""
     names = []
     for line in output.splitlines():
-        parts = line.split('\t')
-        if len(parts) == 2 and parts[1].startswith('refs/tags/'):
-            names.append(parts[1][len('refs/tags/'):])
+        parts = line.split("\t")
+        if len(parts) == 2 and parts[1].startswith("refs/tags/"):
+            names.append(parts[1][len("refs/tags/") :])
     return names
 
 
@@ -95,14 +118,14 @@ def changelog_sections(text, current, target):
     sections, active = [], None
     for line in text.splitlines():
         heading = HEADING.match(line)
-        if heading or line.startswith('## '):
+        if heading or line.startswith("## "):
             version = parse(heading.group(1)) if heading else None
             active = [] if version and current < version <= target else None
             if active is not None:
                 sections.append(active)
         if active is not None and not LINK.match(line):
             active.append(line)
-    return '\n\n'.join('\n'.join(section).rstrip() for section in sections)
+    return "\n\n".join("\n".join(section).rstrip() for section in sections)
 
 
 def release_notes(text, version):
@@ -110,13 +133,13 @@ def release_notes(text, version):
     version = version if isinstance(version, Version) else Version(version)
     lines, active = [], False
     for line in text.splitlines():
-        if line.startswith('## '):
+        if line.startswith("## "):
             heading = HEADING.match(line)
             active = bool(heading and parse(heading.group(1)) == version)
             continue
         if active and not LINK.match(line):
             lines.append(line)
-    body = '\n'.join(lines).strip()
+    body = "\n".join(lines).strip()
     return body or None
 
 
@@ -124,15 +147,18 @@ def main(argv=None):
     """`releases.py notes VERSION` prints that version's notes from CHANGELOG.md (for release.yml)."""
     import sys
     from pathlib import Path
+
     argv = sys.argv[1:] if argv is None else argv
-    if len(argv) != 2 or argv[0] != 'notes' or not parse(argv[1]):
-        sys.exit('usage: releases.py notes VERSION')
-    notes = release_notes((Path(__file__).resolve().parents[1] / 'CHANGELOG.md').read_text(), argv[1])
+    if len(argv) != 2 or argv[0] != "notes" or not parse(argv[1]):
+        sys.exit("usage: releases.py notes VERSION")
+    notes = release_notes(
+        (Path(__file__).resolve().parents[1] / "CHANGELOG.md").read_text(), argv[1]
+    )
     if not notes:
-        sys.exit(f'CHANGELOG.md has no section for {argv[1]}.')
+        sys.exit(f"CHANGELOG.md has no section for {argv[1]}.")
     print(notes)
     return 0
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     raise SystemExit(main())

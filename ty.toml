@@ -4,10 +4,18 @@ python-version = "3.15"
 python-platform = "all"
 # These are the import roots used by CLI launchers and test runners.
 extra-paths = [
-  "scripts", "scripts/fixtures", "scripts/ledger", "scripts/ledger/tests",
-  "scripts/receipts", "scripts/setup", "scripts/statements", "scripts/tests",
-  "review-dashboard/server", "review-dashboard/server/tests",
-  "review-dashboard/tests/browser", "tools/browser-box",
+  "scripts",
+  "scripts/fixtures",
+  "scripts/ledger",
+  "scripts/ledger/tests",
+  "scripts/receipts",
+  "scripts/setup",
+  "scripts/statements",
+  "scripts/tests",
+  "review-dashboard/server",
+  "review-dashboard/server/tests",
+  "review-dashboard/tests/browser",
+  "tools/browser-box",
 ]
 
 [analysis]

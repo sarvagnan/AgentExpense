@@ -14,17 +14,17 @@ from compress_images import compress, report_missing
 
 def png_bytes(image, **options):
     output = io.BytesIO()
-    image.save(output, format='PNG', **options)
+    image.save(output, format="PNG", **options)
     return output.getvalue()
 
 
 class PngCompressionTests(unittest.TestCase):
     def setUp(self):
         self.work = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.path = self.work / 'fixture receipt.png'
+        self.path = self.work / "fixture receipt.png"
         self.original = png()
         self.path.write_bytes(self.original)
-        self.enterContext(patch.dict(os.environ, {'PATH': str(self.work)}))
+        self.enterContext(patch.dict(os.environ, {"PATH": str(self.work)}))
 
     def test_smaller_replaces_and_preserves_permissions_and_mtime(self):
         with Image.open(self.path) as image:
@@ -47,11 +47,11 @@ class PngCompressionTests(unittest.TestCase):
         self.path.write_bytes(self.original)
         fake_oxipng(self.work, png())
 
-        self.assertEqual(compress(self.path), ('already compact', 0))
+        self.assertEqual(compress(self.path), ("already compact", 0))
         self.assertEqual(self.path.read_bytes(), self.original)
 
     def test_smaller_output_with_different_pixels_is_refused(self):
-        original = Image.new('P', (64, 64))
+        original = Image.new("P", (64, 64))
         original.putpalette([255, 0, 0] + [0] * 765)
         self.original = png_bytes(original, compress_level=0)
         self.path.write_bytes(self.original)
@@ -59,7 +59,7 @@ class PngCompressionTests(unittest.TestCase):
         original.putpalette([0, 0, 255] + [0] * 765)
         fake_oxipng(self.work, png_bytes(original))
 
-        with self.assertRaisesRegex(ValueError, 'different pixels'):
+        with self.assertRaisesRegex(ValueError, "different pixels"):
             compress(self.path)
         self.assertEqual(self.path.read_bytes(), self.original)
 
@@ -69,8 +69,8 @@ class PngCompressionTests(unittest.TestCase):
         messages = io.StringIO()
 
         with redirect_stderr(messages):
-            self.assertEqual(compress(self.path), ('left as is', 0))
-            self.assertEqual(compress(self.path), ('left as is', 0))
+            self.assertEqual(compress(self.path), ("left as is", 0))
+            self.assertEqual(compress(self.path), ("left as is", 0))
 
         self.assertEqual(self.path.read_bytes(), self.original)
-        self.assertEqual(messages.getvalue().count('oxipng is missing from PATH'), 1)
+        self.assertEqual(messages.getvalue().count("oxipng is missing from PATH"), 1)

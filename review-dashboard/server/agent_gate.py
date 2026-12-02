@@ -1,4 +1,5 @@
 import os
+
 """One background isolation check shared by every use of the agent runner."""
 from dataclasses import replace
 from functools import lru_cache
@@ -17,7 +18,13 @@ from agent import command_for, codex_environment, lookup_names
 SIGNED_OUT = "The agent isn't signed in. Run: make agent-login"
 # Snapshot policy source once; Python upgrades must not change the key.
 POLICY_HASH = hashlib.sha256(Path(check.__file__).read_bytes()).hexdigest()
-ADAPTER_HASH = hashlib.sha256(b''.join(p.read_bytes() for p in sorted(Path(__file__).with_name('adapters').glob('*')) if p.suffix in ('.py','.mjs'))).hexdigest()
+ADAPTER_HASH = hashlib.sha256(
+    b"".join(
+        p.read_bytes()
+        for p in sorted(Path(__file__).with_name("adapters").glob("*"))
+        if p.suffix in (".py", ".mjs")
+    )
+).hexdigest()
 
 
 class ReviewCheckBudget:
@@ -26,56 +33,91 @@ class ReviewCheckBudget:
         self.deadline = time.monotonic() + min(timeout, 180)
 
     def is_set(self):
-        return self.stop.is_set() or self.cancel.is_set() or time.monotonic() >= self.deadline
+        return (
+            self.stop.is_set()
+            or self.cancel.is_set()
+            or time.monotonic() >= self.deadline
+        )
 
 
 def fingerprint(settings, version):
     from adapters import get_adapter, adapter_fingerprint
+
     adapter = get_adapter(settings)
     description = adapter.describe()
-    if settings.adapter == 'codex':
+    if settings.adapter == "codex":
         command = command_for(settings, check.OFFLINE_PROMPT, [])
         values = {
-            'Codex version': version,
-            'isolation flags': command[2:command.index('-m')],
-            'model': settings.model,
-            'allow-lists': {
-                'sections': sorted(check.DEVELOPER_SECTIONS),
-                'nested': sorted(check.NESTED_TOOLS), 'lookups': sorted(lookup_names(settings)),
-                'policy': POLICY_HASH,
+            "Codex version": version,
+            "isolation flags": command[2 : command.index("-m")],
+            "model": settings.model,
+            "allow-lists": {
+                "sections": sorted(check.DEVELOPER_SECTIONS),
+                "nested": sorted(check.NESTED_TOOLS),
+                "lookups": sorted(lookup_names(settings)),
+                "policy": POLICY_HASH,
             },
         }
     else:
-        values = {'version': version, 'adapter policy': adapter_fingerprint(adapter, settings),
-                  'lookups': sorted(lookup_names(settings)), 'policy': POLICY_HASH}
+        values = {
+            "version": version,
+            "adapter policy": adapter_fingerprint(adapter, settings),
+            "lookups": sorted(lookup_names(settings)),
+            "policy": POLICY_HASH,
+        }
     # Hash source for all adapter modules, so parser/transport/extension changes
     # invalidate a cached probe even when the package version stays fixed.
-    values.update(adapter=settings.adapter, pinned_version=description.pinned_version,
-                  interface_version=description.interface_version, model=settings.model, effort=settings.effort,
-                  isolation=description.isolation, opt_in=settings.allow_unisolated,
-                  adapter_sources=ADAPTER_HASH)
-    if settings.role == 'review':
+    values.update(
+        adapter=settings.adapter,
+        pinned_version=description.pinned_version,
+        interface_version=description.interface_version,
+        model=settings.model,
+        effort=settings.effort,
+        isolation=description.isolation,
+        opt_in=settings.allow_unisolated,
+        adapter_sources=ADAPTER_HASH,
+    )
+    if settings.role == "review":
         from adapters.base import LookupTools
         from bookkeeping_policy import GENERAL, REVIEW
         from core_reads import core_loader, read_source
+
         lookup = LookupTools.for_settings(settings, probe=True)
         sources = [settings.application / path for path in (GENERAL, REVIEW)]
-        sources.extend(Path(__file__).with_name(name) for name in
-                       ('review_lookup.py', 'lookups.py', 'lookup_server.py', 'core_reads.py'))
+        sources.extend(
+            Path(__file__).with_name(name)
+            for name in (
+                "review_lookup.py",
+                "lookups.py",
+                "lookup_server.py",
+                "core_reads.py",
+            )
+        )
         core_digest = None
         if loader := core_loader():
-            with open(sys.modules[loader.__module__].__file__, 'rb') as binary:
-                core_digest = hashlib.file_digest(binary, 'sha256').hexdigest()
-        values.update(role='review', review_inventory=list(lookup.definitions),
-                      review_python=lookup.command[0], review_core=core_digest, review_read_source=read_source(),
-                      review_policy=hashlib.sha256(b''.join(path.read_bytes() for path in sources)).hexdigest())
+            with open(sys.modules[loader.__module__].__file__, "rb") as binary:
+                core_digest = hashlib.file_digest(binary, "sha256").hexdigest()
+        values.update(
+            role="review",
+            review_inventory=list(lookup.definitions),
+            review_python=lookup.command[0],
+            review_core=core_digest,
+            review_read_source=read_source(),
+            review_policy=hashlib.sha256(
+                b"".join(path.read_bytes() for path in sources)
+            ).hexdigest(),
+        )
     return values
 
 
 class AgentGate:
     def __init__(self, settings):
         self.settings = settings
-        self.cache_path = settings.state_dir / ('agent-check-review.json' if settings.role == 'review' else 'agent-check.json')
+        self.cache_path = settings.state_dir / (
+            "agent-check-review.json"
+            if settings.role == "review"
+            else "agent-check.json"
+        )
         self.lock = threading.Lock()
         self.status_lock = threading.Lock()
         self.stop = threading.Event()
@@ -83,7 +125,10 @@ class AgentGate:
         self.login_thread = None
         self.generation = 0
         self.login_poll_seconds = 30
-        self.state = {'state': 'unchecked' if settings.role == 'review' else 'checking', 'reason': None}
+        self.state = {
+            "state": "unchecked" if settings.role == "review" else "checking",
+            "reason": None,
+        }
 
     def status(self):
         with self.status_lock:
@@ -91,15 +136,19 @@ class AgentGate:
 
     def set_state(self, state, reason=None):
         with self.status_lock:
-            self.state = {'state': state, 'reason': reason}
+            self.state = {"state": state, "reason": reason}
 
     def start(self):
         if self.thread is None or not self.thread.is_alive():
             self.stop.clear()
-            self.thread = threading.Thread(target=self._background, name='expense-agent-check', daemon=True)
+            self.thread = threading.Thread(
+                target=self._background, name="expense-agent-check", daemon=True
+            )
             self.thread.start()
         if self.login_thread is None or not self.login_thread.is_alive():
-            self.login_thread = threading.Thread(target=self._watch_login, name='expense-agent-login', daemon=True)
+            self.login_thread = threading.Thread(
+                target=self._watch_login, name="expense-agent-login", daemon=True
+            )
             self.login_thread.start()
 
     def close(self):
@@ -124,7 +173,7 @@ class AgentGate:
         # also covers a login expiring after a cached pass, not just startup.
         # Unavailable checks still retry only on the next draft.
         while not self.stop.wait(self.login_poll_seconds):
-            if self.status()['state'] in ('signed out','paused'):
+            if self.status()["state"] in ("signed out", "paused"):
                 try:
                     self.require_ready(force=True)
                 except ValueError:
@@ -148,7 +197,9 @@ class AgentGate:
 
     def _save_cache(self, value):
         self.settings.state_dir.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(mode='w', dir=self.settings.state_dir, delete=False) as handle:
+        with tempfile.NamedTemporaryFile(
+            mode="w", dir=self.settings.state_dir, delete=False
+        ) as handle:
             path = Path(handle.name)
             try:
                 json.dump(value, handle, sort_keys=True)
@@ -165,38 +216,50 @@ class AgentGate:
         with self.lock:
             if self.stop.is_set():
                 reason = str(check.CheckCancelled())
-                self.set_state('unavailable', reason)
+                self.set_state("unavailable", reason)
                 raise ValueError(reason)
             # Reuse the result we were waiting for, even if it was signed out.
             # Only a subsequent draft retries an uncached authentication failure.
             if generation != self.generation:
                 status = self.status()
-                if status['state'] == 'ready':
+                if status["state"] == "ready":
                     return
-                raise ValueError(status['reason'])
-            self.set_state('checking')
+                raise ValueError(status["reason"])
+            self.set_state("checking")
             try:
-                self._check(force=force, stop=ReviewCheckBudget(self.stop, cancel, self.settings.timeout)
-                            if cancel is not None and self.settings.role == 'review' else self.stop)
+                self._check(
+                    force=force,
+                    stop=ReviewCheckBudget(self.stop, cancel, self.settings.timeout)
+                    if cancel is not None and self.settings.role == "review"
+                    else self.stop,
+                )
             except check.OfflineFailure as exc:
                 if exc.signed_out:
-                    reason = SIGNED_OUT + ('' if self.settings.adapter == 'codex' else ' ADAPTER=' + self.settings.adapter)
-                    if self.settings.role == 'review':
-                        reason = SIGNED_OUT + ' ROLE=review'
-                    if self.settings.adapter in ('openai', 'anthropic'):
-                        reason = 'The API key is not configured. Set the key environment variable or keyFile named in local.json.'
-                    self.set_state('signed out', reason)
+                    reason = SIGNED_OUT + (
+                        ""
+                        if self.settings.adapter == "codex"
+                        else " ADAPTER=" + self.settings.adapter
+                    )
+                    if self.settings.role == "review":
+                        reason = SIGNED_OUT + " ROLE=review"
+                    if self.settings.adapter in ("openai", "anthropic"):
+                        reason = "The API key is not configured. Set the key environment variable or keyFile named in local.json."
+                    self.set_state("signed out", reason)
                     raise ValueError(reason) from None
-                self.set_state('paused', str(exc))
+                self.set_state("paused", str(exc))
                 raise ValueError(str(exc)) from None
             except check.PolicyFailure as exc:
-                self.set_state('paused', str(exc))
+                self.set_state("paused", str(exc))
                 raise ValueError(str(exc)) from None
             except Exception as exc:
                 # No process stderr, prompt contents, paths or schema values escape.
-                detail = str(exc) if isinstance(exc, check.DiagnosticUnavailable) else type(exc).__name__
-                reason = 'Agent check unavailable: ' + detail
-                self.set_state('unavailable', reason)
+                detail = (
+                    str(exc)
+                    if isinstance(exc, check.DiagnosticUnavailable)
+                    else type(exc).__name__
+                )
+                reason = "Agent check unavailable: " + detail
+                self.set_state("unavailable", reason)
                 raise ValueError(reason) from None
             finally:
                 with self.status_lock:
@@ -205,24 +268,48 @@ class AgentGate:
     def _check(self, *, force=False, stop):
         settings = self.settings
         from adapters import get_adapter, require_isolation, adapter_version
+
         adapter = get_adapter(settings)
         require_isolation(adapter, settings)
-        with tempfile.TemporaryDirectory(dir=os.environ.get('EXPENSES_TEST_TMP', '/tmp'), prefix='expense-agent-gate-') as folder:
+        with tempfile.TemporaryDirectory(
+            dir=os.environ.get("EXPENSES_TEST_TMP", "/tmp"),
+            prefix="expense-agent-gate-",
+        ) as folder:
             work = Path(folder)
             version = adapter_version(adapter, work, stop=stop)
             values = fingerprint(settings, version)
-            key = hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
+            key = hashlib.sha256(
+                json.dumps(values, sort_keys=True).encode()
+            ).hexdigest()
             cached = self.read_cache()
-            if cached.get('key') == key and cached.get('state') in ('ready', 'paused') and not (force and cached.get('state')=='paused'):
-                if cached['state'] == 'ready' and not adapter.signed_in(work, stop=stop):
+            if (
+                cached.get("key") == key
+                and cached.get("state") in ("ready", "paused")
+                and not (force and cached.get("state") == "paused")
+            ):
+                if cached["state"] == "ready" and not adapter.signed_in(
+                    work, stop=stop
+                ):
                     raise check.OfflineFailure([], signed_out=True)
-                self.set_state(cached['state'], cached.get('reason'))
-                if cached['state'] == 'paused':
-                    raise check.PolicyFailure(cached.get('reason') or 'Agent check paused')
+                self.set_state(cached["state"], cached.get("reason"))
+                if cached["state"] == "paused":
+                    raise check.PolicyFailure(
+                        cached.get("reason") or "Agent check paused"
+                    )
                 return
-            changed = [name for name in values if cached.get('inputs', {}).get(name) != values[name]]
+            changed = [
+                name
+                for name in values
+                if cached.get("inputs", {}).get(name) != values[name]
+            ]
             ledger, old, account = check.fixture(work)
-            fixture_settings = replace(settings, ledger=ledger, old_ledger=old if 'search_old_ledger' in lookup_names(settings) else None)
+            fixture_settings = replace(
+                settings,
+                ledger=ledger,
+                old_ledger=old
+                if "search_old_ledger" in lookup_names(settings)
+                else None,
+            )
             fixture_adapter = get_adapter(fixture_settings)
             try:
                 check.check_review_transport(fixture_settings, work, stop=stop)
@@ -247,12 +334,21 @@ class AgentGate:
                 self.pause(key, values, changed, str(exc))
             if stop.is_set():
                 raise check.CheckCancelled()
-            self.save_cache({'key': key, 'inputs': values, 'state': 'ready', 'reason': None})
-            self.set_state('ready')
+            self.save_cache(
+                {"key": key, "inputs": values, "state": "ready", "reason": None}
+            )
+            self.set_state("ready")
 
     def pause(self, key, values, changed, detail):
-        reason = 'Agent paused; changed: ' + ', '.join(changed or ['isolation check']) + '. ' + detail
-        self.save_cache({'key': key, 'inputs': values, 'state': 'paused', 'reason': reason})
+        reason = (
+            "Agent paused; changed: "
+            + ", ".join(changed or ["isolation check"])
+            + ". "
+            + detail
+        )
+        self.save_cache(
+            {"key": key, "inputs": values, "state": "paused", "reason": reason}
+        )
         raise check.PolicyFailure(reason)
 
 

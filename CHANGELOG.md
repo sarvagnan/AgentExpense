@@ -18,6 +18,7 @@ that fails and keep its output.
 
 ### Changed
 
+- `make lint` enforces the default Ruff and Oxfmt styles on all covered source files.
 - Format 3 name changes reuse the previous dashboard calculations when their staged inputs still match. Each new view passes the full dashboard checks.
 - Format 3 saves read the documents their planners need, reuse the validated ledger at the current revision, and check the normalized projections affected by the save.
 - Format 3 saves reuse unchanged entry models and check shared evidence once per write. Dashboard refreshes build from inputs pinned to one SQLite revision.

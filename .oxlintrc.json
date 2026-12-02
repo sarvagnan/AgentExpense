@@ -7,12 +7,15 @@
     "perf": "warn"
   },
   "rules": {
-    "eslint/no-unused-vars": ["error", {
-      "varsIgnorePattern": "^_",
-      "argsIgnorePattern": "^_",
-      "caughtErrorsIgnorePattern": "^_",
-      "destructuredArrayIgnorePattern": "^_"
-    }],
+    "eslint/no-unused-vars": [
+      "error",
+      {
+        "varsIgnorePattern": "^_",
+        "argsIgnorePattern": "^_",
+        "caughtErrorsIgnorePattern": "^_",
+        "destructuredArrayIgnorePattern": "^_"
+      }
+    ],
     "eslint/no-unsafe-optional-chaining": "error",
     "eslint/no-underscore-dangle": "off",
     "oxc/no-accumulating-spread": "error",
@@ -36,7 +39,13 @@
     }
   ],
   "ignorePatterns": [
-    "review-dashboard/app/data/", "review-dashboard/public/data/", "/schema/",
-    "/ledger/", "/tmp/", "**/fixtures/", "**/vendor/", "**/vendored/"
+    "review-dashboard/app/data/",
+    "review-dashboard/public/data/",
+    "/schema/",
+    "/ledger/",
+    "/tmp/",
+    "**/fixtures/",
+    "**/vendor/",
+    "**/vendored/"
   ]
 }

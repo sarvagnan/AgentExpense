@@ -6,20 +6,23 @@
 // goes through these helpers, so a late request can fail only its own test.
 
 const RESET = /ECONNRESET|EPIPE|socket hang up/;
-const GONE = /Target page, context or browser has been closed|Route is already handled|Request context disposed/i;
+const GONE =
+  /Target page, context or browser has been closed|Route is already handled|Request context disposed/i;
 
 /** route.fetch, sent once more when a reused keep-alive connection was reset (GET and HEAD only). */
 export async function fetchRoute(route, options) {
-  try { return await route.fetch(options); }
-  catch (error) {
-    if (!['GET', 'HEAD'].includes(route.request().method()) || !RESET.test(String(error?.message))) throw error;
+  try {
+    return await route.fetch(options);
+  } catch (error) {
+    if (!["GET", "HEAD"].includes(route.request().method()) || !RESET.test(String(error?.message)))
+      throw error;
     return await route.fetch(options);
   }
 }
 
 export function withoutValidator(headers) {
-  const copy = {...headers};
-  delete copy['if-none-match'];
+  const copy = { ...headers };
+  delete copy["if-none-match"];
   delete copy.etag;
   return copy;
 }
@@ -32,8 +35,13 @@ export const gone = (page, error) => page.isClosed() || GONE.test(String(error?.
  * once the page is gone) and the error returned, for the test to report where it waits.
  */
 export async function guard(route, work) {
-  try { await work(); return null; }
-  catch (error) { await route.abort().catch(() => {}); return error; }
+  try {
+    await work();
+    return null;
+  } catch (error) {
+    await route.abort().catch(() => {});
+    return error;
+  }
 }
 
 /**
@@ -43,46 +51,112 @@ export async function guard(route, work) {
  * rejects if one cannot be fetched (or none arrives within `limit` ms); `release()` lets
  * them through and rethrows a failure, unless it only says the page or request is gone.
  */
-export async function hold(page, pattern, {method = 'GET', count = 1, transform = null, accept = null, repeat = false, limit = 120000} = {}) {
+export async function hold(
+  page,
+  pattern,
+  {
+    method = "GET",
+    count = 1,
+    transform = null,
+    accept = null,
+    repeat = false,
+    limit = 120000,
+  } = {},
+) {
   let resolveReady, rejectReady, open;
-  const ready = new Promise((resolve, reject) => { resolveReady = resolve; rejectReady = reject; });
-  const gate = new Promise(resolve => open = resolve);
-  let seen = 0, completed = 0; const work = [], failures = [];
-  const handler = async route => {
-    if ((method && route.request().method() !== method) || !repeat && seen >= count) return route.fallback();
+  const ready = new Promise((resolve, reject) => {
+    resolveReady = resolve;
+    rejectReady = reject;
+  });
+  const gate = new Promise((resolve) => (open = resolve));
+  let seen = 0,
+    completed = 0;
+  const work = [],
+    failures = [];
+  const handler = async (route) => {
+    if ((method && route.request().method() !== method) || (!repeat && seen >= count))
+      return route.fallback();
     seen++;
     let fetched = false;
     const task = guard(route, async () => {
       // A test that changes the body needs the current representation even
       // when the real browser would receive 304. Keep its synthetic body untagged.
-      const response = await fetchRoute(route, transform && method === 'GET'
-        ? {headers: withoutValidator(route.request().headers())} : undefined);
+      const response = await fetchRoute(
+        route,
+        transform && method === "GET"
+          ? { headers: withoutValidator(route.request().headers()) }
+          : undefined,
+      );
       let body = await response.body();
       // WebKit cannot fulfill a 304 (Playwright treats 3xx as a redirect): let the browser
       // repeat the conditional request instead, which the unchanged server answers the same way.
-      const unchanged = typeof response.status === 'function' && response.status() === 304;
-      if (accept && !accept(body,response)) {seen--;fetched=true;await (unchanged ? route.continue() : route.fulfill({response,body}));return;}
+      const unchanged = typeof response.status === "function" && response.status() === 304;
+      if (accept && !accept(body, response)) {
+        seen--;
+        fetched = true;
+        await (unchanged ? route.continue() : route.fulfill({ response, body }));
+        return;
+      }
       if (transform) body = await transform(body, response);
-      fetched = true; if (++completed === count) resolveReady();
-      await gate; await (unchanged ? route.continue() : route.fulfill({response, body, ...(transform ? {headers:withoutValidator(response.headers())} : {})}));
-    }).then(error => {
+      fetched = true;
+      if (++completed === count) resolveReady();
+      await gate;
+      await (unchanged
+        ? route.continue()
+        : route.fulfill({
+            response,
+            body,
+            ...(transform ? { headers: withoutValidator(response.headers()) } : {}),
+          }));
+    }).then((error) => {
       if (!error) return;
-      if (!fetched) { failures.push(error); rejectReady(new Error(`Held ${method} ${pattern} could not be fetched: ${error.message}`, {cause:error})); }
-      else if (!gone(page, error)) failures.push(error);
+      if (!fetched) {
+        failures.push(error);
+        rejectReady(
+          new Error(`Held ${method} ${pattern} could not be fetched: ${error.message}`, {
+            cause: error,
+          }),
+        );
+      } else if (!gone(page, error)) failures.push(error);
     });
-    work.push(task); await task;
+    work.push(task);
+    await task;
   };
   await page.route(pattern, handler);
   let timer;
-  const limited = Promise.race([ready, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`No ${method} response to hold for ${pattern}`)), limit); timer.unref?.(); })]);
-  limited.then(() => clearTimeout(timer), () => clearTimeout(timer));
+  const limited = Promise.race([
+    ready,
+    new Promise((_, reject) => {
+      timer = setTimeout(
+        () => reject(new Error(`No ${method} response to hold for ${pattern}`)),
+        limit,
+      );
+      timer.unref?.();
+    }),
+  ]);
+  limited.then(
+    () => clearTimeout(timer),
+    () => clearTimeout(timer),
+  );
   limited.catch(() => {}); // The test awaits it; a failure never becomes an unhandled rejection.
   let released = false;
-  return {ready:limited, async release() {
-    open(); await Promise.all(work);
-    if (!released) { released = true; await page.unroute(pattern, handler).catch(error => { if (!gone(page, error)) throw error; }); }
-    if (failures.length) { const [failure] = failures.splice(0); if (!gone(page, failure)) throw failure; }
-  }};
+  return {
+    ready: limited,
+    async release() {
+      open();
+      await Promise.all(work);
+      if (!released) {
+        released = true;
+        await page.unroute(pattern, handler).catch((error) => {
+          if (!gone(page, error)) throw error;
+        });
+      }
+      if (failures.length) {
+        const [failure] = failures.splice(0);
+        if (!gone(page, failure)) throw failure;
+      }
+    },
+  };
 }
 
 /**
@@ -91,9 +165,9 @@ export async function hold(page, pattern, {method = 'GET', count = 1, transform 
  * reset, a failed check in `respond`) aborts the request; `failures` collects those the
  * page did not end, for the test to check. `fetch` holds route.fetch options.
  */
-export function forward(page, respond, {failures = [], fetch} = {}) {
-  return async route => {
-    const options = typeof fetch === 'function' ? fetch(route.request()) : fetch;
+export function forward(page, respond, { failures = [], fetch } = {}) {
+  return async (route) => {
+    const options = typeof fetch === "function" ? fetch(route.request()) : fetch;
     const error = await guard(route, async () => respond(await fetchRoute(route, options), route));
     if (error && !gone(page, error)) failures.push(error);
   };
@@ -106,10 +180,21 @@ export function forward(page, respond, {failures = [], fetch} = {}) {
 // (CI WebKit, 2026-11-06: a status poll never came). Several rounds, then a short real wait,
 // because message order across channels is not guaranteed.
 export async function settleTasks(page, rounds = 3, wait = 250) {
-  await page.evaluate(rounds => new Promise(resolve => {
-    const channel = new MessageChannel(); let left = rounds;
-    channel.port1.onmessage = () => { if (--left > 0) channel.port2.postMessage(0); else { channel.port1.close(); resolve(); } };
-    channel.port2.postMessage(0);
-  }), rounds);
+  await page.evaluate(
+    (rounds) =>
+      new Promise((resolve) => {
+        const channel = new MessageChannel();
+        let left = rounds;
+        channel.port1.onmessage = () => {
+          if (--left > 0) channel.port2.postMessage(0);
+          else {
+            channel.port1.close();
+            resolve();
+          }
+        };
+        channel.port2.postMessage(0);
+      }),
+    rounds,
+  );
   await page.waitForTimeout(wait);
 }

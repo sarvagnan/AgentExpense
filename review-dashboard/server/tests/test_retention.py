@@ -1,4 +1,5 @@
 """Retention uses disposable repositories, real checks, and offline doubles only."""
+
 from copy import deepcopy
 from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
@@ -9,7 +10,15 @@ import shutil
 import subprocess
 from unittest.mock import patch
 
-from support import FORMAT3, Fixture, ready, entry as store_entry, posting, external_locks, format2_only
+from support import (
+    FORMAT3,
+    Fixture,
+    ready,
+    entry as store_entry,
+    posting,
+    external_locks,
+    format2_only,
+)
 from audit import records
 from drafts import Drafts
 from retention_service import Retention, AdditionTimes
@@ -22,422 +31,970 @@ from rules_service import queue_usual
 class RetentionTests(Fixture):
     def setUp(self):
         super().setUp()
-        self.now=datetime.now(timezone.utc)
-        self.drafts=Drafts(self.ledger,clock=lambda:self.now)
-        self.service=Retention(self.settings,self.drafts,lambda:self.now)
+        self.now = datetime.now(timezone.utc)
+        self.drafts = Drafts(self.ledger, clock=lambda: self.now)
+        self.service = Retention(self.settings, self.drafts, lambda: self.now)
 
-    def add(self, description='Willow lunch', source=None):
-        d=self.drafts.create(description);d.update(saved_at=self.now.isoformat(),state='working')
-        a=ready(new=False);a['attachment-names']=[];a['entry']['description']=description
+    def add(self, description="Willow lunch", source=None):
+        d = self.drafts.create(description)
+        d.update(saved_at=self.now.isoformat(), state="working")
+        a = ready(new=False)
+        a["attachment-names"] = []
+        a["entry"]["description"] = description
         from ledger_lock import ledger_lock
-        with ledger_lock(self.ledger) as fd: result=Transaction(self.settings,self.drafts,d).apply(a,fd)
-        self.drafts.completed(d,result)
-        entry=next(e for e in entries(load(self.ledger)) if e['id']==result['entry_id'])
+
+        with ledger_lock(self.ledger) as fd:
+            result = Transaction(self.settings, self.drafts, d).apply(a, fd)
+        self.drafts.completed(d, result)
+        entry = next(
+            e for e in entries(load(self.ledger)) if e["id"] == result["entry_id"]
+        )
         if source:
-            entry['evidence']=[source];(self.ledger/source).parent.mkdir(parents=True,exist_ok=True);(self.ledger/source).write_bytes(b'Fictional receipt\n')
-            docs=load(self.ledger);docs[self.ledger/f"data/expenses/{entry['date'][:4]}.json"]=[entry];dump(self.ledger/f"data/expenses/{entry['date'][:4]}.json",[entry]);self.checkpoint('File fictional evidence')
+            entry["evidence"] = [source]
+            (self.ledger / source).parent.mkdir(parents=True, exist_ok=True)
+            (self.ledger / source).write_bytes(b"Fictional receipt\n")
+            docs = load(self.ledger)
+            docs[self.ledger / f"data/expenses/{entry['date'][:4]}.json"] = [entry]
+            dump(self.ledger / f"data/expenses/{entry['date'][:4]}.json", [entry])
+            self.checkpoint("File fictional evidence")
         return entry
 
     def op(self, action, **body):
-        return self.service.operate(secrets.token_hex(16),dict(action=action,**body))
+        return self.service.operate(secrets.token_hex(16), dict(action=action, **body))
 
     def delete(self, entry):
-        return self.op('delete',entry_id=entry['id'],version=entry_hash(entry))
+        return self.op("delete", entry_id=entry["id"], version=entry_hash(entry))
 
     def test_delete_restore_exact_files_idempotent_and_commit_format(self):
-        e=self.add(source='Bills/2026-10-29/Willow.txt');before=deepcopy(e);file=(self.ledger/e['evidence'][0]).read_bytes();expense_path=self.ledger/f"data/expenses/{e['date'][:4]}.json";expense_bytes=expense_path.read_bytes()
-        op=secrets.token_hex(16);body=dict(action='delete',entry_id=e['id'],version=entry_hash(e),reason='Duplicate thought\nkept trace')
-        out=self.service.operate(op,body);self.assertEqual(entries(load(self.ledger)),[]);self.assertFalse((self.ledger/e['evidence'][0]).exists());self.assertTrue(self.service.operate(op,body)['replayed'])
-        self.assertEqual(self.service.listing()['items'][0]['id'],out['item_id'])
-        result=self.op('restore',item_id=out['item_id']);self.assertEqual(entries(load(self.ledger)),[before]);self.assertEqual((self.ledger/e['evidence'][0]).read_bytes(),file);self.assertEqual(expense_path.read_bytes(),expense_bytes)
-        self.assertIn('Files restored: '+e['evidence'][0],self.jj('log','-r','@-','--no-graph','-T','description'));self.assertTrue(clean(self.ledger));self.assertEqual([r['retention_action'] for r in records(self.ledger) if r['kind']=='retention'],['deleted','restored'])
+        e = self.add(source="Bills/2026-10-29/Willow.txt")
+        before = deepcopy(e)
+        file = (self.ledger / e["evidence"][0]).read_bytes()
+        expense_path = self.ledger / f"data/expenses/{e['date'][:4]}.json"
+        expense_bytes = expense_path.read_bytes()
+        op = secrets.token_hex(16)
+        body = dict(
+            action="delete",
+            entry_id=e["id"],
+            version=entry_hash(e),
+            reason="Duplicate thought\nkept trace",
+        )
+        out = self.service.operate(op, body)
+        self.assertEqual(entries(load(self.ledger)), [])
+        self.assertFalse((self.ledger / e["evidence"][0]).exists())
+        self.assertTrue(self.service.operate(op, body)["replayed"])
+        self.assertEqual(self.service.listing()["items"][0]["id"], out["item_id"])
+        result = self.op("restore", item_id=out["item_id"])
+        self.assertEqual(entries(load(self.ledger)), [before])
+        self.assertEqual((self.ledger / e["evidence"][0]).read_bytes(), file)
+        self.assertEqual(expense_path.read_bytes(), expense_bytes)
+        self.assertIn(
+            "Files restored: " + e["evidence"][0],
+            self.jj("log", "-r", "@-", "--no-graph", "-T", "description"),
+        )
+        self.assertTrue(clean(self.ledger))
+        self.assertEqual(
+            [
+                r["retention_action"]
+                for r in records(self.ledger)
+                if r["kind"] == "retention"
+            ],
+            ["deleted", "restored"],
+        )
 
     def test_delete_coverage_window_and_unknown(self):
-        e=self.add();self.assertTrue(self.service.eligibility(e['id'])['offered'])
-        self.now+=timedelta(days=8);self.assertIn('window',self.service.eligibility(e['id'])['reason']);self.now-=timedelta(days=8)
-        docs=load(self.ledger);docs[self.ledger/'data/accounts.json']['accounts'][e['postings'][1]['account']]['kind']='bank';dump(self.ledger/'data/accounts.json',docs[self.ledger/'data/accounts.json']);rows=docs[self.ledger/'data/expenses/2026.json'];assertion=store_entry('e'*16,'2026-10-31','Confirmed monthly balance',[posting(e['postings'][1]['account'],'0.00',e['postings'][1]['commodity'],**{'assert':dict(amount=e['postings'][1]['amount'],commodity=e['postings'][1]['commodity'])})]);rows.append(assertion);dump(self.ledger/'data/expenses/2026.json',rows);self.checkpoint('Confirm fictional bank balance')
-        self.assertIn('confirmed',self.service.eligibility(e['id'])['reason'])
-        with self.assertRaisesRegex(ValueError,'confirmed'):self.delete(e)
+        e = self.add()
+        self.assertTrue(self.service.eligibility(e["id"])["offered"])
+        self.now += timedelta(days=8)
+        self.assertIn("window", self.service.eligibility(e["id"])["reason"])
+        self.now -= timedelta(days=8)
+        docs = load(self.ledger)
+        docs[self.ledger / "data/accounts.json"]["accounts"][
+            e["postings"][1]["account"]
+        ]["kind"] = "bank"
+        dump(
+            self.ledger / "data/accounts.json", docs[self.ledger / "data/accounts.json"]
+        )
+        rows = docs[self.ledger / "data/expenses/2026.json"]
+        assertion = store_entry(
+            "e" * 16,
+            "2026-10-31",
+            "Confirmed monthly balance",
+            [
+                posting(
+                    e["postings"][1]["account"],
+                    "0.00",
+                    e["postings"][1]["commodity"],
+                    **{
+                        "assert": dict(
+                            amount=e["postings"][1]["amount"],
+                            commodity=e["postings"][1]["commodity"],
+                        )
+                    },
+                )
+            ],
+        )
+        rows.append(assertion)
+        dump(self.ledger / "data/expenses/2026.json", rows)
+        self.checkpoint("Confirm fictional bank balance")
+        self.assertIn("confirmed", self.service.eligibility(e["id"])["reason"])
+        with self.assertRaisesRegex(ValueError, "confirmed"):
+            self.delete(e)
 
     def test_history_first_commit_unknown_later_commit_fallback_and_audit(self):
-        e=self.add();root=self.base/'history-ledger';shutil.copytree(self.ledger,root,ignore=shutil.ignore_patterns('.jj','.git','drafts','additions'))
-        def jj(*args): return subprocess.check_output(['jj','--config','user.name="Offline Fixture"','--config','user.email="fixture@example.invalid"','-R',str(root),*args],text=True,stderr=subprocess.PIPE).strip()
-        subprocess.check_call(['jj','git','init','--colocate',str(root)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-        jj('commit','-m','Fictional setup containing imported entry');history=AdditionTimes(root);self.assertIsNone(history.get(e['id'],[]))
-        later=deepcopy(e);later['id']='d'*16;audited=deepcopy(e);audited['id']='c'*16
-        dump(root/'data/expenses/2026.json',[e,later,audited]);jj('commit','-m','Later entries with and without audit');history.refresh();self.assertIsNotNone(history.get(later['id'],[]))
-        op_before=jj('--ignore-working-copy','op','log','--limit','1','--no-graph','-T','id')
-        with patch('retention_service.subprocess',create=True):
-            for _ in range(5): self.assertIsNotNone(history.get(later['id'],[]))
-        self.assertEqual(jj('--ignore-working-copy','op','log','--limit','1','--no-graph','-T','id'),op_before)
-        self.assertIsNone(history.get(e['id'],[dict(kind='draft',outcome='added',entry_id=e['id'],time=self.now.isoformat())]))
-        stamp=(self.now-timedelta(days=2)).isoformat()
-        self.assertEqual(history.get(audited['id'],[dict(kind='draft',outcome='added',entry_id=audited['id'],time=stamp)]),stamp)
+        e = self.add()
+        root = self.base / "history-ledger"
+        shutil.copytree(
+            self.ledger,
+            root,
+            ignore=shutil.ignore_patterns(".jj", ".git", "drafts", "additions"),
+        )
 
-    @format2_only('r4-retention')
-    def test_restore_edit_and_fix_preserves_the_exact_proposal_even_after_entry_change(self):
+        def jj(*args):
+            return subprocess.check_output(
+                [
+                    "jj",
+                    "--config",
+                    'user.name="Offline Fixture"',
+                    "--config",
+                    'user.email="fixture@example.invalid"',
+                    "-R",
+                    str(root),
+                    *args,
+                ],
+                text=True,
+                stderr=subprocess.PIPE,
+            ).strip()
+
+        subprocess.check_call(
+            ["jj", "git", "init", "--colocate", str(root)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        jj("commit", "-m", "Fictional setup containing imported entry")
+        history = AdditionTimes(root)
+        self.assertIsNone(history.get(e["id"], []))
+        later = deepcopy(e)
+        later["id"] = "d" * 16
+        audited = deepcopy(e)
+        audited["id"] = "c" * 16
+        dump(root / "data/expenses/2026.json", [e, later, audited])
+        jj("commit", "-m", "Later entries with and without audit")
+        history.refresh()
+        self.assertIsNotNone(history.get(later["id"], []))
+        op_before = jj(
+            "--ignore-working-copy",
+            "op",
+            "log",
+            "--limit",
+            "1",
+            "--no-graph",
+            "-T",
+            "id",
+        )
+        with patch("retention_service.subprocess", create=True):
+            for _ in range(5):
+                self.assertIsNotNone(history.get(later["id"], []))
+        self.assertEqual(
+            jj(
+                "--ignore-working-copy",
+                "op",
+                "log",
+                "--limit",
+                "1",
+                "--no-graph",
+                "-T",
+                "id",
+            ),
+            op_before,
+        )
+        self.assertIsNone(
+            history.get(
+                e["id"],
+                [
+                    dict(
+                        kind="draft",
+                        outcome="added",
+                        entry_id=e["id"],
+                        time=self.now.isoformat(),
+                    )
+                ],
+            )
+        )
+        stamp = (self.now - timedelta(days=2)).isoformat()
+        self.assertEqual(
+            history.get(
+                audited["id"],
+                [
+                    dict(
+                        kind="draft",
+                        outcome="added",
+                        entry_id=audited["id"],
+                        time=stamp,
+                    )
+                ],
+            ),
+            stamp,
+        )
+
+    @format2_only("r4-retention")
+    def test_restore_edit_and_fix_preserves_the_exact_proposal_even_after_entry_change(
+        self,
+    ):
         from corrections import open_form, wire_entry
-        e=self.add()
-        for fix in (False,True):
+
+        e = self.add()
+        for fix in (False, True):
             with self.subTest(fix=fix):
-                draft=open_form(self.settings,self.drafts,e['id'])
-                draft['hand_form']['entry']['description']='Kept owner edits'
-                draft['correction']['reason']='Kept reason'
-                if fix: draft['ledger_fix']=dict(state='ready',title='Fictional check',summary='Kept fix')
+                draft = open_form(self.settings, self.drafts, e["id"])
+                draft["hand_form"]["entry"]["description"] = "Kept owner edits"
+                draft["correction"]["reason"] = "Kept reason"
+                if fix:
+                    draft["ledger_fix"] = dict(
+                        state="ready", title="Fictional check", summary="Kept fix"
+                    )
                 self.drafts.put(draft)
-                self.op('queue-discard',item_id=draft['id'])
-                docs=load(self.ledger);next(row for row in entries(docs) if row['id']==e['id'])['description']='Changed since discard '+str(fix)
-                dump(self.ledger/'data/expenses/2026.json',docs[self.ledger/'data/expenses/2026.json'])
-                self.checkpoint('Fictional intervening edit')
-                self.op('queue-restore',item_id=draft['id'])
-                restored=self.drafts.get(draft['id'])
-                self.assertEqual(restored['state'],'question')
-                self.assertEqual(restored['correction'],draft['correction'])
-                self.assertEqual(restored['hand_form'],draft['hand_form'])
-                self.assertEqual(restored.get('ledger_fix'),draft.get('ledger_fix'))
+                self.op("queue-discard", item_id=draft["id"])
+                docs = load(self.ledger)
+                next(row for row in entries(docs) if row["id"] == e["id"])[
+                    "description"
+                ] = "Changed since discard " + str(fix)
+                dump(
+                    self.ledger / "data/expenses/2026.json",
+                    docs[self.ledger / "data/expenses/2026.json"],
+                )
+                self.checkpoint("Fictional intervening edit")
+                self.op("queue-restore", item_id=draft["id"])
+                restored = self.drafts.get(draft["id"])
+                self.assertEqual(restored["state"], "question")
+                self.assertEqual(restored["correction"], draft["correction"])
+                self.assertEqual(restored["hand_form"], draft["hand_form"])
+                self.assertEqual(restored.get("ledger_fix"), draft.get("ledger_fix"))
                 if fix:
                     from ledger_check import LedgerCheck
-                    check=LedgerCheck(self.settings,hledger=False);check.drafts=self.drafts;check.resolve_fixes()
-                    resolved=self.drafts.get(draft['id'])
-                    self.assertEqual(resolved['ledger_fix']['state'],'resolved')
-                    self.assertEqual(resolved['correction'],draft['correction'])
-                    self.assertEqual(resolved['hand_form'],draft['hand_form'])
-                self.assertNotIn('claim',restored)
+
+                    check = LedgerCheck(self.settings, hledger=False)
+                    check.drafts = self.drafts
+                    check.resolve_fixes()
+                    resolved = self.drafts.get(draft["id"])
+                    self.assertEqual(resolved["ledger_fix"]["state"], "resolved")
+                    self.assertEqual(resolved["correction"], draft["correction"])
+                    self.assertEqual(resolved["hand_form"], draft["hand_form"])
+                self.assertNotIn("claim", restored)
                 with self.client(worker=False) as client:
-                    status=client.get('/api/drafts/'+draft['id']+'/edit-status')
-                    self.assertEqual(status.status_code,200,status.text)
-                    self.assertTrue(status.json()['changed'])
+                    status = client.get("/api/drafts/" + draft["id"] + "/edit-status")
+                    self.assertEqual(status.status_code, 200, status.text)
+                    self.assertTrue(status.json()["changed"])
 
     def test_a_fix_discarded_while_queued_restores_with_retry_available(self):
         from corrections import open_form
-        e=self.add();draft=open_form(self.settings,self.drafts,e['id'])
-        draft.update(state='queued',ledger_fix=dict(state='queued',title='Fictional check',summary='Waiting'))
-        self.drafts.put(draft);self.op('queue-discard',item_id=draft['id']);self.op('queue-restore',item_id=draft['id'])
-        restored=self.drafts.get(draft['id'])
-        self.assertEqual(restored['state'],'failed')
-        self.assertEqual(restored['ledger_fix']['state'],'failed')
-        self.assertIn('Retry',restored['ledger_fix']['message'])
 
-    @format2_only('r4-retention')
+        e = self.add()
+        draft = open_form(self.settings, self.drafts, e["id"])
+        draft.update(
+            state="queued",
+            ledger_fix=dict(state="queued", title="Fictional check", summary="Waiting"),
+        )
+        self.drafts.put(draft)
+        self.op("queue-discard", item_id=draft["id"])
+        self.op("queue-restore", item_id=draft["id"])
+        restored = self.drafts.get(draft["id"])
+        self.assertEqual(restored["state"], "failed")
+        self.assertEqual(restored["ledger_fix"]["state"], "failed")
+        self.assertIn("Retry", restored["ledger_fix"]["message"])
+
+    @format2_only("r4-retention")
     def test_a_timed_out_fix_restores_failed_with_retry_and_no_stale_save_marker(self):
         from corrections import open_form
-        e=self.add();draft=open_form(self.settings,self.drafts,e['id'])
-        draft.update(state='failed',ledger_fix=dict(state='failed',title='Fictional fix',summary='Timed out',message='Fictional timeout details'))
-        self.drafts.put(draft);self.op('queue-discard',item_id=draft['id'])
-        old=self.drafts.get(draft['id'],include_discarded=True);old['correction_save']=secrets.token_hex(16);self.drafts.put(old)
-        self.op('queue-restore',item_id=draft['id']);restored=self.drafts.get(draft['id'])
-        self.assertEqual(restored['state'],'failed');self.assertNotIn('correction_save',restored);self.assertEqual(restored['ledger_fix']['message'],'Fictional timeout details')
-        with self.client(worker=False) as client:
-            retry=client.post('/api/drafts/'+draft['id']+'/retry')
-            self.assertEqual(retry.status_code,200,retry.text)
 
-    @format2_only('r4-retention')
+        e = self.add()
+        draft = open_form(self.settings, self.drafts, e["id"])
+        draft.update(
+            state="failed",
+            ledger_fix=dict(
+                state="failed",
+                title="Fictional fix",
+                summary="Timed out",
+                message="Fictional timeout details",
+            ),
+        )
+        self.drafts.put(draft)
+        self.op("queue-discard", item_id=draft["id"])
+        old = self.drafts.get(draft["id"], include_discarded=True)
+        old["correction_save"] = secrets.token_hex(16)
+        self.drafts.put(old)
+        self.op("queue-restore", item_id=draft["id"])
+        restored = self.drafts.get(draft["id"])
+        self.assertEqual(restored["state"], "failed")
+        self.assertNotIn("correction_save", restored)
+        self.assertEqual(restored["ledger_fix"]["message"], "Fictional timeout details")
+        with self.client(worker=False) as client:
+            retry = client.post("/api/drafts/" + draft["id"] + "/retry")
+            self.assertEqual(retry.status_code, 200, retry.text)
+
+    @format2_only("r4-retention")
     def test_queue_discard_get_race_restore_saved_and_expiry(self):
         with self.client(worker=False) as client:
-            identity=self.create(client,upload=False)
-            response=client.delete('/api/drafts/'+identity);self.assertEqual(response.status_code,204,response.text)
+            identity = self.create(client, upload=False)
+            response = client.delete("/api/drafts/" + identity)
+            self.assertEqual(response.status_code, 204, response.text)
             # An already-scheduled result read gets a tombstone, never a 404.
-            late=client.get('/api/drafts/'+identity);self.assertEqual(late.status_code,200);self.assertTrue(late.json()['trashed_at'])
-            self.assertEqual(client.get('/api/drafts').json(),[])
-            self.assertEqual(client.patch('/api/drafts/'+identity,json=dict(text='late autosave')).status_code,404)
-            restored=client.post('/api/drafts/'+identity+'/restore');self.assertEqual(restored.status_code,200,restored.text);self.assertEqual(restored.json()['state'],'editing')
-        d=self.drafts.get(identity);d['updated_at']=(self.now-timedelta(days=2)).isoformat();self.drafts.put(d);self.service.sweep(force=True)
-        self.assertTrue(self.service.listing()['items']);self.now+=timedelta(days=8);self.service.sweep(force=True);self.assertEqual(self.service.listing()['items'],[])
+            late = client.get("/api/drafts/" + identity)
+            self.assertEqual(late.status_code, 200)
+            self.assertTrue(late.json()["trashed_at"])
+            self.assertEqual(client.get("/api/drafts").json(), [])
+            self.assertEqual(
+                client.patch(
+                    "/api/drafts/" + identity, json=dict(text="late autosave")
+                ).status_code,
+                404,
+            )
+            restored = client.post("/api/drafts/" + identity + "/restore")
+            self.assertEqual(restored.status_code, 200, restored.text)
+            self.assertEqual(restored.json()["state"], "editing")
+        d = self.drafts.get(identity)
+        d["updated_at"] = (self.now - timedelta(days=2)).isoformat()
+        self.drafts.put(d)
+        self.service.sweep(force=True)
+        self.assertTrue(self.service.listing()["items"])
+        self.now += timedelta(days=8)
+        self.service.sweep(force=True)
+        self.assertEqual(self.service.listing()["items"], [])
         self.assertTrue(clean(self.ledger))
 
-    @format2_only('r4-retention')
+    @format2_only("r4-retention")
     def test_http_delete_retry_and_queued_discard_never_runs_agent(self):
-        e=self.add();identity=secrets.token_hex(16)
-        body=dict(action='delete',entry_id=e['id'],version=entry_hash(e))
+        e = self.add()
+        identity = secrets.token_hex(16)
+        body = dict(action="delete", entry_id=e["id"], version=entry_hash(e))
         with self.client(worker=False) as client:
-            path='/api/retention/operations/'+identity
-            first=client.post(path,json=body);self.assertEqual(first.status_code,200,first.text)
-            retry=client.post(path,json=body);self.assertEqual(retry.status_code,200,retry.text);self.assertTrue(retry.json()['replayed'])
-            queued=self.create(client,upload=False);self.save(client,queued)
-            worker=client.app.state.worker
-            with patch.object(worker.pause,'blocked',return_value=True),patch('agent.run',side_effect=AssertionError('Discard ran the agent')):
+            path = "/api/retention/operations/" + identity
+            first = client.post(path, json=body)
+            self.assertEqual(first.status_code, 200, first.text)
+            retry = client.post(path, json=body)
+            self.assertEqual(retry.status_code, 200, retry.text)
+            self.assertTrue(retry.json()["replayed"])
+            queued = self.create(client, upload=False)
+            self.save(client, queued)
+            worker = client.app.state.worker
+            with (
+                patch.object(worker.pause, "blocked", return_value=True),
+                patch("agent.run", side_effect=AssertionError("Discard ran the agent")),
+            ):
                 worker.start()
                 try:
-                    response=client.delete('/api/drafts/'+queued);self.assertEqual(response.status_code,204,response.text)
-                    self.assertTrue(client.get('/api/drafts/'+queued).json()['trashed_at'])
-                finally:worker.close()
+                    response = client.delete("/api/drafts/" + queued)
+                    self.assertEqual(response.status_code, 204, response.text)
+                    self.assertTrue(
+                        client.get("/api/drafts/" + queued).json()["trashed_at"]
+                    )
+                finally:
+                    worker.close()
 
     def test_shared_file_survives_two_deletions_and_one_permanent_removal(self):
-        e=self.add(source='Bills/2026-10-29/shared.txt');other=deepcopy(e);other['id']='c'*16
-        dump(self.ledger/'data/expenses/2026.json',[e,other]);self.checkpoint('Share fictional evidence');self.service.history.refresh()
-        first=self.delete(e);second=self.delete(other)
-        self.assertTrue((self.ledger/e['evidence'][0]).is_file())
-        self.op('remove',items=[first['item_id']]);self.assertTrue((self.ledger/e['evidence'][0]).is_file())
-        self.op('restore',item_id=second['item_id']);self.assertEqual(entries(load(self.ledger)),[other]);self.assertTrue(clean(self.ledger))
-
-    def test_time_limits_route_saves_replays_and_leaves_other_work_alone_in_both_formats(self):
-        values = dict(delete_days=30, trash_days=30, saved_hours=168)
-        body = dict(action='settings', limits=values, reason='Fictional review', client_time='2026-11-07T10:00:00+05:30', client_zone='Asia/Kolkata')
-        self.now -= timedelta(days=2)
-        saved = self.drafts.create('Fictional saved words')  # Two days old: shorter saved limits would move it.
-        with self.client(worker=False) as client:
-            path = '/api/retention/operations/' + secrets.token_hex(16)
-            response = client.post(path, json=body)
-            self.assertEqual(response.status_code, 200, response.text)
-            self.assertEqual(response.json()['limits'], values)
-            self.assertTrue(client.post(path, json=body).json()['replayed'])
-            self.assertEqual(client.post(path, json={**body, 'reason': 'Another reason'}).status_code, 409)
-            self.assertEqual(client.get('/api/settings/retention').json(), values)
-            self.assertIn('Change time limits via dashboard', self.last_change())
-            head = self.head()
-            shorter = dict(body, limits=dict(values, saved_hours=12))
-            response = client.post('/api/retention/operations/' + secrets.token_hex(16), json=shorter)
-            self.assertEqual(response.status_code, 409)
-            self.assertIn('cleanup' if FORMAT3 else 'Confirm', response.json()['detail'])
-            if FORMAT3:  # Other retention actions wait for their format 3 writer, before any side effect.
-                response = client.post('/api/retention/operations/' + secrets.token_hex(16), json=dict(action='queue-discard', item_id=saved['id']))
-                self.assertEqual(response.json()['detail'], 'This retention operation needs a format 3 writer.')
-                self.assertEqual(client.post(path, json=dict(body, action=['settings'])).status_code, 409)
-            self.assertEqual(self.head(), head)
-            current = client.app.state.drafts.get(saved['id'])
-            self.assertEqual((current['state'], current.get('trashed_at'), current.get('discard_requested')), ('editing', None, None))
-
-    def test_settings_preview_immediate_effects_and_permanent_removal(self):
-        e=self.add();out=self.delete(e);self.now+=timedelta(days=2)
-        values=dict(delete_days=14,trash_days=1,saved_hours=12);preview=self.service.preview(values);self.assertEqual(preview['remove_now'][0]['id'],out['item_id'])
-        with self.assertRaisesRegex(ValueError, 'Confirm'):
-            self.op('settings', limits=values)
-        self.assertEqual(self.service.listing()['items'][0]['id'], out['item_id'])
-        saved = self.drafts.create('Fictional saved words')
-        self.now += timedelta(hours=13)
-        with self.assertRaisesRegex(ValueError, 'Confirm'):
-            self.op('settings', limits=values, confirmation_token=preview['confirmation_token'])
-        preview = self.service.preview(values)
-        self.assertEqual([item['id'] for item in preview['move_to_trash']], [saved['id']])
-        self.op('settings', limits=values, confirmation_token=preview['confirmation_token'])
-        self.assertEqual([item['id'] for item in self.service.listing()['items']], [saved['id']])
-        self.assertEqual(read_manifest(self.ledger)['retention'], values)
+        e = self.add(source="Bills/2026-10-29/shared.txt")
+        other = deepcopy(e)
+        other["id"] = "c" * 16
+        dump(self.ledger / "data/expenses/2026.json", [e, other])
+        self.checkpoint("Share fictional evidence")
+        self.service.history.refresh()
+        first = self.delete(e)
+        second = self.delete(other)
+        self.assertTrue((self.ledger / e["evidence"][0]).is_file())
+        self.op("remove", items=[first["item_id"]])
+        self.assertTrue((self.ledger / e["evidence"][0]).is_file())
+        self.op("restore", item_id=second["item_id"])
+        self.assertEqual(entries(load(self.ledger)), [other])
         self.assertTrue(clean(self.ledger))
 
-    @format2_only('format2-transaction')
+    def test_time_limits_route_saves_replays_and_leaves_other_work_alone_in_both_formats(
+        self,
+    ):
+        values = dict(delete_days=30, trash_days=30, saved_hours=168)
+        body = dict(
+            action="settings",
+            limits=values,
+            reason="Fictional review",
+            client_time="2026-11-07T10:00:00+05:30",
+            client_zone="Asia/Kolkata",
+        )
+        self.now -= timedelta(days=2)
+        saved = self.drafts.create(
+            "Fictional saved words"
+        )  # Two days old: shorter saved limits would move it.
+        with self.client(worker=False) as client:
+            path = "/api/retention/operations/" + secrets.token_hex(16)
+            response = client.post(path, json=body)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()["limits"], values)
+            self.assertTrue(client.post(path, json=body).json()["replayed"])
+            self.assertEqual(
+                client.post(
+                    path, json={**body, "reason": "Another reason"}
+                ).status_code,
+                409,
+            )
+            self.assertEqual(client.get("/api/settings/retention").json(), values)
+            self.assertIn("Change time limits via dashboard", self.last_change())
+            head = self.head()
+            shorter = dict(body, limits=dict(values, saved_hours=12))
+            response = client.post(
+                "/api/retention/operations/" + secrets.token_hex(16), json=shorter
+            )
+            self.assertEqual(response.status_code, 409)
+            self.assertIn(
+                "cleanup" if FORMAT3 else "Confirm", response.json()["detail"]
+            )
+            if FORMAT3:  # Other retention actions wait for their format 3 writer, before any side effect.
+                response = client.post(
+                    "/api/retention/operations/" + secrets.token_hex(16),
+                    json=dict(action="queue-discard", item_id=saved["id"]),
+                )
+                self.assertEqual(
+                    response.json()["detail"],
+                    "This retention operation needs a format 3 writer.",
+                )
+                self.assertEqual(
+                    client.post(path, json=dict(body, action=["settings"])).status_code,
+                    409,
+                )
+            self.assertEqual(self.head(), head)
+            current = client.app.state.drafts.get(saved["id"])
+            self.assertEqual(
+                (
+                    current["state"],
+                    current.get("trashed_at"),
+                    current.get("discard_requested"),
+                ),
+                ("editing", None, None),
+            )
+
+    def test_settings_preview_immediate_effects_and_permanent_removal(self):
+        e = self.add()
+        out = self.delete(e)
+        self.now += timedelta(days=2)
+        values = dict(delete_days=14, trash_days=1, saved_hours=12)
+        preview = self.service.preview(values)
+        self.assertEqual(preview["remove_now"][0]["id"], out["item_id"])
+        with self.assertRaisesRegex(ValueError, "Confirm"):
+            self.op("settings", limits=values)
+        self.assertEqual(self.service.listing()["items"][0]["id"], out["item_id"])
+        saved = self.drafts.create("Fictional saved words")
+        self.now += timedelta(hours=13)
+        with self.assertRaisesRegex(ValueError, "Confirm"):
+            self.op(
+                "settings",
+                limits=values,
+                confirmation_token=preview["confirmation_token"],
+            )
+        preview = self.service.preview(values)
+        self.assertEqual(
+            [item["id"] for item in preview["move_to_trash"]], [saved["id"]]
+        )
+        self.op(
+            "settings", limits=values, confirmation_token=preview["confirmation_token"]
+        )
+        self.assertEqual(
+            [item["id"] for item in self.service.listing()["items"]], [saved["id"]]
+        )
+        self.assertEqual(read_manifest(self.ledger)["retention"], values)
+        self.assertTrue(clean(self.ledger))
+
+    @format2_only("format2-transaction")
     def test_time_limits_acknowledge_commit_when_forced_sweep_loses_the_lock(self):
         self.now -= timedelta(hours=18)
-        draft = self.drafts.create('Fictional saved words')
+        draft = self.drafts.create("Fictional saved words")
         values = dict(delete_days=7, trash_days=7, saved_hours=12)
         with self.client(worker=False) as client:
             service = client.app.state.retention
             sweep, expired = service.sweep, service.expired_saved
             with ExitStack() as holder:
+
                 def hold_after_check(*args, **kwargs):
                     items = expired(*args, **kwargs)
-                    holder.enter_context(external_locks(self.ledger / '.lock'))
+                    holder.enter_context(external_locks(self.ledger / ".lock"))
                     return items
+
                 def forced(*args, **kwargs):
-                    with patch.object(service, 'expired_saved', side_effect=hold_after_check):
+                    with patch.object(
+                        service, "expired_saved", side_effect=hold_after_check
+                    ):
                         return sweep(*args, **kwargs)
-                preview = client.post('/api/settings/retention-preview', json=values).json()
-                path = '/api/retention/operations/' + secrets.token_hex(16)
-                body = dict(action='settings', limits=values, confirmation_token=preview['confirmation_token'])
-                with patch.object(service, 'sweep', side_effect=forced):
+
+                preview = client.post(
+                    "/api/settings/retention-preview", json=values
+                ).json()
+                path = "/api/retention/operations/" + secrets.token_hex(16)
+                body = dict(
+                    action="settings",
+                    limits=values,
+                    confirmation_token=preview["confirmation_token"],
+                )
+                with patch.object(service, "sweep", side_effect=forced):
                     response = client.post(path, json=body)
                 self.assertEqual(response.status_code, 200, response.text)
-                self.assertEqual(response.json()['limits'], values)
-                self.assertFalse(service.drafts.get(draft['id']).get('trashed_at'))
-            self.assertTrue(client.post(path, json=body).json()['replayed'])
+                self.assertEqual(response.json()["limits"], values)
+                self.assertFalse(service.drafts.get(draft["id"]).get("trashed_at"))
+            self.assertTrue(client.post(path, json=body).json()["replayed"])
             service.next_sweep = 0
             service.sweep()
-            self.assertTrue(service.drafts.get(draft['id'], include_discarded=True)['trashed_at'])
+            self.assertTrue(
+                service.drafts.get(draft["id"], include_discarded=True)["trashed_at"]
+            )
 
     def test_sweep_thirty_second_clock_and_saved_then_trash_deadlines(self):
-        d=self.drafts.create('Willow saved words')
-        self.now+=timedelta(hours=24)
-        with patch('retention_service.time.monotonic',return_value=100), patch.object(self.service.history,'refresh',side_effect=AssertionError('Expiry must not traverse addition history')):
+        d = self.drafts.create("Willow saved words")
+        self.now += timedelta(hours=24)
+        with (
+            patch("retention_service.time.monotonic", return_value=100),
+            patch.object(
+                self.service.history,
+                "refresh",
+                side_effect=AssertionError("Expiry must not traverse addition history"),
+            ),
+        ):
             self.service.sweep()
-        self.assertTrue(self.drafts.get(d['id'],include_discarded=True)['trashed_at'])
-        self.now+=timedelta(days=7)
-        with patch('retention_service.time.monotonic',return_value=129.999):
+        self.assertTrue(self.drafts.get(d["id"], include_discarded=True)["trashed_at"])
+        self.now += timedelta(days=7)
+        with patch("retention_service.time.monotonic", return_value=129.999):
             self.service.sweep()
-        self.assertEqual(len(self.service.listing()['items']),1)
-        with patch('retention_service.time.monotonic',return_value=130):
+        self.assertEqual(len(self.service.listing()["items"]), 1)
+        with patch("retention_service.time.monotonic", return_value=130):
             self.service.sweep()
-        self.assertEqual(self.service.listing()['items'],[])
+        self.assertEqual(self.service.listing()["items"], [])
         self.assertTrue(clean(self.ledger))
 
     def test_eligibility_refreshes_history_before_using_its_cached_times(self):
-        entry=self.add(); outside=deepcopy(entry);outside['id']='b'*16
-        docs=load(self.ledger);path=self.ledger/f"data/expenses/{entry['date'][:4]}.json"
-        dump(path,[*docs[path],outside]);self.checkpoint('Outside addition for eligibility cache')
-        self.assertIsNone(self.service.history.get(outside['id'],[]))
-        self.assertIsNotNone(self.service.eligibility(outside['id'])['added_at'])
+        entry = self.add()
+        outside = deepcopy(entry)
+        outside["id"] = "b" * 16
+        docs = load(self.ledger)
+        path = self.ledger / f"data/expenses/{entry['date'][:4]}.json"
+        dump(path, [*docs[path], outside])
+        self.checkpoint("Outside addition for eligibility cache")
+        self.assertIsNone(self.service.history.get(outside["id"], []))
+        self.assertIsNotNone(self.service.eligibility(outside["id"])["added_at"])
 
     def test_a_ledger_jj_cannot_read_defers_the_sweep_in_one_line(self):
         # The worker's sweep against a folder that is not a jj repository (as in an
         # agent-check fixture): one warning line naming the command, no traceback.
         from dataclasses import replace
         from worker import Worker
-        plain=self.base/'not-a-repository';plain.mkdir()
-        worker=Worker(self.settings,self.drafts)
-        worker.retention=Retention(replace(self.settings,ledger=plain),self.drafts,lambda:self.now)
-        with self.assertLogs(level='WARNING') as log: worker.sweep_retention()
-        self.assertEqual(len(log.records),1);self.assertIsNone(log.records[0].exc_info)
-        message=log.records[0].getMessage()
-        self.assertTrue(message.startswith(f'Retention sweep deferred: jj -R {plain} diff --summary exited 1: '),message)
-        self.assertIn('no jj repo',message)
+
+        plain = self.base / "not-a-repository"
+        plain.mkdir()
+        worker = Worker(self.settings, self.drafts)
+        worker.retention = Retention(
+            replace(self.settings, ledger=plain), self.drafts, lambda: self.now
+        )
+        with self.assertLogs(level="WARNING") as log:
+            worker.sweep_retention()
+        self.assertEqual(len(log.records), 1)
+        self.assertIsNone(log.records[0].exc_info)
+        message = log.records[0].getMessage()
+        self.assertTrue(
+            message.startswith(
+                f"Retention sweep deferred: jj -R {plain} diff --summary exited 1: "
+            ),
+            message,
+        )
+        self.assertIn("no jj repo", message)
         # Other failures are bugs and keep their traceback.
-        worker.retention=type('Broken',(),{'sweep':lambda self:1/0})()
-        with self.assertLogs(level='ERROR') as log: worker.sweep_retention()
+        worker.retention = type("Broken", (), {"sweep": lambda self: 1 / 0})()
+        with self.assertLogs(level="ERROR") as log:
+            worker.sweep_retention()
         self.assertIsNotNone(log.records[0].exc_info)
 
     def test_saved_statement_restore_uses_shared_preview_and_expiry_limits(self):
         import io
         from pypdf import PdfWriter
         from statements import Statements
-        sessions=Statements(self.settings);self.service.statements=sessions
-        data=io.BytesIO();writer=PdfWriter();writer.add_blank_page(width=200,height=200);writer.write(data)
-        with patch('statements.now',side_effect=lambda:self.now.isoformat()):
-            s=sessions.create(data.getvalue(),'Willow saved statement.pdf');s.update(state='saved',cancelled=True);sessions.put(s)
-            self.op('queue-discard',item_id=s['id']);self.op('queue-restore',item_id=s['id'])
-            self.assertEqual(sessions.get(s['id'])['state'],'saved')
-            self.now+=timedelta(hours=12)
-            values=dict(delete_days=7,trash_days=1,saved_hours=12)
-            preview=self.service.preview(values)
-            self.assertEqual(preview['move_to_trash'],[dict(id=s['id'],description=s['original_name'])])
-            self.op('settings',limits=values,confirmation_token=preview['confirmation_token'])
-            self.assertTrue(sessions.get(s['id'],include_discarded=True)['trashed_at'])
-            self.now+=timedelta(days=1);self.service.sweep(force=True)
-            self.assertEqual(self.service.listing()['items'],[]);self.assertFalse(sessions.folder(s['id']).exists())
+
+        sessions = Statements(self.settings)
+        self.service.statements = sessions
+        data = io.BytesIO()
+        writer = PdfWriter()
+        writer.add_blank_page(width=200, height=200)
+        writer.write(data)
+        with patch("statements.now", side_effect=lambda: self.now.isoformat()):
+            s = sessions.create(data.getvalue(), "Willow saved statement.pdf")
+            s.update(state="saved", cancelled=True)
+            sessions.put(s)
+            self.op("queue-discard", item_id=s["id"])
+            self.op("queue-restore", item_id=s["id"])
+            self.assertEqual(sessions.get(s["id"])["state"], "saved")
+            self.now += timedelta(hours=12)
+            values = dict(delete_days=7, trash_days=1, saved_hours=12)
+            preview = self.service.preview(values)
+            self.assertEqual(
+                preview["move_to_trash"],
+                [dict(id=s["id"], description=s["original_name"])],
+            )
+            self.op(
+                "settings",
+                limits=values,
+                confirmation_token=preview["confirmation_token"],
+            )
+            self.assertTrue(sessions.get(s["id"], include_discarded=True)["trashed_at"])
+            self.now += timedelta(days=1)
+            self.service.sweep(force=True)
+            self.assertEqual(self.service.listing()["items"], [])
+            self.assertFalse(sessions.folder(s["id"]).exists())
         self.assertTrue(clean(self.ledger))
 
     def test_restored_queue_words_can_be_saved_without_old_payment_authority(self):
-        d=self.drafts.create('Willow restored words')
-        d.update(state='failed',finished_by=dict(actor='user',reason='correction'),account_consent={},usual_request={'old':True})
-        self.drafts.put(d);self.op('queue-discard',item_id=d['id']);self.op('queue-restore',item_id=d['id'])
-        restored=self.drafts.get(d['id']);self.assertEqual(restored['state'],'editing')
-        for key in ('finished_by','account_consent','usual_payment','usual_request','refusal','correction'):self.assertNotIn(key,restored)
-        restored.update(state='working',saved_at=self.now.isoformat());self.drafts.put(restored)
+        d = self.drafts.create("Willow restored words")
+        d.update(
+            state="failed",
+            finished_by=dict(actor="user", reason="correction"),
+            account_consent={},
+            usual_request={"old": True},
+        )
+        self.drafts.put(d)
+        self.op("queue-discard", item_id=d["id"])
+        self.op("queue-restore", item_id=d["id"])
+        restored = self.drafts.get(d["id"])
+        self.assertEqual(restored["state"], "editing")
+        for key in (
+            "finished_by",
+            "account_consent",
+            "usual_payment",
+            "usual_request",
+            "refusal",
+            "correction",
+        ):
+            self.assertNotIn(key, restored)
+        restored.update(state="working", saved_at=self.now.isoformat())
+        self.drafts.put(restored)
         from ledger_lock import ledger_lock
-        answer=ready(new=False);answer['attachment-names']=[]
-        with ledger_lock(self.ledger) as fd: result=Transaction(self.settings,self.drafts,restored).apply(answer,fd)
-        self.assertTrue(result['entry_id']);self.assertTrue(clean(self.ledger))
 
-    @format2_only('r4-retention')
+        answer = ready(new=False)
+        answer["attachment-names"] = []
+        with ledger_lock(self.ledger) as fd:
+            result = Transaction(self.settings, self.drafts, restored).apply(answer, fd)
+        self.assertTrue(result["entry_id"])
+        self.assertTrue(clean(self.ledger))
+
+    @format2_only("r4-retention")
     def test_delete_and_restore_queue_behind_an_inflight_checked_save(self):
         import threading
         from concurrent.futures import ThreadPoolExecutor
         from ledger_lock import ledger_lock
-        entry=self.add()
+
+        entry = self.add()
         with self.client() as client, ThreadPoolExecutor(max_workers=2) as pool:
-            worker=client.app.state.worker
-            for action in ('delete','restore'):
-                entered=threading.Event();release=threading.Event();queued=threading.Event()
+            worker = client.app.state.worker
+            for action in ("delete", "restore"):
+                entered = threading.Event()
+                release = threading.Event()
+                queued = threading.Event()
+
                 class Calls(list):
-                    def append(self,job):super().append(job);queued.set()
-                worker.calls=Calls()
+                    def append(self, job):
+                        super().append(job)
+                        queued.set()
+
+                worker.calls = Calls()
+
                 def save():
-                    entered.set();self.assertTrue(release.wait(30))
-                    d=self.drafts.create('Willow concurrent payment');d.update(state='working',saved_at=self.now.isoformat());self.drafts.put(d)
-                    answer=ready(new=False);answer['attachment-names']=[]
-                    with ledger_lock(self.ledger) as fd: result=Transaction(self.settings,self.drafts,d).apply(answer,fd)
-                    self.drafts.completed(d,result);return result
-                saving=pool.submit(worker.call,save)
+                    entered.set()
+                    self.assertTrue(release.wait(30))
+                    d = self.drafts.create("Willow concurrent payment")
+                    d.update(state="working", saved_at=self.now.isoformat())
+                    self.drafts.put(d)
+                    answer = ready(new=False)
+                    answer["attachment-names"] = []
+                    with ledger_lock(self.ledger) as fd:
+                        result = Transaction(self.settings, self.drafts, d).apply(
+                            answer, fd
+                        )
+                    self.drafts.completed(d, result)
+                    return result
+
+                saving = pool.submit(worker.call, save)
                 try:
-                    self.assertTrue(entered.wait(30));queued.clear()
-                    body=dict(action=action,entry_id=entry['id'],version=entry_hash(entry)) if action=='delete' else dict(action=action,item_id=removed)
-                    acting=pool.submit(client.post,'/api/retention/operations/'+secrets.token_hex(16),json=body)
-                    self.assertTrue(queued.wait(30));self.assertFalse(acting.done(),'The action must wait for the earlier checked save')
-                    self.assertEqual(any(e['id']==entry['id'] for e in entries(load(self.ledger))),action=='delete')
-                finally:release.set()
-                saved=saving.result(30);response=acting.result(30);self.assertEqual(response.status_code,200,response.text)
-                if action=='delete':removed=response.json()['item_id']
-                self.assertTrue(any(e['id']==saved['entry_id'] for e in entries(load(self.ledger))))
-                self.assertEqual(any(e['id']==entry['id'] for e in entries(load(self.ledger))),action=='restore')
+                    self.assertTrue(entered.wait(30))
+                    queued.clear()
+                    body = (
+                        dict(
+                            action=action,
+                            entry_id=entry["id"],
+                            version=entry_hash(entry),
+                        )
+                        if action == "delete"
+                        else dict(action=action, item_id=removed)
+                    )
+                    acting = pool.submit(
+                        client.post,
+                        "/api/retention/operations/" + secrets.token_hex(16),
+                        json=body,
+                    )
+                    self.assertTrue(queued.wait(30))
+                    self.assertFalse(
+                        acting.done(),
+                        "The action must wait for the earlier checked save",
+                    )
+                    self.assertEqual(
+                        any(e["id"] == entry["id"] for e in entries(load(self.ledger))),
+                        action == "delete",
+                    )
+                finally:
+                    release.set()
+                saved = saving.result(30)
+                response = acting.result(30)
+                self.assertEqual(response.status_code, 200, response.text)
+                if action == "delete":
+                    removed = response.json()["item_id"]
+                self.assertTrue(
+                    any(
+                        e["id"] == saved["entry_id"] for e in entries(load(self.ledger))
+                    )
+                )
+                self.assertEqual(
+                    any(e["id"] == entry["id"] for e in entries(load(self.ledger))),
+                    action == "restore",
+                )
         self.assertTrue(clean(self.ledger))
 
     def test_shared_files_stay_and_restore_refused_has_audit_commit(self):
-        e=self.add(source='Bills/2026-10-29/shared.txt');other=deepcopy(e);other['id']='c'*16;other['description']='Another fictional meal';dump(self.ledger/'data/expenses/2026.json',[e,other]);self.checkpoint('Share fictional evidence')
-        out=self.delete(e);self.assertTrue((self.ledger/e['evidence'][0]).exists());self.assertEqual(self.service.listing()['items'][0]['files'],e['evidence'])
-        metadata=load(self.ledger)[self.ledger/'data/accounts.json'];metadata['accounts'][e['postings'][1]['account']]['kind']='bank';dump(self.ledger/'data/accounts.json',metadata)
-        assertion=store_entry('b'*16,'2026-10-31','Monthly confirmed balance',[posting(e['postings'][1]['account'],'0.00',e['postings'][1]['commodity'],**{'assert':dict(amount=other['postings'][1]['amount'],commodity=e['postings'][1]['commodity'])})])
-        dump(self.ledger/'data/expenses/2026.json',[other,assertion]);self.checkpoint('Confirm remaining balance')
-        result=self.op('restore',item_id=out['item_id']);self.assertTrue(result['refused']);self.assertEqual(records(self.ledger)[-1]['retention_action'],'restore-refused');self.assertTrue(clean(self.ledger))
+        e = self.add(source="Bills/2026-10-29/shared.txt")
+        other = deepcopy(e)
+        other["id"] = "c" * 16
+        other["description"] = "Another fictional meal"
+        dump(self.ledger / "data/expenses/2026.json", [e, other])
+        self.checkpoint("Share fictional evidence")
+        out = self.delete(e)
+        self.assertTrue((self.ledger / e["evidence"][0]).exists())
+        self.assertEqual(self.service.listing()["items"][0]["files"], e["evidence"])
+        metadata = load(self.ledger)[self.ledger / "data/accounts.json"]
+        metadata["accounts"][e["postings"][1]["account"]]["kind"] = "bank"
+        dump(self.ledger / "data/accounts.json", metadata)
+        assertion = store_entry(
+            "b" * 16,
+            "2026-10-31",
+            "Monthly confirmed balance",
+            [
+                posting(
+                    e["postings"][1]["account"],
+                    "0.00",
+                    e["postings"][1]["commodity"],
+                    **{
+                        "assert": dict(
+                            amount=other["postings"][1]["amount"],
+                            commodity=e["postings"][1]["commodity"],
+                        )
+                    },
+                )
+            ],
+        )
+        dump(self.ledger / "data/expenses/2026.json", [other, assertion])
+        self.checkpoint("Confirm remaining balance")
+        result = self.op("restore", item_id=out["item_id"])
+        self.assertTrue(result["refused"])
+        self.assertEqual(
+            records(self.ledger)[-1]["retention_action"], "restore-refused"
+        )
+        self.assertTrue(clean(self.ledger))
 
     def test_rollback_and_restart_after_commit_before_receipt(self):
-        e=self.add();before=(self.ledger/'data/expenses/2026.json').read_bytes()
-        with patch.object(Transaction,'verified_commit',side_effect=RuntimeError('injected retention failure')):
-            with self.assertRaisesRegex(RuntimeError,'injected'):self.delete(e)
-        self.assertEqual((self.ledger/'data/expenses/2026.json').read_bytes(),before);self.assertTrue(clean(self.ledger))
-        original=Transaction.publish
+        e = self.add()
+        before = (self.ledger / "data/expenses/2026.json").read_bytes()
+        with patch.object(
+            Transaction,
+            "verified_commit",
+            side_effect=RuntimeError("injected retention failure"),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "injected"):
+                self.delete(e)
+        self.assertEqual((self.ledger / "data/expenses/2026.json").read_bytes(), before)
+        self.assertTrue(clean(self.ledger))
+        original = Transaction.publish
         # Real publication/commit, followed by process loss before runtime work.
-        with patch.object(self.service,'runtime',side_effect=RuntimeError('restart boundary')):
-            with self.assertRaisesRegex(RuntimeError,'restart boundary'):self.delete(e)
-        replacement=Retention(self.settings,self.drafts,lambda:self.now);replacement.sweep(force=True);self.assertEqual(len(replacement.listing()['items']),1);self.assertTrue(clean(self.ledger))
+        with patch.object(
+            self.service, "runtime", side_effect=RuntimeError("restart boundary")
+        ):
+            with self.assertRaisesRegex(RuntimeError, "restart boundary"):
+                self.delete(e)
+        replacement = Retention(self.settings, self.drafts, lambda: self.now)
+        replacement.sweep(force=True)
+        self.assertEqual(len(replacement.listing()["items"]), 1)
+        self.assertTrue(clean(self.ledger))
 
 
 from ledger_manifest import read_manifest
 
+
 class RetentionPaymentTests(Fixture):
     from test_varying import VaryingTests as _varying
-    seed=_varying.seed
-    usual=_varying.usual
-    rule=_varying.rule
+
+    seed = _varying.seed
+    usual = _varying.usual
+    rule = _varying.rule
 
     def test_varying_recompute_delete_restore_and_paid_bill(self):
-        for bill in (False,True):
+        for bill in (False, True):
             with self.subTest(bill=bill):
-                r=self.seed(bill=bill)
+                r = self.seed(bill=bill)
                 if bill:
-                    source='Bills/2026-11-01/Willow-bill.txt';(self.ledger/source).parent.mkdir(parents=True,exist_ok=True);(self.ledger/source).write_text('Fictional unpaid bill')
-                    r['bill']['evidence']=[source];dump(self.ledger/'data/forecast.json',[r]);self.checkpoint('File fictional bill evidence')
-                drafts,d,result=self.usual(**({} if bill else dict(amount='120.00')))
-                after=deepcopy(self.rule());service=Retention(self.settings,drafts)
-                entry=next(e for e in entries(load(self.ledger)) if e['id']==result['entry_id'])
+                    source = "Bills/2026-11-01/Willow-bill.txt"
+                    (self.ledger / source).parent.mkdir(parents=True, exist_ok=True)
+                    (self.ledger / source).write_text("Fictional unpaid bill")
+                    r["bill"]["evidence"] = [source]
+                    dump(self.ledger / "data/forecast.json", [r])
+                    self.checkpoint("File fictional bill evidence")
+                drafts, d, result = self.usual(
+                    **({} if bill else dict(amount="120.00"))
+                )
+                after = deepcopy(self.rule())
+                service = Retention(self.settings, drafts)
+                entry = next(
+                    e
+                    for e in entries(load(self.ledger))
+                    if e["id"] == result["entry_id"]
+                )
                 if bill:
-                    status=service.eligibility(entry['id']);self.assertNotIn(source,status['files']);self.assertIn(source,[f['path'] for f in status['kept']])
-                removed=service.operate(secrets.token_hex(16),dict(action='delete',entry_id=entry['id'],version=entry_hash(entry)))
-                self.assertEqual(self.rule()['postings'][0]['amount'],'110.00');self.assertEqual(self.rule()['date'],entry['rule']['occurrence'])
-                if bill:self.assertEqual(self.rule()['bill'],r['bill']);self.assertTrue((self.ledger/source).is_file())
-                service.operate(secrets.token_hex(16),dict(action='restore',item_id=removed['item_id']))
-                self.assertEqual(self.rule(),after);self.assertEqual(next(e for e in entries(load(self.ledger)) if e['id']==entry['id']),entry)
+                    status = service.eligibility(entry["id"])
+                    self.assertNotIn(source, status["files"])
+                    self.assertIn(source, [f["path"] for f in status["kept"]])
+                removed = service.operate(
+                    secrets.token_hex(16),
+                    dict(
+                        action="delete", entry_id=entry["id"], version=entry_hash(entry)
+                    ),
+                )
+                self.assertEqual(self.rule()["postings"][0]["amount"], "110.00")
+                self.assertEqual(self.rule()["date"], entry["rule"]["occurrence"])
+                if bill:
+                    self.assertEqual(self.rule()["bill"], r["bill"])
+                    self.assertTrue((self.ledger / source).is_file())
+                service.operate(
+                    secrets.token_hex(16),
+                    dict(action="restore", item_id=removed["item_id"]),
+                )
+                self.assertEqual(self.rule(), after)
+                self.assertEqual(
+                    next(
+                        e for e in entries(load(self.ledger)) if e["id"] == entry["id"]
+                    ),
+                    entry,
+                )
 
     def test_old_payment_undo_operation_is_gone(self):
         self.seed()
         from rules_service import operate
-        with self.assertRaises(ValueError):operate(self.settings,secrets.token_hex(16),dict(action='undone'))
+
+        with self.assertRaises(ValueError):
+            operate(self.settings, secrets.token_hex(16), dict(action="undone"))
         with self.client(worker=False) as client:
-            response = client.post('/api/rules/undo', json={})
+            response = client.post("/api/rules/undo", json={})
             self.assertGreaterEqual(response.status_code, 400, response.text)
 
 
-class ReceiptFactTests(__import__('unittest').TestCase):
+class ReceiptFactTests(__import__("unittest").TestCase):
     def test_unparseable_facts_become_unknown_without_losing_reading(self):
         from receipts import validate_reading
-        for raw,expected in [('2026-10-29','2026-10-29'),('29/10/2026','2026-10-29'),('10-29-2026','2026-10-29'),('04/05/2026',None),('29 October 2026',None),('garbage',None),('2026-02-30',None)]:
+
+        for raw, expected in [
+            ("2026-10-29", "2026-10-29"),
+            ("29/10/2026", "2026-10-29"),
+            ("10-29-2026", "2026-10-29"),
+            ("04/05/2026", None),
+            ("29 October 2026", None),
+            ("garbage", None),
+            ("2026-02-30", None),
+        ]:
             with self.subTest(raw=raw):
-                answer=dict(date=raw,amount='not money',payment_datetime='no time',notes=['Keep this detail'])
-                validate_reading(answer);self.assertEqual(answer['date'],expected);self.assertIsNone(answer['amount']);self.assertIsNone(answer['payment_datetime']);self.assertIn('Keep this detail',answer['notes'])
-                if expected is None:self.assertIn('Receipt date not understood: '+raw,answer['notes'])
-        for locale,expected in [('en-GB','2026-05-04'),('en-US','2026-04-05')]:
-            answer=dict(date='04/05/2026',amount='12.34',payment_datetime=None,notes=[]);validate_reading(answer,locale);self.assertEqual(answer['date'],expected);self.assertEqual(answer['amount'],'12.34')
+                answer = dict(
+                    date=raw,
+                    amount="not money",
+                    payment_datetime="no time",
+                    notes=["Keep this detail"],
+                )
+                validate_reading(answer)
+                self.assertEqual(answer["date"], expected)
+                self.assertIsNone(answer["amount"])
+                self.assertIsNone(answer["payment_datetime"])
+                self.assertIn("Keep this detail", answer["notes"])
+                if expected is None:
+                    self.assertIn(
+                        "Receipt date not understood: " + raw, answer["notes"]
+                    )
+        for locale, expected in [("en-GB", "2026-05-04"), ("en-US", "2026-04-05")]:
+            answer = dict(
+                date="04/05/2026", amount="12.34", payment_datetime=None, notes=[]
+            )
+            validate_reading(answer, locale)
+            self.assertEqual(answer["date"], expected)
+            self.assertEqual(answer["amount"], "12.34")
+
 
 class ReceiptCancellationTests(Fixture):
     def setUp(self):
-        super().setUp();self.now=datetime.now(timezone.utc);self.drafts=Drafts(self.ledger);self.service=Retention(self.settings,self.drafts,lambda:self.now)
-    add=RetentionTests.add
-    op=RetentionTests.op
-    delete=RetentionTests.delete
+        super().setUp()
+        self.now = datetime.now(timezone.utc)
+        self.drafts = Drafts(self.ledger)
+        self.service = Retention(self.settings, self.drafts, lambda: self.now)
+
+    add = RetentionTests.add
+    op = RetentionTests.op
+    delete = RetentionTests.delete
+
     def test_reading_cannot_apply_after_entry_removed(self):
         import threading
         from worker import Worker
         from receipts import read
-        e=self.add(source='Bills/2026-10-29/reading.txt')
-        d=next(d for d in self.drafts.all() if d.get('result',{}).get('entry_id')==e['id'])
-        d['receipt_reading']=dict(state='queued',queued_at=self.now.isoformat(),sources=e['evidence'],entry_id=e['id']);self.drafts.put(d)
-        worker=Worker(self.settings,self.drafts);entered=threading.Event();release=threading.Event();failures=[]
-        def fake(*args,**kwargs):
-            entered.set();self.assertTrue(release.wait(30))
-            return dict(read_ok=True,date=None,amount=None,currency=None,paying_account=None,payment_datetime=None,payee=None,references=[],notes=['Late receipt note must not apply']),{}
+
+        e = self.add(source="Bills/2026-10-29/reading.txt")
+        d = next(
+            d
+            for d in self.drafts.all()
+            if d.get("result", {}).get("entry_id") == e["id"]
+        )
+        d["receipt_reading"] = dict(
+            state="queued",
+            queued_at=self.now.isoformat(),
+            sources=e["evidence"],
+            entry_id=e["id"],
+        )
+        self.drafts.put(d)
+        worker = Worker(self.settings, self.drafts)
+        entered = threading.Event()
+        release = threading.Event()
+        failures = []
+
+        def fake(*args, **kwargs):
+            entered.set()
+            self.assertTrue(release.wait(30))
+            return dict(
+                read_ok=True,
+                date=None,
+                amount=None,
+                currency=None,
+                paying_account=None,
+                payment_datetime=None,
+                payee=None,
+                references=[],
+                notes=["Late receipt note must not apply"],
+            ), {}
+
         def run():
-            try:read(worker,d)
-            except Exception as exc:failures.append(exc)
-        with patch('agent.run',side_effect=fake):
-            thread=threading.Thread(target=run);thread.start()
             try:
-                self.assertTrue(entered.wait(30));self.delete(e)
-            finally:release.set();thread.join(30)
-        self.assertFalse(thread.is_alive());self.assertEqual(failures,[]);self.assertEqual(entries(load(self.ledger)),[]);self.assertEqual(self.drafts.get(d['id'])['receipt_reading']['state'],'cancelled')
-        self.assertFalse(any(r['kind']=='correction' for r in records(self.ledger)))
+                read(worker, d)
+            except Exception as exc:
+                failures.append(exc)
+
+        with patch("agent.run", side_effect=fake):
+            thread = threading.Thread(target=run)
+            thread.start()
+            try:
+                self.assertTrue(entered.wait(30))
+                self.delete(e)
+            finally:
+                release.set()
+                thread.join(30)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(failures, [])
+        self.assertEqual(entries(load(self.ledger)), [])
+        self.assertEqual(
+            self.drafts.get(d["id"])["receipt_reading"]["state"], "cancelled"
+        )
+        self.assertFalse(any(r["kind"] == "correction" for r in records(self.ledger)))

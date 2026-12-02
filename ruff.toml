@@ -1,6 +1,12 @@
 target-version = "py311"
-line-length = 120
-extend-exclude = ["fixtures/**", "ledger/**", "tmp/**", "review-dashboard/prototypes/**", "vendor", "vendored"]
+extend-exclude = [
+  "fixtures/**",
+  "ledger/**",
+  "tmp/**",
+  "review-dashboard/prototypes/**",
+  "vendor",
+  "vendored",
+]
 
 [lint]
 select = ["F", "E9", "B"]
@@ -8,6 +14,3 @@ select = ["F", "E9", "B"]
 [lint.flake8-bugbear]
 # FastAPI uses these defaults to declare request parameters.
 extend-immutable-calls = ["fastapi.Body", "fastapi.File"]
-
-[format]
-quote-style = "single"

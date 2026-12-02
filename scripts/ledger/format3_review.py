@@ -1,4 +1,5 @@
 """Bound the historical review reads while the source repository is available."""
+
 from hashlib import sha256
 import os
 import shutil
@@ -13,68 +14,120 @@ SOURCE = 25 * 1024 * 1024
 
 
 def diff_files(line):
-    files = 'glob:data/** ~ glob:data/additions/** ~ glob:data/prices/** | glob:Bills/**'
-    if any(change['path'] == 'ledger.json' for change in line.get('paths', [])):
-        files += ' | ledger.json'
+    files = (
+        "glob:data/** ~ glob:data/additions/** ~ glob:data/prices/** | glob:Bills/**"
+    )
+    if any(change["path"] == "ledger.json" for change in line.get("paths", [])):
+        files += " | ledger.json"
     return files
 
 
 def historical_file(root, revision, path):
-    if (not path.startswith('Bills/') or
-            any(p in ('', '.', '..') or '\\' in p or '\0' in p for p in path.split('/'))):
-        return 'unavailable', None
-    prefix = ['env', 'GIT_NO_LAZY_FETCH=1', 'git', '--no-optional-locks',
-              '--git-dir=' + str(root / '.git'), '--literal-pathspecs']
-    listed = bounded_read([*prefix, 'ls-tree', '-rz', '-l', revision, '--', path], root, HISTORY_BYTES)
-    metadata, _, name = listed.rstrip(b'\0').partition(b'\t')
+    if not path.startswith("Bills/") or any(
+        p in ("", ".", "..") or "\\" in p or "\0" in p for p in path.split("/")
+    ):
+        return "unavailable", None
+    prefix = [
+        "env",
+        "GIT_NO_LAZY_FETCH=1",
+        "git",
+        "--no-optional-locks",
+        "--git-dir=" + str(root / ".git"),
+        "--literal-pathspecs",
+    ]
+    listed = bounded_read(
+        [*prefix, "ls-tree", "-rz", "-l", revision, "--", path], root, HISTORY_BYTES
+    )
+    metadata, _, name = listed.rstrip(b"\0").partition(b"\t")
     fields = metadata.split()
-    if name != path.encode() or len(fields) != 4 or fields[0] not in (b'100644', b'100755'):
-        return 'unavailable', None
+    if (
+        name != path.encode()
+        or len(fields) != 4
+        or fields[0] not in (b"100644", b"100755")
+    ):
+        return "unavailable", None
     if int(fields[3]) > SOURCE:
-        return 'oversized', None
-    data = bounded_read([*prefix, 'cat-file', 'blob', fields[2].decode()], root, SOURCE)
-    return ('available', data) if len(data) == int(fields[3]) else ('unavailable', None)
+        return "oversized", None
+    data = bounded_read([*prefix, "cat-file", "blob", fields[2].decode()], root, SOURCE)
+    return ("available", data) if len(data) == int(fields[3]) else ("unavailable", None)
 
 
 def materialize(db, root, candidate, head, events):
-    by_id = {row['id']: row for row in events}
-    revisions = {commit for commit, in db.execute('SELECT commit_id FROM legacy_revisions')}
-    refs = {(head, path) for path, in db.execute("SELECT path FROM evidence_files WHERE path LIKE 'Bills/%'")}
-    refs.update((ref['revision'], ref['path']) for row in events for ref in row.get('evidence_refs', [])
-                if ref['revision'] in revisions)
-    if (root / '.jj').is_dir():
-        for identity, commit in db.execute("SELECT id,resolved_revision FROM audit_events "
-                                           "WHERE kind='change' AND resolved_revision IS NOT NULL"):
+    by_id = {row["id"]: row for row in events}
+    revisions = {
+        commit for (commit,) in db.execute("SELECT commit_id FROM legacy_revisions")
+    }
+    refs = {
+        (head, path)
+        for (path,) in db.execute(
+            "SELECT path FROM evidence_files WHERE path LIKE 'Bills/%'"
+        )
+    }
+    refs.update(
+        (ref["revision"], ref["path"])
+        for row in events
+        for ref in row.get("evidence_refs", [])
+        if ref["revision"] in revisions
+    )
+    if (root / ".jj").is_dir():
+        for identity, commit in db.execute(
+            "SELECT id,resolved_revision FROM audit_events "
+            "WHERE kind='change' AND resolved_revision IS NOT NULL"
+        ):
             line = by_id[identity]
-            for index, parent in db.execute('SELECT position,parent_id FROM legacy_parents '
-                                            'WHERE commit_id=? ORDER BY position', (commit,)):
+            for index, parent in db.execute(
+                "SELECT position,parent_id FROM legacy_parents "
+                "WHERE commit_id=? ORDER BY position",
+                (commit,),
+            ):
                 try:
-                    patch = read_jj(root, 'diff', '--from', parent, '--to', commit, '--git',
-                                    diff_files(line), limit=HISTORY_BYTES)
+                    patch = read_jj(
+                        root,
+                        "diff",
+                        "--from",
+                        parent,
+                        "--to",
+                        commit,
+                        "--git",
+                        diff_files(line),
+                        limit=HISTORY_BYTES,
+                    )
                 except (HistoryUnavailable, UnicodeError):
                     patch = None
-                db.execute('INSERT INTO review_diffs VALUES (?,?,?)', (identity, index, patch))
+                db.execute(
+                    "INSERT INTO review_diffs VALUES (?,?,?)", (identity, index, patch)
+                )
                 if index == 0:
-                    for change in line['paths']:
-                        path, old = change['path'], change.get('source', '')
-                        if path.startswith('Bills/'):
-                            refs.add((parent if change['status'] == 'removed' else commit, path))
-                        if old.startswith('Bills/'):
+                    for change in line["paths"]:
+                        path, old = change["path"], change.get("source", "")
+                        if path.startswith("Bills/"):
+                            refs.add(
+                                (
+                                    parent if change["status"] == "removed" else commit,
+                                    path,
+                                )
+                            )
+                        if old.startswith("Bills/"):
                             refs.add((parent, old))
     for revision, path in sorted(refs):
         try:
             status, data = historical_file(root, revision, path)
         except HistoryUnavailable:
-            status, data = 'unavailable', None
+            status, data = "unavailable", None
         digest = sha256(data).hexdigest() if data is not None else None
         if digest:
-            inserted = db.execute('INSERT OR IGNORE INTO review_objects VALUES (?,?)', (digest, len(data)))
+            inserted = db.execute(
+                "INSERT OR IGNORE INTO review_objects VALUES (?,?)", (digest, len(data))
+            )
             if inserted.rowcount:
                 directory = candidate / REVIEW_OBJECTS
                 directory.mkdir(parents=True, mode=0o700, exist_ok=True)
-                with open(directory / digest, 'xb', opener=private_file) as stream:
+                with open(directory / digest, "xb", opener=private_file) as stream:
                     stream.write(data)
-        db.execute('INSERT INTO review_evidence VALUES (?,?,?,?)', (revision, path, digest, status))
+        db.execute(
+            "INSERT INTO review_evidence VALUES (?,?,?,?)",
+            (revision, path, digest, status),
+        )
 
 
 def private_file(path, flags):
@@ -82,14 +135,16 @@ def private_file(path, flags):
 
 
 def export_objects(db, source, destination):
-    for digest, size in db.execute('SELECT sha256,byte_size FROM review_objects ORDER BY sha256'):
-        relative = REVIEW_OBJECTS + '/' + digest
+    for digest, size in db.execute(
+        "SELECT sha256,byte_size FROM review_objects ORDER BY sha256"
+    ):
+        relative = REVIEW_OBJECTS + "/" + digest
         target = destination / relative
         target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         shutil.copyfile(source / relative, target)
         target.chmod(0o600)
         if file_identity(target) != (digest, size):
-            raise ValueError('Exported review evidence digest differs')
+            raise ValueError("Exported review evidence digest differs")
 
 
 def revision_info(root, audit_id):

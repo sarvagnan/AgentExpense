@@ -7,6 +7,7 @@ and writes it in the canonical layout, so every write is checked and every file
 stays byte-stable. In memory a document is the plain JSON value, in format 2's
 key order. docs/STORE.md describes the shape.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -24,15 +25,28 @@ from typing import Any
 
 # Direct script execution puts this directory on sys.path; share the application helper.
 import sys
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from project_paths import APPLICATION_ROOT, ledger_root
-from ledger_manifest import FrozenFile, activated, ordered_manifest, read_manifest, require_jj_history, require_live  # noqa: F401
+from ledger_manifest import (  # noqa: F401
+    FrozenFile,
+    activated,
+    ordered_manifest,
+    read_manifest,
+    require_jj_history,
+    require_live,
+)
 from pydantic import ValidationError
 import store_models as m
 
 ROOT = ledger_root()
-KINDS = {'accounts.json': 'accounts', 'forecast.json': 'forecast', 'card-statements.json': 'card-statements',
-         'recurring-settings.json': 'recurring-settings', 'trash.json': 'trash'}
+KINDS = {
+    "accounts.json": "accounts",
+    "forecast.json": "forecast",
+    "card-statements.json": "card-statements",
+    "recurring-settings.json": "recurring-settings",
+    "trash.json": "trash",
+}
 
 # A bounded, opt-in model cache owned by the server's save service. It is a leaf
 # lock: no ledger/draft/statement lock is ever acquired while it is held. Keys
@@ -61,20 +75,38 @@ class ModelMemo:
         with self.lock:
             known = self.canonical_values.get(path)
             if known is None or known[0] != raw:
-                known = raw, json.dumps(json.loads(raw), ensure_ascii=False, separators=(',', ':'))
+                known = (
+                    raw,
+                    json.dumps(
+                        json.loads(raw), ensure_ascii=False, separators=(",", ":")
+                    ),
+                )
                 self.canonical_values[path] = known
-            return json.dumps(document, ensure_ascii=False, separators=(',', ':')) == known[1]
+            return (
+                json.dumps(document, ensure_ascii=False, separators=(",", ":"))
+                == known[1]
+            )
 
     def validate(self, model, document, *, entries_model=None):
         if entries_model is None or not isinstance(document, list):
             return model.model_validate(document)
         with self.lock:
-            document_key = (model, hashlib.sha256(json.dumps(document, ensure_ascii=False, separators=(',', ':')).encode()).digest())
+            document_key = (
+                model,
+                hashlib.sha256(
+                    json.dumps(
+                        document, ensure_ascii=False, separators=(",", ":")
+                    ).encode()
+                ).digest(),
+            )
             if document_key in self.documents:
                 return self.documents[document_key]
             retained, values = {}, []
             for row in document:
-                key = (entries_model, json.dumps(row, ensure_ascii=False, separators=(',', ':')))
+                key = (
+                    entries_model,
+                    json.dumps(row, ensure_ascii=False, separators=(",", ":")),
+                )
                 value = self.rows.get(key)
                 if value is None:
                     try:
@@ -86,8 +118,12 @@ class ModelMemo:
                 values.append(value)
             result = model.model_construct(root=values)
             # Keep only the latest version of each ID, plus other year files.
-            changed_ids = {row.get('id') for row in document if isinstance(row, dict)}
-            self.rows = {key: value for key, value in self.rows.items() if getattr(value, 'id', None) not in changed_ids}
+            changed_ids = {row.get("id") for row in document if isinstance(row, dict)}
+            self.rows = {
+                key: value
+                for key, value in self.rows.items()
+                if getattr(value, "id", None) not in changed_ids
+            }
             self.rows.update(retained)
             if len(self.rows) > 200000:
                 self.rows = retained
@@ -122,37 +158,51 @@ def read_bytes(path: Path) -> bytes:
 def read_json(path: Path) -> Any:
     require_live(path)
     try:
-        return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_object)
+        return json.loads(
+            path.read_text(encoding="utf-8"), object_pairs_hook=_unique_object
+        )
     except ValueError as error:
-        if not str(error).startswith('Duplicate JSON key'):
+        if not str(error).startswith("Duplicate JSON key"):
             raise
         # Name the document, as Node does (parseStoreJson).
         path = Path(path)
-        label = path.relative_to(ledger_of(path)) if path.is_relative_to(ledger_of(path)) else path.name
-        raise ValueError(f'{label}: {error}') from None
+        label = (
+            path.relative_to(ledger_of(path))
+            if path.is_relative_to(ledger_of(path))
+            else path.name
+        )
+        raise ValueError(f"{label}: {error}") from None
 
 
 def ledger_of(path: Path) -> Path:
     """The ledger root that holds a store document."""
     path = Path(path)
-    return path.parent if path.name == 'ledger.json' else path.parents[2] if path.parent.name == 'expenses' else path.parents[1]
+    return (
+        path.parent
+        if path.name == "ledger.json"
+        else path.parents[2]
+        if path.parent.name == "expenses"
+        else path.parents[1]
+    )
 
 
 def kind_of(path: Path) -> str | None:
     """Which store document a path is: manifest, a KINDS value, expenses, or None for any other JSON."""
     path = Path(path)
-    if path.name == 'ledger.json':
-        return 'manifest'
-    if path.parent.name == 'expenses' and path.parent.parent.name == 'data':
-        return 'expenses'
-    return KINDS.get(path.name) if path.parent.name == 'data' else None
+    if path.name == "ledger.json":
+        return "manifest"
+    if path.parent.name == "expenses" and path.parent.parent.name == "data":
+        return "expenses"
+    return KINDS.get(path.name) if path.parent.name == "data" else None
 
 
 @lru_cache(maxsize=32)
 def _models(listed: str, texts: tuple[str, ...]) -> m.LedgerModels:
     names = json.loads(listed)
-    extensions = tuple(m.LedgerExtension(name, bool(settings['ask']), text)
-                       for (name, settings), text in zip(names.items(), texts))
+    extensions = tuple(
+        m.LedgerExtension(name, bool(settings["ask"]), text)
+        for (name, settings), text in zip(names.items(), texts)
+    )
     return m.models_for(extensions)
 
 
@@ -161,26 +211,32 @@ def extensions_of(root: Path = ROOT) -> tuple[m.LedgerExtension, ...]:
 
     The format number isn't checked here, so a migration can write a typed store while a
     later format's migration is still to run; ``load`` and ``validate`` check it."""
-    return m.ledger_extensions(root, read_manifest(root, check_format=False).get('extensions') or {})
+    return m.ledger_extensions(
+        root, read_manifest(root, check_format=False).get("extensions") or {}
+    )
 
 
 def ledger_models(root: Path = ROOT) -> m.LedgerModels:
     """The models of one ledger: the core composed with its listed extensions."""
     extensions = extensions_of(root)
-    listed = json.dumps({item.name: {'ask': item.ask} for item in extensions})
+    listed = json.dumps({item.name: {"ask": item.ask} for item in extensions})
     return _models(listed, tuple(item.text for item in extensions))
 
 
 def canonical_model(path: Path, root: Path | None = None):
     """Identity of the definition that decides this document's canonical order."""
-    return ordered_manifest if kind_of(path) == 'manifest' else ledger_models(root or ledger_of(path)).document(kind_of(path))
+    return (
+        ordered_manifest
+        if kind_of(path) == "manifest"
+        else ledger_models(root or ledger_of(path)).document(kind_of(path))
+    )
 
 
 def _error(path: str, error: ValidationError) -> ValueError:
     first = error.errors()[0]
-    where = '.'.join(str(part) for part in first['loc'])
-    more = f' (and {error.error_count() - 1} more)' if error.error_count() > 1 else ''
-    return ValueError(f'{path}:{where}: {first["msg"]}{more}')
+    where = ".".join(str(part) for part in first["loc"])
+    more = f" (and {error.error_count() - 1} more)" if error.error_count() > 1 else ""
+    return ValueError(f"{path}:{where}: {first['msg']}{more}")
 
 
 def check_document(path: Path, value: Any, root: Path | None = None) -> None:
@@ -190,7 +246,12 @@ def check_document(path: Path, value: Any, root: Path | None = None) -> None:
     try:
         models.document(kind_of(path)).model_validate(value)
     except ValidationError as error:
-        raise _error(str(Path(path).relative_to(root)) if Path(path).is_relative_to(root) else Path(path).name, error) from None
+        raise _error(
+            str(Path(path).relative_to(root))
+            if Path(path).is_relative_to(root)
+            else Path(path).name,
+            error,
+        ) from None
 
 
 def canonical_text(value: Any, *, flat: bool = True) -> str:
@@ -199,23 +260,45 @@ def canonical_text(value: Any, *, flat: bool = True) -> str:
     Each posting, and (with ``flat``) each object that holds only plain values,
     sits on one line. A list of strings has one item per line.
     """
+
     def plain(item: Any) -> bool:
         return not isinstance(item, (dict, list)) or not item
 
     def render(item: Any, level: int, compact: bool = False) -> str:
-        if compact or plain(item) or flat and isinstance(item, dict) and all(plain(v) for v in item.values()):
-            return json.dumps(item, ensure_ascii=False, separators=(", ", ": "), allow_nan=False)
+        if (
+            compact
+            or plain(item)
+            or flat
+            and isinstance(item, dict)
+            and all(plain(v) for v in item.values())
+        ):
+            return json.dumps(
+                item, ensure_ascii=False, separators=(", ", ": "), allow_nan=False
+            )
         pad, inner = "  " * level, "  " * (level + 1)
         if isinstance(item, list):
-            return "[\n" + ",\n".join(inner + render(x, level + 1) for x in item) + "\n" + pad + "]"
+            return (
+                "[\n"
+                + ",\n".join(inner + render(x, level + 1) for x in item)
+                + "\n"
+                + pad
+                + "]"
+            )
         parts = []
         for key, val in item.items():
             if key == "postings" and isinstance(val, list) and val:
-                text = "[\n" + ",\n".join("  " * (level + 2) + render(x, 0, True) for x in val) + "\n" + inner + "]"
+                text = (
+                    "[\n"
+                    + ",\n".join("  " * (level + 2) + render(x, 0, True) for x in val)
+                    + "\n"
+                    + inner
+                    + "]"
+                )
             else:
                 text = render(val, level + 1)
             parts.append(inner + json.dumps(key, ensure_ascii=False) + ": " + text)
         return "{\n" + ",\n".join(parts) + "\n" + pad + "}"
+
     return render(value, 0) + "\n"
 
 
@@ -223,7 +306,7 @@ def serialize(path: Path, value: Any, root: Path | None = None) -> str:
     """The canonical bytes of one document, validated and in the model's key order."""
     path = Path(path)
     kind = kind_of(path)
-    if kind == 'manifest':
+    if kind == "manifest":
         return canonical_text(ordered_manifest(value), flat=False)
     if kind is None:
         # Not a store document (a reconciliation record, for example): plain layout, no model.
@@ -233,18 +316,21 @@ def serialize(path: Path, value: Any, root: Path | None = None) -> str:
     try:
         parsed = model.model_validate(value)
     except ValidationError as error:
-        raise _error(str(path.relative_to(root)) if path.is_relative_to(root) else path.name, error) from None
+        raise _error(
+            str(path.relative_to(root)) if path.is_relative_to(root) else path.name,
+            error,
+        ) from None
     return canonical(parsed)
 
 
 def canonical(parsed: Any) -> str:
     """The canonical bytes of a document the models have already validated."""
-    return canonical_text(parsed.model_dump(mode='json', by_alias=True))
+    return canonical_text(parsed.model_dump(mode="json", by_alias=True))
 
 
 def write_text(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f'.{path.name}.{secrets.token_hex(8)}.tmp')
+    temporary = path.with_name(f".{path.name}.{secrets.token_hex(8)}.tmp")
     try:
         temporary.write_text(text, encoding="utf-8")
         if path.exists():
@@ -257,7 +343,9 @@ def write_text(path: Path, text: str) -> None:
 def dump(path: Path, value: Any, root: Path | None = None) -> None:
     """Validate a whole document against its model and write it canonically."""
     path = Path(path)
-    memo = _model_memos.get((root or ledger_of(path)).resolve()) if kind_of(path) else None
+    memo = (
+        _model_memos.get((root or ledger_of(path)).resolve()) if kind_of(path) else None
+    )
     if memo and memo.unchanged(path, value, root=root):
         return  # already validated, canonical and byte-identical; no write
     text = serialize(path, value, root)
@@ -265,24 +353,37 @@ def dump(path: Path, value: Any, root: Path | None = None) -> None:
     if memo is not None:
         # serialize validated this whole document and produced its canonical
         # bytes. Reuse that exact verdict; external byte changes still miss it.
-        memo.canonical_cache[path] = (canonical_model(path, root), text.encode('utf-8'))
+        memo.canonical_cache[path] = (canonical_model(path, root), text.encode("utf-8"))
 
 
 def store_paths(root: Path = ROOT) -> list[Path]:
-    return [root / "data/accounts.json", *sorted((root / "data/expenses").glob("*.json")), root / "data/forecast.json", root / "data/card-statements.json",
-            *([root / 'data/recurring-settings.json'] if (root / 'data/recurring-settings.json').exists() else []),
-            *([root / 'data/trash.json'] if (root / 'data/trash.json').exists() else [])]
+    return [
+        root / "data/accounts.json",
+        *sorted((root / "data/expenses").glob("*.json")),
+        root / "data/forecast.json",
+        root / "data/card-statements.json",
+        *(
+            [root / "data/recurring-settings.json"]
+            if (root / "data/recurring-settings.json").exists()
+            else []
+        ),
+        *([root / "data/trash.json"] if (root / "data/trash.json").exists() else []),
+    ]
 
 
 def settings_paths(root: Path) -> list[Path]:
     """The ledger files that decide how the store is read: ledger.json and the ledger's own extensions."""
-    folder = root / 'extensions'
-    return [root / 'ledger.json', *(sorted(folder.glob('*.json')) if folder.is_dir() else [])]
+    folder = root / "extensions"
+    return [
+        root / "ledger.json",
+        *(sorted(folder.glob("*.json")) if folder.is_dir() else []),
+    ]
 
 
 def copy_settings(source: Path, target: Path) -> None:
     """Copy ledger.json and the ledger's extensions into a scratch ledger."""
     import shutil
+
     for path in settings_paths(source):
         destination = target / path.relative_to(source)
         destination.parent.mkdir(parents=True, exist_ok=True)
@@ -291,7 +392,7 @@ def copy_settings(source: Path, target: Path) -> None:
 
 @lru_cache(maxsize=1)
 def currency_codes() -> frozenset[str]:
-    return frozenset(read_json(APPLICATION_ROOT / 'schema/currencies.json'))
+    return frozenset(read_json(APPLICATION_ROOT / "schema/currencies.json"))
 
 
 # A commodity directive the journal can hold: a symbol, or an amount that shows the symbol's
@@ -299,24 +400,38 @@ def currency_codes() -> frozenset[str]:
 # reads "1.000,00 INR" or "1,000 INR" as declaring "," and then misreads every amount, and it
 # refuses a number without a decimal mark or an unquoted symbol with a digit.
 _SYMBOL = r'"[^"\r\n]+"|[^\s\d"\-.,;]+'
-_STYLE = r'-?\d+(?:,\d+)*\.\d*'
-_DIRECTIVE = re.compile(rf'(?P<alone>{_SYMBOL})|(?P<before>{_SYMBOL}) ?{_STYLE}|{_STYLE} ?(?P<after>{_SYMBOL})')
+_STYLE = r"-?\d+(?:,\d+)*\.\d*"
+_DIRECTIVE = re.compile(
+    rf"(?P<alone>{_SYMBOL})|(?P<before>{_SYMBOL}) ?{_STYLE}|{_STYLE} ?(?P<after>{_SYMBOL})"
+)
 
 
 def bare_symbol(symbol: str) -> bool:
     """A commodity symbol hledger reads unquoted: letters, or currency signs such as $."""
     import unicodedata
-    return bool(symbol) and (symbol.isalpha() or all(unicodedata.category(ch) == 'Sc' for ch in symbol))
+
+    return bool(symbol) and (
+        symbol.isalpha() or all(unicodedata.category(ch) == "Sc" for ch in symbol)
+    )
 
 
 def commodity_symbol(directive: str) -> str:
     """The symbol a commodity directive declares, or ValueError with what to write instead."""
-    found = _DIRECTIVE.fullmatch(directive.strip()) if '\n' not in directive and '\r' not in directive else None
-    symbol = next((value for value in (found.groupdict().values() if found else ()) if value), None)
+    found = (
+        _DIRECTIVE.fullmatch(directive.strip())
+        if "\n" not in directive and "\r" not in directive
+        else None
+    )
+    symbol = next(
+        (value for value in (found.groupdict().values() if found else ()) if value),
+        None,
+    )
     if symbol and (symbol.startswith('"') or bare_symbol(symbol)):
         return symbol.strip('"')
-    raise ValueError(f'Commodity directive {directive!r} must be one symbol (quoted when it holds anything but letters '
-                     'or currency signs), or an amount with "." as its decimal mark, such as 1,000.00 INR')
+    raise ValueError(
+        f"Commodity directive {directive!r} must be one symbol (quoted when it holds anything but letters "
+        'or currency signs), or an amount with "." as its decimal mark, such as 1,000.00 INR'
+    )
 
 
 def commodity_directive(code: str) -> str:
@@ -326,20 +441,32 @@ def commodity_directive(code: str) -> str:
 
 def commodities(declarations: dict) -> set[str]:
     """The declared commodity symbols; ValueError for a directive the journal can't hold."""
-    return {commodity_symbol(directive) for directive in declarations['commodities']}
+    return {commodity_symbol(directive) for directive in declarations["commodities"]}
 
 
 def points_codes(accounts):
-    return {metadata['currency'] for metadata in accounts.values() if metadata.get('kind') == 'points'}
+    return {
+        metadata["currency"]
+        for metadata in accounts.values()
+        if metadata.get("kind") == "points"
+    }
 
 
-def extension_mismatch(documents: dict[Path, Any], root: Path, listed: list[str]) -> None:
+def extension_mismatch(
+    documents: dict[Path, Any], root: Path, listed: list[str]
+) -> None:
     """Entries whose extension groups don't match ledger.json, counted, with what to run."""
     held, differing, names = Counter(), 0, set()
     for path, document in documents.items():
-        items = document if path.parent.name == 'expenses' else [item.get('entry', {}) for item in document] if path.name == 'trash.json' else []
+        items = (
+            document
+            if path.parent.name == "expenses"
+            else [item.get("entry", {}) for item in document]
+            if path.name == "trash.json"
+            else []
+        )
         for entry in items:
-            groups = entry.get('extensions') if isinstance(entry, dict) else None
+            groups = entry.get("extensions") if isinstance(entry, dict) else None
             if not isinstance(groups, dict) or list(groups) == listed:
                 continue
             differing += 1
@@ -348,21 +475,27 @@ def extension_mismatch(documents: dict[Path, Any], root: Path, listed: list[str]
                 held[name] += groups[name] is not None
     for name in sorted(held):
         if held[name]:
-            raise ValueError(f'{held[name]} entries hold values of the extension "{name}", which ledger.json does not list. '
-                             'List it again, or clear those values first.')
+            raise ValueError(
+                f'{held[name]} entries hold values of the extension "{name}", which ledger.json does not list. '
+                "List it again, or clear those values first."
+            )
     if differing:
-        raise ValueError(f'{differing} entries have extension groups that differ from ledger.json; run make extension-update '
-                         'NAME=' + (sorted(names)[0] if names else '<name>'))
+        raise ValueError(
+            f"{differing} entries have extension groups that differ from ledger.json; run make extension-update "
+            "NAME=" + (sorted(names)[0] if names else "<name>")
+        )
 
 
-def validate(documents: dict[Path, Any], root: Path = ROOT, *, manifest=None, models=None) -> dict[Path, Any]:
+def validate(
+    documents: dict[Path, Any], root: Path = ROOT, *, manifest=None, models=None
+) -> dict[Path, Any]:
     """Validate every document against the models, then the checks that span documents.
 
     Returns each document's validated model, so a caller can serialise it (``canonical``)
     without validating it again."""
     manifest = read_manifest(root) if manifest is None else manifest
     models = ledger_models(root) if models is None else models
-    extension_mismatch(documents, root, list(manifest['extensions']))
+    extension_mismatch(documents, root, list(manifest["extensions"]))
     parsed = {}
     for path, document in documents.items():
         if path.name == "ledger.json":
@@ -370,24 +503,39 @@ def validate(documents: dict[Path, Any], root: Path = ROOT, *, manifest=None, mo
         kind = kind_of(path)
         try:
             memo = _model_memos.get(root.resolve())
-            parsed[path] = (memo.validate(models.document(kind), document, entries_model=models.entry if kind == 'expenses' else None)
-                            if memo else models.document(kind).model_validate(document))
+            parsed[path] = (
+                memo.validate(
+                    models.document(kind),
+                    document,
+                    entries_model=models.entry if kind == "expenses" else None,
+                )
+                if memo
+                else models.document(kind).model_validate(document)
+            )
         except ValidationError as error:
             raise _error(str(path.relative_to(root)), error) from None
-    accounts = documents[root / 'data/accounts.json']
+    accounts = documents[root / "data/accounts.json"]
     declared_commodities = commodities(accounts)
-    for name, metadata in accounts['accounts'].items():
-        if metadata.get('currency') and metadata['currency'] not in declared_commodities:
-            raise ValueError(f'{name}: account currency is not a declared commodity')
-    declarations = accounts['accounts']
+    for name, metadata in accounts["accounts"].items():
+        if (
+            metadata.get("currency")
+            and metadata["currency"] not in declared_commodities
+        ):
+            raise ValueError(f"{name}: account currency is not a declared commodity")
+    declarations = accounts["accounts"]
     points = points_codes(declarations)
-    if any(meta.get('kind') != 'points' and meta.get('currency') in points for meta in declarations.values()):
-        raise ValueError('A points code must be distinct from other account commodities')
+    if any(
+        meta.get("kind") != "points" and meta.get("currency") in points
+        for meta in declarations.values()
+    ):
+        raise ValueError(
+            "A points code must be distinct from other account commodities"
+        )
     codes = currency_codes()
     ids: dict[str, Path] = {}
     for path, document in documents.items():
         kind = kind_of(path)
-        if kind in ('manifest', 'accounts', 'recurring-settings', 'trash'):
+        if kind in ("manifest", "accounts", "recurring-settings", "trash"):
             continue
         if kind == "expenses" and not re.fullmatch(r"\d{4}\.json", path.name):
             raise ValueError(f"Not a calendar-year filename: {path.name}")
@@ -401,87 +549,162 @@ def validate(documents: dict[Path, Any], root: Path = ROOT, *, manifest=None, mo
                 if entry["start"] > entry["end"]:
                     raise ValueError(f"{identity}: statement start is after end")
                 if entry["end"] < previous:
-                    raise ValueError(f"{path.name}: statements out of end-date order at {identity}")
+                    raise ValueError(
+                        f"{path.name}: statements out of end-date order at {identity}"
+                    )
                 previous = entry["end"]
                 continue
-            for posting in entry['postings']:
-                metadata = declarations.get(posting['account'], {})
-                currency = metadata.get('currency')
+            for posting in entry["postings"]:
+                metadata = declarations.get(posting["account"], {})
+                currency = metadata.get("currency")
                 if points:
-                    unit = posting['commodity']
-                    cost = posting['cost']
-                    assertion = posting['assert']
-                    if cost and cost['commodity'] in points:
-                        raise ValueError(f'{identity}: points cannot be a cost currency')
+                    unit = posting["commodity"]
+                    cost = posting["cost"]
+                    assertion = posting["assert"]
+                    if cost and cost["commodity"] in points:
+                        raise ValueError(
+                            f"{identity}: points cannot be a cost currency"
+                        )
                     if unit in points:
-                        if kind == 'forecast':
-                            raise ValueError(f'{identity}: recurring rules cannot include points')
-                        quantity = Decimal(posting['amount'])
-                        if quantity != quantity.to_integral_value() or (assertion and Decimal(assertion['amount']) % 1):
-                            raise ValueError(f'{identity}: points postings and balances must use whole points')
-                        if metadata.get('kind') != 'points' and posting['account'] not in (
-                                'Income:Rewards', 'Expenses:Points Expired', 'Equity:Opening Balances'):
-                            raise ValueError(f'{identity}: points must use a points account or its rewards, expiry or opening counterpart')
-                        if cost and (metadata.get('kind') != 'points' or quantity >= 0 or cost['commodity'] not in codes):
-                            raise ValueError(f'{identity}: only outgoing points can have a cost in money')
+                        if kind == "forecast":
+                            raise ValueError(
+                                f"{identity}: recurring rules cannot include points"
+                            )
+                        quantity = Decimal(posting["amount"])
+                        if quantity != quantity.to_integral_value() or (
+                            assertion and Decimal(assertion["amount"]) % 1
+                        ):
+                            raise ValueError(
+                                f"{identity}: points postings and balances must use whole points"
+                            )
+                        if metadata.get("kind") != "points" and posting[
+                            "account"
+                        ] not in (
+                            "Income:Rewards",
+                            "Expenses:Points Expired",
+                            "Equity:Opening Balances",
+                        ):
+                            raise ValueError(
+                                f"{identity}: points must use a points account or its rewards, expiry or opening counterpart"
+                            )
+                        if cost and (
+                            metadata.get("kind") != "points"
+                            or quantity >= 0
+                            or cost["commodity"] not in codes
+                        ):
+                            raise ValueError(
+                                f"{identity}: only outgoing points can have a cost in money"
+                            )
                 if not currency:
                     continue
-                unit_holding = metadata.get('kind') == 'investment' and posting['commodity'] not in codes
-                if posting['commodity'] != currency and not unit_holding:
-                    raise ValueError(f"{identity}: {posting['account']} must use its account currency {currency}, got {posting['commodity']}")
-                if unit_holding and Decimal(posting['amount']) != 0 and (not posting['cost'] or posting['cost']['commodity'] not in codes):
-                    raise ValueError(f"{identity}: investment units need a cost in a currency")
-                assertion = posting['assert']
-                if assertion and assertion['commodity'] != currency and not (
-                        metadata.get('kind') == 'investment' and assertion['commodity'] not in codes):
-                    raise ValueError(f"{identity}: assertion must use its account currency {currency} or investment units")
+                unit_holding = (
+                    metadata.get("kind") == "investment"
+                    and posting["commodity"] not in codes
+                )
+                if posting["commodity"] != currency and not unit_holding:
+                    raise ValueError(
+                        f"{identity}: {posting['account']} must use its account currency {currency}, got {posting['commodity']}"
+                    )
+                if (
+                    unit_holding
+                    and Decimal(posting["amount"]) != 0
+                    and (
+                        not posting["cost"] or posting["cost"]["commodity"] not in codes
+                    )
+                ):
+                    raise ValueError(
+                        f"{identity}: investment units need a cost in a currency"
+                    )
+                assertion = posting["assert"]
+                if (
+                    assertion
+                    and assertion["commodity"] != currency
+                    and not (
+                        metadata.get("kind") == "investment"
+                        and assertion["commodity"] not in codes
+                    )
+                ):
+                    raise ValueError(
+                        f"{identity}: assertion must use its account currency {currency} or investment units"
+                    )
             if kind == "expenses":
                 if entry["date"][:4] != path.stem:
-                    raise ValueError(f"{identity}: date {entry['date']} does not belong in {path.name}")
+                    raise ValueError(
+                        f"{identity}: date {entry['date']} does not belong in {path.name}"
+                    )
                 if entry["date"] < previous:
                     raise ValueError(f"{path.name}: dates out of order at {identity}")
                 previous = entry["date"]
             else:
                 from recurring import occurrence, simple_payment, period_for
-                if occurrence(entry) != entry['date']:
-                    raise ValueError(f'{identity}: schedule.from must agree with anchor-day')
-                if entry['amount'] == 'varies' and not simple_payment(entry, declarations):
-                    raise ValueError(f'{identity}: only simple two-posting payments in one currency can vary')
-                bill = entry['bill']
-                if bill and period_for(entry, bill['occurrence']) != bill['occurrence']:
-                    raise ValueError(f'{identity}: bill must name the current occurrence')
 
-    actual = {e['id']: e for e in entries(documents)}
-    rules = {r['id']: r for r in documents.get(root / 'data/forecast.json', [])}
+                if occurrence(entry) != entry["date"]:
+                    raise ValueError(
+                        f"{identity}: schedule.from must agree with anchor-day"
+                    )
+                if entry["amount"] == "varies" and not simple_payment(
+                    entry, declarations
+                ):
+                    raise ValueError(
+                        f"{identity}: only simple two-posting payments in one currency can vary"
+                    )
+                bill = entry["bill"]
+                if bill and period_for(entry, bill["occurrence"]) != bill["occurrence"]:
+                    raise ValueError(
+                        f"{identity}: bill must name the current occurrence"
+                    )
+
+    actual = {e["id"]: e for e in entries(documents)}
+    rules = {r["id"]: r for r in documents.get(root / "data/forecast.json", [])}
     for identity, entry in actual.items():
-        if entry['rule'] and entry['rule']['id'] not in rules:
-            raise ValueError(f'{identity}: rule link must name an existing rule')
-        for link in entry['possible-duplicate-of']:
-            if link['id'] not in actual:
-                raise ValueError(f'{identity}: duplicate link must name an existing, greater actual entry ID')
-    trash = documents.get(root / 'data/trash.json', [])
-    trashed = {item['entry']['id'] for item in trash}
+        if entry["rule"] and entry["rule"]["id"] not in rules:
+            raise ValueError(f"{identity}: rule link must name an existing rule")
+        for link in entry["possible-duplicate-of"]:
+            if link["id"] not in actual:
+                raise ValueError(
+                    f"{identity}: duplicate link must name an existing, greater actual entry ID"
+                )
+    trash = documents.get(root / "data/trash.json", [])
+    trashed = {item["entry"]["id"] for item in trash}
     if len(trashed) != len(trash) or trashed & actual.keys():
-        raise ValueError('Trash entries must be unique and absent from the ledger')
-    if len({item['id'] for item in trash}) != len(trash):
-        raise ValueError('Trash operation IDs must be unique')
+        raise ValueError("Trash entries must be unique and absent from the ledger")
+    if len({item["id"] for item in trash}) != len(trash):
+        raise ValueError("Trash operation IDs must be unique")
     stored_paths = set()
     for item in trash:
-        originals = [file['original'] for file in item['files']]
-        kept = [file['path'] for file in item['kept']]
-        sources = {source for source in item['entry']['evidence'] if source.startswith('Bills/')}
-        if len(set(originals + kept)) != len(originals + kept) or set(originals + kept) != sources:
-            raise ValueError('Trash evidence must map every Bills source exactly once')
-        for file in item['files']:
-            if not file['stored'].startswith('data/trash-files/' + item['id'] + '/') or '..' in Path(file['original']).parts or file['stored'] in stored_paths:
-                raise ValueError('Trash files must stay inside their operation folder')
-            stored_paths.add(file['stored'])
-        if any('..' in Path(source).parts for source in kept):
-            raise ValueError('Kept Trash evidence must stay inside Bills')
+        originals = [file["original"] for file in item["files"]]
+        kept = [file["path"] for file in item["kept"]]
+        sources = {
+            source
+            for source in item["entry"]["evidence"]
+            if source.startswith("Bills/")
+        }
+        if (
+            len(set(originals + kept)) != len(originals + kept)
+            or set(originals + kept) != sources
+        ):
+            raise ValueError("Trash evidence must map every Bills source exactly once")
+        for file in item["files"]:
+            if (
+                not file["stored"].startswith("data/trash-files/" + item["id"] + "/")
+                or ".." in Path(file["original"]).parts
+                or file["stored"] in stored_paths
+            ):
+                raise ValueError("Trash files must stay inside their operation folder")
+            stored_paths.add(file["stored"])
+        if any(".." in Path(source).parts for source in kept):
+            raise ValueError("Kept Trash evidence must stay inside Bills")
     for rule in rules.values():
-        evidence = [*((rule['origin'] or {}).get('entry-ids', [])), *((rule['removal'] or {}).get('entry-ids', []))]
-        if any(identity not in actual and identity not in trashed for identity in evidence):
-            raise ValueError(f"{rule['id']}: rule evidence must name existing actual entries")
+        evidence = [
+            *((rule["origin"] or {}).get("entry-ids", [])),
+            *((rule["removal"] or {}).get("entry-ids", [])),
+        ]
+        if any(
+            identity not in actual and identity not in trashed for identity in evidence
+        ):
+            raise ValueError(
+                f"{rule['id']}: rule evidence must name existing actual entries"
+            )
     return parsed
 
 
@@ -491,14 +714,17 @@ def load(root: Path = ROOT) -> dict[Path, Any]:
 
 def file_signature(paths):
     """Identify atomic replacements and in-place edits without reading document bodies."""
-    return tuple((path, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
-                 for path in paths for s in [path.stat()])
+    return tuple(
+        (path, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
+        for path in paths
+        for s in [path.stat()]
+    )
 
 
 def store_signature(root: Path, paths=None):
     """The typed store files, manifest and selected extension definitions."""
     paths = store_paths(root) if paths is None else paths
-    return ledger_models(root), file_signature([*paths, root/'ledger.json'])
+    return ledger_models(root), file_signature([*paths, root / "ledger.json"])
 
 
 def load_parsed(root: Path = ROOT) -> tuple[dict[Path, Any], dict[Path, Any]]:
@@ -513,11 +739,17 @@ def load_parsed(root: Path = ROOT) -> tuple[dict[Path, Any], dict[Path, Any]]:
                 _, encoded, parsed = memo.loaded
                 # Isolated mutable values for each caller, from already validated
                 # exact JSON; duplicate keys were checked on the original read.
-                return {Path(path): value for path, value in json.loads(encoded).items()}, parsed
+                return {
+                    Path(path): value for path, value in json.loads(encoded).items()
+                }, parsed
     documents = {path: read_json(path) for path in paths}
     parsed = validate(documents, root)
     if memo and store_signature(root, paths) == stamp:
-        encoded = json.dumps({str(path): value for path, value in documents.items()}, ensure_ascii=False, separators=(',', ':'))
+        encoded = json.dumps(
+            {str(path): value for path, value in documents.items()},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
         with memo.lock:
             memo.loaded = stamp, encoded, parsed
     return documents, parsed
@@ -525,26 +757,62 @@ def load_parsed(root: Path = ROOT) -> tuple[dict[Path, Any], dict[Path, Any]]:
 
 def entries(documents: dict[Path, Any]) -> list[dict[str, Any]]:
     # Sorting only the date preserves the original sequence among same-day entries.
-    return sorted((entry for path, items in documents.items() if path.parent.name == "expenses" for entry in items), key=lambda e: e["date"])
+    return sorted(
+        (
+            entry
+            for path, items in documents.items()
+            if path.parent.name == "expenses"
+            for entry in items
+        ),
+        key=lambda e: e["date"],
+    )
 
 
 def empty_entry(root: Path = ROOT, **values: Any) -> dict[str, Any]:
     """A format 2 entry with every field empty, then ``values`` (by store name, kebab-case)."""
-    entry = {'id': None, 'date': None, 'status': 'confirmed', 'description': None, 'evidence': [], 'statement': None,
-             'references': None, 'classification': None, 'original-amount': None, 'reimbursement': None,
-             'excluded-from-estimate': None, 'extensions': ledger_models(root).empty_extensions(), 'rule': None,
-             'possible-duplicate-of': [], 'notes': [], 'postings': []}
+    entry = {
+        "id": None,
+        "date": None,
+        "status": "confirmed",
+        "description": None,
+        "evidence": [],
+        "statement": None,
+        "references": None,
+        "classification": None,
+        "original-amount": None,
+        "reimbursement": None,
+        "excluded-from-estimate": None,
+        "extensions": ledger_models(root).empty_extensions(),
+        "rule": None,
+        "possible-duplicate-of": [],
+        "notes": [],
+        "postings": [],
+    }
     unknown = set(values) - set(entry)
     if unknown:
-        raise ValueError('Unknown entry fields: ' + ', '.join(sorted(unknown)))
+        raise ValueError("Unknown entry fields: " + ", ".join(sorted(unknown)))
     entry.update(values)
     return entry
 
 
-def posting(account: str, amount: str, commodity: str, *, cost: dict | None = None, assertion: dict | None = None,
-            notes: list[str] | None = None) -> dict[str, Any]:
+def posting(
+    account: str,
+    amount: str,
+    commodity: str,
+    *,
+    cost: dict | None = None,
+    assertion: dict | None = None,
+    notes: list[str] | None = None,
+) -> dict[str, Any]:
     """A format 2 posting with every field present."""
-    return {'account': account, 'amount': amount, 'commodity': commodity, 'cost': cost, 'assert': assertion, 'notes': notes or []}
+    return {
+        "account": account,
+        "amount": amount,
+        "commodity": commodity,
+        "cost": cost,
+        "assert": assertion,
+        "notes": notes or [],
+    }
 
 
 def format_store(root):
@@ -553,11 +821,12 @@ def format_store(root):
     from setup_writes import documents_at, plan_setup
     from write_commands import store_versions
     from write_format2 import WriteInputs
+
     read_manifest(root)
     with ledger_lock(root):
         inputs = WriteInputs(lambda: store_versions(root))
         documents = {path: read_json(path) for path in store_paths(root)}
-        manifest = root / 'ledger.json'
+        manifest = root / "ledger.json"
 
         def persist(candidates):
             validate(candidates, root)
@@ -566,8 +835,13 @@ def format_store(root):
                 dump(path, document, root)
             return len(candidates)
 
-        native = plan_setup(root, 'format', documents | {manifest: read_json(manifest)},
-                            versions=inputs.read, expected=inputs.expected)
+        native = plan_setup(
+            root,
+            "format",
+            documents | {manifest: read_json(manifest)},
+            versions=inputs.read,
+            expected=inputs.expected,
+        )
         if native:
             return native(lambda plan: persist(documents_at(root, plan)))
         for path, document in documents.items():
@@ -580,8 +854,12 @@ def format_store(root):
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--format", action="store_true", help="Rewrite all store files canonically")
-    parser.add_argument("--root", type=Path, default=ROOT, help="Ledger repository root")
+    parser.add_argument(
+        "--format", action="store_true", help="Rewrite all store files canonically"
+    )
+    parser.add_argument(
+        "--root", type=Path, default=ROOT, help="Ledger repository root"
+    )
     args = parser.parse_args()
     if args.format:
         print(f"Formatted {format_store(args.root.resolve())} JSON store files")

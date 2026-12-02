@@ -1,4 +1,5 @@
 """Project locked recurring inputs and route the checked format 2 write."""
+
 import os
 import secrets
 
@@ -8,7 +9,7 @@ from write_format2 import WriteRefusal, log
 
 
 def core_enabled():
-    if os.environ.get('EXPENSES_CORE') == '0':
+    if os.environ.get("EXPENSES_CORE") == "0":
         return False
     try:
         from agentexpense_core import rule_effect
@@ -22,39 +23,62 @@ def ledger_facts(root, documents, actual, *forms, rules=None):
     # word boundaries. Rust determines matches, dates, and financial changes.
     from recurring import words
 
-    accounts = documents[root/'data/accounts.json']['accounts']
+    accounts = documents[root / "data/accounts.json"]["accounts"]
     if rules is None:
-        rules = documents[root/'data/forecast.json']
+        rules = documents[root / "data/forecast.json"]
     vocabulary = {}
     for item in (*actual, *rules, *forms):
         if not isinstance(item, dict):
             continue
-        description = item.get('description')
+        description = item.get("description")
         if isinstance(description, str) and description not in vocabulary:
             vocabulary[description] = sorted(words(description))
-        for posting in item.get('postings', []) if isinstance(item.get('postings'), list) else ():
-            account = posting.get('account') if isinstance(posting, dict) else None
-            if isinstance(account, str) and account.startswith('Expenses:'):
-                tail = account.split(':', 1)[1]
+        for posting in (
+            item.get("postings", []) if isinstance(item.get("postings"), list) else ()
+        ):
+            account = posting.get("account") if isinstance(posting, dict) else None
+            if isinstance(account, str) and account.startswith("Expenses:"):
+                tail = account.split(":", 1)[1]
                 if tail not in vocabulary:
                     vocabulary[tail] = sorted(words(tail))
-    payments = [{key: item[key] for key in ('id', 'date', 'description', 'status', 'rule', 'postings')}
-                for item in actual]
-    return dict(actual=payments, rules=rules, accounts=accounts, words=vocabulary,
-                points=sorted({meta['currency'] for meta in accounts.values() if meta.get('kind') == 'points'}),
-                never_automatic=documents.get(root/'data/recurring-settings.json', {}).get('never-automatic', []))
+    payments = [
+        {
+            key: item[key]
+            for key in ("id", "date", "description", "status", "rule", "postings")
+        }
+        for item in actual
+    ]
+    return dict(
+        actual=payments,
+        rules=rules,
+        accounts=accounts,
+        words=vocabulary,
+        points=sorted(
+            {
+                meta["currency"]
+                for meta in accounts.values()
+                if meta.get("kind") == "points"
+            }
+        ),
+        never_automatic=documents.get(root / "data/recurring-settings.json", {}).get(
+            "never-automatic", []
+        ),
+    )
 
 
 def effect(command, facts, *, fallback=True):
     from agentexpense_core import rule_effect
+
     try:
         outcome, refusal = rule_effect(command, facts, lambda: secrets.token_hex(8))
-        if refusal and refusal['code'] == 'missing_facts':
-            raise RuntimeError(refusal['message'])
+        if refusal and refusal["code"] == "missing_facts":
+            raise RuntimeError(refusal["message"])
     except Exception as error:
         if not fallback:
-            raise RuntimeError('Rust could not plan the recurring payment for this statement') from error
-        log.warning('Rust rule planning fell back to Python (%s)', type(error).__name__)
+            raise RuntimeError(
+                "Rust could not plan the recurring payment for this statement"
+            ) from error
+        log.warning("Rust rule planning fell back to Python (%s)", type(error).__name__)
         return None
     if refusal:
         raise WriteRefusal(refusal)
@@ -62,52 +86,92 @@ def effect(command, facts, *, fallback=True):
 
 
 def apply_effect(outcome, rules, entry):
-    rules[:] = outcome['rules']
-    entry.update(outcome['result']['entry'])
-    return outcome['result']['result']
+    rules[:] = outcome["rules"]
+    entry.update(outcome["result"]["entry"])
+    return outcome["result"]["result"]
 
 
-def addition(root, documents, actual, entry, draft, billing_period, update_rule, *, statement=False, batch=None):
+def addition(
+    root,
+    documents,
+    actual,
+    entry,
+    draft,
+    billing_period,
+    update_rule,
+    *,
+    statement=False,
+    batch=None,
+):
     if not core_enabled():
         return None
     from recurring import SUBSCRIPTION_PERIODS, words
     from rules_service import digest
 
-    text = draft['text']
+    text = draft["text"]
     tokens = words(text)
     if billing_period:
-        cadence = ('month', 3) if billing_period == 'quarter' else (billing_period, 1)
+        cadence = ("month", 3) if billing_period == "quarter" else (billing_period, 1)
     else:
-        cadence = next(((unit, count) for unit, count, pattern in SUBSCRIPTION_PERIODS if pattern.search(text)),
-                       ('month', 1))
+        cadence = next(
+            (
+                (unit, count)
+                for unit, count, pattern in SUBSCRIPTION_PERIODS
+                if pattern.search(text)
+            ),
+            ("month", 1),
+        )
     rules = None
     if batch is not None:
         # Reuse the statement transaction's ordered indices to avoid revisiting
         # unrelated payments on every row.
         rules = batch.matching_rules(entry)
-        accounts = documents[root/'data/accounts.json']['accounts']
-        related = {row['id']: row for rule in rules for row in batch.history(rule, accounts)}
-        actual = sorted(related.values(), key=lambda row: batch.order[row['id']])
+        accounts = documents[root / "data/accounts.json"]["accounts"]
+        related = {
+            row["id"]: row for rule in rules for row in batch.history(rule, accounts)
+        }
+        actual = sorted(related.values(), key=lambda row: batch.order[row["id"]])
     facts = ledger_facts(root, documents, actual, entry, rules=rules)
-    usual = draft.get('usual_payment')
-    rule = next((rule for rule in facts['rules'] if usual and rule['id'] == usual['rule_id']), None)
-    outcome = effect({'addition': dict(entry=entry, today=draft['client_time'][:10], text=text,
-                                       cadence=cadence, typed_words=sorted(tokens), billed_cadence=bool(billing_period), declined=draft.get('declined_rules', []), usual=usual,
-                                       rule_hash_matches=bool(rule and digest(rule) == draft['usual_rule_hash']),
-                                       update_rule=update_rule, statement=statement,
-                                       pending=[identity for identity in related if identity in batch.pending] if batch is not None else [])},
-                     facts, fallback=not statement)
+    usual = draft.get("usual_payment")
+    rule = next(
+        (rule for rule in facts["rules"] if usual and rule["id"] == usual["rule_id"]),
+        None,
+    )
+    outcome = effect(
+        {
+            "addition": dict(
+                entry=entry,
+                today=draft["client_time"][:10],
+                text=text,
+                cadence=cadence,
+                typed_words=sorted(tokens),
+                billed_cadence=bool(billing_period),
+                declined=draft.get("declined_rules", []),
+                usual=usual,
+                rule_hash_matches=bool(
+                    rule and digest(rule) == draft["usual_rule_hash"]
+                ),
+                update_rule=update_rule,
+                statement=statement,
+                pending=[identity for identity in related if identity in batch.pending]
+                if batch is not None
+                else [],
+            )
+        },
+        facts,
+        fallback=not statement,
+    )
     if outcome is None:
         return None
     if batch is None:
-        return apply_effect(outcome, facts['rules'], entry)
-    entry.update(outcome['result']['entry'])
-    if entry['rule']:
-        identity = entry['rule']['id']
-        linked = next(rule for rule in outcome['rules'] if rule['id'] == identity)
-        documents[root/'data/forecast.json'][batch.positions[identity]] = linked
+        return apply_effect(outcome, facts["rules"], entry)
+    entry.update(outcome["result"]["entry"])
+    if entry["rule"]:
+        identity = entry["rule"]["id"]
+        linked = next(rule for rule in outcome["rules"] if rule["id"] == identity)
+        documents[root / "data/forecast.json"][batch.positions[identity]] = linked
         batch.linked(entry, linked)
-    return outcome['result']['result']
+    return outcome["result"]["result"]
 
 
 def correction(root, documents, before, after, lines):
@@ -116,99 +180,217 @@ def correction(root, documents, before, after, lines):
     from rules_service import ignored_entries
 
     facts = ledger_facts(root, documents, entries(documents), before)
-    outcome = effect({'correction': dict(before=before, after=after,
-                                         bill_payments=[r['entry_id'] for r in lines if r['kind']=='rule'
-                                                        and r['rule_action']=='bill-paid' and r.get('entry_id')],
-                                         ignored=sorted(ignored_entries(lines)))}, facts)
+    outcome = effect(
+        {
+            "correction": dict(
+                before=before,
+                after=after,
+                bill_payments=[
+                    r["entry_id"]
+                    for r in lines
+                    if r["kind"] == "rule"
+                    and r["rule_action"] == "bill-paid"
+                    and r.get("entry_id")
+                ],
+                ignored=sorted(ignored_entries(lines)),
+            )
+        },
+        facts,
+    )
     if outcome is not None:
-        return apply_effect(outcome, facts['rules'], after)
+        return apply_effect(outcome, facts["rules"], after)
     return None
 
 
-def operate(tx, documents, actual, rule, body, action_day, client, review, lock_fd, *, clock):
+def operate(
+    tx, documents, actual, rule, body, action_day, client, review, lock_fd, *, clock
+):
     if not core_enabled():
         return None
     from audit import event
     from draft_time import client_context, saved_local
-    from rules_service import AmountCheck, digest, from_entry, prepare_bill, publish_operation, today
+    from rules_service import (
+        AmountCheck,
+        digest,
+        from_entry,
+        prepare_bill,
+        publish_operation,
+        today,
+    )
 
     root, settings, store = tx.root, tx.settings, tx.drafts
-    op_id, request_hash = tx.draft['id'], tx.draft['request_hash']
-    action, rule_id = body.get('action'), body.get('rule_id')
-    stale = bool(body.get('version') and (not rule or digest(rule) != body['version']))
-    form = body.get('rule')
-    if not stale and action == 'made' and not form:
-        form = from_entry(settings, body['entry_id'])['rule'] if body.get('entry_id') else None
+    op_id, request_hash = tx.draft["id"], tx.draft["request_hash"]
+    action, rule_id = body.get("action"), body.get("rule_id")
+    stale = bool(body.get("version") and (not rule or digest(rule) != body["version"]))
+    form = body.get("rule")
+    if not stale and action == "made" and not form:
+        form = (
+            from_entry(settings, body["entry_id"])["rule"]
+            if body.get("entry_id")
+            else None
+        )
     facts = ledger_facts(root, documents, actual, form)
-    used = {row['id'] for value in documents.values() if isinstance(value, list) for row in value} if action == 'made' else set()
-    allocated = [new_id(used)] if not stale and action == 'made' and isinstance(form, dict) and not form.get('id') else []
+    used = (
+        {
+            row["id"]
+            for value in documents.values()
+            if isinstance(value, list)
+            for row in value
+        }
+        if action == "made"
+        else set()
+    )
+    allocated = (
+        [new_id(used)]
+        if not stale
+        and action == "made"
+        and isinstance(form, dict)
+        and not form.get("id")
+        else []
+    )
     suggestion = backfilled = None
-    if not stale and (action == 'backfill' or action == 'removed' and not rule and 'rule' in body and not rule_id):
+    if not stale and (
+        action == "backfill"
+        or action == "removed"
+        and not rule
+        and "rule" in body
+        and not rule_id
+    ):
         evidence = None
-        if action == 'removed':
-            origin = form.get('origin') if isinstance(form, dict) else None
-            evidence = origin.get('entry-ids') if isinstance(origin, dict) else None
+        if action == "removed":
+            origin = form.get("origin") if isinstance(form, dict) else None
+            evidence = origin.get("entry-ids") if isinstance(origin, dict) else None
             if not isinstance(evidence, list):
-                raise ValueError('Supply a current suggestion with its evidence')
-            if not evidence or not any(entry['id'] == evidence[-1] for entry in actual):
-                raise ValueError('The suggestion evidence changed; reload rules')
-        detected = effect({'detect': today(clock)}, facts)
+                raise ValueError("Supply a current suggestion with its evidence")
+            if not evidence or not any(entry["id"] == evidence[-1] for entry in actual):
+                raise ValueError("The suggestion evidence changed; reload rules")
+        detected = effect({"detect": today(clock)}, facts)
         if detected is None:
             return None
-        if action == 'backfill':
-            backfilled = detected['result']['rules']
+        if action == "backfill":
+            backfilled = detected["result"]["rules"]
         else:
-            suggestion = next((item for item in detected['result']['suggestions'] if item['origin']['entry-ids'] == evidence), None)
+            suggestion = next(
+                (
+                    item
+                    for item in detected["result"]["suggestions"]
+                    if item["origin"]["entry-ids"] == evidence
+                ),
+                None,
+            )
             if suggestion is None:
-                raise ValueError('The suggestion changed; reload rules')
+                raise ValueError("The suggestion changed; reload rules")
 
     bill_draft, copies, bill = None, [], None
-    if not stale and action in ('bill-saved', 'bill-removed'):
-        value = body.get('bill')
-        if action == 'bill-saved' and rule and rule['amount'] == 'varies' and not rule['bill']:
-            value, bill_draft, copies, _ = prepare_bill(settings, documents, rule, actual, body,
-                                                      facts=facts, pin_uploads=tx.pin_uploads)
-        bill = dict(value=value, text=bill_draft['text'] if bill_draft else body.get('text', ''),
-                    files=[dict(original_name=file['original_name'], filed_path=source)
-                           for file, source in zip(bill_draft['files'], value['evidence'])] if bill_draft else
-                          [dict(original_name=source, filed_path=source) for source in value['evidence']] if isinstance(value, dict) else [],
-                    copies=copy_facts(root, copies), amount_anyway=body.get('amount_anyway', False))
-        if action == 'bill-saved' and not isinstance(value, dict):
+    if not stale and action in ("bill-saved", "bill-removed"):
+        value = body.get("bill")
+        if (
+            action == "bill-saved"
+            and rule
+            and rule["amount"] == "varies"
+            and not rule["bill"]
+        ):
+            value, bill_draft, copies, _ = prepare_bill(
+                settings,
+                documents,
+                rule,
+                actual,
+                body,
+                facts=facts,
+                pin_uploads=tx.pin_uploads,
+            )
+        bill = dict(
+            value=value,
+            text=bill_draft["text"] if bill_draft else body.get("text", ""),
+            files=[
+                dict(original_name=file["original_name"], filed_path=source)
+                for file, source in zip(bill_draft["files"], value["evidence"])
+            ]
+            if bill_draft
+            else [
+                dict(original_name=source, filed_path=source)
+                for source in value["evidence"]
+            ]
+            if isinstance(value, dict)
+            else [],
+            copies=copy_facts(root, copies),
+            amount_anyway=body.get("amount_anyway", False),
+        )
+        if action == "bill-saved" and not isinstance(value, dict):
             bill = None
 
     def context():
-        record = event('rule')
-        local = bill_draft or {**(client or client_context()), 'created_at': record['time']} if action == 'bill-saved' else None
-        return dict(time=record['time'], audit_id=record['id'], operation_id=op_id, actor='user',
-                    saved_local=saved_local(local) if local else None, new_ids={'rule': allocated})
+        record = event("rule")
+        local = (
+            bill_draft or {**(client or client_context()), "created_at": record["time"]}
+            if action == "bill-saved"
+            else None
+        )
+        return dict(
+            time=record["time"],
+            audit_id=record["id"],
+            operation_id=op_id,
+            actor="user",
+            saved_local=saved_local(local) if local else None,
+            new_ids={"rule": allocated},
+        )
 
     try:
         planned = plan_save(
-            tx, {'operate': dict(action=action or '', rule_id=rule_id, request_hash=request_hash, day=action_day, stale=stale)},
-            context, state=lambda: dict(ledger=facts, form=form, suggestion=suggestion, backfilled=backfilled,
-                                       used_ids=sorted(used), context_fields=client, review=review, bill=bill),
-            documents=lambda: documents, family='rules')
+            tx,
+            {
+                "operate": dict(
+                    action=action or "",
+                    rule_id=rule_id,
+                    request_hash=request_hash,
+                    day=action_day,
+                    stale=stale,
+                )
+            },
+            context,
+            state=lambda: dict(
+                ledger=facts,
+                form=form,
+                suggestion=suggestion,
+                backfilled=backfilled,
+                used_ids=sorted(used),
+                context_fields=client,
+                review=review,
+                bill=bill,
+            ),
+            documents=lambda: documents,
+            family="rules",
+        )
     except WriteRefusal as refusal:
-        if refusal.code == 'amount_check':
+        if refusal.code == "amount_check":
             raise AmountCheck(refusal.details) from None
         raise
     if not planned:
         return None
 
     def publish(plan):
-        result = plan['receipt']['result']
-        if plan['message'] is None:
-            store.put(dict(id=op_id, request_hash=request_hash, committed_result=result))
+        result = plan["receipt"]["result"]
+        if plan["message"] is None:
+            store.put(
+                dict(id=op_id, request_hash=request_hash, committed_result=result)
+            )
             return result
-        updated = {root/path: value for path, value in plan['documents'].items()}
+        updated = {root / path: value for path, value in plan["documents"].items()}
         validate(updated, root)
-        if action == 'edited':
+        if action == "edited":
             from store import commodities
             from strict_check import check_forecast
-            accounts = updated[root/'data/accounts.json']
-            changed = next(item for item in updated[root/'data/forecast.json'] if item['id'] == rule_id)
-            check_forecast([changed], set(accounts['accounts']), commodities(accounts))
+
+            accounts = updated[root / "data/accounts.json"]
+            changed = next(
+                item
+                for item in updated[root / "data/forecast.json"]
+                if item["id"] == rule_id
+            )
+            check_forecast([changed], set(accounts["accounts"]), commodities(accounts))
         copies, _ = evidence_for(root, plan)
-        return publish_operation(tx, updated, plan['audit'][0], result, plan['message'], copies, lock_fd)
+        return publish_operation(
+            tx, updated, plan["audit"][0], result, plan["message"], copies, lock_fd
+        )
 
     return planned(publish)

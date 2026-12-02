@@ -1,104 +1,414 @@
-import {memo,useEffect,useMemo,useRef,useState} from 'react';
-import {dashboard,dataStatus} from '../data';
-import {announce,money,useQueryState,Icon} from '../ui';
-import {plainReason} from '../first-run';
-import {ruleHref} from '../rules';
-import {api,type Draft,isRemoved} from './api';
-import {statementsApi,statementHref,filedHref,type StatementSession} from './statements-api';
-import {readVisit,forgetResult,type VisitResult} from './add-visit';
-import {RuleSaved} from './rule-saved';
-import ReceiptReading from './receipt-reading';
-import {TransactionDetails} from '../dashboard';
-import type {LiveDrafts} from './use-drafts';
-export function draftStatus(d:Draft){return d.receipt_reading?.state==='question'?'Needs an answer':d.state==='added'?(d.result?.outcome==='not_expense'?'Not an expense':d.result?.outcome==='bill'?'Bill saved':'Added'):d.state==='question'?'Needs an answer':d.state==='failed'?'Failed':'Working';}
-export function statementStatus(s:StatementSession){return s.state==='applied'?'Applied':['found','review'].includes(s.state)?'Needs decisions':s.state==='applying'?'Applying':s.state==='agent_waiting'?'Waiting for agent':s.state==='reading'?'Reading':s.state==='already_filed'?'Already filed':['locked','account_needed','currency_mismatch'].includes(s.state)?'Needs an answer':'Failed';}
-export function useAddResults(live:LiveDrafts){
- const [ids,setIds]=useState(readVisit),[saved,setSaved]=useState<Record<string,Draft|StatementSession>>({});
- const statuses=useRef<Record<string,string>>({}),initialIds=useRef(new Set(ids.map(x=>x.id)));
- useEffect(()=>{
-  const update=()=>setIds(readVisit());
-  const acknowledge=(event:Event)=>{
-   const detail=(event as CustomEvent<{path:string;result?:Draft}>).detail,draft=detail?.result;
-   if(draft?.state==='added'&&detail.path===`drafts/${draft.id}/usual`)setSaved(old=>({...old,[draft.id]:draft}));
-  };
-  window.addEventListener('add-results-changed',update);window.addEventListener('direct-write-saved',acknowledge);
-  return()=>{window.removeEventListener('add-results-changed',update);window.removeEventListener('direct-write-saved',acknowledge);};
- },[]);
- useEffect(()=>{
-  let alive=true;
-  const visible=ids.filter(item=>!isRemoved(item.id)&&!live.drafts.some(d=>d.id===item.id&&d.trashed_at));
-  void Promise.all(visible.map(async item=>{try{return [item.id,item.type==='draft'?await api.get(item.id):await statementsApi.get(item.id)] as const;}catch{return null;}})).then(rows=>{
-   if(alive)setSaved(old=>({...old,...Object.fromEntries(rows.filter(row=>row!==null)
-    .filter(([id,value])=>!hasUsualReceipt(old[id])||value.state==='added'))}));
-  });
-  return()=>{alive=false;};
- },[ids,live.drafts,live.statements]);
- const rows=useMemo(()=>ids.map(item=>{
-  const found=saved[item.id];
-  if(item.type==='statement')return {...item,value:live.statements.find(s=>s.id===item.id)||found};
-  const listed=live.drafts.find(d=>d.id===item.id);
-  // The Queue list may still show the draft before its save was acknowledged.
-  return {...item,value:hasUsualReceipt(found)&&listed?.state!=='added'&&!listed?.trashed_at?found:listed||found};
- }).filter((item):item is VisitResult&{value:Draft|StatementSession}=>!!item.value),[ids,saved,live.drafts,live.statements]);
- useEffect(()=>{for(const row of rows){const status=row.type==='draft'?draftStatus(row.value as Draft):statementStatus(row.value as StatementSession);const old=statuses.current[row.id];if((old&&old!==status)||(!old&&!initialIds.current.has(row.id)&&['Added','Applied','Needs an answer','Needs decisions'].includes(status)))announce(`${status}: ${row.type==='draft'?(row.value as Draft).result?.description||(row.value as Draft).text:(row.value as StatementSession).original_name}`);statuses.current[row.id]=status;}},[rows]);
- const transactions=dashboard?.transactions,stale=dataStatus?.data_stale;
- const removed=rows.filter(row=>isRemoved(row.id)).map(row=>row.id).join(',');
- return useMemo(()=>rows.filter(row=>{
-  if(isRemoved(row.id)||(row.value as Draft).trashed_at)return false;
-  const entryId=row.type==='draft'?(row.value as Draft).result?.entry_id:undefined;
-  return !entryId||stale||!transactions||transactions.some(entry=>entry.storeId===entryId||entry.id===entryId);
- }),[rows,removed,stale,transactions]);
+import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { dashboard, dataStatus } from "../data";
+import { announce, money, useQueryState, Icon } from "../ui";
+import { plainReason } from "../first-run";
+import { ruleHref } from "../rules";
+import { api, type Draft, isRemoved } from "./api";
+import { statementsApi, statementHref, filedHref, type StatementSession } from "./statements-api";
+import { readVisit, forgetResult, type VisitResult } from "./add-visit";
+import { RuleSaved } from "./rule-saved";
+import ReceiptReading from "./receipt-reading";
+import { TransactionDetails } from "../dashboard";
+import type { LiveDrafts } from "./use-drafts";
+export function draftStatus(d: Draft) {
+  return d.receipt_reading?.state === "question"
+    ? "Needs an answer"
+    : d.state === "added"
+      ? d.result?.outcome === "not_expense"
+        ? "Not an expense"
+        : d.result?.outcome === "bill"
+          ? "Bill saved"
+          : "Added"
+      : d.state === "question"
+        ? "Needs an answer"
+        : d.state === "failed"
+          ? "Failed"
+          : "Working";
 }
-const hasUsualReceipt=(value:Draft|StatementSession|undefined)=>value?.state==='added'&&!!value.result?.usual_payment;
-export const AddResults=memo(function AddResults({live,rows}:{live:LiveDrafts;rows:ReturnType<typeof useAddResults>}){
- const [selected,setSelected]=useQueryState('entry','');
- const entry=selected?dashboard.transactions.find(e=>e.id===selected||e.storeId===selected):undefined;
- if(!rows.length)return null;
- return <section className="just-added" aria-labelledby="just-added-title"><h2 id="just-added-title">Just added</h2><div className="just-added-rows">{rows.map(row=><ResultRow key={row.id} type={row.type} value={row.value} live={live} onOpen={id=>setSelected(id)}/>)}</div>{entry&&<TransactionDetails transaction={entry} onClose={()=>setSelected('')}/>}<footer><a href={`${import.meta.env.BASE_URL}queue/`}>Questions and work in Queue</a></footer></section>;
+export function statementStatus(s: StatementSession) {
+  return s.state === "applied"
+    ? "Applied"
+    : ["found", "review"].includes(s.state)
+      ? "Needs decisions"
+      : s.state === "applying"
+        ? "Applying"
+        : s.state === "agent_waiting"
+          ? "Waiting for agent"
+          : s.state === "reading"
+            ? "Reading"
+            : s.state === "already_filed"
+              ? "Already filed"
+              : ["locked", "account_needed", "currency_mismatch"].includes(s.state)
+                ? "Needs an answer"
+                : "Failed";
+}
+export function useAddResults(live: LiveDrafts) {
+  const [ids, setIds] = useState(readVisit),
+    [saved, setSaved] = useState<Record<string, Draft | StatementSession>>({});
+  const statuses = useRef<Record<string, string>>({}),
+    initialIds = useRef(new Set(ids.map((x) => x.id)));
+  useEffect(() => {
+    const update = () => setIds(readVisit());
+    const acknowledge = (event: Event) => {
+      const detail = (event as CustomEvent<{ path: string; result?: Draft }>).detail,
+        draft = detail?.result;
+      if (draft?.state === "added" && detail.path === `drafts/${draft.id}/usual`)
+        setSaved((old) => ({ ...old, [draft.id]: draft }));
+    };
+    window.addEventListener("add-results-changed", update);
+    window.addEventListener("direct-write-saved", acknowledge);
+    return () => {
+      window.removeEventListener("add-results-changed", update);
+      window.removeEventListener("direct-write-saved", acknowledge);
+    };
+  }, []);
+  useEffect(() => {
+    let alive = true;
+    const visible = ids.filter(
+      (item) => !isRemoved(item.id) && !live.drafts.some((d) => d.id === item.id && d.trashed_at),
+    );
+    void Promise.all(
+      visible.map(async (item) => {
+        try {
+          return [
+            item.id,
+            item.type === "draft" ? await api.get(item.id) : await statementsApi.get(item.id),
+          ] as const;
+        } catch {
+          return null;
+        }
+      }),
+    ).then((rows) => {
+      if (alive)
+        setSaved((old) => ({
+          ...old,
+          ...Object.fromEntries(
+            rows
+              .filter((row) => row !== null)
+              .filter(([id, value]) => !hasUsualReceipt(old[id]) || value.state === "added"),
+          ),
+        }));
+    });
+    return () => {
+      alive = false;
+    };
+  }, [ids, live.drafts, live.statements]);
+  const rows = useMemo(
+    () =>
+      ids
+        .map((item) => {
+          const found = saved[item.id];
+          if (item.type === "statement")
+            return { ...item, value: live.statements.find((s) => s.id === item.id) || found };
+          const listed = live.drafts.find((d) => d.id === item.id);
+          // The Queue list may still show the draft before its save was acknowledged.
+          return {
+            ...item,
+            value:
+              hasUsualReceipt(found) && listed?.state !== "added" && !listed?.trashed_at
+                ? found
+                : listed || found,
+          };
+        })
+        .filter((item): item is VisitResult & { value: Draft | StatementSession } => !!item.value),
+    [ids, saved, live.drafts, live.statements],
+  );
+  useEffect(() => {
+    for (const row of rows) {
+      const status =
+        row.type === "draft"
+          ? draftStatus(row.value as Draft)
+          : statementStatus(row.value as StatementSession);
+      const old = statuses.current[row.id];
+      if (
+        (old && old !== status) ||
+        (!old &&
+          !initialIds.current.has(row.id) &&
+          ["Added", "Applied", "Needs an answer", "Needs decisions"].includes(status))
+      )
+        announce(
+          `${status}: ${row.type === "draft" ? (row.value as Draft).result?.description || (row.value as Draft).text : (row.value as StatementSession).original_name}`,
+        );
+      statuses.current[row.id] = status;
+    }
+  }, [rows]);
+  const transactions = dashboard?.transactions,
+    stale = dataStatus?.data_stale;
+  const removed = rows
+    .filter((row) => isRemoved(row.id))
+    .map((row) => row.id)
+    .join(",");
+  return useMemo(
+    () =>
+      rows.filter((row) => {
+        if (isRemoved(row.id) || (row.value as Draft).trashed_at) return false;
+        const entryId = row.type === "draft" ? (row.value as Draft).result?.entry_id : undefined;
+        return (
+          !entryId ||
+          stale ||
+          !transactions ||
+          transactions.some((entry) => entry.storeId === entryId || entry.id === entryId)
+        );
+      }),
+    [rows, removed, stale, transactions],
+  );
+}
+const hasUsualReceipt = (value: Draft | StatementSession | undefined) =>
+  value?.state === "added" && !!value.result?.usual_payment;
+export const AddResults = memo(function AddResults({
+  live,
+  rows,
+}: {
+  live: LiveDrafts;
+  rows: ReturnType<typeof useAddResults>;
+}) {
+  const [selected, setSelected] = useQueryState("entry", "");
+  const entry = selected
+    ? dashboard.transactions.find((e) => e.id === selected || e.storeId === selected)
+    : undefined;
+  if (!rows.length) return null;
+  return (
+    <section className="just-added" aria-labelledby="just-added-title">
+      <h2 id="just-added-title">Just added</h2>
+      <div className="just-added-rows">
+        {rows.map((row) => (
+          <ResultRow
+            key={row.id}
+            type={row.type}
+            value={row.value}
+            live={live}
+            onOpen={(id) => setSelected(id)}
+          />
+        ))}
+      </div>
+      {entry && <TransactionDetails transaction={entry} onClose={() => setSelected("")} />}
+      <footer>
+        <a href={`${import.meta.env.BASE_URL}queue/`}>Questions and work in Queue</a>
+      </footer>
+    </section>
+  );
 });
-const queueHref=(id:string)=>`${import.meta.env.BASE_URL}queue/?draft=${id}`;
+const queueHref = (id: string) => `${import.meta.env.BASE_URL}queue/?draft=${id}`;
 /** "18.60 USD" → the app's currency format; account paths → their labels. */
-export function resultFacts(r:NonNullable<Draft['result']>){
- const total=r.total?.replace(/(-?\d+(?:\.\d+)?) ([A-Z]{3})/g,(all,amount,code)=>dashboard.meta.currencyMinorUnits?.[code]!==undefined?money(Number(amount),code):all)||'';
- const account=r.payment_account?Object.entries(dashboard.meta.accounts).reduce((text,[path,meta])=>text.replaceAll(path,meta.label||path.split(':').at(-1)||path),r.payment_account):'';
- return {total,account};
+export function resultFacts(r: NonNullable<Draft["result"]>) {
+  const total =
+    r.total?.replace(/(-?\d+(?:\.\d+)?) ([A-Z]{3})/g, (all, amount, code) =>
+      dashboard.meta.currencyMinorUnits?.[code] !== undefined ? money(Number(amount), code) : all,
+    ) || "";
+  const account = r.payment_account
+    ? Object.entries(dashboard.meta.accounts).reduce(
+        (text, [path, meta]) => text.replaceAll(path, meta.label || path.split(":").at(-1) || path),
+        r.payment_account,
+      )
+    : "";
+  return { total, account };
 }
-const statusKind=(status:string)=>['Added','Bill saved','Applied'].includes(status)?'done':['Needs an answer','Needs decisions','Failed'].includes(status)?'attention':status==='Not an expense'?'quiet':'working';
-function Summary({title,status}:{title:string;status:string}){return <div className="result-summary"><h3>{title}</h3><span className={`result-status status-${statusKind(status)}`}>{status}</span></div>;}
-function ResultRow({type,value,live,onOpen}:{onOpen:(id:string)=>void;type:VisitResult['type'];value:Draft|StatementSession;live:LiveDrafts}){
- const [more,setMore]=useState(false),[error,setError]=useState('');
- if(type==='statement'){
-  const s=value as StatementSession,status=statementStatus(s),[reason,detail]=plainReason(s.error||'');
-  const href=s.state==='applied'&&s.statement?filedHref(s.statement.periodEnd,s.statement.account):statementHref(s.id);
-  return <article className="just-added-row" data-result-id={s.id}><Summary title={s.original_name} status={status}/>{s.statement&&<p className="result-meta">{s.statement.accountLabel} · {s.statement.currency}</p>}
-  {s.error&&<p className="result-note">{reason}{detail&&<> <button className="text-button" aria-expanded={more} onClick={()=>setMore(!more)}>{more?'Less':'Details'}</button></>}</p>}{more&&detail&&<p className="result-detail">{detail}</p>}
-  {['wrong_file','couldnt_read'].includes(s.state)&&<button className="button" onClick={()=>void statementsApi.retry(s.id).then(()=>live.refresh(),e=>setError((e as Error).message))}>Retry reading</button>}{error&&<p className="live-error">{error}</p>}
-  {status==='Reading'&&<p className="result-meta">No rows have been applied. You can keep adding.</p>}{status==='Needs decisions'&&<p className="result-meta">Settle its rows in Queue before applying.</p>}
-  <a className="result-link" href={href}>{s.state==='applied'?'View the filed statement':status==='Needs decisions'?'Decide in Queue':'Open in Queue'}<Icon name="chevron-right"/></a></article>;
- }
- const d=value as Draft,status=draftStatus(d),r=d.result,facts=r?resultFacts(r):{total:'',account:''};
- const expenses=d.proposal?.entry.postings.filter(p=>p.account.startsWith('Expenses:'))||[];
- const planned=r?.usual_payment?.estimated&&expenses.length===1&&expenses[0].cost&&expenses[0].cost.commodity!==expenses[0].commodity?expenses[0]:null;
- const total=planned&&facts.total?`${money(Number(planned.amount),planned.commodity)} (${facts.total} planned)`:facts.total;
- const title=(r?.description||d.text||'Expense with an attachment')+(total?` · ${total}`:'');
- // The saved entry link comes first so it stays above the phone save bar; receipt and rule lines stay together below it.
- const entryReady=!!r?.entry_id&&dashboard.transactions.some(entry=>entry.id===r.entry_id||entry.storeId===r.entry_id);
- const entryLink=r?.entry_id&&<a className="result-link" aria-disabled={!entryReady||undefined} href={`?entry=${r.entry_id}`} onClick={e=>{e.preventDefault();if(entryReady)onOpen(r.entry_id!);}}>Open entry<Icon name="chevron-right"/></a>;
- const followupLink=status==='Bill saved'?(r?.rule_id?<a className="result-link" href={ruleHref(r.rule_id)}>Open the rule’s bill<Icon name="chevron-right"/></a>:null)
-  :status==='Needs an answer'&&!d.receipt_reading?<a className="result-link" href={queueHref(d.id)}>{d.questions.at(-1)?.question||'Answer in Queue'}<Icon name="chevron-right"/></a>
-  :status==='Failed'?<a className="result-link" href={queueHref(d.id)}>Retry in Queue<Icon name="chevron-right"/></a>
-  :status==='Working'?<a className="result-link" href={queueHref(d.id)}>Open in Queue<Icon name="chevron-right"/></a>:null;
- return <article className="just-added-row" data-result-id={d.id}><Summary title={title} status={status}/>
- {facts.account&&status!=='Not an expense'&&<p className="result-meta">{status==='Bill saved'?'Bill for':'Paid with'} {facts.account}</p>}
- {status==='Not an expense'&&<p className="result-note">{r?.explanation||'Nothing was added.'}</p>}
- {status==='Failed'&&<p className="result-note">Your words and files are kept.{d.error&&<> <button className="text-button" aria-expanded={more} onClick={()=>setMore(!more)}>{more?'Less':'More'}</button></>}</p>}
- {status==='Working'&&<p className="result-meta">The agent is working on it. You can keep adding.</p>}
- {entryLink&&<div>{entryLink}</div>}
- {d.receipt_reading&&<ReceiptReading draft={d} onAction={live.refresh} compact/>}
- {d.receipt_reading?.state!=='question'&&<RuleSaved draft={d} online={live.online} compact/>}
- {status!=='Failed'&&status!=='Not an expense'&&r?.explanation&&<><button className="text-button" aria-expanded={more} onClick={()=>setMore(!more)}>{more?'Less':'More'}</button></>}
- {more&&<p className="result-detail">{status==='Failed'?d.error:r?.explanation}</p>}{error&&<p className="live-error">{error}</p>}
- {!entryLink&&followupLink}
- {d.statement_file&&!d.handover_session&&<button className="button" onClick={()=>void statementsApi.handover(d.id).then(()=>live.refresh(),e=>setError((e as Error).message))}>Continue as statement</button>}
- </article>;
+const statusKind = (status: string) =>
+  ["Added", "Bill saved", "Applied"].includes(status)
+    ? "done"
+    : ["Needs an answer", "Needs decisions", "Failed"].includes(status)
+      ? "attention"
+      : status === "Not an expense"
+        ? "quiet"
+        : "working";
+function Summary({ title, status }: { title: string; status: string }) {
+  return (
+    <div className="result-summary">
+      <h3>{title}</h3>
+      <span className={`result-status status-${statusKind(status)}`}>{status}</span>
+    </div>
+  );
+}
+function ResultRow({
+  type,
+  value,
+  live,
+  onOpen,
+}: {
+  onOpen: (id: string) => void;
+  type: VisitResult["type"];
+  value: Draft | StatementSession;
+  live: LiveDrafts;
+}) {
+  const [more, setMore] = useState(false),
+    [error, setError] = useState("");
+  if (type === "statement") {
+    const s = value as StatementSession,
+      status = statementStatus(s),
+      [reason, detail] = plainReason(s.error || "");
+    const href =
+      s.state === "applied" && s.statement
+        ? filedHref(s.statement.periodEnd, s.statement.account)
+        : statementHref(s.id);
+    return (
+      <article className="just-added-row" data-result-id={s.id}>
+        <Summary title={s.original_name} status={status} />
+        {s.statement && (
+          <p className="result-meta">
+            {s.statement.accountLabel} · {s.statement.currency}
+          </p>
+        )}
+        {s.error && (
+          <p className="result-note">
+            {reason}
+            {detail && (
+              <>
+                {" "}
+                <button className="text-button" aria-expanded={more} onClick={() => setMore(!more)}>
+                  {more ? "Less" : "Details"}
+                </button>
+              </>
+            )}
+          </p>
+        )}
+        {more && detail && <p className="result-detail">{detail}</p>}
+        {["wrong_file", "couldnt_read"].includes(s.state) && (
+          <button
+            className="button"
+            onClick={() =>
+              void statementsApi.retry(s.id).then(
+                () => live.refresh(),
+                (e) => setError((e as Error).message),
+              )
+            }
+          >
+            Retry reading
+          </button>
+        )}
+        {error && <p className="live-error">{error}</p>}
+        {status === "Reading" && (
+          <p className="result-meta">No rows have been applied. You can keep adding.</p>
+        )}
+        {status === "Needs decisions" && (
+          <p className="result-meta">Settle its rows in Queue before applying.</p>
+        )}
+        <a className="result-link" href={href}>
+          {s.state === "applied"
+            ? "View the filed statement"
+            : status === "Needs decisions"
+              ? "Decide in Queue"
+              : "Open in Queue"}
+          <Icon name="chevron-right" />
+        </a>
+      </article>
+    );
+  }
+  const d = value as Draft,
+    status = draftStatus(d),
+    r = d.result,
+    facts = r ? resultFacts(r) : { total: "", account: "" };
+  const expenses =
+    d.proposal?.entry.postings.filter((p) => p.account.startsWith("Expenses:")) || [];
+  const planned =
+    r?.usual_payment?.estimated &&
+    expenses.length === 1 &&
+    expenses[0].cost &&
+    expenses[0].cost.commodity !== expenses[0].commodity
+      ? expenses[0]
+      : null;
+  const total =
+    planned && facts.total
+      ? `${money(Number(planned.amount), planned.commodity)} (${facts.total} planned)`
+      : facts.total;
+  const title =
+    (r?.description || d.text || "Expense with an attachment") + (total ? ` · ${total}` : "");
+  // The saved entry link comes first so it stays above the phone save bar; receipt and rule lines stay together below it.
+  const entryReady =
+    !!r?.entry_id &&
+    dashboard.transactions.some((entry) => entry.id === r.entry_id || entry.storeId === r.entry_id);
+  const entryLink = r?.entry_id && (
+    <a
+      className="result-link"
+      aria-disabled={!entryReady || undefined}
+      href={`?entry=${r.entry_id}`}
+      onClick={(e) => {
+        e.preventDefault();
+        if (entryReady) onOpen(r.entry_id!);
+      }}
+    >
+      Open entry
+      <Icon name="chevron-right" />
+    </a>
+  );
+  const followupLink =
+    status === "Bill saved" ? (
+      r?.rule_id ? (
+        <a className="result-link" href={ruleHref(r.rule_id)}>
+          Open the rule’s bill
+          <Icon name="chevron-right" />
+        </a>
+      ) : null
+    ) : status === "Needs an answer" && !d.receipt_reading ? (
+      <a className="result-link" href={queueHref(d.id)}>
+        {d.questions.at(-1)?.question || "Answer in Queue"}
+        <Icon name="chevron-right" />
+      </a>
+    ) : status === "Failed" ? (
+      <a className="result-link" href={queueHref(d.id)}>
+        Retry in Queue
+        <Icon name="chevron-right" />
+      </a>
+    ) : status === "Working" ? (
+      <a className="result-link" href={queueHref(d.id)}>
+        Open in Queue
+        <Icon name="chevron-right" />
+      </a>
+    ) : null;
+  return (
+    <article className="just-added-row" data-result-id={d.id}>
+      <Summary title={title} status={status} />
+      {facts.account && status !== "Not an expense" && (
+        <p className="result-meta">
+          {status === "Bill saved" ? "Bill for" : "Paid with"} {facts.account}
+        </p>
+      )}
+      {status === "Not an expense" && (
+        <p className="result-note">{r?.explanation || "Nothing was added."}</p>
+      )}
+      {status === "Failed" && (
+        <p className="result-note">
+          Your words and files are kept.
+          {d.error && (
+            <>
+              {" "}
+              <button className="text-button" aria-expanded={more} onClick={() => setMore(!more)}>
+                {more ? "Less" : "More"}
+              </button>
+            </>
+          )}
+        </p>
+      )}
+      {status === "Working" && (
+        <p className="result-meta">The agent is working on it. You can keep adding.</p>
+      )}
+      {entryLink && <div>{entryLink}</div>}
+      {d.receipt_reading && <ReceiptReading draft={d} onAction={live.refresh} compact />}
+      {d.receipt_reading?.state !== "question" && (
+        <RuleSaved draft={d} online={live.online} compact />
+      )}
+      {status !== "Failed" && status !== "Not an expense" && r?.explanation && (
+        <>
+          <button className="text-button" aria-expanded={more} onClick={() => setMore(!more)}>
+            {more ? "Less" : "More"}
+          </button>
+        </>
+      )}
+      {more && <p className="result-detail">{status === "Failed" ? d.error : r?.explanation}</p>}
+      {error && <p className="live-error">{error}</p>}
+      {!entryLink && followupLink}
+      {d.statement_file && !d.handover_session && (
+        <button
+          className="button"
+          onClick={() =>
+            void statementsApi.handover(d.id).then(
+              () => live.refresh(),
+              (e) => setError((e as Error).message),
+            )
+          }
+        >
+          Continue as statement
+        </button>
+      )}
+    </article>
+  );
 }

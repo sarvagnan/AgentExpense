@@ -1,110 +1,628 @@
-import {useEffect,useMemo,useRef,useState} from 'react';
-import {dashboard} from '../data';
-import {localDate} from '../date-time';
-import {dayLabel,money,monthLong} from '../ui';
-import {changedPaymentDay,matchRules,payer,paymentInPeriod,periodFor,ruleAmounts,textAmounts,nextDueForPayment,varyingAmountCheck} from '../../scripts/recurring-ui.mjs';
-import {RuleSummary,entryHref} from '../rules';
-import type {Composer} from './composer';
-import {mentionsPoints} from './builder';
-import {type MatchResult,type Rule,rulesApi,useRules} from './rules-api';
+import { useEffect, useMemo, useRef, useState } from "react";
+import { dashboard } from "../data";
+import { localDate } from "../date-time";
+import { dayLabel, money, monthLong } from "../ui";
+import {
+  changedPaymentDay,
+  matchRules,
+  payer,
+  paymentInPeriod,
+  periodFor,
+  ruleAmounts,
+  textAmounts,
+  nextDueForPayment,
+  varyingAmountCheck,
+} from "../../scripts/recurring-ui.mjs";
+import { RuleSummary, entryHref } from "../rules";
+import type { Composer } from "./composer";
+import { mentionsPoints } from "./builder";
+import { type MatchResult, type Rule, rulesApi, useRules } from "./rules-api";
 /** Self-contained so the guess can move with the composer into a future layout. */
-export function RuleGuess({composer:c,online}:{composer:Composer;online:boolean|null}) {
-  const source=useRules(online),rules=source.data.rules,metadata=dashboard.meta.accounts,locale=dashboard.meta.ledger.locale||navigator.language;
-  const currency=dashboard.meta.ledger.defaultCurrency;
-  const instant=useMemo(()=>matchRules(rules,c.previewText,metadata,localDate(),currency,locale),[rules,c.previewText,metadata,currency,locale]);
-  const [live,setLive]=useState<{text:string;result:MatchResult}|null>(null),[matchError,setMatchError]=useState('');
-  const [selected,setSelected]=useState('');
-  useEffect(()=>setSelected(''),[c.form.text]);
-  useEffect(()=>{if(!c.form.text.trim()||online!==true){setLive(null);return;}const controller=new AbortController();const timer=setTimeout(()=>{void rulesApi.match(c.form.text,controller.signal).then(result=>{if(!controller.signal.aborted){setLive({text:c.form.text,result});setMatchError('');}},e=>{if(!controller.signal.aborted)setMatchError((e as Error).message);});},180);return()=>{clearTimeout(timer);controller.abort();};},[c.form.text,online,rules]);
-  const authoritative=live?.text===c.form.text;
-  const attached=c.draft?.files.length||0,interpreted=c.interpretation.value?.files;
+export function RuleGuess({ composer: c, online }: { composer: Composer; online: boolean | null }) {
+  const source = useRules(online),
+    rules = source.data.rules,
+    metadata = dashboard.meta.accounts,
+    locale = dashboard.meta.ledger.locale || navigator.language;
+  const currency = dashboard.meta.ledger.defaultCurrency;
+  const instant = useMemo(
+    () => matchRules(rules, c.previewText, metadata, localDate(), currency, locale),
+    [rules, c.previewText, metadata, currency, locale],
+  );
+  const [live, setLive] = useState<{ text: string; result: MatchResult } | null>(null),
+    [matchError, setMatchError] = useState("");
+  const [selected, setSelected] = useState("");
+  useEffect(() => setSelected(""), [c.form.text]);
+  useEffect(() => {
+    if (!c.form.text.trim() || online !== true) {
+      setLive(null);
+      return;
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      void rulesApi.match(c.form.text, controller.signal).then(
+        (result) => {
+          if (!controller.signal.aborted) {
+            setLive({ text: c.form.text, result });
+            setMatchError("");
+          }
+        },
+        (e) => {
+          if (!controller.signal.aborted) setMatchError((e as Error).message);
+        },
+      );
+    }, 180);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [c.form.text, online, rules]);
+  const authoritative = live?.text === c.form.text;
+  const attached = c.draft?.files.length || 0,
+    interpreted = c.interpretation.value?.files;
   // Recognition can insert file details above this action. Wait for the
   // settled receipt layout, including the upload-to-recognition handoff.
-  const filesReady=attached===0||!!interpreted&&interpreted.length===attached&&interpreted.every(file=>file.kind==='receipt');
-  const result=authoritative?live!.result:instant;
-  const matches=result.matches.filter(m=>!c.form.declined_rules?.includes(m.id));
+  const filesReady =
+    attached === 0 ||
+    (!!interpreted &&
+      interpreted.length === attached &&
+      interpreted.every((file) => file.kind === "receipt"));
+  const result = authoritative ? live!.result : instant;
+  const matches = result.matches.filter((m) => !c.form.declined_rules?.includes(m.id));
   // One shared word is only a suggestion: it opens the card when chosen, never on its own.
-  const suggestions=(result.suggestions||[]).filter(m=>!c.form.declined_rules?.includes(m.id)&&rules.some(r=>r.id===m.id)).slice(0,3);
-  const match=matches.find(m=>m.id===selected)||suggestions.find(m=>m.id===selected)||(!result.pick_list||matches.length===1?matches[0]:undefined),rule=rules.find(r=>r.id===match?.id);
-  const shown=!!c.form.text.trim()&&!mentionsPoints(c.form.text)&&!c.form.declined_rules?.includes(selected||result.rule_id||'');
-  const card=shown&&rule?(rule.amount==='varies'?'varies':'fixed'):'';
-  useEffect(()=>{c.setUsualCard?.(card);return()=>c.setUsualCard?.('');},[card]);
-  if(!shown||!matches.length&&!suggestions.length)return null;
+  const suggestions = (result.suggestions || [])
+    .filter((m) => !c.form.declined_rules?.includes(m.id) && rules.some((r) => r.id === m.id))
+    .slice(0, 3);
+  const match =
+      matches.find((m) => m.id === selected) ||
+      suggestions.find((m) => m.id === selected) ||
+      (!result.pick_list || matches.length === 1 ? matches[0] : undefined),
+    rule = rules.find((r) => r.id === match?.id);
+  const shown =
+    !!c.form.text.trim() &&
+    !mentionsPoints(c.form.text) &&
+    !c.form.declined_rules?.includes(selected || result.rule_id || "");
+  const card = shown && rule ? (rule.amount === "varies" ? "varies" : "fixed") : "";
+  useEffect(() => {
+    c.setUsualCard?.(card);
+    return () => c.setUsualCard?.("");
+  }, [card]);
+  if (!shown || (!matches.length && !suggestions.length)) return null;
   // Varying radio state follows the current words even while the match preview is deferred.
-  const choiceText=rule?.amount==='varies'?c.form.text:c.previewText;
-  const decline=(ids:string[])=>c.update({...c.form,declined_rules:[...new Set([...(c.form.declined_rules||[]),...ids])]});
-  if(!rule&&!matches.length)return <aside className="rule-guess rule-suggestion" aria-label="Usual payment"><p className="rule-suggestion-question">{suggestions.length===1?<>Is this your <strong>{suggestions[0].description}</strong>?</>:'Is this one of your usual payments?'}</p><p className="rule-match-reason">Only {[...new Set(suggestions.flatMap(m=>m.matched_words))].map(w=>`‘${w}’`).join(', ')} matched.</p><div className="rule-actions">{suggestions.map(m=><button key={m.id} type="button" className="button" onClick={()=>setSelected(m.id)}>{suggestions.length===1?'Show usual payment':m.description}</button>)}<button type="button" className="text-button" onClick={()=>decline(suggestions.map(m=>m.id))}>Not this</button></div></aside>;
-  return <aside className="rule-guess" aria-label="Usual payment"><p className="eyebrow">A usual payment?</p>{!rule?<><label><span className="field-label">Which rule did you mean?</span><select className="field" value="" onChange={e=>setSelected(e.target.value)}><option value="">Choose a rule</option>{matches.map(m=><option key={m.id} value={m.id}>{m.description}{(()=>{const candidate=rules.find(r=>r.id===m.id);if(!candidate)return '';const p=payer(candidate,metadata);return ' · '+Object.entries(ruleAmounts(candidate,metadata)).map(([code,value])=>money(Number(value),code)).join(' + ')+(p?' · '+(metadata[p.account]?.label||p.account):'');})()}</option>)}</select></label><p className="live-hint">Several rules match these words.</p><button className="button" onClick={()=>decline(matches.map(m=>m.id))}>Not this</button></>:<RuleGuessChoice key={rule.id} rule={rule} match={match!} text={choiceText} initialDate={c.built.fields.date?.value} disabled={c.previewText!==c.form.text||!authoritative||online!==true||!source.ready||c.saving||c.recovering||c.interpretation.busy||!filesReady||c.pending.some(p=>p.busy||!!p.error)} onAdd={body=>c.save(body)} onDecline={()=>{c.update({...c.form,declined_rules:[...(c.form.declined_rules||[]),rule.id]});}}/>}{matchError&&<p className="live-hint">Live matching is unavailable. {matchError}</p>}</aside>;
+  const choiceText = rule?.amount === "varies" ? c.form.text : c.previewText;
+  const decline = (ids: string[]) =>
+    c.update({
+      ...c.form,
+      declined_rules: [...new Set([...(c.form.declined_rules || []), ...ids])],
+    });
+  if (!rule && !matches.length)
+    return (
+      <aside className="rule-guess rule-suggestion" aria-label="Usual payment">
+        <p className="rule-suggestion-question">
+          {suggestions.length === 1 ? (
+            <>
+              Is this your <strong>{suggestions[0].description}</strong>?
+            </>
+          ) : (
+            "Is this one of your usual payments?"
+          )}
+        </p>
+        <p className="rule-match-reason">
+          Only{" "}
+          {[...new Set(suggestions.flatMap((m) => m.matched_words))]
+            .map((w) => `‘${w}’`)
+            .join(", ")}{" "}
+          matched.
+        </p>
+        <div className="rule-actions">
+          {suggestions.map((m) => (
+            <button key={m.id} type="button" className="button" onClick={() => setSelected(m.id)}>
+              {suggestions.length === 1 ? "Show usual payment" : m.description}
+            </button>
+          ))}
+          <button
+            type="button"
+            className="text-button"
+            onClick={() => decline(suggestions.map((m) => m.id))}
+          >
+            Not this
+          </button>
+        </div>
+      </aside>
+    );
+  return (
+    <aside className="rule-guess" aria-label="Usual payment">
+      <p className="eyebrow">A usual payment?</p>
+      {!rule ? (
+        <>
+          <label>
+            <span className="field-label">Which rule did you mean?</span>
+            <select className="field" value="" onChange={(e) => setSelected(e.target.value)}>
+              <option value="">Choose a rule</option>
+              {matches.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.description}
+                  {(() => {
+                    const candidate = rules.find((r) => r.id === m.id);
+                    if (!candidate) return "";
+                    const p = payer(candidate, metadata);
+                    return (
+                      " · " +
+                      Object.entries(ruleAmounts(candidate, metadata))
+                        .map(([code, value]) => money(Number(value), code))
+                        .join(" + ") +
+                      (p ? " · " + (metadata[p.account]?.label || p.account) : "")
+                    );
+                  })()}
+                </option>
+              ))}
+            </select>
+          </label>
+          <p className="live-hint">Several rules match these words.</p>
+          <button className="button" onClick={() => decline(matches.map((m) => m.id))}>
+            Not this
+          </button>
+        </>
+      ) : (
+        <RuleGuessChoice
+          key={rule.id}
+          rule={rule}
+          match={match!}
+          text={choiceText}
+          initialDate={c.built.fields.date?.value}
+          disabled={
+            c.previewText !== c.form.text ||
+            !authoritative ||
+            online !== true ||
+            !source.ready ||
+            c.saving ||
+            c.recovering ||
+            c.interpretation.busy ||
+            !filesReady ||
+            c.pending.some((p) => p.busy || !!p.error)
+          }
+          onAdd={(body) => c.save(body)}
+          onDecline={() => {
+            c.update({ ...c.form, declined_rules: [...(c.form.declined_rules || []), rule.id] });
+          }}
+        />
+      )}
+      {matchError && <p className="live-hint">Live matching is unavailable. {matchError}</p>}
+    </aside>
+  );
 }
-export function RuleGuessChoice(props:Parameters<typeof FixedRuleChoice>[0]) {return props.rule.amount==='varies'?<VaryingRuleChoice {...props}/>:<FixedRuleChoice {...props}/>;}
-
-const currencies=new Set(Intl.supportedValuesOf('currency'));
-function useTypedAmount(text:string,code:string){
-  const {defaultCurrency,locale= navigator.language}=dashboard.meta.ledger;
-  return useMemo(()=>{
-    const explicit=(text.match(/\b[A-Za-z]{3}\b/g)||[]).map(c=>c.toUpperCase()).filter(c=>currencies.has(c));
-    return (explicit.length?explicit.includes(code):code===defaultCurrency)?textAmounts(text,locale)[0]:undefined;
-  },[text,code,defaultCurrency,locale]);
+export function RuleGuessChoice(props: Parameters<typeof FixedRuleChoice>[0]) {
+  return props.rule.amount === "varies" ? (
+    <VaryingRuleChoice {...props} />
+  ) : (
+    <FixedRuleChoice {...props} />
+  );
 }
 
-function useRuleChoice(rule:Rule,date:string,amountChange='') {
-  const period=changedPaymentDay(rule,date);
-  const difference=[amountChange,period&&`Date from ${dayLabel(period)} to ${dayLabel(date)}`].filter(Boolean).join(' · ');
+const currencies = new Set(Intl.supportedValuesOf("currency"));
+function useTypedAmount(text: string, code: string) {
+  const { defaultCurrency, locale = navigator.language } = dashboard.meta.ledger;
+  return useMemo(() => {
+    const explicit = (text.match(/\b[A-Za-z]{3}\b/g) || [])
+      .map((c) => c.toUpperCase())
+      .filter((c) => currencies.has(c));
+    return (explicit.length ? explicit.includes(code) : code === defaultCurrency)
+      ? textAmounts(text, locale)[0]
+      : undefined;
+  }, [text, code, defaultCurrency, locale]);
+}
+
+function useRuleChoice(rule: Rule, date: string, amountChange = "") {
+  const period = changedPaymentDay(rule, date);
+  const difference = [amountChange, period && `Date from ${dayLabel(period)} to ${dayLabel(date)}`]
+    .filter(Boolean)
+    .join(" · ");
   // The choice answers this question: it resets only when the difference shown changes. Not the
   // version: live rules replace the page's built-in copies (no version) and must not clear the
   // choice; the server rechecks the version the save sends.
-  const key=JSON.stringify([rule.id,difference]);
-  const [selection,setSelection]=useState<{key:string;update:boolean}>();
-  const update=selection?.key===key?selection.update:undefined;
-  const control=difference&&<fieldset className="rule-amount-choice"><legend>{difference}</legend>
-    <label><input type="radio" name={`rule-change-${rule.id}`} checked={update===false} onChange={()=>setSelection({key,update:false})}/>This payment only</label>
-    <label><input type="radio" name={`rule-change-${rule.id}`} checked={update===true} onChange={()=>setSelection({key,update:true})}/>Update the rule too</label>
-  </fieldset>;
-  return {control,update,awaiting:!!difference&&update===undefined,reanchor:!!period&&update===true};
+  const key = JSON.stringify([rule.id, difference]);
+  const [selection, setSelection] = useState<{ key: string; update: boolean }>();
+  const update = selection?.key === key ? selection.update : undefined;
+  const control = difference && (
+    <fieldset className="rule-amount-choice">
+      <legend>{difference}</legend>
+      <label>
+        <input
+          type="radio"
+          name={`rule-change-${rule.id}`}
+          checked={update === false}
+          onChange={() => setSelection({ key, update: false })}
+        />
+        This payment only
+      </label>
+      <label>
+        <input
+          type="radio"
+          name={`rule-change-${rule.id}`}
+          checked={update === true}
+          onChange={() => setSelection({ key, update: true })}
+        />
+        Update the rule too
+      </label>
+    </fieldset>
+  );
+  return {
+    control,
+    update,
+    awaiting: !!difference && update === undefined,
+    reanchor: !!period && update === true,
+  };
 }
 
-function FixedRuleChoice({rule,match,text,initialDate,disabled,onAdd,onDecline}:{rule:Rule;match:MatchResult['matches'][number];text:string;initialDate?:string;disabled:boolean;onAdd:Composer['save'];onDecline:()=>void}) {
-  const accounts=dashboard.meta.accounts,amounts=ruleAmounts(rule,dashboard.meta.accounts),code=Object.keys(amounts)[0],value=amounts[code],pay=payer(rule,accounts);
-  const typed=useTypedAmount(text,code);
-  const different=Object.keys(amounts).length===1&&typed!==undefined&&typed>0&&Math.abs(typed-value)>1e-9;
-  const [date,setDate]=useState(initialDate||localDate()),[account,setAccount]=useState(''),[remember,setRemember]=useState(false),[another,setAnother]=useState(false);
+function FixedRuleChoice({
+  rule,
+  match,
+  text,
+  initialDate,
+  disabled,
+  onAdd,
+  onDecline,
+}: {
+  rule: Rule;
+  match: MatchResult["matches"][number];
+  text: string;
+  initialDate?: string;
+  disabled: boolean;
+  onAdd: Composer["save"];
+  onDecline: () => void;
+}) {
+  const accounts = dashboard.meta.accounts,
+    amounts = ruleAmounts(rule, dashboard.meta.accounts),
+    code = Object.keys(amounts)[0],
+    value = amounts[code],
+    pay = payer(rule, accounts);
+  const typed = useTypedAmount(text, code);
+  const different =
+    Object.keys(amounts).length === 1 &&
+    typed !== undefined &&
+    typed > 0 &&
+    Math.abs(typed - value) > 1e-9;
+  const [date, setDate] = useState(initialDate || localDate()),
+    [account, setAccount] = useState(""),
+    [remember, setRemember] = useState(false),
+    [another, setAnother] = useState(false);
   // A live render during native input propagation can write the old value back.
-  const capturedAccount=useRef<string|null>(null);
-  useEffect(()=>{setDate(initialDate||localDate());setAnother(false);},[initialDate]);
-  const relative=date===localDate()?'today':date===new Date(Date.parse(localDate())-86400000).toISOString().slice(0,10)?'yesterday':'';
-  const paid=paymentInPeriod(rule,date),available=Object.entries(accounts).filter(([,m])=>['bank','card','cash','wallet'].includes(m.kind||'')&&m.currency===(pay?.commodity||rule.postings.find(p=>Number(p.amount)<0)?.commodity));
-  const {control,update,awaiting,reanchor}=useRuleChoice(rule,paid||another?'':date,different?`Amount from ${money(value,code)} to ${money(typed!,code)}`:'');
-  const conversions=rule.postings.filter(p=>p.cost&&p.cost.commodity!==p.commodity);
-  return <><h3>{rule.description}</h3><p className="rule-match-reason">Matched {match.matched_words.map(w=>`‘${w}’`).join(', ')}{match.matched_amounts.length>0&&<> and {match.matched_amounts.map(a=>money(Number(a.amount),a.currency)).join(', ')}</>}{match.matched_alias&&<> · {match.matched_alias}</>}</p><div className="rule-summary"><RuleSummary rule={rule}/></div><p className="live-hint">Next due {dayLabel(another?(rule.next_due||rule.date):nextDueForPayment(rule,date,reanchor))}</p>
-    <p className="live-hint">Adds {date?dayLabel(date):'on the chosen payment date'}{relative?` (${relative})`:''}</p><label><span className="field-label">Payment date</span><input type="date" className="field" value={date} required onChange={e=>{setDate(e.target.value);setAnother(false);}}/></label>
-    {control}
-    {!pay&&<><label><span className="field-label">Paying account</span><select aria-label="Paying account" className="field" value={account} onInputCapture={e=>{capturedAccount.current=e.currentTarget.value;}} onInput={e=>{setAccount(capturedAccount.current??e.currentTarget.value);capturedAccount.current=null;}}><option value="">Choose an account</option>{available.map(([a,m])=><option key={a} value={a}>{m.label||a} · {m.currency}</option>)}</select></label><label className="rule-check"><input type="checkbox" checked={remember} onChange={e=>setRemember(e.target.checked)}/>Use this account from now on</label></>}
-    {conversions.length>0&&<p className="rule-conversion">Planned conversion: {conversions.map(p=>`${money(Number(p.amount),p.commodity)} at ${money(Number(p.cost!.amount),p.cost!.commodity)} ${p.cost!.per==='total'?'total':'per unit'}`).join('; ')}. Statement reconciliation will correct it.</p>}
-    <div className="rule-actions"><button className="button primary" aria-describedby={paid?`rule-paid-${rule.id}`:undefined} disabled={disabled||awaiting||!date||!pay&&!account||!!paid&&!another} onClick={()=>void onAdd({rule_id:rule.id,version:rule.version,date,update_rule:update,...(different?{amount:String(typed)}:{}),...(!pay?{account,remember_account:remember}:{}),another_anyway:another})}>Add as usual</button><button className="button" onClick={onDecline}>Not this</button></div>
-    {paid&&<div className="rule-already" id={`rule-paid-${rule.id}`}><p>Already added for {monthLong(periodFor(rule,date))} on {dayLabel(paid.date)}.</p><a className="button" href={entryHref(paid.id)}>View entry</a><label className="rule-check"><input type="checkbox" checked={another} onChange={e=>setAnother(e.target.checked)}/>Add another anyway</label></div>}
-  </>;
+  const capturedAccount = useRef<string | null>(null);
+  useEffect(() => {
+    setDate(initialDate || localDate());
+    setAnother(false);
+  }, [initialDate]);
+  const relative =
+    date === localDate()
+      ? "today"
+      : date === new Date(Date.parse(localDate()) - 86400000).toISOString().slice(0, 10)
+        ? "yesterday"
+        : "";
+  const paid = paymentInPeriod(rule, date),
+    available = Object.entries(accounts).filter(
+      ([, m]) =>
+        ["bank", "card", "cash", "wallet"].includes(m.kind || "") &&
+        m.currency ===
+          (pay?.commodity || rule.postings.find((p) => Number(p.amount) < 0)?.commodity),
+    );
+  const { control, update, awaiting, reanchor } = useRuleChoice(
+    rule,
+    paid || another ? "" : date,
+    different ? `Amount from ${money(value, code)} to ${money(typed!, code)}` : "",
+  );
+  const conversions = rule.postings.filter((p) => p.cost && p.cost.commodity !== p.commodity);
+  return (
+    <>
+      <h3>{rule.description}</h3>
+      <p className="rule-match-reason">
+        Matched {match.matched_words.map((w) => `‘${w}’`).join(", ")}
+        {match.matched_amounts.length > 0 && (
+          <>
+            {" "}
+            and {match.matched_amounts.map((a) => money(Number(a.amount), a.currency)).join(", ")}
+          </>
+        )}
+        {match.matched_alias && <> · {match.matched_alias}</>}
+      </p>
+      <div className="rule-summary">
+        <RuleSummary rule={rule} />
+      </div>
+      <p className="live-hint">
+        Next due{" "}
+        {dayLabel(another ? rule.next_due || rule.date : nextDueForPayment(rule, date, reanchor))}
+      </p>
+      <p className="live-hint">
+        Adds {date ? dayLabel(date) : "on the chosen payment date"}
+        {relative ? ` (${relative})` : ""}
+      </p>
+      <label>
+        <span className="field-label">Payment date</span>
+        <input
+          type="date"
+          className="field"
+          value={date}
+          required
+          onChange={(e) => {
+            setDate(e.target.value);
+            setAnother(false);
+          }}
+        />
+      </label>
+      {control}
+      {!pay && (
+        <>
+          <label>
+            <span className="field-label">Paying account</span>
+            <select
+              aria-label="Paying account"
+              className="field"
+              value={account}
+              onInputCapture={(e) => {
+                capturedAccount.current = e.currentTarget.value;
+              }}
+              onInput={(e) => {
+                setAccount(capturedAccount.current ?? e.currentTarget.value);
+                capturedAccount.current = null;
+              }}
+            >
+              <option value="">Choose an account</option>
+              {available.map(([a, m]) => (
+                <option key={a} value={a}>
+                  {m.label || a} · {m.currency}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="rule-check">
+            <input
+              type="checkbox"
+              checked={remember}
+              onChange={(e) => setRemember(e.target.checked)}
+            />
+            Use this account from now on
+          </label>
+        </>
+      )}
+      {conversions.length > 0 && (
+        <p className="rule-conversion">
+          Planned conversion:{" "}
+          {conversions
+            .map(
+              (p) =>
+                `${money(Number(p.amount), p.commodity)} at ${money(Number(p.cost!.amount), p.cost!.commodity)} ${p.cost!.per === "total" ? "total" : "per unit"}`,
+            )
+            .join("; ")}
+          . Statement reconciliation will correct it.
+        </p>
+      )}
+      <div className="rule-actions">
+        <button
+          className="button primary"
+          aria-describedby={paid ? `rule-paid-${rule.id}` : undefined}
+          disabled={disabled || awaiting || !date || (!pay && !account) || (!!paid && !another)}
+          onClick={() =>
+            void onAdd({
+              rule_id: rule.id,
+              version: rule.version,
+              date,
+              update_rule: update,
+              ...(different ? { amount: String(typed) } : {}),
+              ...(!pay ? { account, remember_account: remember } : {}),
+              another_anyway: another,
+            })
+          }
+        >
+          Add as usual
+        </button>
+        <button className="button" onClick={onDecline}>
+          Not this
+        </button>
+      </div>
+      {paid && (
+        <div className="rule-already" id={`rule-paid-${rule.id}`}>
+          <p>
+            Already added for {monthLong(periodFor(rule, date))} on {dayLabel(paid.date)}.
+          </p>
+          <a className="button" href={entryHref(paid.id)}>
+            View entry
+          </a>
+          <label className="rule-check">
+            <input
+              type="checkbox"
+              checked={another}
+              onChange={(e) => setAnother(e.target.checked)}
+            />
+            Add another anyway
+          </label>
+        </div>
+      )}
+    </>
+  );
 }
 
-function VaryingRuleChoice({rule,match,text,initialDate,disabled,onAdd,onDecline}:Parameters<typeof FixedRuleChoice>[0]) {
-  const amounts=ruleAmounts(rule,dashboard.meta.accounts),code=Object.keys(amounts)[0],estimate=amounts[code],bill=rule.bill;
-  const typed=useTypedAmount(text,code);
-  const key=JSON.stringify([text,bill?.amount??null]),empty={choice:null as 'paid'|'bill'|null,anyway:false,another:false};
-  const [selection,setSelection]=useState({...empty,key}),[date,setDate]=useState(initialDate||localDate()),[payBy,setPayBy]=useState('');
-  const {choice,anyway,another}=selection.key===key?selection:empty;
-  const choose=(change:Partial<typeof empty>)=>setSelection(old=>({...empty,...(old.key===key?old:{}),key,...change}));
-  useEffect(()=>setDate(initialDate||localDate()),[initialDate]);
-  const amount=bill?Number(bill.amount):typed,valid=amount!==undefined&&amount>0,check=valid?varyingAmountCheck(rule,amount):null,paid=paymentInPeriod(rule,bill?.occurrence||date);
-  const label=valid?money(amount!,code):'',paying=bill||choice==='paid';
-  const {control,update,awaiting}=useRuleChoice(rule,paying&&!paid&&!another?date:'');
-  const add=()=>onAdd({rule_id:rule.id,date,amount:String(amount),...(choice==='bill'&&!bill?{bill_only:true,...(payBy?{pay_by:payBy}:{})}:{}),...(check?{amount_anyway:anyway}:{}),...(paying?{version:rule.version,update_rule:update,another_anyway:another}:{})});
-  return <><h3>{rule.description}</h3><p className="rule-match-reason">Matched {match.matched_words.map(w=>`‘${w}’`).join(', ')}</p>
-    <div className="rule-summary"><span>{bill?<><strong>{label}</strong> <span className="bill-badge">{monthLong(bill.occurrence)} bill</span></>:valid?<>about {money(estimate,code)}</>:<>≈ {money(estimate,code)} estimate</>}</span><span>{payer(rule,dashboard.meta.accounts)?.account&&dashboard.meta.accounts[payer(rule,dashboard.meta.accounts)!.account]?.label}</span></div>
-    {bill?<p>Pay by {dayLabel(bill['pay-by']||bill.occurrence)}</p>:valid?<fieldset className="rule-amount-choice"><legend>Have you paid it?</legend><label><input type="radio" name={`paid-${rule.id}`} checked={choice==='paid'} onChange={()=>choose({choice:'paid'})}/>Paid {label}</label><label><input type="radio" name={`paid-${rule.id}`} checked={choice==='bill'} onChange={()=>choose({choice:'bill'})}/>Bill only. Not paid yet</label></fieldset>:<p className="live-hint">Needs an amount</p>}
-    {(bill||choice)&&<label><span className="field-label">{choice==='bill'&&!bill?'Received':'Payment date'}</span><input type="date" className="field" value={date} onChange={e=>{setDate(e.target.value);choose({another:false});}} required/></label>}
-    {!bill&&valid&&<label><span className="field-label">Pay by (optional)</span><input type="date" className="field" value={payBy} onChange={e=>setPayBy(e.target.value)}/></label>}
-    {check&&<aside className="rule-amount-notice" role="status"><p>{label} is {amount!>2*check.max?'more than twice the highest':'less than half the lowest'} of the last 6 payments ({money(check.min,code)}–{money(check.max,code)}).</p><label><input type="checkbox" checked={anyway} onChange={e=>choose({anyway:e.target.checked})}/>Add {label} anyway</label></aside>}
-    {control}
-    <div className="rule-actions"><button className="button primary" aria-describedby={paying&&paid?`rule-paid-${rule.id}`:undefined} disabled={disabled||awaiting||!valid||!date||!bill&&!choice||!!check&&!anyway||!!paying&&!!paid&&!another} onClick={()=>void add()}>{choice==='bill'&&!bill?'Save bill':bill?`Add ${label}`:choice==='paid'?`Paid ${label}`:'Add'}</button><button className="button" onClick={onDecline}>Not this</button></div>
-    {paying&&paid&&<div className="rule-already" id={`rule-paid-${rule.id}`}><p>Already added for {monthLong(bill?.occurrence||periodFor(rule,date))}.</p><a className="button" href={entryHref(paid.id)}>View entry</a><label className="rule-check"><input type="checkbox" checked={another} onChange={e=>choose({another:e.target.checked})}/>Add another anyway</label></div>}
-  </>;
+function VaryingRuleChoice({
+  rule,
+  match,
+  text,
+  initialDate,
+  disabled,
+  onAdd,
+  onDecline,
+}: Parameters<typeof FixedRuleChoice>[0]) {
+  const amounts = ruleAmounts(rule, dashboard.meta.accounts),
+    code = Object.keys(amounts)[0],
+    estimate = amounts[code],
+    bill = rule.bill;
+  const typed = useTypedAmount(text, code);
+  const key = JSON.stringify([text, bill?.amount ?? null]),
+    empty = { choice: null as "paid" | "bill" | null, anyway: false, another: false };
+  const [selection, setSelection] = useState({ ...empty, key }),
+    [date, setDate] = useState(initialDate || localDate()),
+    [payBy, setPayBy] = useState("");
+  const { choice, anyway, another } = selection.key === key ? selection : empty;
+  const choose = (change: Partial<typeof empty>) =>
+    setSelection((old) => ({ ...empty, ...(old.key === key ? old : {}), key, ...change }));
+  useEffect(() => setDate(initialDate || localDate()), [initialDate]);
+  const amount = bill ? Number(bill.amount) : typed,
+    valid = amount !== undefined && amount > 0,
+    check = valid ? varyingAmountCheck(rule, amount) : null,
+    paid = paymentInPeriod(rule, bill?.occurrence || date);
+  const label = valid ? money(amount!, code) : "",
+    paying = bill || choice === "paid";
+  const { control, update, awaiting } = useRuleChoice(
+    rule,
+    paying && !paid && !another ? date : "",
+  );
+  const add = () =>
+    onAdd({
+      rule_id: rule.id,
+      date,
+      amount: String(amount),
+      ...(choice === "bill" && !bill
+        ? { bill_only: true, ...(payBy ? { pay_by: payBy } : {}) }
+        : {}),
+      ...(check ? { amount_anyway: anyway } : {}),
+      ...(paying ? { version: rule.version, update_rule: update, another_anyway: another } : {}),
+    });
+  return (
+    <>
+      <h3>{rule.description}</h3>
+      <p className="rule-match-reason">
+        Matched {match.matched_words.map((w) => `‘${w}’`).join(", ")}
+      </p>
+      <div className="rule-summary">
+        <span>
+          {bill ? (
+            <>
+              <strong>{label}</strong>{" "}
+              <span className="bill-badge">{monthLong(bill.occurrence)} bill</span>
+            </>
+          ) : valid ? (
+            <>about {money(estimate, code)}</>
+          ) : (
+            <>≈ {money(estimate, code)} estimate</>
+          )}
+        </span>
+        <span>
+          {payer(rule, dashboard.meta.accounts)?.account &&
+            dashboard.meta.accounts[payer(rule, dashboard.meta.accounts)!.account]?.label}
+        </span>
+      </div>
+      {bill ? (
+        <p>Pay by {dayLabel(bill["pay-by"] || bill.occurrence)}</p>
+      ) : valid ? (
+        <fieldset className="rule-amount-choice">
+          <legend>Have you paid it?</legend>
+          <label>
+            <input
+              type="radio"
+              name={`paid-${rule.id}`}
+              checked={choice === "paid"}
+              onChange={() => choose({ choice: "paid" })}
+            />
+            Paid {label}
+          </label>
+          <label>
+            <input
+              type="radio"
+              name={`paid-${rule.id}`}
+              checked={choice === "bill"}
+              onChange={() => choose({ choice: "bill" })}
+            />
+            Bill only. Not paid yet
+          </label>
+        </fieldset>
+      ) : (
+        <p className="live-hint">Needs an amount</p>
+      )}
+      {(bill || choice) && (
+        <label>
+          <span className="field-label">
+            {choice === "bill" && !bill ? "Received" : "Payment date"}
+          </span>
+          <input
+            type="date"
+            className="field"
+            value={date}
+            onChange={(e) => {
+              setDate(e.target.value);
+              choose({ another: false });
+            }}
+            required
+          />
+        </label>
+      )}
+      {!bill && valid && (
+        <label>
+          <span className="field-label">Pay by (optional)</span>
+          <input
+            type="date"
+            className="field"
+            value={payBy}
+            onChange={(e) => setPayBy(e.target.value)}
+          />
+        </label>
+      )}
+      {check && (
+        <aside className="rule-amount-notice" role="status">
+          <p>
+            {label} is{" "}
+            {amount! > 2 * check.max ? "more than twice the highest" : "less than half the lowest"}{" "}
+            of the last 6 payments ({money(check.min, code)}–{money(check.max, code)}).
+          </p>
+          <label>
+            <input
+              type="checkbox"
+              checked={anyway}
+              onChange={(e) => choose({ anyway: e.target.checked })}
+            />
+            Add {label} anyway
+          </label>
+        </aside>
+      )}
+      {control}
+      <div className="rule-actions">
+        <button
+          className="button primary"
+          aria-describedby={paying && paid ? `rule-paid-${rule.id}` : undefined}
+          disabled={
+            disabled ||
+            awaiting ||
+            !valid ||
+            !date ||
+            (!bill && !choice) ||
+            (!!check && !anyway) ||
+            (!!paying && !!paid && !another)
+          }
+          onClick={() => void add()}
+        >
+          {choice === "bill" && !bill
+            ? "Save bill"
+            : bill
+              ? `Add ${label}`
+              : choice === "paid"
+                ? `Paid ${label}`
+                : "Add"}
+        </button>
+        <button className="button" onClick={onDecline}>
+          Not this
+        </button>
+      </div>
+      {paying && paid && (
+        <div className="rule-already" id={`rule-paid-${rule.id}`}>
+          <p>Already added for {monthLong(bill?.occurrence || periodFor(rule, date))}.</p>
+          <a className="button" href={entryHref(paid.id)}>
+            View entry
+          </a>
+          <label className="rule-check">
+            <input
+              type="checkbox"
+              checked={another}
+              onChange={(e) => choose({ another: e.target.checked })}
+            />
+            Add another anyway
+          </label>
+        </div>
+      )}
+    </>
+  );
 }

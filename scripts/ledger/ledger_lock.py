@@ -7,6 +7,7 @@ Server lock order is ledger lock → drafts.mutex → statements.mutex. Acquire 
 the locks needed, in that order; release a draft/statement mutex before beginning
 a ledger operation. The checker's condition must never wait for either mutex.
 """
+
 from collections import Counter
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -16,9 +17,11 @@ from pathlib import Path
 from threading import Lock
 import time
 
-LOCK_FD_ENV = 'EXPENSES_LEDGER_LOCK_FD'
+LOCK_FD_ENV = "EXPENSES_LEDGER_LOCK_FD"
 REQUEST_LOCK_WAIT = 3
-request_deadline: ContextVar[float | None] = ContextVar('ledger_request_deadline', default=None)
+request_deadline: ContextVar[float | None] = ContextVar(
+    "ledger_request_deadline", default=None
+)
 _local_holders = Counter()
 _holders_mutex = Lock()
 
@@ -38,7 +41,7 @@ def remaining_wait():
 
 def ledger_contended(root, *, external_only=False):
     try:
-        with (root / '.lock').open('rb') as handle:
+        with (root / ".lock").open("rb") as handle:
             stat = os.fstat(handle.fileno())
             with _holders_mutex:
                 if external_only and _local_holders[stat.st_dev, stat.st_ino]:
@@ -60,7 +63,7 @@ def acquire_flock(fd, mode, *, blocking=True):
         except BlockingIOError:
             if not (remaining := remaining_wait()):
                 raise LedgerLockTimeout from None
-            time.sleep(min(.05, remaining))
+            time.sleep(min(0.05, remaining))
 
 
 # An optional callable that receives each blocking acquisition's wait in seconds.
@@ -77,25 +80,29 @@ def inherited_lock_fd(path: Path | None = None) -> int | None:
         fd = int(inherited)
         held = os.fstat(fd)
     except (OSError, OverflowError, ValueError) as exc:
-        raise ValueError(f'{LOCK_FD_ENV}={inherited!r} is not an open file descriptor') from exc
+        raise ValueError(
+            f"{LOCK_FD_ENV}={inherited!r} is not an open file descriptor"
+        ) from exc
     if path is not None:
         try:
             expected = path.stat()
         except OSError as exc:
-            raise ValueError(f'Cannot verify {LOCK_FD_ENV} against ledger lock {path}: {exc}') from exc
+            raise ValueError(
+                f"Cannot verify {LOCK_FD_ENV} against ledger lock {path}: {exc}"
+            ) from exc
         if (held.st_dev, held.st_ino) != (expected.st_dev, expected.st_ino):
-            raise ValueError(f'{LOCK_FD_ENV}={fd} does not refer to ledger lock {path}')
+            raise ValueError(f"{LOCK_FD_ENV}={fd} does not refer to ledger lock {path}")
     return fd
 
 
 @contextmanager
 def ledger_lock(root: Path, *, blocking=True):
-    path = root / '.lock'
+    path = root / ".lock"
     fd = inherited_lock_fd(path)
     if fd is not None:
         yield fd
         return
-    with path.open('a+b') as handle:
+    with path.open("a+b") as handle:
         stat = os.fstat(handle.fileno())
         key = stat.st_dev, stat.st_ino
         start = time.perf_counter()
@@ -109,20 +116,25 @@ def ledger_lock(root: Path, *, blocking=True):
         finally:
             with _holders_mutex:
                 _local_holders[key] -= 1
-                if not _local_holders[key]: del _local_holders[key]
+                if not _local_holders[key]:
+                    del _local_holders[key]
                 fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     import subprocess
     import sys
+
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from project_paths import ledger_root
+
     command = sys.argv[1:]
-    if command[:1] == ['--']:
+    if command[:1] == ["--"]:
         command = command[1:]
     if not command:
-        sys.exit('usage: ledger_lock.py -- COMMAND [ARG ...]')
+        sys.exit("usage: ledger_lock.py -- COMMAND [ARG ...]")
     with ledger_lock(ledger_root()) as lock_fd:
-        result = subprocess.run(command, env={**os.environ, LOCK_FD_ENV: str(lock_fd)}, pass_fds=(lock_fd,))
+        result = subprocess.run(
+            command, env={**os.environ, LOCK_FD_ENV: str(lock_fd)}, pass_fds=(lock_fd,)
+        )
     sys.exit(result.returncode)

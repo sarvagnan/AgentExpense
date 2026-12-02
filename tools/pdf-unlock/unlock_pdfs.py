@@ -90,9 +90,7 @@ def secure_password_prompt(pdf_count: int) -> str | None:
     alert.addButtonWithTitle_("Unlock and Replace")
     alert.addButtonWithTitle_("Cancel")
 
-    password_field = NSSecureTextField.alloc().initWithFrame_(
-        NSMakeRect(0, 0, 340, 24)
-    )
+    password_field = NSSecureTextField.alloc().initWithFrame_(NSMakeRect(0, 0, 340, 24))
     password_field.setPlaceholderString_("PDF password")
     alert.setAccessoryView_(password_field)
 
@@ -111,9 +109,7 @@ def show_summary(results: list[Result]) -> None:
         f"{len(failed)} failed."
     )
     if failed:
-        failure_lines = [
-            f"{result.path.name} ({result.detail})" for result in failed
-        ]
+        failure_lines = [f"{result.path.name} ({result.detail})" for result in failed]
         summary += "\n\n" + "\n".join(failure_lines)
 
     application = NSApplication.sharedApplication()
@@ -127,8 +123,7 @@ def show_summary(results: list[Result]) -> None:
 
 def copy_extended_attributes(source: Path, destination: Path) -> None:
     if not all(
-        hasattr(os, attribute)
-        for attribute in ("listxattr", "getxattr", "setxattr")
+        hasattr(os, attribute) for attribute in ("listxattr", "getxattr", "setxattr")
     ):
         return
 

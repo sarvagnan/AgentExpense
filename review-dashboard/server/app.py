@@ -1,4 +1,5 @@
 """Live expense backend. Run from this directory with uv run app.py."""
+
 from contextlib import asynccontextmanager, nullcontext
 import asyncio
 from copy import deepcopy
@@ -16,7 +17,17 @@ import time
 from typing import Literal
 from urllib.parse import unquote, urlsplit
 
-from fastapi import FastAPI, HTTPException, Request, Response, UploadFile, File, Form, Body, Query
+from fastapi import (
+    FastAPI,
+    HTTPException,
+    Request,
+    Response,
+    UploadFile,
+    File,
+    Form,
+    Body,
+    Query,
+)
 from fastapi.responses import FileResponse, JSONResponse
 from starlette.concurrency import run_in_threadpool
 from PIL import Image
@@ -35,12 +46,18 @@ from dashboard_data import public_data
 from ledger_manifest import app_version, read_manifest, sqlite_identity
 from worker import Worker
 from transactions import BalanceRefusal, ledger_lock
-from ledger_lock import LedgerLockTimeout, REQUEST_LOCK_WAIT, ledger_contended, request_deadline
+from ledger_lock import (
+    LedgerLockTimeout,
+    REQUEST_LOCK_WAIT,
+    ledger_contended,
+    request_deadline,
+)
 from ledger_writer import NEEDS_WRITER, supported
 from statements import Statements
 
+
 def error_detail(exc):
-    return getattr(exc, 'refusal', None) or str(exc)
+    return getattr(exc, "refusal", None) or str(exc)
 
 
 def conditional_json(request, value, *, revision=None):
@@ -51,9 +68,11 @@ def conditional_json(request, value, *, revision=None):
         response = JSONResponse(value)
         revision = sha256(response.body).hexdigest()
     tag = f'"{revision}"'
-    headers = {'ETag': f'W/{tag}', 'Cache-Control': 'private, no-store'}
-    candidates = request.headers.get('if-none-match', '').split(',')
-    if any(candidate.strip().removeprefix('W/') in (tag, '*') for candidate in candidates):
+    headers = {"ETag": f"W/{tag}", "Cache-Control": "private, no-store"}
+    candidates = request.headers.get("if-none-match", "").split(",")
+    if any(
+        candidate.strip().removeprefix("W/") in (tag, "*") for candidate in candidates
+    ):
         return Response(status_code=304, headers=headers)
     if response is None:
         return JSONResponse(value, headers=headers)
@@ -68,50 +87,56 @@ API_READ_SLOTS = 16
 API_WRITE_SLOTS = 8
 API_TYPING_SLOTS = 4
 TYPING_ROUTES = {
-    'GET': re.compile(r'/api/(?:rules/match|drafts/[a-f0-9]{32})'),
-    'POST': re.compile(r'/api/(?:add/interpret|drafts(?:/[a-f0-9]{32}/interpret)?)'),
-    'PATCH': re.compile(r'/api/drafts/[a-f0-9]{32}'),
+    "GET": re.compile(r"/api/(?:rules/match|drafts/[a-f0-9]{32})"),
+    "POST": re.compile(r"/api/(?:add/interpret|drafts(?:/[a-f0-9]{32}/interpret)?)"),
+    "PATCH": re.compile(r"/api/drafts/[a-f0-9]{32}"),
 }
-FORMATS = {'JPEG': ('.jpg', 'image/jpeg'), 'PNG': ('.png', 'image/png'), 'WEBP': ('.webp', 'image/webp')}
+FORMATS = {
+    "JPEG": (".jpg", "image/jpeg"),
+    "PNG": (".png", "image/png"),
+    "WEBP": (".webp", "image/webp"),
+}
 
 
 class SaveTime(BaseModel):
-    model_config = ConfigDict(extra='forbid')
+    model_config = ConfigDict(extra="forbid")
     client_time: str | None = None
     client_zone: str | None = None
 
 
 class Edit(SaveTime):
-    model_config = ConfigDict(extra='forbid')
-    text: str = Field(default='', max_length=100_000)
+    model_config = ConfigDict(extra="forbid")
+    text: str = Field(default="", max_length=100_000)
     pieces: dict | None = None
     client_updated_at: int = Field(default=0, ge=0)
     declined_rules: list[str] = Field(default_factory=list, max_length=1000)
 
-    @field_validator('declined_rules')
+    @field_validator("declined_rules")
     @classmethod
     def valid_declines(cls, values):
-        if len(set(values)) != len(values) or any(not re.fullmatch('[0-9a-f]{16}', value) for value in values):
-            raise ValueError('Declined rules must be unique rule IDs')
+        if len(set(values)) != len(values) or any(
+            not re.fullmatch("[0-9a-f]{16}", value) for value in values
+        ):
+            raise ValueError("Declined rules must be unique rule IDs")
         return values
 
 
 class Answer(BaseModel):
-    model_config = ConfigDict(extra='forbid')
+    model_config = ConfigDict(extra="forbid")
     answer: str = Field(min_length=1, max_length=100_000)
     rule_choice: str | None = None
 
 
 class UnsentAnswer(BaseModel):
-    model_config = ConfigDict(extra='forbid')
+    model_config = ConfigDict(extra="forbid")
     question_index: int = Field(ge=0)
     updated_at: int = Field(default=0, ge=0)
     answer: str = Field(max_length=100_000)
 
 
 class CurrencyChange(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-    currency: str = Field(pattern=r'^[A-Z]{3}$')
+    model_config = ConfigDict(extra="forbid")
+    currency: str = Field(pattern=r"^[A-Z]{3}$")
 
 
 class AccountCurrencyChange(CurrencyChange):
@@ -119,23 +144,25 @@ class AccountCurrencyChange(CurrencyChange):
 
 
 class NameChange(BaseModel):
-    model_config = ConfigDict(extra='forbid')
+    model_config = ConfigDict(extra="forbid")
     name: str = Field(min_length=1, max_length=200)
 
 
 class WeeklyRequest(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-    request_id: str = Field(pattern=r'^[0-9a-f]{32}$')
+    model_config = ConfigDict(extra="forbid")
+    request_id: str = Field(pattern=r"^[0-9a-f]{32}$")
 
 
 class WeeklySchedule(WeeklyRequest):
     enabled: bool = Field(strict=True)
-    day: Literal['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
+    day: Literal[
+        "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"
+    ]
 
 
 class WeeklyAction(WeeklyRequest):
-    action: Literal['start', 'retry', 'retry-summary', 'close-partial']
-    run_id: str | None = Field(default=None, pattern=r'^[0-9a-f]{32}$')
+    action: Literal["start", "retry", "retry-summary", "close-partial"]
+    run_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
 
 
 class AccountCreate(CurrencyChange):
@@ -144,12 +171,12 @@ class AccountCreate(CurrencyChange):
 
 
 class AccountSelection(BaseModel):
-    model_config = ConfigDict(extra='forbid')
+    model_config = ConfigDict(extra="forbid")
     account: str = Field(min_length=1, max_length=300)
 
 
 class CurrencyAnswer(BaseModel):
-    model_config = ConfigDict(extra='forbid')
+    model_config = ConfigDict(extra="forbid")
     amount: str | None = None
     rate: str | None = None
     estimate: bool = True
@@ -164,54 +191,83 @@ def sniff(data, filename=None):
                 return kind
     except (OSError, ValueError, SyntaxError):
         pass
-    if data.startswith(b'%PDF-'):
+    if data.startswith(b"%PDF-"):
         try:
             from pypdf import PdfReader
+
             reader = PdfReader(io.BytesIO(data))
-            if reader.is_encrypted and not reader.decrypt(''):
-                return '.pdf', 'application/pdf'
+            if reader.is_encrypted and not reader.decrypt(""):
+                return ".pdf", "application/pdf"
             with pdfium.PdfDocument(data) as pdf:
                 if len(pdf):
-                    return '.pdf', 'application/pdf'
+                    return ".pdf", "application/pdf"
         except Exception:
             pass
-    suffix = Path(filename or '').suffix.lower()
-    if suffix == '.csv':
+    suffix = Path(filename or "").suffix.lower()
+    if suffix == ".csv":
         # The configured reader owns encoding and column validation. Exports may
         # use a legacy encoding or UTF-16; none is sent to an expense agent.
-        return '.csv', 'text/csv'
-    if suffix == '.xlsx' and data.startswith(b'PK\x03\x04'):
+        return ".csv", "text/csv"
+    if suffix == ".xlsx" and data.startswith(b"PK\x03\x04"):
         import zipfile
+
         try:
             with zipfile.ZipFile(io.BytesIO(data)) as archive:
-                if '[Content_Types].xml' in archive.namelist() and 'xl/workbook.xml' in archive.namelist():
-                    return '.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-        except zipfile.BadZipFile: pass
-    if suffix == '.xls' and data.startswith(bytes.fromhex('d0cf11e0a1b11ae1')):
-        return '.xls', 'application/vnd.ms-excel'
-    raise HTTPException(415, 'Choose a valid photo, PDF, CSV or spreadsheet file')
+                if (
+                    "[Content_Types].xml" in archive.namelist()
+                    and "xl/workbook.xml" in archive.namelist()
+                ):
+                    return (
+                        ".xlsx",
+                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    )
+        except zipfile.BadZipFile:
+            pass
+    if suffix == ".xls" and data.startswith(bytes.fromhex("d0cf11e0a1b11ae1")):
+        return ".xls", "application/vnd.ms-excel"
+    raise HTTPException(415, "Choose a valid photo, PDF, CSV or spreadsheet file")
 
 
 # Format 3: routes that save one user action, and routes that change no ledger data.
-FORMAT3_ROUTES = {'/api/settings/name': 'rename', '/api/settings/weekly-review': 'weekly-schedule',
-                  '/api/settings/default-currency': 'currency', '/api/accounts/currency': 'currency',
-                  '/api/accounts': 'add-account', '/api/setup/about': 'first-run',
-                  '/api/setup/accounts': 'first-run', '/api/setup/opening': 'first-run'}
-FORMAT3_READS = frozenset({'/api/data-refresh', '/api/ledger-check/run', '/api/settings/retention-preview',
-                           '/api/add/interpret'})
-RETENTION_ACTIONS = {'settings': 'time-limits', 'delete': 'delete', 'restore': 'restore', 'remove': 'remove',
-                     'queue-discard': 'queue-discard', 'queue-restore': 'queue-restore'}
+FORMAT3_ROUTES = {
+    "/api/settings/name": "rename",
+    "/api/settings/weekly-review": "weekly-schedule",
+    "/api/settings/default-currency": "currency",
+    "/api/accounts/currency": "currency",
+    "/api/accounts": "add-account",
+    "/api/setup/about": "first-run",
+    "/api/setup/accounts": "first-run",
+    "/api/setup/opening": "first-run",
+}
+FORMAT3_READS = frozenset(
+    {
+        "/api/data-refresh",
+        "/api/ledger-check/run",
+        "/api/settings/retention-preview",
+        "/api/add/interpret",
+    }
+)
+RETENTION_ACTIONS = {
+    "settings": "time-limits",
+    "delete": "delete",
+    "restore": "restore",
+    "remove": "remove",
+    "queue-discard": "queue-discard",
+    "queue-restore": "queue-restore",
+}
 
 
 class DashboardGZipMiddleware(GZipMiddleware):
     async def __call__(self, scope, receive, send):
-        if scope.get('path', '').endswith('.gz'):
+        if scope.get("path", "").endswith(".gz"):
             await self.app(scope, receive, send)
         else:
             await super().__call__(scope, receive, send)
 
 
-def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clock=None):
+def create_app(
+    settings=None, *, start_worker=True, review_clock=None, agent_clock=None
+):
     settings = settings or Settings.from_env()
     active_sqlite = bool(sqlite_identity(settings.ledger))
     if not active_sqlite:
@@ -223,30 +279,38 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
 
     def settings_write(write, *args, **kwargs):
         if active_sqlite:
-            return worker.call(lambda: write(settings, *args, **kwargs), kind='settings')
+            return worker.call(
+                lambda: write(settings, *args, **kwargs), kind="settings"
+            )
         return write(settings, *args, **kwargs)
 
     import save_timing
+
     save_timing.configure_log()
     drafts = Drafts(settings.ledger, clock=agent_clock)
     worker = Worker(settings, drafts)
     worker.active_sqlite = active_sqlite
     from retention_service import Retention
+
     retention = Retention(settings, drafts, agent_clock)
     worker.retention = retention
     statements = Statements(settings)
     retention.statements = statements
     worker.statements = statements
-    if agent_clock: worker.pause.clock = agent_clock
+    if agent_clock:
+        worker.pause.clock = agent_clock
     statements.agent_pause = worker.pause
     gate = get_gate(settings)
-    reviewer = settings.for_role('review')
+    reviewer = settings.for_role("review")
     review_gate = get_gate(reviewer)
-    if agent_clock: worker.review_pause.clock = agent_clock
+    if agent_clock:
+        worker.review_pause.clock = agent_clock
     from update_notice import UpdateNotice
+
     update_notice = UpdateNotice(settings)
     worker.update_notice = update_notice
     from ledger_check import LedgerCheck
+
     ledger_check = LedgerCheck(settings)
     ledger_check.drafts = drafts
     worker.ledger_check = statements.ledger_check = ledger_check
@@ -254,10 +318,19 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
     from save_service import SaveService
     from data_refresh import DataRefresh
     from core_reads import SqliteReads, core_status, read_live, sqlite_backend
-    from read_cache import ReadCache, audit_signature, history_signature, ledger_signature
+    from read_cache import (
+        ReadCache,
+        audit_signature,
+        history_signature,
+        ledger_signature,
+    )
+
     saves, data_refresh = SaveService(settings), DataRefresh(settings)
     rules_cache = ReadCache(settings.ledger, signature=ledger_signature)
-    review_cache = ReadCache(settings.ledger, signature=lambda root: (history_signature(root), retention.history.head))
+    review_cache = ReadCache(
+        settings.ledger,
+        signature=lambda root: (history_signature(root), retention.history.head),
+    )
     receipt_audit_cache = ReadCache(settings.ledger, signature=audit_signature)
     rule_match_cache = ReadCache(settings.ledger)
     account_details_cache = ReadCache(settings.ledger)
@@ -277,7 +350,8 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
         nonlocal lock_seen_at
         while True:
             if ledger_contended(settings.ledger):
-                if lock_seen_at is None: lock_seen_at = time.monotonic()
+                if lock_seen_at is None:
+                    lock_seen_at = time.monotonic()
             else:
                 lock_seen_at = None
             await asyncio.sleep(1)
@@ -285,15 +359,17 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
     @asynccontextmanager
     async def lifespan(app):
         from corrections import recover_pending
+
         *_, status = core_status(app_version(), active_sqlite=active_sqlite)
-        logging.getLogger('uvicorn.error').info('Rust core %s', status)
+        logging.getLogger("uvicorn.error").info("Rust core %s", status)
         if active_sqlite and start_worker:
             worker.start()
         elif active_sqlite:
             from format3_server import initialize
+
             initialize(settings.ledger, drafts)
         elif not start_worker:
-            recover_pending(settings,drafts)
+            recover_pending(settings, drafts)
         drafts.purge()
         if not active_sqlite:
             saves.start()
@@ -325,90 +401,141 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
     app.state.ledger_check = ledger_check
     app.state.saves, app.state.data_refresh = saves, data_refresh
 
-    @app.get('/api/data-status')
+    @app.get("/api/data-status")
     def data_status():
         return data_refresh.status()
 
-    @app.post('/api/data-refresh')
+    @app.post("/api/data-refresh")
     def retry_data():
-        try: return data_refresh.retry()
-        except ValueError as exc: raise HTTPException(409, str(exc)) from exc
+        try:
+            return data_refresh.retry()
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
 
-    @app.get('/api/data/{generation}/{name}')
+    @app.get("/api/data/{generation}/{name}")
     def data_generation(generation: str, name: str):
-        if not re.fullmatch(r'[0-9a-f]{32}', generation) or name not in ('dashboard.json.gz', 'pending-transactions.json.gz', 'fuel-log.json.gz', 'add-patterns.json.gz'):
+        if not re.fullmatch(r"[0-9a-f]{32}", generation) or name not in (
+            "dashboard.json.gz",
+            "pending-transactions.json.gz",
+            "fuel-log.json.gz",
+            "add-patterns.json.gz",
+        ):
             raise HTTPException(404)
-        path = data_refresh.folder / generation / 'public/data' / name
-        try: content = path.read_bytes()
-        except FileNotFoundError: raise HTTPException(404)
-        return Response(content, media_type='application/gzip', headers={'Cache-Control': 'no-store'})
+        path = data_refresh.folder / generation / "public/data" / name
+        try:
+            content = path.read_bytes()
+        except FileNotFoundError:
+            raise HTTPException(404)
+        return Response(
+            content,
+            media_type="application/gzip",
+            headers={"Cache-Control": "no-store"},
+        )
+
     app.add_middleware(DashboardGZipMiddleware, minimum_size=1024)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(settings.hosts))
 
     @app.exception_handler(LedgerLockTimeout)
     async def ledger_busy(request, _exc):
-        read = request.method in ('GET', 'HEAD', 'OPTIONS')
-        message = 'The ledger is busy; this page will retry.' if read else 'The ledger is busy. Try this action again.'
-        return JSONResponse({'detail': message}, status_code=503 if read else 409,
-                            headers={'Retry-After': str(REQUEST_LOCK_WAIT)})
+        read = request.method in ("GET", "HEAD", "OPTIONS")
+        message = (
+            "The ledger is busy; this page will retry."
+            if read
+            else "The ledger is busy. Try this action again."
+        )
+        return JSONResponse(
+            {"detail": message},
+            status_code=503 if read else 409,
+            headers={"Retry-After": str(REQUEST_LOCK_WAIT)},
+        )
 
-    @app.middleware('http')
+    @app.middleware("http")
     async def access(request: Request, call_next):
-        if request.method == 'POST':
+        if request.method == "POST":
             save_timing.request_started.set(time.perf_counter())
         # Accept both direct base-prefixed requests and Tailscale's stripped paths.
-        base = settings.base_path.rstrip('/')
-        path = request.scope['path']
+        base = settings.base_path.rstrip("/")
+        path = request.scope["path"]
         decoded = path
         for _ in range(5):
             further = unquote(decoded)
             if further == decoded:
                 break
             decoded = further
-        if '\\' in decoded or '..' in decoded.split('/') or '\x00' in decoded:
+        if "\\" in decoded or ".." in decoded.split("/") or "\x00" in decoded:
             from fastapi.responses import JSONResponse
-            return JSONResponse({'detail': 'Invalid path'}, status_code=400)
-        if base and (path == base or path.startswith(base + '/')):
-            request.scope['path'] = path[len(base):] or '/'
-        if request.method not in ('GET', 'HEAD', 'OPTIONS'):
+
+            return JSONResponse({"detail": "Invalid path"}, status_code=400)
+        if base and (path == base or path.startswith(base + "/")):
+            request.scope["path"] = path[len(base) :] or "/"
+        if request.method not in ("GET", "HEAD", "OPTIONS"):
             from fastapi.responses import JSONResponse
-            if not settings.dev and request.headers.get('tailscale-user-login') not in settings.allowed_logins:
-                return JSONResponse({'detail': 'An allowed Tailscale login is required'}, status_code=403)
-            origin = request.headers.get('origin')
+
+            if (
+                not settings.dev
+                and request.headers.get("tailscale-user-login")
+                not in settings.allowed_logins
+            ):
+                return JSONResponse(
+                    {"detail": "An allowed Tailscale login is required"},
+                    status_code=403,
+                )
+            origin = request.headers.get("origin")
             if origin:
                 try:
                     parsed = urlsplit(origin)
-                    valid = (parsed.scheme in ('http', 'https') and parsed.hostname in settings.hosts
-                             and parsed.username is None and parsed.password is None
-                             and parsed.path in ('', '/') and not parsed.query and not parsed.fragment)
+                    valid = (
+                        parsed.scheme in ("http", "https")
+                        and parsed.hostname in settings.hosts
+                        and parsed.username is None
+                        and parsed.password is None
+                        and parsed.path in ("", "/")
+                        and not parsed.query
+                        and not parsed.fragment
+                    )
                 except ValueError:
                     valid = False
                 if not valid:
-                    return JSONResponse({'detail': 'Foreign Origin'}, status_code=403)
-        endpoint = request.scope['path']
-        if not endpoint.startswith('/api/') or endpoint in ('/api/health', '/api/data-status') or endpoint.startswith('/api/data/'):
+                    return JSONResponse({"detail": "Foreign Origin"}, status_code=403)
+        endpoint = request.scope["path"]
+        if (
+            not endpoint.startswith("/api/")
+            or endpoint in ("/api/health", "/api/data-status")
+            or endpoint.startswith("/api/data/")
+        ):
             return await call_next(request)
         try:
             live_sqlite = bool(sqlite_identity(settings.ledger))
             if live_sqlite != active_sqlite:
-                raise ValueError('The ledger format changed. Restart the dashboard server.')
+                raise ValueError(
+                    "The ledger format changed. Restart the dashboard server."
+                )
             if not active_sqlite:
                 read_manifest(settings.ledger)
         except (ValueError, OSError) as exc:
-            if request.scope['path'] == '/api/add/interpret' and isinstance(exc, (json.JSONDecodeError, OSError)):
+            if request.scope["path"] == "/api/add/interpret" and isinstance(
+                exc, (json.JSONDecodeError, OSError)
+            ):
                 # A hint may be blank during rollback; unsupported ledger
                 # formats still use the normal guard below.
                 return await call_next(request)
             from fastapi.responses import JSONResponse
-            return JSONResponse({'detail': str(exc)}, status_code=409)
-        reading = request.method in ('GET', 'HEAD', 'OPTIONS')
+
+            return JSONResponse({"detail": str(exc)}, status_code=409)
+        reading = request.method in ("GET", "HEAD", "OPTIONS")
         if active_sqlite and not reading:
             # Format 3 opens complete actions (ledger_writer.ACTIONS); the retention route checks its body's action.
-            retention_route = re.fullmatch(r'/api/retention/operations/[a-f0-9]{32}', endpoint)
+            retention_route = re.fullmatch(
+                r"/api/retention/operations/[a-f0-9]{32}", endpoint
+            )
             # `fixture_control` is set only by the disposable browser-test host, for its own controls.
-            if not (endpoint in FORMAT3_READS or retention_route or supported(FORMAT3_ROUTES.get(endpoint), True)
-                    or request.scope.get('fixture_control')):
-                return JSONResponse({'detail': NEEDS_WRITER}, status_code=409)
+            if not (
+                endpoint in FORMAT3_READS
+                or retention_route
+                or supported(FORMAT3_ROUTES.get(endpoint), True)
+                or request.scope.get("fixture_control")
+            ):
+                return JSONResponse({"detail": NEEDS_WRITER}, status_code=409)
         typing_route = TYPING_ROUTES.get(request.method)
         if typing_route and typing_route.fullmatch(endpoint):
             # Autosave and hints wait independently of checked writes and polling.
@@ -422,7 +549,12 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
                 await asyncio.wait_for(api_slots.acquire(), REQUEST_LOCK_WAIT)
             except TimeoutError:
                 if not reading:
-                    return JSONResponse({'detail': 'Too many actions are waiting. Try this action again.'}, status_code=409)
+                    return JSONResponse(
+                        {
+                            "detail": "Too many actions are waiting. Try this action again."
+                        },
+                        status_code=409,
+                    )
                 return await ledger_busy(request, None)
         token = request_deadline.set(deadline)
         try:
@@ -435,51 +567,85 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
         try:
             return drafts.get(identity, **kwargs)
         except (FileNotFoundError, ValueError):
-            raise HTTPException(404, 'Unknown item')
+            raise HTTPException(404, "Unknown item")
 
     def require(draft, *states):
-        if draft.get('intake_complete'):
-            raise HTTPException(409,'This submission is already in Queue')
-        if draft.get('claim'):
-            raise HTTPException(409, 'Another page is finishing this item')
-        if draft['state'] not in states:
-            raise HTTPException(409, f"Item is {draft['state']}; expected {', '.join(states)}")
+        if draft.get("intake_complete"):
+            raise HTTPException(409, "This submission is already in Queue")
+        if draft.get("claim"):
+            raise HTTPException(409, "Another page is finishing this item")
+        if draft["state"] not in states:
+            raise HTTPException(
+                409, f"Item is {draft['state']}; expected {', '.join(states)}"
+            )
 
     def queue(draft, proposal=None):
-        draft.pop('refusal', None)
-        draft.update(state='queued', queued_at=(draft.get('queued_at') or now()) if draft.get('usual_payment') or draft.get('bill_request') else now(), error=None, waiting=None, proposal=proposal, answer_failures=0, consecutive_timeouts=0)
+        draft.pop("refusal", None)
+        draft.update(
+            state="queued",
+            queued_at=(draft.get("queued_at") or now())
+            if draft.get("usual_payment") or draft.get("bill_request")
+            else now(),
+            error=None,
+            waiting=None,
+            proposal=proposal,
+            answer_failures=0,
+            consecutive_timeouts=0,
+        )
         drafts.put(draft)
-        drafts.save_requests[draft['id']] = save_timing.queued()
+        drafts.save_requests[draft["id"]] = save_timing.queued()
         worker.wake.set()
         return public(draft)
 
     def public(draft, receipt_lines=None):
         result = dict(draft)
-        result.pop('cancel_snapshot', None)
-        if isinstance(result.get('result'), dict) and result['result'].get('commit_id'):
-            result['result'] = data_refresh.result(result['result'])
-        if result.get('claim'):
-            result['claim'] = {'expires_at': result['claim']['expires_at']}
-        result['agent_pause'] = worker.pause.status()
-        if isinstance(result.get('result'), dict) and result['result'].get('audit_id'):
+        result.pop("cancel_snapshot", None)
+        if isinstance(result.get("result"), dict) and result["result"].get("commit_id"):
+            result["result"] = data_refresh.result(result["result"])
+        if result.get("claim"):
+            result["claim"] = {"expires_at": result["claim"]["expires_at"]}
+        result["agent_pause"] = worker.pause.status()
+        if isinstance(result.get("result"), dict) and result["result"].get("audit_id"):
             if receipt_lines is None:
                 # Mutation routes often still hold drafts.mutex here. Only the
                 # list/read routes enrich responses from a ledger-locked audit
                 # snapshot, after releasing drafts (ledger → drafts → statements).
                 return result
             if receipt_lines is not False:
-                line = next((r for r in receipt_lines if r['id'] == result['result']['audit_id']), None)
-                if line and result['result'].get('resume_rules'):
-                    answered = {r.get('rule_id') for r in receipt_lines if r['kind']=='rule' and r['rule_action'] in ('kept','resumed') and r['time']>=line['time']}
-                    result['result']['resume_rules'] = [r for r in result['result']['resume_rules'] if r['id'] not in answered]
+                line = next(
+                    (
+                        r
+                        for r in receipt_lines
+                        if r["id"] == result["result"]["audit_id"]
+                    ),
+                    None,
+                )
+                if line and result["result"].get("resume_rules"):
+                    answered = {
+                        r.get("rule_id")
+                        for r in receipt_lines
+                        if r["kind"] == "rule"
+                        and r["rule_action"] in ("kept", "resumed")
+                        and r["time"] >= line["time"]
+                    }
+                    result["result"]["resume_rules"] = [
+                        r
+                        for r in result["result"]["resume_rules"]
+                        if r["id"] not in answered
+                    ]
         return result
 
     def public_many(values):
         values = list(values)
-        if not any(isinstance(d.get('result'), dict) and d['result'].get('audit_id') and
-                   d['result'].get('resume_rules') for d in values):
+        if not any(
+            isinstance(d.get("result"), dict)
+            and d["result"].get("audit_id")
+            and d["result"].get("resume_rules")
+            for d in values
+        ):
             return [public(d, receipt_lines=False) for d in values]
         from audit import records
+
         try:
             if active_sqlite:
                 with committed_reader() as reader:
@@ -490,29 +656,37 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
             lines = False
         return [public(d, receipt_lines=lines) for d in values]
 
-    @app.get('/api/rules')
+    @app.get("/api/rules")
     def list_rules():
         from rules_service import snapshot, today
+
         at = agent_clock() if agent_clock else datetime.now().astimezone()
         clock = lambda: at
         if active_sqlite:
             with committed_reader() as reader:
                 return snapshot(reader, clock=clock)
-        return rules_cache.get(lambda: snapshot(settings, clock=clock), key=today(clock))
+        return rules_cache.get(
+            lambda: snapshot(settings, clock=clock), key=today(clock)
+        )
 
-    @app.get('/api/rules/match')
-    def match_rules(text: str = '', today: str | None = None, currency: str | None = None):
+    @app.get("/api/rules/match")
+    def match_rules(
+        text: str = "", today: str | None = None, currency: str | None = None
+    ):
         from rules_service import match, match_inputs
+
         try:
             if active_sqlite:
                 with committed_reader() as reader:
-                    return match(reader, text, today, currency, inputs=match_inputs(reader))
+                    return match(
+                        reader, text, today, currency, inputs=match_inputs(reader)
+                    )
             inputs = rule_match_cache.get(lambda: match_inputs(settings))
             return match(settings, text, today, currency, inputs=inputs)
         except (ValueError, TypeError) as exc:
             raise HTTPException(422, str(exc)) from exc
 
-    @app.get('/api/rules/from-entry/{identity}')
+    @app.get("/api/rules/from-entry/{identity}")
     def rule_from_entry(identity: str):
         from rules_service import from_entry, today, new_id
 
@@ -528,132 +702,231 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
                     result = from_entry(reader, identity)
             elif backend := sqlite_backend():
                 result = sqlite_reads.read(
-                    backend, lambda view: sqlite_reads.rule(view, identity, allocate(view), today()),
-                    lambda: from_entry(settings, identity))
+                    backend,
+                    lambda view: sqlite_reads.rule(
+                        view, identity, allocate(view), today()
+                    ),
+                    lambda: from_entry(settings, identity),
+                )
             else:
-                result = read_live(core_cache, lambda view: view.rule_from_entry_json(identity, allocate(view), today()),
-                                   lambda: from_entry(settings, identity))
-            return Response(result, media_type='application/json') if isinstance(result, bytes) else result
-        except ValueError as exc: raise HTTPException(404, str(exc)) from exc
+                result = read_live(
+                    core_cache,
+                    lambda view: view.rule_from_entry_json(
+                        identity, allocate(view), today()
+                    ),
+                    lambda: from_entry(settings, identity),
+                )
+            return (
+                Response(result, media_type="application/json")
+                if isinstance(result, bytes)
+                else result
+            )
+        except ValueError as exc:
+            raise HTTPException(404, str(exc)) from exc
 
-    @app.post('/api/rules/operations/{identity}')
+    @app.post("/api/rules/operations/{identity}")
     def rule_operation(identity: str, body: dict):
         from rules_service import operate
-        try: return worker.call(lambda: operate(settings, identity, body, clock=agent_clock), kind='rule-'+str(body.get('action')))
+
+        try:
+            return worker.call(
+                lambda: operate(settings, identity, body, clock=agent_clock),
+                kind="rule-" + str(body.get("action")),
+            )
         except (ValueError, TypeError, KeyError, ArithmeticError) as exc:
             raise HTTPException(409, error_detail(exc)) from exc
 
-    @app.post('/api/drafts/{identity}/bill')
+    @app.post("/api/drafts/{identity}/bill")
     def save_bill(identity: str, body: dict):
         from rules_service import queue_bill, AmountCheck
         from ledger_lock import ledger_lock
+
         with ledger_lock(settings.ledger), drafts.mutex:
-            draft=get(identity)
-            if draft['state']=='editing':
+            draft = get(identity)
+            if draft["state"] == "editing":
                 from add_intake import interpret
-                if any(f['kind']=='statement' for f in interpret(settings,drafts,draft)['files']):
-                    raise HTTPException(409,'Read this statement through Continue')
-            try: queue_bill(settings,drafts,draft,body)
-            except AmountCheck as exc: raise HTTPException(409,dict(kind='amount_check',**exc.check)) from exc
-            except (ValueError, TypeError, KeyError, ArithmeticError) as exc: raise HTTPException(409,error_detail(exc)) from exc
+
+                if any(
+                    f["kind"] == "statement"
+                    for f in interpret(settings, drafts, draft)["files"]
+                ):
+                    raise HTTPException(409, "Read this statement through Continue")
+            try:
+                queue_bill(settings, drafts, draft, body)
+            except AmountCheck as exc:
+                raise HTTPException(
+                    409, dict(kind="amount_check", **exc.check)
+                ) from exc
+            except (ValueError, TypeError, KeyError, ArithmeticError) as exc:
+                raise HTTPException(409, error_detail(exc)) from exc
             worker.wake.set()
             return public(draft)
 
-    @app.post('/api/drafts/{identity}/usual')
+    @app.post("/api/drafts/{identity}/usual")
     def usual_payment(identity: str, body: dict):
         from rules_service import queue_usual, AmountCheck
         from ledger_lock import ledger_lock
+
         with ledger_lock(settings.ledger), drafts.mutex:
             draft = get(identity)
             from add_intake import interpret
-            if draft['files'] and any(f['kind']=='statement' for f in interpret(settings,drafts,draft)['files']):
-                raise HTTPException(409,'Use Continue to read this statement before applying its rows')
-            try: queue_usual(settings, drafts, draft, body)
+
+            if draft["files"] and any(
+                f["kind"] == "statement"
+                for f in interpret(settings, drafts, draft)["files"]
+            ):
+                raise HTTPException(
+                    409, "Use Continue to read this statement before applying its rows"
+                )
+            try:
+                queue_usual(settings, drafts, draft, body)
             except AmountCheck as exc:
-                raise HTTPException(409,dict(kind='amount_check',**exc.check)) from exc
+                raise HTTPException(
+                    409, dict(kind="amount_check", **exc.check)
+                ) from exc
             except BalanceRefusal:
                 worker.wake.set()
                 return public(draft)
             except (ValueError, TypeError, KeyError, ArithmeticError) as exc:
                 raise HTTPException(409, error_detail(exc)) from exc
-            if draft['state'] == 'queued':
+            if draft["state"] == "queued":
                 drafts.save_requests.setdefault(identity, save_timing.queued())
             worker.wake.set()
             return public(draft)
 
-    @app.post('/api/entries/{entry_id}/correction-form')
+    @app.post("/api/entries/{entry_id}/correction-form")
     def correction_form(entry_id: str, body: dict | None = None):
         from corrections import open_form
-        if body and set(body) != {'review_issue_id', 'review_suggestion_id'}:
-            raise HTTPException(422, 'Supply the review issue and suggestion IDs')
-        try: return public(open_form(settings,drafts,entry_id,review=body))
-        except (ValueError, TypeError) as exc: raise HTTPException(409,str(exc)) from exc
 
-    @app.post('/api/entries/{entry_id}/corrections/{operation_id}')
+        if body and set(body) != {"review_issue_id", "review_suggestion_id"}:
+            raise HTTPException(422, "Supply the review issue and suggestion IDs")
+        try:
+            return public(open_form(settings, drafts, entry_id, review=body))
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    @app.post("/api/entries/{entry_id}/corrections/{operation_id}")
     def correct_entry(entry_id: str, operation_id: str, body: dict):
         from corrections import apply
         from ledger_lock import ledger_lock
-        identity=body.get('draft_id')
+
+        identity = body.get("draft_id")
         if identity:
             with ledger_lock(settings.ledger), drafts.mutex:
-                try: draft=drafts.get(identity)
-                except FileNotFoundError: raise HTTPException(409,'This edit was cancelled; open the saved entry to start again')
-                if draft['state']!='added':
-                    draft['correction_save']=operation_id
+                try:
+                    draft = drafts.get(identity)
+                except FileNotFoundError:
+                    raise HTTPException(
+                        409,
+                        "This edit was cancelled; open the saved entry to start again",
+                    )
+                if draft["state"] != "added":
+                    draft["correction_save"] = operation_id
                     drafts.put(draft)
         projections = []
         defer = projections.append if worker.thread else None
         try:
-            return worker.call(lambda: apply(settings,entry_id,operation_id,body,drafts=drafts,defer=defer),
-                               kind='edit',after_reply=projections)
-        except (ValueError,TypeError,KeyError,ArithmeticError,FileNotFoundError,LedgerLockTimeout) as exc:
+            return worker.call(
+                lambda: apply(
+                    settings, entry_id, operation_id, body, drafts=drafts, defer=defer
+                ),
+                kind="edit",
+                after_reply=projections,
+            )
+        except (
+            ValueError,
+            TypeError,
+            KeyError,
+            ArithmeticError,
+            FileNotFoundError,
+            LedgerLockTimeout,
+        ) as exc:
             if identity:
                 with drafts.mutex:
                     try:
-                        draft=drafts.get(identity)
-                        if draft.get('correction_save')==operation_id and draft['state']!='added':
-                            draft.pop('correction_save',None);drafts.put(draft)
-                    except FileNotFoundError: pass
-            if isinstance(exc, LedgerLockTimeout): raise
-            raise HTTPException(409,'This edit was cancelled; open the saved entry to start again' if isinstance(exc,FileNotFoundError) else error_detail(exc)) from exc
+                        draft = drafts.get(identity)
+                        if (
+                            draft.get("correction_save") == operation_id
+                            and draft["state"] != "added"
+                        ):
+                            draft.pop("correction_save", None)
+                            drafts.put(draft)
+                    except FileNotFoundError:
+                        pass
+            if isinstance(exc, LedgerLockTimeout):
+                raise
+            raise HTTPException(
+                409,
+                "This edit was cancelled; open the saved entry to start again"
+                if isinstance(exc, FileNotFoundError)
+                else error_detail(exc),
+            ) from exc
 
-    @app.post('/api/drafts/{identity}/receipt-choice')
+    @app.post("/api/drafts/{identity}/receipt-choice")
     def receipt_choice(identity: str, body: dict):
         from receipts import ReceiptEditRequired, choose
-        draft=get(identity)
-        try: return public(worker.call(lambda: choose(settings,drafts,draft,body.get('choice'),body.get('version')), kind='receipt-choice'))
+
+        draft = get(identity)
+        try:
+            return public(
+                worker.call(
+                    lambda: choose(
+                        settings, drafts, draft, body.get("choice"), body.get("version")
+                    ),
+                    kind="receipt-choice",
+                )
+            )
         except BalanceRefusal as exc:
             with drafts.mutex:
-                latest=get(identity)
-                latest['receipt_reading']['refusal']=exc.refusal
+                latest = get(identity)
+                latest["receipt_reading"]["refusal"] = exc.refusal
                 drafts.put(latest)
                 return public(latest)
         except ReceiptEditRequired as exc:
-            raise HTTPException(409, dict(kind='receipt_edit_required', message=str(exc))) from exc
-        except (ValueError,TypeError,KeyError,ArithmeticError,FileNotFoundError) as exc: raise HTTPException(409,error_detail(exc)) from exc
+            raise HTTPException(
+                409, dict(kind="receipt_edit_required", message=str(exc))
+            ) from exc
+        except (
+            ValueError,
+            TypeError,
+            KeyError,
+            ArithmeticError,
+            FileNotFoundError,
+        ) as exc:
+            raise HTTPException(409, error_detail(exc)) from exc
 
-    @app.get('/api/health')
+    @app.get("/api/health")
     async def health():
         held = int(time.monotonic() - lock_seen_at) if lock_seen_at is not None else 0
-        return {'ok': True, 'base_path': settings.base_path, 'worker': bool(worker.thread and worker.thread.is_alive()),
-                'agent': gate.status(), 'agent_pause': worker.pause.status(), 'data': data_refresh.status(),
-                'ledger_lock': {'held_seconds': held} if lock_seen_at is not None and held >= LOCK_WARNING_SECONDS else None}
+        return {
+            "ok": True,
+            "base_path": settings.base_path,
+            "worker": bool(worker.thread and worker.thread.is_alive()),
+            "agent": gate.status(),
+            "agent_pause": worker.pause.status(),
+            "data": data_refresh.status(),
+            "ledger_lock": {"held_seconds": held}
+            if lock_seen_at is not None and held >= LOCK_WARNING_SECONDS
+            else None,
+        }
 
-    @app.get('/api/update')
+    @app.get("/api/update")
     def update_status():
         # Reading the notice never contacts the remote; the worker checks at most daily.
         return update_notice.status()
 
-    @app.get('/api/ledger-check')
+    @app.get("/api/ledger-check")
     def ledger_check_status():
         # Reading never starts a check; the background check records its own result.
         return ledger_check.status()
 
-    @app.post('/api/ledger-check/run')
+    @app.post("/api/ledger-check/run")
     def ledger_check_again():
         """Check again: check the latest commit now and answer with the result."""
-        if not ledger_check.request('check again'):
-            raise HTTPException(409, 'hledger isn’t installed, so there is no second check to run.')
+        if not ledger_check.request("check again"):
+            raise HTTPException(
+                409, "hledger isn’t installed, so there is no second check to run."
+            )
         # One request waits for the result; others (more tabs, a script) answer at once with
         # checking: true and see the result in the poll, so they never hold the server's threads.
         if ledger_check.again_mutex.acquire(blocking=False):
@@ -663,7 +936,7 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
                 ledger_check.again_mutex.release()
         return ledger_check.status()
 
-    @app.post('/api/ledger-check/fix', status_code=201)
+    @app.post("/api/ledger-check/fix", status_code=201)
     def ledger_check_fix():
         """Ask the agent to fix it: a correction draft the agent fills and the person saves."""
         try:
@@ -672,141 +945,200 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
             raise HTTPException(409, str(exc)) from exc
         return public(draft)
 
-    @app.get('/api/agent-status')
+    @app.get("/api/agent-status")
     def agent_status():
         # Reading status must never start a check or run an agent.
         from adapters import status_details
-        selector = 'EXPENSES_AGENT' if os.environ.get('EXPENSES_AGENT') else 'ADAPTER'
-        overrides = [key for key in (selector, 'EXPENSES_AGENT_MODEL', 'EXPENSES_AGENT_EFFORT') if os.environ.get(key)]
-        return {**gate.status(), **status_details(settings), 'agent_pause': worker.pause.status(), 'profile_overrides': overrides,
-                'reviewer': {**review_gate.status(), **status_details(reviewer),
-                             'inherited': settings.review_profile is None,
-                             'agent_pause': worker.review_pause.status()}}
 
-    @app.get('/api/settings')
+        selector = "EXPENSES_AGENT" if os.environ.get("EXPENSES_AGENT") else "ADAPTER"
+        overrides = [
+            key
+            for key in (selector, "EXPENSES_AGENT_MODEL", "EXPENSES_AGENT_EFFORT")
+            if os.environ.get(key)
+        ]
+        return {
+            **gate.status(),
+            **status_details(settings),
+            "agent_pause": worker.pause.status(),
+            "profile_overrides": overrides,
+            "reviewer": {
+                **review_gate.status(),
+                **status_details(reviewer),
+                "inherited": settings.review_profile is None,
+                "agent_pause": worker.review_pause.status(),
+            },
+        }
+
+    @app.get("/api/settings")
     def committed_settings(account: str | None = None):
         from currency_settings import current_settings
+
         try:
             if active_sqlite:
                 from currency_settings import account_details
+
                 with committed_reader() as reader:
                     manifest = read_manifest(reader.ledger)
-                    result = dict(name=manifest['name'], currency=manifest['defaultCurrency'], commit_id=reader.ledger.name)
+                    result = dict(
+                        name=manifest["name"],
+                        currency=manifest["defaultCurrency"],
+                        commit_id=reader.ledger.name,
+                    )
                     if account:
-                        result.update(account=account, account_currency=account_details(reader, account)['currency'])
+                        result.update(
+                            account=account,
+                            account_currency=account_details(reader, account)[
+                                "currency"
+                            ],
+                        )
                     return result
             return current_settings(settings, account)
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
 
-    @app.post('/api/settings/name')
+    @app.post("/api/settings/name")
     def ledger_name(body: NameChange):
         from currency_settings import update_name
+
         try:
             return settings_write(update_name, body.name)
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
 
-    @app.post('/api/settings/weekly-review')
+    @app.post("/api/settings/weekly-review")
     def weekly_schedule(body: WeeklySchedule):
         from currency_settings import update_weekly_review
+
         def apply():
-            result = update_weekly_review(settings, body.enabled, body.day, body.request_id, worker.weekly.today)
+            result = update_weekly_review(
+                settings, body.enabled, body.day, body.request_id, worker.weekly.today
+            )
             worker.weekly.next_check = 0
             return result
+
         try:
-            return worker.call(apply, kind='weekly-review-schedule')
+            return worker.call(apply, kind="weekly-review-schedule")
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
 
-    @app.get('/api/accounts/details')
+    @app.get("/api/accounts/details")
     def account_details_read(account: str):
         from currency_settings import account_details
 
         def build():
-            return read_live(core_cache, lambda snapshot: snapshot.account_details_json(account),
-                             lambda: account_details(settings, account), locked=True)
+            return read_live(
+                core_cache,
+                lambda snapshot: snapshot.account_details_json(account),
+                lambda: account_details(settings, account),
+                locked=True,
+            )
 
         try:
             if active_sqlite:
                 with committed_reader() as reader:
                     result = account_details(reader, account)
             elif backend := sqlite_backend():
-                result = sqlite_reads.read(backend, lambda view: sqlite_reads.account(view, account),
-                                           lambda: account_details(settings, account))
+                result = sqlite_reads.read(
+                    backend,
+                    lambda view: sqlite_reads.account(view, account),
+                    lambda: account_details(settings, account),
+                )
             else:
                 result = account_details_cache.get(build, key=account)
-            return Response(result, media_type='application/json') if isinstance(result, bytes) else result
+            return (
+                Response(result, media_type="application/json")
+                if isinstance(result, bytes)
+                else result
+            )
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
 
-    @app.post('/api/settings/default-currency')
+    @app.post("/api/settings/default-currency")
     def default_currency(body: CurrencyChange):
         from currency_settings import update_currency
+
         try:
             return settings_write(update_currency, body.currency)
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
 
-    @app.post('/api/accounts/currency')
+    @app.post("/api/accounts/currency")
     def account_currency_change(body: AccountCurrencyChange):
         from currency_settings import update_currency
+
         try:
             return settings_write(update_currency, body.currency, body.account)
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
 
-    @app.post('/api/accounts', status_code=201)
+    @app.post("/api/accounts", status_code=201)
     def account_create(body: AccountCreate):
         from currency_settings import create_account
+
         try:
             return settings_write(create_account, body.kind, body.name, body.currency)
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
 
-    @app.get('/api/setup')
+    @app.get("/api/setup")
     def first_run_status():
         from first_run import status
+
         if active_sqlite:
             with committed_reader() as reader:
                 return status(reader)
         return setup_cache.get(lambda: status(settings))
 
-    @app.post('/api/setup/about')
+    @app.post("/api/setup/about")
     def first_run_about(body: dict = Body(...)):
         from first_run import save_about
+
         try:
-            return settings_write(save_about, body.get('name'), body.get('currency'))
+            return settings_write(save_about, body.get("name"), body.get("currency"))
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
 
-    @app.post('/api/setup/accounts', status_code=201)
+    @app.post("/api/setup/accounts", status_code=201)
     def first_run_account(body: dict = Body(...)):
         from first_run import add_account
+
         try:
-            return settings_write(add_account, body.get('kind'), body.get('label'), body.get('currency'))
+            return settings_write(
+                add_account, body.get("kind"), body.get("label"), body.get("currency")
+            )
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
 
-    @app.post('/api/setup/opening')
+    @app.post("/api/setup/opening")
     def first_run_opening(body: dict = Body(...)):
         from first_run import save_opening
+
         try:
-            return settings_write(save_opening, body.get('start'), body.get('accounts'), operation_id=body.get('operation_id'))
+            return settings_write(
+                save_opening,
+                body.get("start"),
+                body.get("accounts"),
+                operation_id=body.get("operation_id"),
+            )
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
 
-    @app.get('/api/setup/operations/{identity}')
-    def first_run_operation(identity:str):
+    @app.get("/api/setup/operations/{identity}")
+    def first_run_operation(identity: str):
         from currency_settings import setup_operation
-        try: result=setup_operation(settings,identity)
-        except ValueError as exc: raise HTTPException(409,str(exc)) from None
-        if result is None: return dict(committed=False)
+
+        try:
+            result = setup_operation(settings, identity)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from None
+        if result is None:
+            return dict(committed=False)
         return result
 
-    @app.post('/api/setup/statements/{identity}/account')
+    @app.post("/api/setup/statements/{identity}/account")
     def first_run_statement_account(identity: str, body: AccountSelection):
         from first_run import require_fresh
+
         statement_get(identity)
         try:
             require_fresh(settings.ledger)
@@ -816,14 +1148,20 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
         worker.wake.set()
         return session
 
-    @app.post('/api/setup/import', status_code=202)
+    @app.post("/api/setup/import", status_code=202)
     def first_run_import(body: dict = Body(...)):
         from first_run import require_fresh
-        identities = body.get('sessions')
-        if not isinstance(identities, list) or not all(isinstance(i, str) for i in identities):
-            raise HTTPException(422, 'Choose the read statements to import.')
-        sessions=[statement_get(identity) for identity in identities]
-        if sessions and all(session.get('first_run') and session['state'] in ('applying','applied') for session in sessions):
+
+        identities = body.get("sessions")
+        if not isinstance(identities, list) or not all(
+            isinstance(i, str) for i in identities
+        ):
+            raise HTTPException(422, "Choose the read statements to import.")
+        sessions = [statement_get(identity) for identity in identities]
+        if sessions and all(
+            session.get("first_run") and session["state"] in ("applying", "applied")
+            for session in sessions
+        ):
             return dict(sessions=sessions)
         try:
             require_fresh(settings.ledger)
@@ -835,437 +1173,688 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
 
     def review_snapshot(request, fields=None):
         from review import timed_snapshot
+
         at = review_clock() if review_clock else datetime.now(timezone.utc)
         if active_sqlite:
             with committed_reader() as reader:
-                result, _, _ = timed_snapshot(reader.ledger, at, base=settings.base_path)
-            return conditional_json(request, result if fields is None else {field: result[field] for field in fields})
+                result, _, _ = timed_snapshot(
+                    reader.ledger, at, base=settings.base_path
+                )
+            return conditional_json(
+                request,
+                result
+                if fields is None
+                else {field: result[field] for field in fields},
+            )
+
         def usable(value):
             _, start, end = value
             return (start is None or start <= at) and (end is None or at < end)
+
         key, stamp, (result, start, end) = review_cache.snapshot(
             lambda: timed_snapshot(settings.ledger, at, base=settings.base_path),
-            key=(at.astimezone().date(), settings.base_path), usable=usable)
+            key=(at.astimezone().date(), settings.base_path),
+            usable=usable,
+        )
         # The validity window changes when a doubt becomes due or ages out, even
         # when the files stay unchanged. No per-request/build time enters the tag.
         revision = sha256(repr((key, stamp, start, end, fields)).encode()).hexdigest()
         value = result if fields is None else {field: result[field] for field in fields}
         return conditional_json(request, value, revision=revision)
 
-    @app.get('/api/review')
+    @app.get("/api/review")
     def review_queue(request: Request, summary: bool = False):
-        fields = ('count', 'important') if summary else ('count', 'important', 'items')
+        fields = ("count", "important") if summary else ("count", "important", "items")
         return review_snapshot(request, fields)
 
-    @app.get('/api/review/details')
+    @app.get("/api/review/details")
     def review_details(request: Request):
         return review_snapshot(request)
 
-    @app.get('/api/review/weekly')
-    def weekly_status(offset: int = Query(0, ge=0), limit: int = Query(20, ge=1, le=100)):
+    @app.get("/api/review/weekly")
+    def weekly_status(
+        offset: int = Query(0, ge=0), limit: int = Query(20, ge=1, le=100)
+    ):
         try:
             return worker.weekly.status(offset, limit)
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
 
-    @app.get('/api/review/issues/{issue_id}/suggestion/{suggestion_id}')
+    @app.get("/api/review/issues/{issue_id}/suggestion/{suggestion_id}")
     def review_suggestion(issue_id: str, suggestion_id: str):
         from review_decisions import open_suggestion
+
         try:
             with ledger_lock(settings.ledger):
-                return open_suggestion(settings, dict(review_issue_id=issue_id, review_suggestion_id=suggestion_id))
+                return open_suggestion(
+                    settings,
+                    dict(review_issue_id=issue_id, review_suggestion_id=suggestion_id),
+                )
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
 
-    @app.get('/api/review/sources/{identity}')
+    @app.get("/api/review/sources/{identity}")
     def review_source(identity: str):
         from audit_changes import identity as revision
         from review_decisions import published
+
         if active_sqlite:
             from format3_store import revision as current
+
             key = current(settings.ledger)
         else:
-            key = revision(settings.ledger, 'main')['commit']
+            key = revision(settings.ledger, "main")["commit"]
         rows = published(settings.ledger, key)
-        if row := next((r for r in rows if r['id'] == identity), None):
+        if row := next((r for r in rows if r["id"] == identity), None):
             return row
-        raise HTTPException(404, 'Unknown review source')
+        raise HTTPException(404, "Unknown review source")
 
-    @app.post('/api/review/issues/{issue_id}/keep/{operation_id}')
+    @app.post("/api/review/issues/{issue_id}/keep/{operation_id}")
     def keep_review_issue(issue_id: str, operation_id: str, body: dict):
         from review_decisions import keep
-        note = body.get('note', '')
-        if set(body) - {'note'} or not isinstance(note, str):
-            raise HTTPException(422, 'Supply an optional note')
+
+        note = body.get("note", "")
+        if set(body) - {"note"} or not isinstance(note, str):
+            raise HTTPException(422, "Supply an optional note")
         try:
-            return worker.call(lambda: keep(settings, issue_id, operation_id, note), kind='review-keep')
+            return worker.call(
+                lambda: keep(settings, issue_id, operation_id, note), kind="review-keep"
+            )
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
 
-    @app.post('/api/review/unattributed/{commit}')
+    @app.post("/api/review/unattributed/{commit}")
     def attribute_review_commit(commit: str, body: dict):
         from review_decisions import attribute
-        if set(body) != {'actor'} or body['actor'] not in ('user', 'agent'):
-            raise HTTPException(422, 'Choose You or An agent')
+
+        if set(body) != {"actor"} or body["actor"] not in ("user", "agent"):
+            raise HTTPException(422, "Choose You or An agent")
         try:
-            return worker.call(lambda: attribute(settings, commit, body['actor']), kind='review-attribute')
+            return worker.call(
+                lambda: attribute(settings, commit, body["actor"]),
+                kind="review-attribute",
+            )
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
 
-    @app.post('/api/review/issues/{issue_id}/{action}/{operation_id}')
-    def review_message(issue_id: str, action: Literal['answer', 'explain', 'retry'], operation_id: str, body: dict):
+    @app.post("/api/review/issues/{issue_id}/{action}/{operation_id}")
+    def review_message(
+        issue_id: str,
+        action: Literal["answer", "explain", "retry"],
+        operation_id: str,
+        body: dict,
+    ):
         from review_followup import owner_message, retry
-        text, draft_id = body.get('text', ''), body.get('draft_id')
-        if (set(body) - {'text', 'draft_id'} or not isinstance(text, str) or
-                draft_id is not None and (action != 'answer' or not isinstance(draft_id, str)) or action == 'retry' and body):
-            raise HTTPException(422, 'Supply optional text and an attachment draft for Answer')
+
+        text, draft_id = body.get("text", ""), body.get("draft_id")
+        if (
+            set(body) - {"text", "draft_id"}
+            or not isinstance(text, str)
+            or draft_id is not None
+            and (action != "answer" or not isinstance(draft_id, str))
+            or action == "retry"
+            and body
+        ):
+            raise HTTPException(
+                422, "Supply optional text and an attachment draft for Answer"
+            )
+
         def apply():
-            result = (retry(worker.weekly, issue_id, operation_id) if action == 'retry' else
-                      owner_message(settings, drafts, issue_id, operation_id, action, text, draft_id))
+            result = (
+                retry(worker.weekly, issue_id, operation_id)
+                if action == "retry"
+                else owner_message(
+                    settings, drafts, issue_id, operation_id, action, text, draft_id
+                )
+            )
             worker.weekly.next_check = 0
             return result
+
         try:
-            return worker.call(apply, kind='review-message')
+            return worker.call(apply, kind="review-message")
         except (ValueError, FileNotFoundError) as exc:
             raise HTTPException(409, str(exc)) from exc
 
-    @app.get('/api/entries/{entry_id}/review-history')
-    def entry_review_history(entry_id: str, offset: int = Query(0, ge=0), limit: int = Query(20, ge=1, le=50)):
+    @app.get("/api/entries/{entry_id}/review-history")
+    def entry_review_history(
+        entry_id: str, offset: int = Query(0, ge=0), limit: int = Query(20, ge=1, le=50)
+    ):
         from audit_changes import identity
         from review_decisions import entry_issues, issue_history, published
+
         root = settings.ledger
         if active_sqlite:
             from format3_store import revision
+
             key = revision(root)
         else:
-            key = identity(root, 'main')['commit']
+            key = identity(root, "main")["commit"]
         rows = published(root, key)
-        return issue_history(rows, entry_issues(rows).get(entry_id, set()), offset, limit, base=settings.base_path)
+        return issue_history(
+            rows,
+            entry_issues(rows).get(entry_id, set()),
+            offset,
+            limit,
+            base=settings.base_path,
+        )
 
-    @app.post('/api/review/weekly')
+    @app.post("/api/review/weekly")
     def weekly_action(body: WeeklyAction):
         try:
-            return worker.call(lambda: worker.weekly.action(body.action, body.request_id, body.run_id), kind='weekly-review')
+            return worker.call(
+                lambda: worker.weekly.action(body.action, body.request_id, body.run_id),
+                kind="weekly-review",
+            )
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
 
-    @app.post('/api/review/import-preview')
+    @app.post("/api/review/import-preview")
     def review_import_preview(body: dict):
         from review import import_preview
         from ledger_lock import ledger_lock
+
         try:
             with ledger_lock(settings.ledger):
                 return import_preview(settings.ledger, body, clock=review_clock)
         except (ValueError, TypeError, ArithmeticError) as exc:
             raise HTTPException(409, str(exc)) from exc
 
-    @app.post('/api/review/actions')
+    @app.post("/api/review/actions")
     def review_action(body: dict):
         from review import apply
+
         try:
-            return worker.call(lambda: apply(settings, body, clock=review_clock), kind='review-'+str(body.get('action')))
+            return worker.call(
+                lambda: apply(settings, body, clock=review_clock),
+                kind="review-" + str(body.get("action")),
+            )
         except (ValueError, TypeError, KeyError, ArithmeticError) as exc:
             raise HTTPException(409, str(exc)) from exc
 
-    @app.post('/api/drafts', status_code=201)
+    @app.post("/api/drafts", status_code=201)
     def create(body: Edit | None = None):
         body = body or Edit()
         try:
-            draft = drafts.create(body.text, body.pieces, body.client_time, body.client_zone)
+            draft = drafts.create(
+                body.text, body.pieces, body.client_time, body.client_zone
+            )
         except ValueError as exc:
             raise HTTPException(422, str(exc))
-        draft['client_updated_at'] = body.client_updated_at
-        draft['declined_rules'] = body.declined_rules
+        draft["client_updated_at"] = body.client_updated_at
+        draft["declined_rules"] = body.declined_rules
         drafts.put(draft)
         return public(draft)
 
-    @app.get('/api/drafts')
-    def list_drafts(request: Request, include_added: bool = False, include_review: bool = False, review_issue_id: str | None = None,
-                    review_offset: int = Query(0, ge=0), review_limit: int = Query(20, ge=1, le=50)):
+    @app.get("/api/drafts")
+    def list_drafts(
+        request: Request,
+        include_added: bool = False,
+        include_review: bool = False,
+        review_issue_id: str | None = None,
+        review_offset: int = Query(0, ge=0),
+        review_limit: int = Query(20, ge=1, le=50),
+    ):
         drafts.purge()
-        listed = sorted(public_many(d for d in drafts.all() if include_added or d['state'] != 'added' or d.get('receipt_reading',{}).get('state') in ('queued','reading','ready','question','failed')), key=lambda d: d['created_at'])
+        listed = sorted(
+            public_many(
+                d
+                for d in drafts.all()
+                if include_added
+                or d["state"] != "added"
+                or d.get("receipt_reading", {}).get("state")
+                in ("queued", "reading", "ready", "question", "failed")
+            ),
+            key=lambda d: d["created_at"],
+        )
         if include_review:
             from audit_changes import identity
             from review_decisions import queue as review_queue_snapshot
             from review_followup import queue
+
             # Format 3: one leased export keeps the revision's generation for both reads.
             with committed_reader() as reader:
-                revision = reader.ledger.name if active_sqlite else identity(settings.ledger, 'main')['commit']
+                revision = (
+                    reader.ledger.name
+                    if active_sqlite
+                    else identity(settings.ledger, "main")["commit"]
+                )
                 committed = review_queue_snapshot(settings, revision)
-                review = queue(worker.weekly, committed, review_issue_id, review_offset, review_limit)
+                review = queue(
+                    worker.weekly,
+                    committed,
+                    review_issue_id,
+                    review_offset,
+                    review_limit,
+                )
             return conditional_json(request, dict(drafts=listed, review=review))
         return conditional_json(request, listed)
 
-    @app.get('/api/drafts/{identity}')
+    @app.get("/api/drafts/{identity}")
     def read(identity: str):
         try:
             value = drafts.get(identity, include_discarded=True)
             return public_many([value])[0]
         except FileNotFoundError:
-            raise HTTPException(404, 'Unknown item')
+            raise HTTPException(404, "Unknown item")
 
-    @app.get('/api/drafts/{identity}/events')
-    def draft_events(identity: str, response: Response, after: int = Query(0, ge=0, le=2**63-1)):
+    @app.get("/api/drafts/{identity}/events")
+    def draft_events(
+        identity: str, response: Response, after: int = Query(0, ge=0, le=2**63 - 1)
+    ):
         get(identity, release_expired_claim=False)
-        response.headers['Cache-Control'] = 'no-store'
+        response.headers["Cache-Control"] = "no-store"
         return read_events(drafts.folder(identity), after)
 
-    @app.patch('/api/drafts/{identity}')
+    @app.patch("/api/drafts/{identity}")
     def update(identity: str, body: Edit):
         with drafts.mutex:
             draft = get(identity)
-            require(draft, 'editing')
+            require(draft, "editing")
             values = body.model_dump(exclude_unset=True)
-            if 'client_time' in values or 'client_zone' in values:
+            if "client_time" in values or "client_zone" in values:
                 try:
                     values.update(client_context(body.client_time, body.client_zone))
                 except ValueError as exc:
                     raise HTTPException(422, str(exc))
-            if 'declined_rules' in values:
-                values['declined_rules'] = sorted(set(draft.get('declined_rules',[])) | set(values['declined_rules']))
+            if "declined_rules" in values:
+                values["declined_rules"] = sorted(
+                    set(draft.get("declined_rules", [])) | set(values["declined_rules"])
+                )
             draft.update(values, updated_at=drafts.clock().isoformat())
             drafts.put(draft)
             return public(draft)
 
-    @app.post('/api/drafts/{identity}/files', status_code=201)
-    def upload(identity: str, files: list[UploadFile] = File(...), upload_id: str | None = Form(None), claim_token: str | None = Form(None)):
+    @app.post("/api/drafts/{identity}/files", status_code=201)
+    def upload(
+        identity: str,
+        files: list[UploadFile] = File(...),
+        upload_id: str | None = Form(None),
+        claim_token: str | None = Form(None),
+    ):
         with drafts.mutex:
             draft = get(identity)
             if claim_token:
-                try: drafts.require_claim(draft, claim_token)
-                except ValueError as exc: raise HTTPException(409,str(exc))
-                draft.pop('account_consent', None);draft.pop('hand_checks', None)
-            else: require(draft, 'editing')
+                try:
+                    drafts.require_claim(draft, claim_token)
+                except ValueError as exc:
+                    raise HTTPException(409, str(exc))
+                draft.pop("account_consent", None)
+                draft.pop("hand_checks", None)
+            else:
+                require(draft, "editing")
             if upload_id is not None:
-                if not re.fullmatch('[a-f0-9]{32}', upload_id) or len(files) != 1:
-                    raise HTTPException(422, 'An upload id identifies one file')
-                if upload_id in draft.get('cancelled_uploads', []):
+                if not re.fullmatch("[a-f0-9]{32}", upload_id) or len(files) != 1:
+                    raise HTTPException(422, "An upload id identifies one file")
+                if upload_id in draft.get("cancelled_uploads", []):
                     return public(draft)
-                if any(f['id'] == upload_id for f in draft['files']):
+                if any(f["id"] == upload_id for f in draft["files"]):
                     return public(draft)
             if len(files) > MAX_FILES_PER_REQUEST:
-                raise HTTPException(413, f'At most {MAX_FILES_PER_REQUEST} files per upload request')
-            if len(files) + len(draft['files']) > MAX_FILES:
-                raise HTTPException(413, f'At most {MAX_FILES} files per item')
+                raise HTTPException(
+                    413, f"At most {MAX_FILES_PER_REQUEST} files per upload request"
+                )
+            if len(files) + len(draft["files"]) > MAX_FILES:
+                raise HTTPException(413, f"At most {MAX_FILES} files per item")
             staged = []
             for file in files:
                 data = file.file.read(UPLOAD_FILE_BYTES + 1)
                 if len(data) > UPLOAD_FILE_BYTES:
-                    raise HTTPException(413, 'At most 25 MB per file')
+                    raise HTTPException(413, "At most 25 MB per file")
                 extension, media = sniff(data, None if claim_token else file.filename)
-                info = dict(id=upload_id or secrets.token_hex(16), original_name=file.filename or 'Attachment',
-                            extension=extension, media_type=media, size=len(data))
-                info['name'] = info['id'] + extension
+                info = dict(
+                    id=upload_id or secrets.token_hex(16),
+                    original_name=file.filename or "Attachment",
+                    extension=extension,
+                    media_type=media,
+                    size=len(data),
+                )
+                info["name"] = info["id"] + extension
                 staged.append((info, data))
-            folder = drafts.folder(identity) / 'files'
+            folder = drafts.folder(identity) / "files"
             try:
                 for info, data in staged:
-                    (folder / info['name']).write_bytes(data)
-                draft['files'].extend(info for info, _ in staged)
+                    (folder / info["name"]).write_bytes(data)
+                draft["files"].extend(info for info, _ in staged)
                 drafts.put(draft)
             except BaseException:
                 for info, _ in staged:
-                    (folder / info['name']).unlink(missing_ok=True)
+                    (folder / info["name"]).unlink(missing_ok=True)
                 raise
             return public(draft)
 
-    @app.get('/api/drafts/{identity}/files/{file_id}')
+    @app.get("/api/drafts/{identity}/files/{file_id}")
     def read_file(identity: str, file_id: str):
         draft = get(identity)
-        if draft['state'] == 'added' and not draft.get('statement_file'):
-            raise HTTPException(404, 'Unknown file')
-        file = next((f for f in draft['files'] if f['id'] == file_id), None)
-        path = drafts.folder(identity) / 'files' / file['name'] if file else None
+        if draft["state"] == "added" and not draft.get("statement_file"):
+            raise HTTPException(404, "Unknown file")
+        file = next((f for f in draft["files"] if f["id"] == file_id), None)
+        path = drafts.folder(identity) / "files" / file["name"] if file else None
         if not path or not path.is_file() or path.is_symlink():
-            raise HTTPException(404, 'Unknown file')
-        return FileResponse(path, media_type=file['media_type'], headers={'Cache-Control': 'no-store'})
+            raise HTTPException(404, "Unknown file")
+        return FileResponse(
+            path, media_type=file["media_type"], headers={"Cache-Control": "no-store"}
+        )
 
-    @app.delete('/api/drafts/{identity}/files/{file_id}')
+    @app.delete("/api/drafts/{identity}/files/{file_id}")
     def remove_file(identity: str, file_id: str, claim_token: str | None = None):
         with drafts.mutex:
             draft = get(identity)
             if claim_token:
-                try: drafts.require_claim(draft, claim_token)
-                except ValueError as exc: raise HTTPException(409,str(exc))
-                draft.pop('account_consent', None);draft.pop('hand_checks', None)
-            else: require(draft, 'editing')
-            file = next((f for f in draft['files'] if f['id'] == file_id), None)
+                try:
+                    drafts.require_claim(draft, claim_token)
+                except ValueError as exc:
+                    raise HTTPException(409, str(exc))
+                draft.pop("account_consent", None)
+                draft.pop("hand_checks", None)
+            else:
+                require(draft, "editing")
+            file = next((f for f in draft["files"] if f["id"] == file_id), None)
             if not file:
-                raise HTTPException(404, 'Unknown file')
-            draft['files'].remove(file)
+                raise HTTPException(404, "Unknown file")
+            draft["files"].remove(file)
             drafts.put(draft)
             # A fix's opening attachments survive Cancel even when removed in the form.
-            if not any(f['name']==file['name'] for f in (draft.get('agent_proposal') or draft.get('cancel_snapshot') or {}).get('files',[])):
-                (drafts.folder(identity) / 'files' / file['name']).unlink(missing_ok=True)
+            if not any(
+                f["name"] == file["name"]
+                for f in (
+                    draft.get("agent_proposal") or draft.get("cancel_snapshot") or {}
+                ).get("files", [])
+            ):
+                (drafts.folder(identity) / "files" / file["name"]).unlink(
+                    missing_ok=True
+                )
             return public(draft)
 
-    @app.delete('/api/drafts/{identity}/uploads/{upload_id}')
+    @app.delete("/api/drafts/{identity}/uploads/{upload_id}")
     def cancel_upload(identity: str, upload_id: str):
-        if not re.fullmatch('[a-f0-9]{32}', upload_id):
-            raise HTTPException(422, 'Invalid upload id')
+        if not re.fullmatch("[a-f0-9]{32}", upload_id):
+            raise HTTPException(422, "Invalid upload id")
         with drafts.mutex:
             draft = get(identity)
-            require(draft, 'editing')
-            cancelled = draft.setdefault('cancelled_uploads', [])
+            require(draft, "editing")
+            cancelled = draft.setdefault("cancelled_uploads", [])
             if upload_id not in cancelled:
                 cancelled.append(upload_id)
-            removed = [f for f in draft['files'] if f['id'] == upload_id]
-            draft['files'] = [f for f in draft['files'] if f['id'] != upload_id]
+            removed = [f for f in draft["files"] if f["id"] == upload_id]
+            draft["files"] = [f for f in draft["files"] if f["id"] != upload_id]
             drafts.put(draft)
             for file in removed:
-                (drafts.folder(identity) / 'files' / file['name']).unlink(missing_ok=True)
+                (drafts.folder(identity) / "files" / file["name"]).unlink(
+                    missing_ok=True
+                )
             return public(draft)
 
-    @app.patch('/api/drafts/{identity}/unsent-answer')
+    @app.patch("/api/drafts/{identity}/unsent-answer")
     def keep_answer(identity: str, body: UnsentAnswer):
         with drafts.mutex:
             draft = get(identity)
-            require(draft, 'question')
-            if body.question_index != len(draft['questions']) - 1 or draft['questions'][-1]['answer'] is not None:
-                raise HTTPException(409, 'This question has already changed')
-            draft['unsent_answer'] = body.model_dump()
+            require(draft, "question")
+            if (
+                body.question_index != len(draft["questions"]) - 1
+                or draft["questions"][-1]["answer"] is not None
+            ):
+                raise HTTPException(409, "This question has already changed")
+            draft["unsent_answer"] = body.model_dump()
             drafts.put(draft)
             return public(draft)
 
-    @app.post('/api/add/interpret')
+    @app.post("/api/add/interpret")
     def interpret_words(body: dict):
         from add_intake import word_statement
         from store import read_json
+
         # These independent documents are atomically replaced. Interpretation is
         # a hint: a concurrent commit may pair old aliases with the new locale;
         # the save path validates the current linked store under its own lock.
         try:
-            with committed_reader() as reader:  # Format 3: the committed export, never the frozen root files.
-                accounts = read_json(reader.ledger/'data/accounts.json')['accounts']
-                locale = read_manifest(reader.ledger).get('locale','en')
+            with (
+                committed_reader() as reader
+            ):  # Format 3: the committed export, never the frozen root files.
+                accounts = read_json(reader.ledger / "data/accounts.json")["accounts"]
+                locale = read_manifest(reader.ledger).get("locale", "en")
         except (OSError, ValueError, KeyError, TypeError):
             # Rollback may briefly restore an empty document. A typing hint can
             # be blank; the locked save still validates the complete store.
-            return dict(kind='expense', account=None)
-        return word_statement(str(body.get('text',''))[:100000], accounts, locale)
+            return dict(kind="expense", account=None)
+        return word_statement(str(body.get("text", ""))[:100000], accounts, locale)
 
     async def intake_body(request):
         # Avoid validation errors echoing passwords into responses or diagnostics.
         body = await request.json()
-        if not isinstance(body,dict) or not isinstance(body.get('choices',{}),dict) or not isinstance(body.get('passwords',{}),dict):
-            raise HTTPException(422,'Invalid file choices')
+        if (
+            not isinstance(body, dict)
+            or not isinstance(body.get("choices", {}), dict)
+            or not isinstance(body.get("passwords", {}), dict)
+        ):
+            raise HTTPException(422, "Invalid file choices")
         return body
 
-    @app.post('/api/drafts/{identity}/interpret')
+    @app.post("/api/drafts/{identity}/interpret")
     async def interpret_add(identity: str, request: Request):
         from add_intake import interpret
+
         body = await intake_body(request)
         with drafts.mutex:
-            draft=get(identity); require(draft,'editing')
-            try: return interpret(settings,drafts,{**draft,'text':str(body.get('text',draft['text']))[:100000]},body.get('choices'),body.get('passwords'))
-            except ValueError as exc: raise HTTPException(422,str(exc)) from None
+            draft = get(identity)
+            require(draft, "editing")
+            try:
+                return interpret(
+                    settings,
+                    drafts,
+                    {**draft, "text": str(body.get("text", draft["text"]))[:100000]},
+                    body.get("choices"),
+                    body.get("passwords"),
+                )
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from None
 
-    @app.post('/api/drafts/{identity}/continue')
+    @app.post("/api/drafts/{identity}/continue")
     async def continue_add(identity: str, request: Request):
         from add_intake import interpret
         from currency_settings import create_account
+
         body = await intake_body(request)
+
         def dispatch():
             with drafts.mutex:
-                draft=get(identity)
-                if draft.get('intake_result'): return draft['intake_result']
-                require(draft,'editing')
-                previews=interpret(settings,drafts,draft,body.get('choices'),body.get('passwords'))
-                blocked=[f for f in previews['files'] if f['kind']=='ambiguous' or f.get('mismatch') or f.get('locked')]
+                draft = get(identity)
+                if draft.get("intake_result"):
+                    return draft["intake_result"]
+                require(draft, "editing")
+                previews = interpret(
+                    settings, drafts, draft, body.get("choices"), body.get("passwords")
+                )
+                blocked = [
+                    f
+                    for f in previews["files"]
+                    if f["kind"] == "ambiguous" or f.get("mismatch") or f.get("locked")
+                ]
                 if blocked:
-                    return dict(blocked=True,interpretation=previews,statements=[],drafts=[])
-                original = deepcopy({key: draft.get(key) for key in ('text', 'pieces', 'files', 'client_time', 'client_zone')})
+                    return dict(
+                        blocked=True, interpretation=previews, statements=[], drafts=[]
+                    )
+                original = deepcopy(
+                    {
+                        key: draft.get(key)
+                        for key in (
+                            "text",
+                            "pieces",
+                            "files",
+                            "client_time",
+                            "client_zone",
+                        )
+                    }
+                )
+
             def current():
                 latest = get(identity)
-                if latest.get('intake_result'): return latest
-                require(latest, 'editing')
-                if latest.get('discard_requested') or any(latest.get(key) != value for key, value in original.items()):
-                    raise ValueError('This draft changed while preparing its accounts. Review it and Continue again.')
+                if latest.get("intake_result"):
+                    return latest
+                require(latest, "editing")
+                if latest.get("discard_requested") or any(
+                    latest.get(key) != value for key, value in original.items()
+                ):
+                    raise ValueError(
+                        "This draft changed while preparing its accounts. Review it and Continue again."
+                    )
                 return latest
+
             # Account creation commits under the ledger lock: never retain the
             # draft mutex across it. Successful stages survive a changed draft,
             # so an HTTP retry reuses the account instead of creating it again.
-            for preview in previews['files']:
-                if preview['kind'] != 'statement' or not preview.get('new_account'): continue
-                file_id, spec = preview['id'], preview['new_account']
+            for preview in previews["files"]:
+                if preview["kind"] != "statement" or not preview.get("new_account"):
+                    continue
+                file_id, spec = preview["id"], preview["new_account"]
                 with drafts.mutex:
                     latest = current()
-                    if latest.get('intake_result'): return latest['intake_result']
-                    if file_id in latest.get('intake_accounts', {}):
-                        staged_spec = latest.get('intake_account_specs', {}).get(file_id)
+                    if latest.get("intake_result"):
+                        return latest["intake_result"]
+                    if file_id in latest.get("intake_accounts", {}):
+                        staged_spec = latest.get("intake_account_specs", {}).get(
+                            file_id
+                        )
                         if staged_spec is not None and staged_spec != spec:
-                            raise ValueError('An account was already created for this file. Choose that account before continuing.')
+                            raise ValueError(
+                                "An account was already created for this file. Choose that account before continuing."
+                            )
                         continue
-                intake = {'intake': (identity, file_id)} if active_sqlite else {}
-                account = create_account(settings, spec['kind'], spec['name'], spec['currency'], **intake)['account']
+                intake = {"intake": (identity, file_id)} if active_sqlite else {}
+                account = create_account(
+                    settings, spec["kind"], spec["name"], spec["currency"], **intake
+                )["account"]
                 with drafts.mutex:
                     # Keep the latest autosave/Trash metadata, even when this
                     # request must now refuse to dispatch its old interpretation.
                     latest = drafts.get(identity, include_discarded=True)
-                    latest.setdefault('intake_accounts', {}).setdefault(file_id, account)
-                    latest.setdefault('intake_account_specs', {}).setdefault(file_id, deepcopy(spec))
+                    latest.setdefault("intake_accounts", {}).setdefault(
+                        file_id, account
+                    )
+                    latest.setdefault("intake_account_specs", {}).setdefault(
+                        file_id, deepcopy(spec)
+                    )
                     drafts.put(latest)
                     current()
             with drafts.mutex:
                 draft = current()
-                if draft.get('intake_result'): return draft['intake_result']
-                statements_out=[]
-                for preview in previews['files']:
-                    if preview['kind']!='statement': continue
-                    file=next(f for f in draft['files'] if f['id']==preview['id'])
-                    account=preview.get('account')
-                    if preview.get('new_account'):
-                        account=draft['intake_accounts'][file['id']]
+                if draft.get("intake_result"):
+                    return draft["intake_result"]
+                statements_out = []
+                for preview in previews["files"]:
+                    if preview["kind"] != "statement":
+                        continue
+                    file = next(f for f in draft["files"] if f["id"] == preview["id"])
+                    account = preview.get("account")
+                    if preview.get("new_account"):
+                        account = draft["intake_accounts"][file["id"]]
                     with statements.mutex:
-                        existing=next((s for s in statements.all() if s.get('intake_file')==file['id'] and s.get('intake_draft')==identity),None)
-                        if existing: session=existing
+                        existing = next(
+                            (
+                                s
+                                for s in statements.all()
+                                if s.get("intake_file") == file["id"]
+                                and s.get("intake_draft") == identity
+                            ),
+                            None,
+                        )
+                        if existing:
+                            session = existing
                         else:
-                            session=statements.create((drafts.folder(identity)/'files'/file['name']).read_bytes(),file['original_name'],
-                                client_time=draft['client_time'],client_zone=draft['client_zone'])
-                            session.update(intake_draft=identity,intake_file=file['id'],assigned_account=account,agent_requested=not bool(preview.get('reader')),recognised_reader=preview.get('reader'))
-                            if preview.get('reader'):
+                            session = statements.create(
+                                (
+                                    drafts.folder(identity) / "files" / file["name"]
+                                ).read_bytes(),
+                                file["original_name"],
+                                client_time=draft["client_time"],
+                                client_zone=draft["client_zone"],
+                            )
+                            session.update(
+                                intake_draft=identity,
+                                intake_file=file["id"],
+                                assigned_account=account,
+                                agent_requested=not bool(preview.get("reader")),
+                                recognised_reader=preview.get("reader"),
+                            )
+                            if preview.get("reader"):
                                 from store import load
-                                metadata=load(settings.ledger)[settings.ledger/'data/accounts.json']['accounts']
-                                source=preview.get('source_account') or preview.get('account')
-                                config=metadata.get(source,{}).get('statement')
-                                if config: session['reader_config']=config
+
+                                metadata = load(settings.ledger)[
+                                    settings.ledger / "data/accounts.json"
+                                ]["accounts"]
+                                source = preview.get("source_account") or preview.get(
+                                    "account"
+                                )
+                                config = metadata.get(source, {}).get("statement")
+                                if config:
+                                    session["reader_config"] = config
                             statements.put(session)
-                            if session['state']=='locked':
-                                session=statements.unlock(session['id'],body.get('passwords',{}).get(file['id'],''))
+                            if session["state"] == "locked":
+                                session = statements.unlock(
+                                    session["id"],
+                                    body.get("passwords", {}).get(file["id"], ""),
+                                )
                         statements_out.append(session)
-                statement_ids={f['id'] for f in previews['files'] if f['kind']=='statement'}
-                draft['files']=[f for f in draft['files'] if f['id'] not in statement_ids]
-                expense=bool(draft['files']) or (bool(draft['text'].strip()) and previews['words']['kind']!='statement')
-                draft_out=[]
+                statement_ids = {
+                    f["id"] for f in previews["files"] if f["kind"] == "statement"
+                }
+                draft["files"] = [
+                    f for f in draft["files"] if f["id"] not in statement_ids
+                ]
+                expense = bool(draft["files"]) or (
+                    bool(draft["text"].strip())
+                    and previews["words"]["kind"] != "statement"
+                )
+                draft_out = []
                 if expense:
-                    drafts.save_time(draft,body.get('client_time'),body.get('client_zone'))
-                    draft_out=[queue(draft)]
+                    drafts.save_time(
+                        draft, body.get("client_time"), body.get("client_zone")
+                    )
+                    draft_out = [queue(draft)]
                 else:
-                    draft['intake_complete']=True
+                    draft["intake_complete"] = True
                     drafts.put(draft)
-                result=dict(blocked=False,statements=statements_out,drafts=draft_out)
-                draft['intake_result']=result; drafts.put(draft)
+                result = dict(
+                    blocked=False, statements=statements_out, drafts=draft_out
+                )
+                draft["intake_result"] = result
+                drafts.put(draft)
                 worker.wake.set()
                 return result
-        try: return await run_in_threadpool(worker.call,dispatch,'intake')
+
+        try:
+            return await run_in_threadpool(worker.call, dispatch, "intake")
         except (ValueError, LedgerLockTimeout, HTTPException) as exc:
             with drafts.mutex:
-                try: accounts = drafts.get(identity, include_discarded=True).get('intake_accounts', {})
-                except FileNotFoundError: accounts = {}
+                try:
+                    accounts = drafts.get(identity, include_discarded=True).get(
+                        "intake_accounts", {}
+                    )
+                except FileNotFoundError:
+                    accounts = {}
             if accounts:
-                saved = ', '.join(sorted(set(accounts.values())))
-                reason = 'The ledger is busy.' if isinstance(exc, LedgerLockTimeout) else (getattr(exc, 'detail', None) or str(exc))
-                raise HTTPException(409, f'{reason} Accounts already saved: {saved}. Continue resumes the remaining files.') from None
-            if isinstance(exc, ValueError): raise HTTPException(409,str(exc)) from None
+                saved = ", ".join(sorted(set(accounts.values())))
+                reason = (
+                    "The ledger is busy."
+                    if isinstance(exc, LedgerLockTimeout)
+                    else (getattr(exc, "detail", None) or str(exc))
+                )
+                raise HTTPException(
+                    409,
+                    f"{reason} Accounts already saved: {saved}. Continue resumes the remaining files.",
+                ) from None
+            if isinstance(exc, ValueError):
+                raise HTTPException(409, str(exc)) from None
             raise
 
-    @app.post('/api/drafts/{identity}/save')
+    @app.post("/api/drafts/{identity}/save")
     def save(identity: str, body: SaveTime | None = None):
         with drafts.mutex:
             draft = get(identity)
-            require(draft, 'editing')
-            if any(f.get('extension') in ('.csv','.xlsx','.xls') for f in draft['files']):
-                raise HTTPException(409,'Use Continue to read statement files')
+            require(draft, "editing")
+            if any(
+                f.get("extension") in (".csv", ".xlsx", ".xls") for f in draft["files"]
+            ):
+                raise HTTPException(409, "Use Continue to read statement files")
             body = body or SaveTime()
             try:
                 drafts.save_time(draft, body.client_time, body.client_zone)
@@ -1273,523 +1862,841 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
                 raise HTTPException(422, str(exc))
             return queue(draft)
 
-    @app.post('/api/drafts/{identity}/answer')
+    @app.post("/api/drafts/{identity}/answer")
     def answer(identity: str, body: Answer):
         if not body.answer.strip():
-            raise HTTPException(422, 'Answer must not be blank')
+            raise HTTPException(422, "Answer must not be blank")
         with drafts.mutex:
             draft = get(identity)
-            rule_question = draft.get('rule_question')
+            rule_question = draft.get("rule_question")
             if body.rule_choice is not None:
                 from rules_service import RULE_CHOICES
-                if not rule_question or rule_question['id'] != body.rule_choice:
-                    raise HTTPException(409, 'The rule question changed. Review the current item.')
-                question = draft['questions'][rule_question['index']]
-                if question['answer'] == body.answer:
+
+                if not rule_question or rule_question["id"] != body.rule_choice:
+                    raise HTTPException(
+                        409, "The rule question changed. Review the current item."
+                    )
+                question = draft["questions"][rule_question["index"]]
+                if question["answer"] == body.answer:
                     return public(draft)
-                require(draft, 'question')
-                if question['answer'] is not None or rule_question['index'] != len(draft['questions']) - 1:
-                    raise HTTPException(409, 'The rule question has already been answered.')
+                require(draft, "question")
+                if (
+                    question["answer"] is not None
+                    or rule_question["index"] != len(draft["questions"]) - 1
+                ):
+                    raise HTTPException(
+                        409, "The rule question has already been answered."
+                    )
                 if body.answer not in RULE_CHOICES:
-                    raise HTTPException(422, 'Choose This payment only or Update the rule too.')
+                    raise HTTPException(
+                        422, "Choose This payment only or Update the rule too."
+                    )
                 question.update(answer=body.answer, answered_at=now())
-                draft.pop('unsent_answer', None)
-                return queue(draft, draft['proposal'])
-            require(draft, 'question')
-            if rule_question and rule_question['index'] == len(draft['questions']) - 1:
-                raise HTTPException(409, 'Choose an answer on the rule question.')
-            draft.pop('account_question', None)
-            draft.pop('account_proposal', None)
-            draft.pop('account_consent', None)
-            draft.pop('currency_request', None)
-            draft.pop('currency_proposal', None)
-            draft['questions'][-1].update(answer=body.answer, answered_at=now())
-            draft.pop('unsent_answer', None)
+                draft.pop("unsent_answer", None)
+                return queue(draft, draft["proposal"])
+            require(draft, "question")
+            if rule_question and rule_question["index"] == len(draft["questions"]) - 1:
+                raise HTTPException(409, "Choose an answer on the rule question.")
+            draft.pop("account_question", None)
+            draft.pop("account_proposal", None)
+            draft.pop("account_consent", None)
+            draft.pop("currency_request", None)
+            draft.pop("currency_proposal", None)
+            draft["questions"][-1].update(answer=body.answer, answered_at=now())
+            draft.pop("unsent_answer", None)
             return queue(draft)
 
-    @app.post('/api/drafts/{identity}/currency')
+    @app.post("/api/drafts/{identity}/currency")
     def currency_answer(identity: str, body: CurrencyAnswer):
         from currency_drafts import resolve
+
         with drafts.mutex:
             draft = get(identity)
-            require(draft, 'question')
+            require(draft, "question")
             try:
                 resolve(draft, settings.ledger, **body.model_dump())
-                draft['questions'][-1]['answered_at'] = now()
+                draft["questions"][-1]["answered_at"] = now()
             except (ValueError, ArithmeticError, KeyError) as exc:
                 raise HTTPException(422, str(exc)) from exc
-            return queue(draft, draft['proposal'])
+            return queue(draft, draft["proposal"])
 
-    @app.post('/api/drafts/{identity}/approve-accounts')
+    @app.post("/api/drafts/{identity}/approve-accounts")
     def approve_accounts(identity: str, body: dict):
         from proposal_consent import proposal_hash
-        with drafts.mutex:
-            draft = get(identity);require(draft, 'question')
-            proposal = draft.get('account_proposal')
-            if not proposal or body.get('proposal_hash') != proposal_hash(proposal):
-                raise HTTPException(409, 'The proposal changed; review it again')
-            from transactions import Transaction
-            try: prepared = Transaction(settings,drafts,draft).prepare(proposal)
-            except (ValueError, TypeError, ArithmeticError) as exc: raise HTTPException(409,error_detail(exc))
-            draft['account_consent'] = dict(proposal_hash=prepared['proposal_hash'], accounts=prepared['new_roots'], method='create-and-add')
-            draft.pop('account_question', None)
-            draft['questions'][-1].update(answer='Create and add', answered_at=now())
-            return queue(draft, proposal)
 
-    @app.post('/api/drafts/{identity}/claim')
-    def claim_draft(identity: str, body: dict):
-        from hand_finish import prefill, edit_baseline
         with drafts.mutex:
             draft = get(identity)
-            if draft.get('bill_request'): raise HTTPException(409,'This item is saving a bill; retry the bill or discard the item')
-            if draft.get('correction_save'): raise HTTPException(409,'Save is in progress; check its result before editing or discarding this item')
-            try: token = drafts.claim(draft, body.get('claim_token'), body.get('previous_token'))
-            except ValueError as exc: raise HTTPException(409,str(exc))
-            draft.setdefault('hand_reason', (worker.pause.status() or {}).get('reason') or (draft.get('runs') or [{}])[-1].get('failure_kind') or {'queued':'waiting for the agent','question':'agent question','failed':'agent could not finish'}[draft['state']])
-            baseline=edit_baseline(settings,draft) if draft.get('correction') else None
-            drafts.put(draft)
-            return dict(draft=public(draft), claim_token=token, form=prefill(settings,draft),original_form=baseline['form'] if baseline else None,baseline=baseline)
+            require(draft, "question")
+            proposal = draft.get("account_proposal")
+            if not proposal or body.get("proposal_hash") != proposal_hash(proposal):
+                raise HTTPException(409, "The proposal changed; review it again")
+            from transactions import Transaction
 
-    @app.post('/api/drafts/{identity}/hand-form')
+            try:
+                prepared = Transaction(settings, drafts, draft).prepare(proposal)
+            except (ValueError, TypeError, ArithmeticError) as exc:
+                raise HTTPException(409, error_detail(exc))
+            draft["account_consent"] = dict(
+                proposal_hash=prepared["proposal_hash"],
+                accounts=prepared["new_roots"],
+                method="create-and-add",
+            )
+            draft.pop("account_question", None)
+            draft["questions"][-1].update(answer="Create and add", answered_at=now())
+            return queue(draft, proposal)
+
+    @app.post("/api/drafts/{identity}/claim")
+    def claim_draft(identity: str, body: dict):
+        from hand_finish import prefill, edit_baseline
+
+        with drafts.mutex:
+            draft = get(identity)
+            if draft.get("bill_request"):
+                raise HTTPException(
+                    409,
+                    "This item is saving a bill; retry the bill or discard the item",
+                )
+            if draft.get("correction_save"):
+                raise HTTPException(
+                    409,
+                    "Save is in progress; check its result before editing or discarding this item",
+                )
+            try:
+                token = drafts.claim(
+                    draft, body.get("claim_token"), body.get("previous_token")
+                )
+            except ValueError as exc:
+                raise HTTPException(409, str(exc))
+            draft.setdefault(
+                "hand_reason",
+                (worker.pause.status() or {}).get("reason")
+                or (draft.get("runs") or [{}])[-1].get("failure_kind")
+                or {
+                    "queued": "waiting for the agent",
+                    "question": "agent question",
+                    "failed": "agent could not finish",
+                }[draft["state"]],
+            )
+            baseline = (
+                edit_baseline(settings, draft) if draft.get("correction") else None
+            )
+            drafts.put(draft)
+            return dict(
+                draft=public(draft),
+                claim_token=token,
+                form=prefill(settings, draft),
+                original_form=baseline["form"] if baseline else None,
+                baseline=baseline,
+            )
+
+    @app.post("/api/drafts/{identity}/hand-form")
     def save_hand_form(identity: str, body: dict):
         from hand_finish import preview
-        with drafts.mutex:
-            draft=get(identity)
-            try: drafts.require_claim(draft,body.get('claim_token',''))
-            except ValueError as exc: raise HTTPException(409,str(exc))
-            if not isinstance(body.get('proposal'),dict): raise HTTPException(422,'A proposal is required')
-            if draft.get('correction'):
-                if 'sources' in body: draft['correction']['sources']=body['sources']
-                if 'reason' in body:
-                    if not isinstance(body['reason'],str) or len(body['reason'])>10000: raise HTTPException(422,'Enter a short correction reason')
-                    draft['correction']['reason']=body['reason']
-            return preview(settings,drafts,draft,body['proposal'])
 
-    @app.post('/api/drafts/{identity}/hand-add')
+        with drafts.mutex:
+            draft = get(identity)
+            try:
+                drafts.require_claim(draft, body.get("claim_token", ""))
+            except ValueError as exc:
+                raise HTTPException(409, str(exc))
+            if not isinstance(body.get("proposal"), dict):
+                raise HTTPException(422, "A proposal is required")
+            if draft.get("correction"):
+                if "sources" in body:
+                    draft["correction"]["sources"] = body["sources"]
+                if "reason" in body:
+                    if (
+                        not isinstance(body["reason"], str)
+                        or len(body["reason"]) > 10000
+                    ):
+                        raise HTTPException(422, "Enter a short correction reason")
+                    draft["correction"]["reason"] = body["reason"]
+            return preview(settings, drafts, draft, body["proposal"])
+
+    @app.post("/api/drafts/{identity}/hand-add")
     def add_hand_form(identity: str, body: dict):
-        if get(identity).get('correction'): raise HTTPException(409,'Use Save correction to keep the saved entry identity')
+        if get(identity).get("correction"):
+            raise HTTPException(
+                409, "Use Save correction to keep the saved entry identity"
+            )
         from hand_finish import preview
         from proposal_consent import proposal_hash
+
         with drafts.mutex:
-            draft=get(identity)
-            try: drafts.require_claim(draft,body.get('claim_token',''))
-            except ValueError as exc: raise HTTPException(409,error_detail(exc))
-            proposal=draft.get('hand_form')
-            if not proposal or body.get('proposal_hash') != proposal_hash(proposal):
-                raise HTTPException(409,'The form changed; check it again')
-            checked=preview(settings,drafts,draft,proposal,submit=True)
-            if not checked['ok']: raise HTTPException(422,checked.get('refusal') or checked['checks'][0])
-            accounts=body.get('approved_accounts',[])
-            if not isinstance(accounts,list) or set(accounts)!=set(checked['new_accounts']):
-                raise HTTPException(409,'Tick every new account before adding')
+            draft = get(identity)
+            try:
+                drafts.require_claim(draft, body.get("claim_token", ""))
+            except ValueError as exc:
+                raise HTTPException(409, error_detail(exc))
+            proposal = draft.get("hand_form")
+            if not proposal or body.get("proposal_hash") != proposal_hash(proposal):
+                raise HTTPException(409, "The form changed; check it again")
+            checked = preview(settings, drafts, draft, proposal, submit=True)
+            if not checked["ok"]:
+                raise HTTPException(422, checked.get("refusal") or checked["checks"][0])
+            accounts = body.get("approved_accounts", [])
+            if not isinstance(accounts, list) or set(accounts) != set(
+                checked["new_accounts"]
+            ):
+                raise HTTPException(409, "Tick every new account before adding")
             drafts.release_claim(draft)
-            draft.pop('usual_payment', None)
-            draft.pop('usual_rule_hash', None)
-            draft['finished_by']=dict(actor='user',reason=draft['hand_reason'].replace('_',' '))
-            draft['account_consent']=dict(proposal_hash=checked['proposal_hash'],accounts=accounts,method='hand-ticks')
-            draft.pop('account_question', None)
-            draft.pop('currency_request', None)
-            draft.pop('refusal', None)
+            draft.pop("usual_payment", None)
+            draft.pop("usual_rule_hash", None)
+            draft["finished_by"] = dict(
+                actor="user", reason=draft["hand_reason"].replace("_", " ")
+            )
+            draft["account_consent"] = dict(
+                proposal_hash=checked["proposal_hash"],
+                accounts=accounts,
+                method="hand-ticks",
+            )
+            draft.pop("account_question", None)
+            draft.pop("currency_request", None)
+            draft.pop("refusal", None)
             # Retain the original FIFO position. Human proposals bypass agent pauses.
-            draft.update(state='queued',queued_at=draft.get('queued_at') or now(),proposal=proposal,error=None,waiting=None)
+            draft.update(
+                state="queued",
+                queued_at=draft.get("queued_at") or now(),
+                proposal=proposal,
+                error=None,
+                waiting=None,
+            )
             drafts.put(draft)
             drafts.save_requests[identity] = save_timing.queued()
             worker.wake.set()
             return public(draft)
 
-    @app.get('/api/drafts/{identity}/edit-status')
+    @app.get("/api/drafts/{identity}/edit-status")
     def edit_status(identity: str):
         from store import load, entries
         from replacements import entry_hash
-        info = get(identity).get('correction')
-        if not info: raise HTTPException(409, 'This item is not an entry edit')
-        entry_id = info['entry_id']
+
+        info = get(identity).get("correction")
+        if not info:
+            raise HTTPException(409, "This item is not an entry edit")
+        entry_id = info["entry_id"]
 
         def current_entry():
             with committed_reader() as reader:
-                return next((e for e in entries(load(reader.ledger)) if e['id'] == entry_id), None)
+                return next(
+                    (e for e in entries(load(reader.ledger)) if e["id"] == entry_id),
+                    None,
+                )
 
-        current = current_entry() if active_sqlite else edit_status_cache.get(current_entry, key=entry_id)
-        return dict(changed=not current or entry_hash(current)!=info['version'], entry_id=entry_id,
-                    date=current['date'] if current else None)
+        current = (
+            current_entry()
+            if active_sqlite
+            else edit_status_cache.get(current_entry, key=entry_id)
+        )
+        return dict(
+            changed=not current or entry_hash(current) != info["version"],
+            entry_id=entry_id,
+            date=current["date"] if current else None,
+        )
 
-    @app.post('/api/drafts/{identity}/cancel-edit')
+    @app.post("/api/drafts/{identity}/cancel-edit")
     def cancel_edit(identity: str, body: dict):
         # Temporary editing state has no bookkeeping outcome: no transaction,
         # audit or Trash. The claim serializes this with pending form writes.
         from ledger_lock import ledger_lock
+
         with ledger_lock(settings.ledger), drafts.mutex:
-            try: draft=drafts.get(identity)
-            except FileNotFoundError: return dict(cancelled=True)  # lost Cancel acknowledgement
-            if draft.get('correction_save'): raise HTTPException(409,'Save has started; check its result before cancelling')
-            if not draft.get('correction') or draft['state']=='added': raise HTTPException(409,'This item is not an unsaved entry edit')
             try:
-                if draft.get('claim'):
-                    if draft['claim']['token']!=body.get('claim_token'):
-                        raise ValueError('Another editor is editing this item. Reopen it after that editor finishes.')
-                    drafts.require_claim(draft,body.get('claim_token',''))
+                draft = drafts.get(identity)
+            except FileNotFoundError:
+                return dict(cancelled=True)  # lost Cancel acknowledgement
+            if draft.get("correction_save"):
+                raise HTTPException(
+                    409, "Save has started; check its result before cancelling"
+                )
+            if not draft.get("correction") or draft["state"] == "added":
+                raise HTTPException(409, "This item is not an unsaved entry edit")
+            try:
+                if draft.get("claim"):
+                    if draft["claim"]["token"] != body.get("claim_token"):
+                        raise ValueError(
+                            "Another editor is editing this item. Reopen it after that editor finishes."
+                        )
+                    drafts.require_claim(draft, body.get("claim_token", ""))
                 else:
                     # Expiry releases ownership, not the obligation to discard.
-                    drafts.claim(draft,body.get('claim_token'))
-            except ValueError as exc: raise HTTPException(409,str(exc))
-            if draft.get('ledger_fix'):
+                    drafts.claim(draft, body.get("claim_token"))
+            except ValueError as exc:
+                raise HTTPException(409, str(exc))
+            if draft.get("ledger_fix"):
                 from hand_finish import restore_baseline
-                restore_baseline(settings,drafts,draft)
-                drafts.release_claim(draft);drafts.put(draft)
+
+                restore_baseline(settings, drafts, draft)
+                drafts.release_claim(draft)
+                drafts.put(draft)
             else:
                 shutil.rmtree(drafts.folder(identity))
                 drafts.changed.notify_all()
             return dict(cancelled=True)
 
-    @app.post('/api/drafts/{identity}/release')
+    @app.post("/api/drafts/{identity}/release")
     def release_draft(identity: str, body: dict):
         with drafts.mutex:
-            try: draft=drafts.get(identity,include_discarded=True)
-            except FileNotFoundError: return dict(released=True)
-            if draft.get('trashed_at') or not draft.get('claim'): return public(draft)
-            try: drafts.require_claim(draft,body.get('claim_token',''))
-            except ValueError as exc: raise HTTPException(409,str(exc))
-            if isinstance(body.get('proposal'),dict): draft['hand_form']=body['proposal']
-            drafts.release_claim(draft);drafts.put(draft);worker.wake.set()
+            try:
+                draft = drafts.get(identity, include_discarded=True)
+            except FileNotFoundError:
+                return dict(released=True)
+            if draft.get("trashed_at") or not draft.get("claim"):
+                return public(draft)
+            try:
+                drafts.require_claim(draft, body.get("claim_token", ""))
+            except ValueError as exc:
+                raise HTTPException(409, str(exc))
+            if isinstance(body.get("proposal"), dict):
+                draft["hand_form"] = body["proposal"]
+            drafts.release_claim(draft)
+            drafts.put(draft)
+            worker.wake.set()
             return public(draft)
 
-    @app.post('/api/drafts/{identity}/resolve-refusal')
+    @app.post("/api/drafts/{identity}/resolve-refusal")
     def resolve_refusal(identity: str, body: dict):
         with drafts.mutex:
             draft = get(identity)
-            require(draft, 'failed')
-            if not draft.get('refusal'): raise HTTPException(409, 'This draft has no confirmed-balance refusal')
-            if body.get('action') == 'answer':
-                for key in ('usual_payment','usual_rule_hash','finished_by','account_consent'):
+            require(draft, "failed")
+            if not draft.get("refusal"):
+                raise HTTPException(409, "This draft has no confirmed-balance refusal")
+            if body.get("action") == "answer":
+                for key in (
+                    "usual_payment",
+                    "usual_rule_hash",
+                    "finished_by",
+                    "account_consent",
+                ):
                     draft.pop(key, None)
-                draft['proposal'] = None
-                draft['questions'].append(dict(question='Which account or date should be used instead?', answer=None, asked_at=now()))
-                draft['state'] = 'question'
-            elif body.get('action') == 'edit':
-                draft.update(state='editing', proposal=None, hand_form=None, error=None)
-                for key in ('usual_payment','usual_rule_hash','usual_request','finished_by','account_consent','intake_result'):
+                draft["proposal"] = None
+                draft["questions"].append(
+                    dict(
+                        question="Which account or date should be used instead?",
+                        answer=None,
+                        asked_at=now(),
+                    )
+                )
+                draft["state"] = "question"
+            elif body.get("action") == "edit":
+                draft.update(state="editing", proposal=None, hand_form=None, error=None)
+                for key in (
+                    "usual_payment",
+                    "usual_rule_hash",
+                    "usual_request",
+                    "finished_by",
+                    "account_consent",
+                    "intake_result",
+                ):
                     draft.pop(key, None)
-                draft.pop('refusal', None)
-            else: raise HTTPException(422, 'Choose edit or answer')
+                draft.pop("refusal", None)
+            else:
+                raise HTTPException(422, "Choose edit or answer")
             drafts.put(draft)
             return public(draft)
 
-    @app.get('/api/drafts/{identity}/retry-check')
+    @app.get("/api/drafts/{identity}/retry-check")
     def check_fix_retry(identity: str):
         from hand_finish import retry_check
+
         with drafts.mutex:
-            draft=get(identity)
-            require(draft,'failed')
-            if not draft.get('ledger_fix') or not draft.get('correction'):raise HTTPException(409,'This item is not a fix proposal')
-            result=retry_check(settings,draft);drafts.put(draft)
+            draft = get(identity)
+            require(draft, "failed")
+            if not draft.get("ledger_fix") or not draft.get("correction"):
+                raise HTTPException(409, "This item is not a fix proposal")
+            result = retry_check(settings, draft)
+            drafts.put(draft)
             return result
 
-    @app.post('/api/drafts/{identity}/retry')
+    @app.post("/api/drafts/{identity}/retry")
     def retry(identity: str, body: dict | None = None):
         with drafts.mutex:
             draft = get(identity)
-            if draft.get('receipt_reading', {}).get('state') == 'failed':
-                draft['receipt_reading'].update(state='queued', queued_at=now(), consecutive_timeouts=0, message=None, attempt_runs=[])
-                drafts.put(draft);worker.wake.set()
+            if draft.get("receipt_reading", {}).get("state") == "failed":
+                draft["receipt_reading"].update(
+                    state="queued",
+                    queued_at=now(),
+                    consecutive_timeouts=0,
+                    message=None,
+                    attempt_runs=[],
+                )
+                drafts.put(draft)
+                worker.wake.set()
                 return public(draft)
-            if draft.get('ledger_fix', {}).get('state') == 'resolved':
-                raise HTTPException(409, 'The ledger check now passes. Discard this proposal instead.')
-            require(draft, 'failed')
-            if draft.get('refusal'): raise HTTPException(409, 'Change the account or date, or answer the agent before sending this item again')
-            if draft.get('ledger_fix') and draft.get('correction'):
+            if draft.get("ledger_fix", {}).get("state") == "resolved":
+                raise HTTPException(
+                    409, "The ledger check now passes. Discard this proposal instead."
+                )
+            require(draft, "failed")
+            if draft.get("refusal"):
+                raise HTTPException(
+                    409,
+                    "Change the account or date, or answer the agent before sending this item again",
+                )
+            if draft.get("ledger_fix") and draft.get("correction"):
                 from hand_finish import retry_check, restore_baseline
-                check=retry_check(settings,draft)
-                if check['replace_edits'] and (body or {}).get('replace_edits')!=check['version']:
-                    raise HTTPException(409,'Your kept changes would be replaced. Choose Retry again to review and confirm.')
-                restore_baseline(settings,drafts,draft)
-                draft['ledger_fix'].update(state='queued',message=None,question=None)
-            draft['check_errors'] = []
-            return queue(draft, draft.get('hand_form') if draft.get('finished_by') else draft.get('proposal') if draft.get('usual_payment') or draft.get('rule_question') else None)
 
-    @app.post('/api/drafts/{identity}/receipt-dismiss')
+                check = retry_check(settings, draft)
+                if (
+                    check["replace_edits"]
+                    and (body or {}).get("replace_edits") != check["version"]
+                ):
+                    raise HTTPException(
+                        409,
+                        "Your kept changes would be replaced. Choose Retry again to review and confirm.",
+                    )
+                restore_baseline(settings, drafts, draft)
+                draft["ledger_fix"].update(state="queued", message=None, question=None)
+            draft["check_errors"] = []
+            return queue(
+                draft,
+                draft.get("hand_form")
+                if draft.get("finished_by")
+                else draft.get("proposal")
+                if draft.get("usual_payment") or draft.get("rule_question")
+                else None,
+            )
+
+    @app.post("/api/drafts/{identity}/receipt-dismiss")
     def dismiss_receipt(identity: str):
         with drafts.mutex:
             draft = get(identity)
-            reading = draft.get('receipt_reading', {})
-            if reading.get('state') == 'dismissed': return public(draft)
-            if reading.get('state') != 'failed':
-                raise HTTPException(409, 'This receipt reading is not waiting to be dismissed')
+            reading = draft.get("receipt_reading", {})
+            if reading.get("state") == "dismissed":
+                return public(draft)
+            if reading.get("state") != "failed":
+                raise HTTPException(
+                    409, "This receipt reading is not waiting to be dismissed"
+                )
             from outcomes import queue_outcome
-            snapshot = {**draft, 'runs': reading.get('attempt_runs', []), 'result': {'sources': reading['sources']}, 'error': None}
-            queue_outcome(snapshot, 'discarded')
-            draft['audit_pending'] = snapshot['audit_pending']
-            reading.update(state='dismissed', message='The payment and its filed receipt are kept as they are.')
+
+            snapshot = {
+                **draft,
+                "runs": reading.get("attempt_runs", []),
+                "result": {"sources": reading["sources"]},
+                "error": None,
+            }
+            queue_outcome(snapshot, "discarded")
+            draft["audit_pending"] = snapshot["audit_pending"]
+            reading.update(
+                state="dismissed",
+                message="The payment and its filed receipt are kept as they are.",
+            )
             drafts.put(draft)
         worker.wake.set()
         return public(draft)
 
-    @app.get('/api/entries/{entry_id}/retention')
+    @app.get("/api/entries/{entry_id}/retention")
     def entry_retention(entry_id: str):
         try:
             if active_sqlite:
                 from format3_server import retention_reader
                 from audit import records
                 from store import entries, load
+
                 with retention_reader(retention, settings) as reader:
                     root = reader.settings.ledger
                     docs = load(root)
-                    if entry := next((e for e in entries(docs) if e['id'] == entry_id), None):
+                    if entry := next(
+                        (e for e in entries(docs) if e["id"] == entry_id), None
+                    ):
                         return reader.entry_status(docs, entry, records(root))
-                raise ValueError('Unknown entry')
+                raise ValueError("Unknown entry")
             return retention.eligibility(entry_id)
-        except ValueError as exc: raise HTTPException(409, str(exc))
+        except ValueError as exc:
+            raise HTTPException(409, str(exc))
 
-    @app.get('/api/trash')
+    @app.get("/api/trash")
     def trash_list():
         if active_sqlite:
             from format3_server import retention_reader
+
             with retention_reader(retention, settings) as reader:
                 return reader.listing()
         from retention_service import limits
         from store import load
-        documents, values = trash_cache.get(lambda: (load(settings.ledger), limits(read_manifest(settings.ledger))))
+
+        documents, values = trash_cache.get(
+            lambda: (load(settings.ledger), limits(read_manifest(settings.ledger)))
+        )
         return retention.listing(documents=documents, settings=values)
 
-    @app.get('/api/settings/retention')
+    @app.get("/api/settings/retention")
     def retention_settings():
         from retention_service import limits
+
         with committed_reader() as reader:
             return limits(read_manifest(reader.ledger))
 
-    @app.post('/api/settings/retention-preview')
+    @app.post("/api/settings/retention-preview")
     def retention_preview(body: dict = Body(...)):
         try:
             if active_sqlite:
                 from format3_server import retention_reader
+
                 with retention_reader(retention, settings) as reader:
                     return reader.preview(body)
-            with ledger_lock(settings.ledger): return retention.preview(body)
-        except ValueError as exc: raise HTTPException(422, str(exc))
+            with ledger_lock(settings.ledger):
+                return retention.preview(body)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc))
 
     def prepare_discard(identity, claim_token=None):
         with drafts.mutex:
-            draft=get(identity, release_expired_claim=False)
-            if draft.get('discard_requested'): raise HTTPException(409,'This item is already waiting to move to Trash')
-            if draft.get('correction_save'):raise HTTPException(409,'Save is in progress; check its result before discarding this item')
-            if draft['state']=='working':
-                raise HTTPException(409,'The agent is already working on this item. Discard will be available when it finishes.')
-            if draft['state']=='added' and not draft.get('statement_file'):
-                raise HTTPException(409,'Added entries leave the Queue; use the entry inspector')
-            if draft.get('claim') and datetime.fromisoformat(draft['claim']['expires_at']) > drafts.clock():
-                try:drafts.require_claim(draft,claim_token or '',renew=False)
-                except ValueError as exc:raise HTTPException(409,'Another editor holds this item; finish or leave that editor before discarding it') from exc
+            draft = get(identity, release_expired_claim=False)
+            if draft.get("discard_requested"):
+                raise HTTPException(
+                    409, "This item is already waiting to move to Trash"
+                )
+            if draft.get("correction_save"):
+                raise HTTPException(
+                    409,
+                    "Save is in progress; check its result before discarding this item",
+                )
+            if draft["state"] == "working":
+                raise HTTPException(
+                    409,
+                    "The agent is already working on this item. Discard will be available when it finishes.",
+                )
+            if draft["state"] == "added" and not draft.get("statement_file"):
+                raise HTTPException(
+                    409, "Added entries leave the Queue; use the entry inspector"
+                )
+            if (
+                draft.get("claim")
+                and datetime.fromisoformat(draft["claim"]["expires_at"])
+                > drafts.clock()
+            ):
+                try:
+                    drafts.require_claim(draft, claim_token or "", renew=False)
+                except ValueError as exc:
+                    raise HTTPException(
+                        409,
+                        "Another editor holds this item; finish or leave that editor before discarding it",
+                    ) from exc
             # Keep ownership until the checked operation moves the item to Trash.
-            draft['discard_requested']=True;drafts.put(draft)
+            draft["discard_requested"] = True
+            drafts.put(draft)
 
     def clear_discard_request(identity):
         with drafts.mutex:
             try:
-                latest=drafts.get(identity,include_discarded=True,release_expired_claim=False)
-                if latest.pop('discard_requested',None):drafts.put(latest)
-            except FileNotFoundError:pass
+                latest = drafts.get(
+                    identity, include_discarded=True, release_expired_claim=False
+                )
+                if latest.pop("discard_requested", None):
+                    drafts.put(latest)
+            except FileNotFoundError:
+                pass
 
-    @app.post('/api/retention/operations/{operation_id}')
+    @app.post("/api/retention/operations/{operation_id}")
     def retention_operation(operation_id: str, body: dict = Body(...)):
-        prepared=None
+        prepared = None
         try:
             if active_sqlite:
-                action = body.get('action')
-                if not supported(RETENTION_ACTIONS.get(action) if isinstance(action, str) else None, True):
-                    raise ValueError('This retention operation needs a format 3 writer.')
-                return worker.call(lambda: retention.limits_format3(operation_id, body), kind='retention-settings')
-            if body.get('action')=='queue-discard':
+                action = body.get("action")
+                if not supported(
+                    RETENTION_ACTIONS.get(action) if isinstance(action, str) else None,
+                    True,
+                ):
+                    raise ValueError(
+                        "This retention operation needs a format 3 writer."
+                    )
+                return worker.call(
+                    lambda: retention.limits_format3(operation_id, body),
+                    kind="retention-settings",
+                )
+            if body.get("action") == "queue-discard":
                 with drafts.mutex:
-                    try: current=drafts.get(body.get('item_id',''),include_discarded=True,release_expired_claim=False)
-                    except FileNotFoundError: current=None
-                    if current and not current.get('trashed_at'):
-                        prepare_discard(current['id']);prepared=current['id']
-            if body.get('action') == 'delete':
-                try: status=retention.eligibility(body.get('entry_id'))
-                except ValueError: status=None  # A committed retry replays below.
-                if status and status['offered'] and status['version']==body.get('version'): worker.cancel_receipt(body.get('entry_id'))
-            result = worker.call(lambda: retention.operate(operation_id, body), kind='retention-'+str(body.get('action')))
+                    try:
+                        current = drafts.get(
+                            body.get("item_id", ""),
+                            include_discarded=True,
+                            release_expired_claim=False,
+                        )
+                    except FileNotFoundError:
+                        current = None
+                    if current and not current.get("trashed_at"):
+                        prepare_discard(current["id"])
+                        prepared = current["id"]
+            if body.get("action") == "delete":
+                try:
+                    status = retention.eligibility(body.get("entry_id"))
+                except ValueError:
+                    status = None  # A committed retry replays below.
+                if (
+                    status
+                    and status["offered"]
+                    and status["version"] == body.get("version")
+                ):
+                    worker.cancel_receipt(body.get("entry_id"))
+            result = worker.call(
+                lambda: retention.operate(operation_id, body),
+                kind="retention-" + str(body.get("action")),
+            )
             worker.wake.set()
             return result
-        except ValueError as exc: raise HTTPException(409, str(exc))
+        except ValueError as exc:
+            raise HTTPException(409, str(exc))
         finally:
-            if prepared: clear_discard_request(prepared)
+            if prepared:
+                clear_discard_request(prepared)
 
-    @app.delete('/api/drafts/{identity}', status_code=204)
+    @app.delete("/api/drafts/{identity}", status_code=204)
     def discard(identity: str, body: dict | None = None):
         # Durable Trash keeps GET safe for an already in-flight poll. All writers
         # still require an active item, so a late autosave cannot resurrect it.
-        prepare_discard(identity,(body or {}).get('claim_token'))
-        try: worker.call(lambda: retention.operate(secrets.token_hex(16), dict(action='queue-discard', item_id=identity), claim_token=(body or {}).get('claim_token','')), kind='retention-queue-discard')
-        except ValueError as exc: raise HTTPException(409, str(exc))
-        finally: clear_discard_request(identity)
+        prepare_discard(identity, (body or {}).get("claim_token"))
+        try:
+            worker.call(
+                lambda: retention.operate(
+                    secrets.token_hex(16),
+                    dict(action="queue-discard", item_id=identity),
+                    claim_token=(body or {}).get("claim_token", ""),
+                ),
+                kind="retention-queue-discard",
+            )
+        except ValueError as exc:
+            raise HTTPException(409, str(exc))
+        finally:
+            clear_discard_request(identity)
 
-    @app.post('/api/drafts/{identity}/restore')
+    @app.post("/api/drafts/{identity}/restore")
     def restore(identity: str):
         try:
-            worker.call(lambda: retention.operate(secrets.token_hex(16), dict(action='queue-restore', item_id=identity)), kind='retention-queue-restore')
+            worker.call(
+                lambda: retention.operate(
+                    secrets.token_hex(16),
+                    dict(action="queue-restore", item_id=identity),
+                ),
+                kind="retention-queue-restore",
+            )
             return public(get(identity))
-        except ValueError as exc: raise HTTPException(409, str(exc))
+        except ValueError as exc:
+            raise HTTPException(409, str(exc))
 
     def statement_get(identity, *, replan=False, **kwargs):
         try:
             session = statements.get(identity, **kwargs)
-            return statements.replan_pending(session) if replan and not active_sqlite else session
-        except (FileNotFoundError,ValueError):
-            raise HTTPException(404, 'Unknown statement session')
+            return (
+                statements.replan_pending(session)
+                if replan and not active_sqlite
+                else session
+            )
+        except (FileNotFoundError, ValueError):
+            raise HTTPException(404, "Unknown statement session")
 
-    @app.get('/api/statements')
+    @app.get("/api/statements")
     def statement_list(request: Request):
         from store import load
+
         statements.purge()
+
         def ledger_metadata():
             with committed_reader() as reader:
                 root = reader.ledger
                 documents = load(root)
-                return dict(filed=documents[root/'data/card-statements.json'],
-                            accounts=list(documents[root/'data/accounts.json']['accounts']))
-        metadata = ledger_metadata() if active_sqlite else statement_metadata_cache.get(ledger_metadata)
+                return dict(
+                    filed=documents[root / "data/card-statements.json"],
+                    accounts=list(documents[root / "data/accounts.json"]["accounts"]),
+                )
+
+        metadata = (
+            ledger_metadata()
+            if active_sqlite
+            else statement_metadata_cache.get(ledger_metadata)
+        )
         sessions = statements.all()
         if not active_sqlite:
+
             def refreshed(s):
                 # A list never waits for a running save; opening the statement rebuilds it.
                 try:
                     return statements.replan_pending(s, blocking=False)
                 except BlockingIOError:
                     return s
-            sessions = [refreshed(s) if statements.needs_replan(s) else s for s in sessions]
-        return conditional_json(request, dict(**metadata,
-                    sessions=[s for s in sessions if not s.get('discarded_until') and s['state'] not in ('applied','already_filed')],
-                    recoverable=[s for s in sessions if s.get('discarded_until') and not s.get('trashed_at') and not s.get('handover_undone')],
-                    readers=__import__('statement_readers').Registry(settings.ledger).describe()))
 
-    @app.get('/api/statements/filed/{end}')
+            sessions = [
+                refreshed(s) if statements.needs_replan(s) else s for s in sessions
+            ]
+        return conditional_json(
+            request,
+            dict(
+                **metadata,
+                sessions=[
+                    s
+                    for s in sessions
+                    if not s.get("discarded_until")
+                    and s["state"] not in ("applied", "already_filed")
+                ],
+                recoverable=[
+                    s
+                    for s in sessions
+                    if s.get("discarded_until")
+                    and not s.get("trashed_at")
+                    and not s.get("handover_undone")
+                ],
+                readers=__import__("statement_readers")
+                .Registry(settings.ledger)
+                .describe(),
+            ),
+        )
+
+    @app.get("/api/statements/filed/{end}")
     def filed_statement(end: str, account: str | None = None):
         from store import load
         from reconcile_statement import filed_details
+
         with committed_reader() as reader:
             root = reader.ledger
             documents = load(root)
-            matches = [s for s in documents[root/'data/card-statements.json'] if s['end']==end and (account is None or s['account']==account)]
+            matches = [
+                s
+                for s in documents[root / "data/card-statements.json"]
+                if s["end"] == end and (account is None or s["account"] == account)
+            ]
             if len(matches) > 1:
-                raise HTTPException(409, 'Choose the statement account.')
+                raise HTTPException(409, "Choose the statement account.")
             summary = matches[0] if matches else None
             if not summary:
-                raise HTTPException(404,'Unknown filed statement')
+                raise HTTPException(404, "Unknown filed statement")
             return filed_details(root, documents, summary)
 
-    @app.post('/api/statements',status_code=201)
-    def create_statement(file: UploadFile=File(...), upload_id: str=Form(''),
-                         client_time: str | None=Form(None), client_zone: str | None=Form(None)):
+    @app.post("/api/statements", status_code=201)
+    def create_statement(
+        file: UploadFile = File(...),
+        upload_id: str = Form(""),
+        client_time: str | None = Form(None),
+        client_zone: str | None = Form(None),
+    ):
         try:
             context = client_context(client_time, client_zone)
         except ValueError as exc:
             raise HTTPException(422, str(exc))
-        data=file.file.read(UPLOAD_FILE_BYTES+1)
-        if len(data)>UPLOAD_FILE_BYTES:
-            raise HTTPException(413,'At most 25 MB per statement')
+        data = file.file.read(UPLOAD_FILE_BYTES + 1)
+        if len(data) > UPLOAD_FILE_BYTES:
+            raise HTTPException(413, "At most 25 MB per statement")
         try:
-            session=statements.create(data,file.filename,upload_id or None, **context)
+            session = statements.create(
+                data, file.filename, upload_id or None, **context
+            )
         except ValueError as exc:
-            raise HTTPException(409 if 'cancelled' in str(exc) else 415,str(exc))
+            raise HTTPException(409 if "cancelled" in str(exc) else 415, str(exc))
         worker.wake.set()
         return session
 
-    @app.get('/api/statements/{identity}')
+    @app.get("/api/statements/{identity}")
     def read_statement(identity: str):
         return statement_get(identity, include_discarded=True, replan=True)
 
-    @app.get('/api/statements/{identity}/events')
-    def statement_events(identity: str, response: Response, after: int = Query(0, ge=0, le=2**63-1)):
+    @app.get("/api/statements/{identity}/events")
+    def statement_events(
+        identity: str, response: Response, after: int = Query(0, ge=0, le=2**63 - 1)
+    ):
         statement_get(identity)
-        response.headers['Cache-Control'] = 'no-store'
+        response.headers["Cache-Control"] = "no-store"
         return read_events(statements.folder(identity), after)
 
-    @app.post('/api/statements/{identity}/unlock')
+    @app.post("/api/statements/{identity}/unlock")
     async def unlock_statement(identity: str, request: Request):
         # Do not use a validation model whose error response could echo a secret.
         statement_get(identity)
         try:
-            data=await request.json()
-            password=data.get('password') if isinstance(data,dict) else None
-            if not isinstance(password,str) or len(password)>1000:
-                raise ValueError('Enter the PDF password.')
-            session=statements.unlock(identity,password)
+            data = await request.json()
+            password = data.get("password") if isinstance(data, dict) else None
+            if not isinstance(password, str) or len(password) > 1000:
+                raise ValueError("Enter the PDF password.")
+            session = statements.unlock(identity, password)
         except ValueError as exc:
-            raise HTTPException(422,str(exc))
+            raise HTTPException(422, str(exc))
         worker.wake.set()
         return session
 
-    @app.post('/api/statements/{identity}/account')
+    @app.post("/api/statements/{identity}/account")
     def assign_statement(identity: str, body: AccountSelection):
         try:
             session = statements.assign(identity, body.account)
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
         except FileNotFoundError:
-            raise HTTPException(404, 'Unknown statement session') from None
+            raise HTTPException(404, "Unknown statement session") from None
         worker.wake.set()
         return session
 
-    @app.post('/api/statements/{identity}/mapping')
+    @app.post("/api/statements/{identity}/mapping")
     def learn_statement(identity: str, body: dict):
         try:
-            return statements.learn(identity, body.get('enabled'))
+            return statements.learn(identity, body.get("enabled"))
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from None
         except FileNotFoundError:
-            raise HTTPException(404, 'Unknown statement session') from None
+            raise HTTPException(404, "Unknown statement session") from None
 
-    @app.post('/api/statements/{identity}/retry')
+    @app.post("/api/statements/{identity}/retry")
     def retry_statement(identity: str):
         with statements.mutex:
-            session=statement_get(identity)
-            if session['state'] not in ('wrong_file','couldnt_read','saved'):
-                raise HTTPException(409,'This statement is not waiting for another reading')
-            session.pop('failure_reason', None)
-            session.pop('reading_run', None)
-            session.update(state='reading',queued_at=now(),error=None,waiting=None,cancelled=False,consecutive_timeouts=0,generation=session.get('generation',0)+1)
+            session = statement_get(identity)
+            if session["state"] not in ("wrong_file", "couldnt_read", "saved"):
+                raise HTTPException(
+                    409, "This statement is not waiting for another reading"
+                )
+            session.pop("failure_reason", None)
+            session.pop("reading_run", None)
+            session.update(
+                state="reading",
+                queued_at=now(),
+                error=None,
+                waiting=None,
+                cancelled=False,
+                consecutive_timeouts=0,
+                generation=session.get("generation", 0) + 1,
+            )
             statements.put(session, force=True)
         worker.wake.set()
         return session
 
-    @app.post('/api/statements/{identity}/review')
+    @app.post("/api/statements/{identity}/review")
     def review_statement(identity: str):
         statement_get(identity, replan=True)
         with statements.mutex:
-            s=statement_get(identity)
-            if s['state']!='found':
-                raise HTTPException(409,'The checklist is not ready.')
-            s['state']='review';statements.put(s)
+            s = statement_get(identity)
+            if s["state"] != "found":
+                raise HTTPException(409, "The checklist is not ready.")
+            s["state"] = "review"
+            statements.put(s)
             return s
 
-    @app.patch('/api/statements/{identity}/rows/{serial}')
-    def decide_statement(identity: str,serial: str,body: dict):
+    @app.patch("/api/statements/{identity}/rows/{serial}")
+    def decide_statement(identity: str, serial: str, body: dict):
         statement_get(identity, replan=True)
         try:
-            return statements.decide(identity,serial,body)
+            return statements.decide(identity, serial, body)
         except ValueError as exc:
-            raise HTTPException(409,str(exc))
+            raise HTTPException(409, str(exc))
 
-    @app.post('/api/statements/{identity}/apply',status_code=202)
+    @app.post("/api/statements/{identity}/apply", status_code=202)
     def apply_statement(identity: str):
-        before = statement_get(identity).get('plan')
-        if statement_get(identity, replan=True).get('plan') != before:
-            raise HTTPException(409, 'The ledger changed, so this checklist was rebuilt. Check it, then apply again.')
+        before = statement_get(identity).get("plan")
+        if statement_get(identity, replan=True).get("plan") != before:
+            raise HTTPException(
+                409,
+                "The ledger changed, so this checklist was rebuilt. Check it, then apply again.",
+            )
         try:
-            session=statements.queue_apply(identity)
+            session = statements.queue_apply(identity)
         except ValueError as exc:
-            raise HTTPException(409,str(exc))
+            raise HTTPException(409, str(exc))
         worker.wake.set()
         return session
 
-    @app.delete('/api/statements/uploads/{token}', status_code=204)
+    @app.delete("/api/statements/uploads/{token}", status_code=204)
     def cancel_statement_upload(token: str):
         try:
             statements.cancel_upload(token)
         except ValueError as exc:
             raise HTTPException(409, str(exc))
 
-    @app.post('/api/statements/{identity}/cancel')
+    @app.post("/api/statements/{identity}/cancel")
     def cancel_statement_apply(identity: str):
         statement_get(identity)
         try:
@@ -1797,125 +2704,179 @@ def create_app(settings=None, *, start_worker=True, review_clock=None, agent_clo
         except ValueError as exc:
             raise HTTPException(409, str(exc))
 
-    @app.delete('/api/statements/{identity}', status_code=204)
+    @app.delete("/api/statements/{identity}", status_code=204)
     def discard_statement(identity: str):
         with statements.mutex:
-            saved=statement_get(identity)
-            if saved.get('apply_started') or saved['state']=='applying': raise HTTPException(409,'The checked apply has started')
-            if identity in statements.discard_pending: raise HTTPException(409,'This statement is already waiting to move to Trash')
+            saved = statement_get(identity)
+            if saved.get("apply_started") or saved["state"] == "applying":
+                raise HTTPException(409, "The checked apply has started")
+            if identity in statements.discard_pending:
+                raise HTTPException(
+                    409, "This statement is already waiting to move to Trash"
+                )
             statements.discard_pending.add(identity)
         try:
-            worker.call(lambda: retention.operate(secrets.token_hex(16),dict(action='queue-discard',item_id=identity)),kind='retention-queue-discard')
+            worker.call(
+                lambda: retention.operate(
+                    secrets.token_hex(16),
+                    dict(action="queue-discard", item_id=identity),
+                ),
+                kind="retention-queue-discard",
+            )
         except ValueError as exc:
             raise HTTPException(409, str(exc))
         finally:
-            with statements.mutex: statements.discard_pending.discard(identity)
+            with statements.mutex:
+                statements.discard_pending.discard(identity)
             worker.wake.set()
 
-    @app.post('/api/statements/{identity}/keep')
+    @app.post("/api/statements/{identity}/keep")
     def keep_statement(identity: str):
         # Use the same lock order as handover/restore.
         with drafts.mutex, statements.mutex:
             statements.purge()
             s = statement_get(identity, include_discarded=True)
-            if s.get('trashed_at'): raise HTTPException(409,'Change the shared time limits in Settings')
-            until = (datetime.now(timezone.utc)+timedelta(hours=24)).isoformat()
-            if s.get('discarded_until'):
-                s['discarded_until'] = until
-            elif not s.get('handover_draft') or s['state'] in ('applying','applied'):
-                raise HTTPException(409, 'There is no recoverable handover or discard.')
-            if s.get('handover_draft'):
+            if s.get("trashed_at"):
+                raise HTTPException(409, "Change the shared time limits in Settings")
+            until = (datetime.now(timezone.utc) + timedelta(hours=24)).isoformat()
+            if s.get("discarded_until"):
+                s["discarded_until"] = until
+            elif not s.get("handover_draft") or s["state"] in ("applying", "applied"):
+                raise HTTPException(409, "There is no recoverable handover or discard.")
+            if s.get("handover_draft"):
                 try:
-                    draft = drafts.get(s['handover_draft'], include_discarded=True)
+                    draft = drafts.get(s["handover_draft"], include_discarded=True)
                 except FileNotFoundError:
-                    raise HTTPException(409, 'The handover recovery time has ended.')
-                if not draft.get('discarded_until') or datetime.fromisoformat(draft['discarded_until']) <= datetime.now(timezone.utc):
-                    raise HTTPException(409, 'The handover recovery time has ended.')
-                s['handover_until'] = until
-                draft['discarded_until'] = until
+                    raise HTTPException(409, "The handover recovery time has ended.")
+                if not draft.get("discarded_until") or datetime.fromisoformat(
+                    draft["discarded_until"]
+                ) <= datetime.now(timezone.utc):
+                    raise HTTPException(409, "The handover recovery time has ended.")
+                s["handover_until"] = until
+                draft["discarded_until"] = until
                 drafts.put(draft)
             statements.put(s)
             return s
 
-    @app.post('/api/statements/{identity}/restore')
+    @app.post("/api/statements/{identity}/restore")
     def restore_statement(identity: str):
         statement_get(identity, include_discarded=True)
         try:
-            worker.call(lambda: retention.operate(secrets.token_hex(16),dict(action='queue-restore',item_id=identity)),kind='retention-queue-restore')
+            worker.call(
+                lambda: retention.operate(
+                    secrets.token_hex(16),
+                    dict(action="queue-restore", item_id=identity),
+                ),
+                kind="retention-queue-restore",
+            )
             s = statements.get(identity)
         except ValueError as exc:
             raise HTTPException(409, str(exc))
         except FileNotFoundError:
-            raise HTTPException(404, 'The recovery time has ended.')
+            raise HTTPException(404, "The recovery time has ended.")
         worker.wake.set()
         return s
 
-    @app.post('/api/drafts/{identity}/statements',status_code=201)
+    @app.post("/api/drafts/{identity}/statements", status_code=201)
     def handover_statement(identity: str):
         with drafts.mutex, statements.mutex:
-            d=get(identity)
-            if d.get('handover_session'):
-                return statement_get(d['handover_session'])
-            if d['state']=='working' or d.get('claim'):
-                raise HTTPException(409,'Release the hand form or wait for the draft to finish reading.')
-            file=next((f for f in d['files'] if f['id']==d.get('statement_file')),None)
+            d = get(identity)
+            if d.get("handover_session"):
+                return statement_get(d["handover_session"])
+            if d["state"] == "working" or d.get("claim"):
+                raise HTTPException(
+                    409,
+                    "Release the hand form or wait for the draft to finish reading.",
+                )
+            file = next(
+                (f for f in d["files"] if f["id"] == d.get("statement_file")), None
+            )
             if not file:
-                raise HTTPException(409,'This draft has no recognised statement.')
-            session=statements.create((drafts.folder(identity)/'files'/file['name']).read_bytes(),file['original_name'],
-                                      client_time=d['client_time'], client_zone=d['client_zone'])
-            session['handover_draft']=identity
-            session['handover_until']=(datetime.now(timezone.utc)+timedelta(hours=24)).isoformat()
+                raise HTTPException(409, "This draft has no recognised statement.")
+            session = statements.create(
+                (drafts.folder(identity) / "files" / file["name"]).read_bytes(),
+                file["original_name"],
+                client_time=d["client_time"],
+                client_zone=d["client_zone"],
+            )
+            session["handover_draft"] = identity
+            session["handover_until"] = (
+                datetime.now(timezone.utc) + timedelta(hours=24)
+            ).isoformat()
             statements.put(session)
-            d['handover_session']=session['id']
-            d['discarded_until']=session['handover_until']
+            d["handover_session"] = session["id"]
+            d["discarded_until"] = session["handover_until"]
             drafts.put(d)
         worker.wake.set()
         return session
 
-    @app.api_route('/{path:path}', methods=['GET', 'HEAD'])
+    @app.api_route("/{path:path}", methods=["GET", "HEAD"])
     def static(path: str):
-        dash = settings.application / 'review-dashboard'
+        dash = settings.application / "review-dashboard"
         parts = Path(path).parts
-        if any(part.startswith('.') for part in parts):
+        if any(part.startswith(".") for part in parts):
             raise HTTPException(404)
-        if path.startswith('data/'):
+        if path.startswith("data/"):
             base = public_data(settings.dashboard_data)
-            target = base / path.removeprefix('data/')
+            target = base / path.removeprefix("data/")
             allowed = target.resolve().is_relative_to(base.resolve())
         else:
-            base = dash / 'dist'
+            base = dash / "dist"
             target = base / path
-            if path == 'bills' or path.startswith('bills/'):
-                link = base / 'bills'
-                allowed = ((settings.ledger / 'Bills').resolve().is_relative_to(settings.ledger.resolve())
-                           and link.is_symlink() and link.resolve() == (settings.ledger / 'Bills').resolve()
-                           and target.resolve().is_relative_to((settings.ledger / 'Bills').resolve()))
-            elif path.startswith('statements/') and Path(path).suffix.lower() in ('.xls', '.xlsx'):
-                name = parts[1] if len(parts) == 2 else ''
-                link = base / 'statements' / name
-                allowed = (bool(name) and Path(name).suffix.lower() in ('.xls', '.xlsx') and link.is_symlink()
-                           and link.resolve() == (settings.ledger / name).resolve() and not (settings.ledger / name).is_symlink())
+            if path == "bills" or path.startswith("bills/"):
+                link = base / "bills"
+                allowed = (
+                    (settings.ledger / "Bills")
+                    .resolve()
+                    .is_relative_to(settings.ledger.resolve())
+                    and link.is_symlink()
+                    and link.resolve() == (settings.ledger / "Bills").resolve()
+                    and target.resolve().is_relative_to(
+                        (settings.ledger / "Bills").resolve()
+                    )
+                )
+            elif path.startswith("statements/") and Path(path).suffix.lower() in (
+                ".xls",
+                ".xlsx",
+            ):
+                name = parts[1] if len(parts) == 2 else ""
+                link = base / "statements" / name
+                allowed = (
+                    bool(name)
+                    and Path(name).suffix.lower() in (".xls", ".xlsx")
+                    and link.is_symlink()
+                    and link.resolve() == (settings.ledger / name).resolve()
+                    and not (settings.ledger / name).is_symlink()
+                )
             else:
                 allowed = target.resolve().is_relative_to(base.resolve())
         if target.is_dir():
-            target = target / 'index.html'
+            target = target / "index.html"
             allowed = allowed and target.resolve().is_relative_to(base.resolve())
         if not allowed or not target.is_file():
             raise HTTPException(404)
-        if path.startswith('data/'):
+        if path.startswith("data/"):
             # A save's rebuild replaces these small files while they are served. Read one
             # opened version, so its length and bytes always agree (FileResponse stats the
             # path, then opens it again).
             import mimetypes
-            try: content = target.read_bytes()
-            except FileNotFoundError: raise HTTPException(404)
-            return Response(content, media_type=mimetypes.guess_type(target.name)[0] or 'text/plain', headers={'Cache-Control': 'no-store'})
+
+            try:
+                content = target.read_bytes()
+            except FileNotFoundError:
+                raise HTTPException(404)
+            return Response(
+                content,
+                media_type=mimetypes.guess_type(target.name)[0] or "text/plain",
+                headers={"Cache-Control": "no-store"},
+            )
         return FileResponse(target)
 
     return app
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     import uvicorn
+
     config = Settings.from_env()
-    uvicorn.run(create_app(config), host='127.0.0.1', port=config.port)
+    uvicorn.run(create_app(config), host="127.0.0.1", port=config.port)

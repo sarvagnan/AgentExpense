@@ -1,4 +1,5 @@
 """Deadline/cancellation-aware process groups; no child diagnostics escape."""
+
 import os
 import signal
 import subprocess
@@ -22,11 +23,13 @@ def communicate(process, task, *, data=None, legacy=None):
     # The watchdog makes even a blocked communicate interruptible. It never changes
     # the established runner's injectable timeout boundary.
     done = threading.Event()
+
     def watch():
-        while not done.wait(.05):
-            if task.cancel.is_set() or __import__('time').monotonic() >= task.deadline:
+        while not done.wait(0.05):
+            if task.cancel.is_set() or __import__("time").monotonic() >= task.deadline:
                 kill(process)
                 return
+
     watcher = threading.Thread(target=watch, daemon=True)
     watcher.start()
     reader, lines, errors = None, [], []
@@ -34,6 +37,7 @@ def communicate(process, task, *, data=None, legacy=None):
         # Give stdout its own reader while communicate drains stderr and writes
         # stdin under the established deadline boundary.
         stdout, process.stdout = process.stdout, None
+
         def read():
             try:
                 with stdout:
@@ -42,6 +46,7 @@ def communicate(process, task, *, data=None, legacy=None):
                         task.events.observe(line)
             except (OSError, UnicodeError) as exc:
                 errors.append(exc)
+
         reader = threading.Thread(target=read, daemon=True)
         reader.start()
     try:
@@ -53,7 +58,7 @@ def communicate(process, task, *, data=None, legacy=None):
             reader.join(timeout=task.remaining())
             if errors:
                 raise errors[0]
-            output = (''.join(lines), output[1])
+            output = ("".join(lines), output[1])
         task.remaining()
         return output
     finally:

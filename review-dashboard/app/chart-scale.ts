@@ -22,7 +22,13 @@ export function niceScale(min: number, max: number, maxTicks = 5): Scale {
       const low = Math.floor(from / step) * step;
       const top = Math.ceil(to / step) * step;
       const count = Math.round((top - low) / step);
-      if (count <= intervals) return { low, top, step, ticks: Array.from({ length: count + 1 }, (_, index) => clean(low + index * step)) };
+      if (count <= intervals)
+        return {
+          low,
+          top,
+          step,
+          ticks: Array.from({ length: count + 1 }, (_, index) => clean(low + index * step)),
+        };
     }
     magnitude *= 10;
   }
@@ -36,15 +42,25 @@ export type Label = { id: string; y: number; height: number };
  * moves down just enough to clear the label above it, and the column is pushed back up from
  * `bottom` if it runs past it. Returns the placed centres by id.
  */
-export function placeLabels(labels: Label[], top: number, bottom: number, gap = 2): Record<string, number> {
+export function placeLabels(
+  labels: Label[],
+  top: number,
+  bottom: number,
+  gap = 2,
+): Record<string, number> {
   const sorted = labels.slice().sort((a, b) => a.y - b.y || a.id.localeCompare(b.id));
   const placed = sorted.map((label) => label.y);
   sorted.forEach((label, index) => {
-    const floor = index ? placed[index - 1] + sorted[index - 1].height / 2 + gap + label.height / 2 : top + label.height / 2;
+    const floor = index
+      ? placed[index - 1] + sorted[index - 1].height / 2 + gap + label.height / 2
+      : top + label.height / 2;
     placed[index] = Math.max(placed[index], floor);
   });
   for (let index = sorted.length - 1; index >= 0; index -= 1) {
-    const ceiling = index === sorted.length - 1 ? bottom - sorted[index].height / 2 : placed[index + 1] - sorted[index + 1].height / 2 - gap - sorted[index].height / 2;
+    const ceiling =
+      index === sorted.length - 1
+        ? bottom - sorted[index].height / 2
+        : placed[index + 1] - sorted[index + 1].height / 2 - gap - sorted[index].height / 2;
     placed[index] = Math.min(placed[index], ceiling);
   }
   return Object.fromEntries(sorted.map((label, index) => [label.id, placed[index]]));
@@ -56,15 +72,21 @@ export function placeLabels(labels: Label[], top: number, bottom: number, gap = 
  * already offered. The default window, `min(6, full)`, is always one of them.
  */
 export function comparisonWindows(full: number): { value: number; label: string }[] {
-  const options = [3, 6, 12].filter((count) => count <= full).map((count) => ({ value: count, label: `Last ${count} full months` }));
-  if (full > 0 && full < 12 && !options.some((option) => option.value === full)) options.push({ value: full, label: full === 1 ? 'The one full month' : `All ${full} full months` });
+  const options = [3, 6, 12]
+    .filter((count) => count <= full)
+    .map((count) => ({ value: count, label: `Last ${count} full months` }));
+  if (full > 0 && full < 12 && !options.some((option) => option.value === full))
+    options.push({
+      value: full,
+      label: full === 1 ? "The one full month" : `All ${full} full months`,
+    });
   return options;
 }
 export const defaultComparisonWindow = (full: number) => Math.min(6, full);
 
 const shiftMonth = (month: string, by: number) => {
   const date = new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)) - 1 + by, 1));
-  return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}`;
+  return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, "0")}`;
 };
 /**
  * Explorer's twelve-month range: it ends at the last complete month the ledger has (the month
@@ -72,6 +94,9 @@ const shiftMonth = (month: string, by: number) => {
  */
 export function trendMonths(months: string[], today: string): string[] {
   const current = today.slice(0, 7);
-  const last = months.filter((month) => month < current).sort().at(-1);
+  const last = months
+    .filter((month) => month < current)
+    .sort()
+    .at(-1);
   return last ? Array.from({ length: 12 }, (_, index) => shiftMonth(last, index - 11)) : [];
 }

@@ -1,4 +1,5 @@
 """Real checked recurring writes in disposable ledgers; all agents are offline fakes."""
+
 from copy import deepcopy
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -14,7 +15,14 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 from app import create_app
 from persona_guard import persona_sensitive
-from support import Fixture, ready, entry as store_entry, posting, rule as store_rule, format2_only
+from support import (
+    Fixture,
+    ready,
+    entry as store_entry,
+    posting,
+    rule as store_rule,
+    format2_only,
+)
 from store import dump, entries, load, read_json
 from audit import append, event, records
 from drafts import Drafts
@@ -23,470 +31,904 @@ from rules_service import from_entry, match, operate, queue_usual, snapshot
 from transactions import Transaction, clean
 
 
-def payment_rule(day='2026-10-15', amount='100.00', life='active'):
-    return store_rule('f000000000000001',day,'Willow club',[posting('Expenses:Food',amount),posting('Assets:Cash','-'+amount)],
-                      lifecycle=life,origin={'kind':'owner','words':None,'entry-ids':[],'came-back':False})
+def payment_rule(day="2026-10-15", amount="100.00", life="active"):
+    return store_rule(
+        "f000000000000001",
+        day,
+        "Willow club",
+        [posting("Expenses:Food", amount), posting("Assets:Cash", "-" + amount)],
+        lifecycle=life,
+        origin={"kind": "owner", "words": None, "entry-ids": [], "came-back": False},
+    )
 
 
 def as_entry(template, **changes):
     """A payment entry with the rule's description and postings."""
-    return store_entry(template['id'],template['date'],template['description'],deepcopy(template['postings']),**changes)
+    return store_entry(
+        template["id"],
+        template["date"],
+        template["description"],
+        deepcopy(template["postings"]),
+        **changes,
+    )
 
 
 class RuleTests(Fixture):
     def seed(self, rule=None, actual=None):
-        if rule is not False: dump(self.ledger/'data/forecast.json',[rule or payment_rule()])
-        if actual is not None: dump(self.ledger/'data/expenses/2026.json',actual)
-        self.checkpoint('Fictional rules baseline')
+        if rule is not False:
+            dump(self.ledger / "data/forecast.json", [rule or payment_rule()])
+        if actual is not None:
+            dump(self.ledger / "data/expenses/2026.json", actual)
+        self.checkpoint("Fictional rules baseline")
 
     def op(self, action, **kw):
-        return operate(self.settings,secrets.token_hex(16),dict(action=action,**kw))
+        return operate(self.settings, secrets.token_hex(16), dict(action=action, **kw))
 
-    def add_direct(self, text='Willow club', **body):
-        drafts=Drafts(self.ledger);draft=drafts.create(text)
-        day=body.pop('date','2026-11-15')
-        queue_usual(self.settings,drafts,draft,dict(rule_id='f000000000000001',date=day,**body))
+    def add_direct(self, text="Willow club", **body):
+        drafts = Drafts(self.ledger)
+        draft = drafts.create(text)
+        day = body.pop("date", "2026-11-15")
+        queue_usual(
+            self.settings,
+            drafts,
+            draft,
+            dict(rule_id="f000000000000001", date=day, **body),
+        )
         with ledger_lock(self.ledger) as fd:
-            result=Transaction(self.settings,drafts,draft).apply(draft['proposal'],fd)
-        drafts.completed(draft,result)
-        return drafts,draft,result
+            result = Transaction(self.settings, drafts, draft).apply(
+                draft["proposal"], fd
+            )
+        drafts.completed(draft, result)
+        return drafts, draft, result
 
     def test_usual_verified_atomic_advance_audit_retry(self):
-        self.seed();before=self.jj('log','-r','@-','--no-graph','-T','commit_id')
-        drafts,draft,result=self.add_direct(date='2026-11-10')
-        self.assertNotEqual(result['commit_id'],before);self.assertTrue(clean(self.ledger))
-        documents=load(self.ledger);entry=entries(documents)[0];rule=documents[self.ledger/'data/forecast.json'][0]
-        self.assertEqual(entry['rule'],dict(id=rule['id'],occurrence='2026-11-15'));self.assertEqual(rule['date'],'2026-12-15')
-        self.assertEqual(entry['date'],'2026-11-10')
-        line=records(self.ledger)[-1];self.assertEqual(len(line['rule_changes']),1);self.assertTrue(line['usual_payment'])
-        self.assertEqual(line['entry_id'],entry['id']);self.assertIn('Added-by: user (usual payment, rule '+rule['id']+')',self.jj('log','-r','@-','--no-graph','-T','description'))
-        queued_at=draft['queued_at'];queue_usual(self.settings,drafts,draft,dict(rule_id=rule['id'],date='2026-11-10'));self.assertEqual(draft['queued_at'],queued_at)
-        with self.assertRaisesRegex(ValueError,'different usual'):queue_usual(self.settings,drafts,draft,dict(rule_id=rule['id'],date='2026-11-16'))
+        self.seed()
+        before = self.jj("log", "-r", "@-", "--no-graph", "-T", "commit_id")
+        drafts, draft, result = self.add_direct(date="2026-11-10")
+        self.assertNotEqual(result["commit_id"], before)
+        self.assertTrue(clean(self.ledger))
+        documents = load(self.ledger)
+        entry = entries(documents)[0]
+        rule = documents[self.ledger / "data/forecast.json"][0]
+        self.assertEqual(entry["rule"], dict(id=rule["id"], occurrence="2026-11-15"))
+        self.assertEqual(rule["date"], "2026-12-15")
+        self.assertEqual(entry["date"], "2026-11-10")
+        line = records(self.ledger)[-1]
+        self.assertEqual(len(line["rule_changes"]), 1)
+        self.assertTrue(line["usual_payment"])
+        self.assertEqual(line["entry_id"], entry["id"])
+        self.assertIn(
+            "Added-by: user (usual payment, rule " + rule["id"] + ")",
+            self.jj("log", "-r", "@-", "--no-graph", "-T", "description"),
+        )
+        queued_at = draft["queued_at"]
+        queue_usual(
+            self.settings, drafts, draft, dict(rule_id=rule["id"], date="2026-11-10")
+        )
+        self.assertEqual(draft["queued_at"], queued_at)
+        with self.assertRaisesRegex(ValueError, "different usual"):
+            queue_usual(
+                self.settings,
+                drafts,
+                draft,
+                dict(rule_id=rule["id"], date="2026-11-16"),
+            )
 
     def test_early_usual_payment_uses_the_next_occurrence_across_cadences(self):
         for case, previous, due, paid, next_due, every, interval in (
-            ('same month', '2026-10-17', '2026-11-17', '2026-11-09', '2026-12-17', 'month', 1),
-            ('prior month', '2026-10-02', '2026-11-02', '2026-10-27', '2026-12-02', 'month', 1),
-            ('within three days', '2026-10-02', '2026-11-02', '2026-10-30', '2026-12-02', 'month', 1),
-            ('yearly', None, '2026-11-17', '2026-09-23', '2027-11-17', 'year', 1),
-            ('two months', '2026-10-17', '2026-12-17', '2026-11-28', '2027-02-17', 'month', 2),
+            (
+                "same month",
+                "2026-10-17",
+                "2026-11-17",
+                "2026-11-09",
+                "2026-12-17",
+                "month",
+                1,
+            ),
+            (
+                "prior month",
+                "2026-10-02",
+                "2026-11-02",
+                "2026-10-27",
+                "2026-12-02",
+                "month",
+                1,
+            ),
+            (
+                "within three days",
+                "2026-10-02",
+                "2026-11-02",
+                "2026-10-30",
+                "2026-12-02",
+                "month",
+                1,
+            ),
+            ("yearly", None, "2026-11-17", "2026-09-23", "2027-11-17", "year", 1),
+            (
+                "two months",
+                "2026-10-17",
+                "2026-12-17",
+                "2026-11-28",
+                "2027-02-17",
+                "month",
+                2,
+            ),
         ):
             with self.subTest(case=case):
-                rule=payment_rule(day=due)
-                rule['schedule'].update(every=every,interval=interval)
-                history=[as_entry(rule,id='1'*16,date=previous,rule=dict(id=rule['id'],occurrence=previous))] if previous else []
-                self.seed(rule,history)
-                _,_,result=self.add_direct(date=paid)
-                self.assertEqual(result['rule']['occurrence'],due)
-                self.assertEqual(result['next_due'],next_due)
-                self.assertEqual(snapshot(self.settings)['rules'][0]['next_due'],next_due)
+                rule = payment_rule(day=due)
+                rule["schedule"].update(every=every, interval=interval)
+                history = (
+                    [
+                        as_entry(
+                            rule,
+                            id="1" * 16,
+                            date=previous,
+                            rule=dict(id=rule["id"], occurrence=previous),
+                        )
+                    ]
+                    if previous
+                    else []
+                )
+                self.seed(rule, history)
+                _, _, result = self.add_direct(date=paid)
+                self.assertEqual(result["rule"]["occurrence"], due)
+                self.assertEqual(result["next_due"], next_due)
+                self.assertEqual(
+                    snapshot(self.settings)["rules"][0]["next_due"], next_due
+                )
 
     def test_early_hand_payment_removes_the_paid_occurrence_from_forecast(self):
-        rule=payment_rule(day='2026-11-02')
-        self.seed(rule,[as_entry(rule,id='1'*16,date='2026-10-02',rule=dict(id=rule['id'],occurrence='2026-10-02'))])
-        drafts=Drafts(self.ledger);draft=drafts.create('Willow club');drafts.save_time(draft)
-        proposal=ready(new=False);proposal['attachment-names']=[]
-        proposal['entry'].update(date='2026-10-27',description='Willow club')
-        draft.update(proposal=proposal,finished_by=dict(actor='user',reason='agent unavailable'));drafts.put(draft)
+        rule = payment_rule(day="2026-11-02")
+        self.seed(
+            rule,
+            [
+                as_entry(
+                    rule,
+                    id="1" * 16,
+                    date="2026-10-02",
+                    rule=dict(id=rule["id"], occurrence="2026-10-02"),
+                )
+            ],
+        )
+        drafts = Drafts(self.ledger)
+        draft = drafts.create("Willow club")
+        drafts.save_time(draft)
+        proposal = ready(new=False)
+        proposal["attachment-names"] = []
+        proposal["entry"].update(date="2026-10-27", description="Willow club")
+        draft.update(
+            proposal=proposal,
+            finished_by=dict(actor="user", reason="agent unavailable"),
+        )
+        drafts.put(draft)
         with ledger_lock(self.ledger) as fd:
-            result=Transaction(self.settings,drafts,draft).apply(proposal,fd)
-        self.assertEqual(result['rule']['occurrence'],'2026-11-02')
-        self.assertEqual(result['next_due'],'2026-12-02')
-        subprocess.run(['node',str(self.application/'review-dashboard/scripts/build-dashboard-data.mjs')],
-                       env={**os.environ,'LEDGER_DIR':str(self.ledger),'DASHBOARD_TODAY':'2026-11-01'},
-                       check=True,capture_output=True,text=True)
-        forecast=read_json(self.settings.dashboard_data/'app/data/dashboard.json')['forecast']
-        self.assertEqual([item['date'] for item in forecast['items'] if item['description']==rule['description']][:2],
-                         ['2026-12-02','2027-01-02'])
-        with self.assertRaisesRegex(ValueError,'already has'):
-            self.add_direct(date='2026-10-27')
+            result = Transaction(self.settings, drafts, draft).apply(proposal, fd)
+        self.assertEqual(result["rule"]["occurrence"], "2026-11-02")
+        self.assertEqual(result["next_due"], "2026-12-02")
+        subprocess.run(
+            [
+                "node",
+                str(
+                    self.application
+                    / "review-dashboard/scripts/build-dashboard-data.mjs"
+                ),
+            ],
+            env={
+                **os.environ,
+                "LEDGER_DIR": str(self.ledger),
+                "DASHBOARD_TODAY": "2026-11-01",
+            },
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        forecast = read_json(self.settings.dashboard_data / "app/data/dashboard.json")[
+            "forecast"
+        ]
+        self.assertEqual(
+            [
+                item["date"]
+                for item in forecast["items"]
+                if item["description"] == rule["description"]
+            ][:2],
+            ["2026-12-02", "2027-01-02"],
+        )
+        with self.assertRaisesRegex(ValueError, "already has"):
+            self.add_direct(date="2026-10-27")
 
     def test_late_previous_payment_keeps_the_next_occurrence_due(self):
         for due, paid, previous in (
-            ('2026-11-17','2026-10-25','2026-10-17'),
-            ('2026-11-29','2026-11-03','2026-10-29'),
+            ("2026-11-17", "2026-10-25", "2026-10-17"),
+            ("2026-11-29", "2026-11-03", "2026-10-29"),
         ):
             with self.subTest(paid=paid):
-                self.seed(payment_rule(day=due),[])
-                _,_,result=self.add_direct(date=paid)
-                self.assertEqual(result['rule']['occurrence'],previous)
-                self.assertEqual(result['next_due'],due)
+                self.seed(payment_rule(day=due), [])
+                _, _, result = self.add_direct(date=paid)
+                self.assertEqual(result["rule"]["occurrence"], previous)
+                self.assertEqual(result["next_due"], due)
 
     def test_stale_rule_advances_past_a_new_payment_without_backfill(self):
-        self.seed(payment_rule(day='2026-07-17'),[])
-        _,_,result=self.add_direct(date='2026-11-09')
-        self.assertEqual(result['rule']['occurrence'],'2026-11-17')
-        self.assertEqual(result['next_due'],'2026-12-17')
-        self.assertEqual(len(entries(load(self.ledger))),1)
+        self.seed(payment_rule(day="2026-07-17"), [])
+        _, _, result = self.add_direct(date="2026-11-09")
+        self.assertEqual(result["rule"]["occurrence"], "2026-11-17")
+        self.assertEqual(result["next_due"], "2026-12-17")
+        self.assertEqual(len(entries(load(self.ledger))), 1)
 
     def test_another_usual_payment_keeps_an_outstanding_occurrence_due(self):
-        rule=payment_rule(day='2026-11-17')
-        self.seed(rule,[as_entry(rule,id='1'*16,date='2026-11-09',rule=dict(id=rule['id'],occurrence=rule['date']))])
-        _,_,result=self.add_direct(date='2026-11-10',another_anyway=True)
-        self.assertEqual(result['rule']['occurrence'],rule['date'])
-        self.assertEqual(result['next_due'],rule['date'])
-        self.assertEqual(result['rule_changes'],[])
+        rule = payment_rule(day="2026-11-17")
+        self.seed(
+            rule,
+            [
+                as_entry(
+                    rule,
+                    id="1" * 16,
+                    date="2026-11-09",
+                    rule=dict(id=rule["id"], occurrence=rule["date"]),
+                )
+            ],
+        )
+        _, _, result = self.add_direct(date="2026-11-10", another_anyway=True)
+        self.assertEqual(result["rule"]["occurrence"], rule["date"])
+        self.assertEqual(result["next_due"], rule["date"])
+        self.assertEqual(result["rule_changes"], [])
 
     def test_amount_this_payment_or_update_rule_and_duplicate_override(self):
-        for update in (False,True):
+        for update in (False, True):
             with self.subTest(update=update):
                 self.seed()
-                _,_,result=self.add_direct(amount='125',update_rule=update)
-                self.assertEqual(entries(load(self.ledger))[-1]['postings'][0]['amount'],'125.00')
-                rule=read_json(self.ledger/'data/forecast.json')[0]
-                self.assertEqual(rule['postings'][0]['amount'],'125.00' if update else '100.00')
-                drafts=Drafts(self.ledger);draft=drafts.create('Willow another')
-                with self.assertRaisesRegex(ValueError,'already has'):queue_usual(self.settings,drafts,draft,dict(rule_id=rule['id'],date='2026-11-20'))
-                queue_usual(self.settings,drafts,draft,dict(rule_id=rule['id'],date='2026-11-20',another_anyway=True))
-                with ledger_lock(self.ledger) as fd:Transaction(self.settings,drafts,draft).apply(draft['proposal'],fd)
-                self.assertTrue(records(self.ledger)[-1]['usual_payment']['another_anyway'])
+                _, _, result = self.add_direct(amount="125", update_rule=update)
+                self.assertEqual(
+                    entries(load(self.ledger))[-1]["postings"][0]["amount"], "125.00"
+                )
+                rule = read_json(self.ledger / "data/forecast.json")[0]
+                self.assertEqual(
+                    rule["postings"][0]["amount"], "125.00" if update else "100.00"
+                )
+                drafts = Drafts(self.ledger)
+                draft = drafts.create("Willow another")
+                with self.assertRaisesRegex(ValueError, "already has"):
+                    queue_usual(
+                        self.settings,
+                        drafts,
+                        draft,
+                        dict(rule_id=rule["id"], date="2026-11-20"),
+                    )
+                queue_usual(
+                    self.settings,
+                    drafts,
+                    draft,
+                    dict(rule_id=rule["id"], date="2026-11-20", another_anyway=True),
+                )
+                with ledger_lock(self.ledger) as fd:
+                    Transaction(self.settings, drafts, draft).apply(
+                        draft["proposal"], fd
+                    )
+                self.assertTrue(
+                    records(self.ledger)[-1]["usual_payment"]["another_anyway"]
+                )
                 # Reset only this disposable fixture between the two variants.
-                dump(self.ledger/'data/expenses/2026.json',[])
-                self.checkpoint('Reset disposable payment examples')
+                dump(self.ledger / "data/expenses/2026.json", [])
+                self.checkpoint("Reset disposable payment examples")
 
     def test_usual_payment_updates_the_future_day(self):
         for varies, interval, amount, update, expected_amount, expected_due in (
-            (False, 1, None, True, '100.00', '2026-12-25'),
-            (False, 1, '125', True, '125.00', '2026-12-25'),
-            (False, 1, '125', False, '100.00', '2026-12-15'),
-            (True, 1, '125', True, '125.00', '2026-12-25'),
-            (False, 3, None, True, '100.00', '2027-02-25'),
+            (False, 1, None, True, "100.00", "2026-12-25"),
+            (False, 1, "125", True, "125.00", "2026-12-25"),
+            (False, 1, "125", False, "100.00", "2026-12-15"),
+            (True, 1, "125", True, "125.00", "2026-12-25"),
+            (False, 3, None, True, "100.00", "2027-02-25"),
         ):
-            with self.subTest(varies=varies, interval=interval, amount=amount, update=update):
-                rule = payment_rule(day='2026-11-15')
-                rule['schedule']['interval'] = interval
+            with self.subTest(
+                varies=varies, interval=interval, amount=amount, update=update
+            ):
+                rule = payment_rule(day="2026-11-15")
+                rule["schedule"]["interval"] = interval
                 if varies:
-                    rule['amount'] = 'varies'
+                    rule["amount"] = "varies"
                 self.seed(rule, [])
-                _, _, result = self.add_direct(date='2026-11-25', update_rule=update,
-                                               **({'amount': amount} if amount else {}))
-                self.assertEqual(result['rule']['occurrence'], '2026-11-15')
-                self.assertEqual(result['next_due'], expected_due)
+                _, _, result = self.add_direct(
+                    date="2026-11-25",
+                    update_rule=update,
+                    **({"amount": amount} if amount else {}),
+                )
+                self.assertEqual(result["rule"]["occurrence"], "2026-11-15")
+                self.assertEqual(result["next_due"], expected_due)
                 line = records(self.ledger)[-1]
-                self.assertEqual(line['usual_payment']['update_rule'], update)
-                self.assertEqual(line['rule_changes'][0]['after']['postings'][0]['amount'], expected_amount)
+                self.assertEqual(line["usual_payment"]["update_rule"], update)
+                self.assertEqual(
+                    line["rule_changes"][0]["after"]["postings"][0]["amount"],
+                    expected_amount,
+                )
 
     def test_reanchored_payment_can_be_deleted_and_restored(self):
         from retention_service import Retention
         from replacements import entry_hash
+
         for bill in (False, True):
             with self.subTest(bill=bill):
-                rule = payment_rule(day='2026-11-15')
+                rule = payment_rule(day="2026-11-15")
                 if bill:
-                    rule.update(amount='varies', bill={'amount': '100.00', 'received': '2026-11-01',
-                                'pay-by': None, 'occurrence': rule['date'], 'evidence': []})
+                    rule.update(
+                        amount="varies",
+                        bill={
+                            "amount": "100.00",
+                            "received": "2026-11-01",
+                            "pay-by": None,
+                            "occurrence": rule["date"],
+                            "evidence": [],
+                        },
+                    )
                 self.seed(rule, [])
-                drafts, _, result = self.add_direct(date='2026-11-25', update_rule=True)
-                after = read_json(self.ledger/'data/forecast.json')[0]
-                self.assertEqual(after['date'], '2026-12-25')
+                drafts, _, result = self.add_direct(date="2026-11-25", update_rule=True)
+                after = read_json(self.ledger / "data/forecast.json")[0]
+                self.assertEqual(after["date"], "2026-12-25")
                 service = Retention(self.settings, drafts)
-                entry = next(e for e in entries(load(self.ledger)) if e['id'] == result['entry_id'])
-                removed = service.operate(secrets.token_hex(16), dict(action='delete', entry_id=entry['id'], version=entry_hash(entry)))
-                reopened = read_json(self.ledger/'data/forecast.json')[0]
-                self.assertEqual(reopened['date'], '2026-11-15' if bill else '2026-11-25')
-                self.assertEqual(reopened['bill'], rule['bill'])
-                service.operate(secrets.token_hex(16), dict(action='restore', item_id=removed['item_id']))
-                self.assertEqual(read_json(self.ledger/'data/forecast.json')[0], after)
-                self.assertEqual(next(e for e in entries(load(self.ledger)) if e['id'] == entry['id']), entry)
+                entry = next(
+                    e
+                    for e in entries(load(self.ledger))
+                    if e["id"] == result["entry_id"]
+                )
+                removed = service.operate(
+                    secrets.token_hex(16),
+                    dict(
+                        action="delete", entry_id=entry["id"], version=entry_hash(entry)
+                    ),
+                )
+                reopened = read_json(self.ledger / "data/forecast.json")[0]
+                self.assertEqual(
+                    reopened["date"], "2026-11-15" if bill else "2026-11-25"
+                )
+                self.assertEqual(reopened["bill"], rule["bill"])
+                service.operate(
+                    secrets.token_hex(16),
+                    dict(action="restore", item_id=removed["item_id"]),
+                )
+                self.assertEqual(
+                    read_json(self.ledger / "data/forecast.json")[0], after
+                )
+                self.assertEqual(
+                    next(
+                        e for e in entries(load(self.ledger)) if e["id"] == entry["id"]
+                    ),
+                    entry,
+                )
 
     def agent_payment(self, client, day, amount):
         answer = ready(new=False)
-        answer['attachment-names'] = []
-        answer['entry'].update(date=day, description='Willow club')
-        for posting, value in zip(answer['entry']['postings'], (amount, '-' + amount)):
-            posting['amount'] = value
+        answer["attachment-names"] = []
+        answer["entry"].update(date=day, description="Willow club")
+        for posting, value in zip(answer["entry"]["postings"], (amount, "-" + amount)):
+            posting["amount"] = value
         self.set_answers(answer)
-        identity = self.create(client, 'Willow club', upload=False)
+        identity = self.create(client, "Willow club", upload=False)
         self.save(client, identity)
-        draft = self.wait_condition(client, identity, lambda d: d['state'] in ('question', 'added', 'failed'))
-        self.assertNotEqual(draft['state'], 'failed', draft.get('error'))
+        draft = self.wait_condition(
+            client, identity, lambda d: d["state"] in ("question", "added", "failed")
+        )
+        self.assertNotEqual(draft["state"], "failed", draft.get("error"))
         return identity, draft
 
-    @format2_only('r2-add')
+    @format2_only("r2-add")
     def test_agent_link_waits_for_the_rule_choice(self):
         for choice, expected_amount, expected_due in (
-            ('This payment only', '100.00', '2026-12-15'),
-            ('Update the rule too', '125.00', '2026-12-25'),
+            ("This payment only", "100.00", "2026-12-15"),
+            ("Update the rule too", "125.00", "2026-12-25"),
         ):
             with self.subTest(choice=choice):
-                self.seed(payment_rule(day='2026-11-15'), [])
+                self.seed(payment_rule(day="2026-11-15"), [])
                 with self.client() as client:
-                    identity, draft = self.agent_payment(client, '2026-11-25', '125.00')
-                    self.assertEqual(draft['state'], 'question')
-                    self.assertIsNotNone(draft['proposal'])
+                    identity, draft = self.agent_payment(client, "2026-11-25", "125.00")
+                    self.assertEqual(draft["state"], "question")
+                    self.assertIsNotNone(draft["proposal"])
                     self.assertEqual(list(entries(load(self.ledger))), [])
-                    question = draft['questions'][-1]['question']
-                    for value in ('100.00', '125.00', '2026-11-15', '2026-11-25'):
+                    question = draft["questions"][-1]["question"]
+                    for value in ("100.00", "125.00", "2026-11-15", "2026-11-25"):
                         self.assertIn(value, question)
-                    path = f'/api/drafts/{identity}/answer'
-                    body = dict(answer=choice, rule_choice=draft['rule_question']['id'])
+                    path = f"/api/drafts/{identity}/answer"
+                    body = dict(answer=choice, rule_choice=draft["rule_question"]["id"])
                     applying, release = threading.Event(), threading.Event()
                     original_apply = Transaction.apply
 
                     def hold_apply(transaction, *args, **kwargs):
                         applying.set()
-                        self.assertTrue(release.wait(30), 'Release the checked save')
+                        self.assertTrue(release.wait(30), "Release the checked save")
                         return original_apply(transaction, *args, **kwargs)
 
-                    with patch.object(Transaction, 'apply', hold_apply):
+                    with patch.object(Transaction, "apply", hold_apply):
                         try:
                             response = client.post(path, json=body)
                             self.assertEqual(response.status_code, 200, response.text)
-                            self.assertTrue(applying.wait(30), 'The checked save should reach the hold')
+                            self.assertTrue(
+                                applying.wait(30),
+                                "The checked save should reach the hold",
+                            )
                             replay = client.post(path, json=body)
                             self.assertEqual(replay.status_code, 200, replay.text)
-                            self.assertEqual(replay.json()['state'], 'working')
+                            self.assertEqual(replay.json()["state"], "working")
                         finally:
                             release.set()
-                        result = self.wait(client, identity, 'added')
+                        result = self.wait(client, identity, "added")
                     self.assertEqual(client.post(path, json=body).status_code, 200)
                     self.assertEqual(len(self.calls()), 1)
                     self.assertEqual(len(list(entries(load(self.ledger)))), 1)
-                    lines = [line for line in records(self.ledger) if line.get('draft_id') == identity]
+                    lines = [
+                        line
+                        for line in records(self.ledger)
+                        if line.get("draft_id") == identity
+                    ]
                     self.assertEqual(len(lines), 1)
-                    self.assertEqual(lines[0]['questions'][-1]['answer'], choice)
-                    self.assertEqual(lines[0]['rule_changes'][0]['after']['postings'][0]['amount'], expected_amount)
-                    self.assertEqual(result['result']['next_due'], expected_due)
+                    self.assertEqual(lines[0]["questions"][-1]["answer"], choice)
+                    self.assertEqual(
+                        lines[0]["rule_changes"][0]["after"]["postings"][0]["amount"],
+                        expected_amount,
+                    )
+                    self.assertEqual(result["result"]["next_due"], expected_due)
 
-    @format2_only('r2-add')
+    @format2_only("r2-add")
     def test_agent_rule_question_excludes_grace_dates_and_varying_amounts(self):
-        for varies, date, amount in ((False, '2026-11-10', '100.00'),
-                                     (False, '2026-11-18', '100.00'),
-                                     (True, '2026-11-15', '125.00'),
-                                     (True, '2026-11-25', '125.00')):
+        for varies, date, amount in (
+            (False, "2026-11-10", "100.00"),
+            (False, "2026-11-18", "100.00"),
+            (True, "2026-11-15", "125.00"),
+            (True, "2026-11-25", "125.00"),
+        ):
             with self.subTest(varies=varies, date=date):
-                rule = payment_rule(day='2026-11-15')
+                rule = payment_rule(day="2026-11-15")
                 if varies:
-                    rule['amount'] = 'varies'
+                    rule["amount"] = "varies"
                 self.seed(rule, [])
                 with self.client() as client:
                     _, draft = self.agent_payment(client, date, amount)
-                    if date.endswith('-25'):
-                        self.assertEqual(draft['state'], 'question')
-                        self.assertIn(date, draft['questions'][-1]['question'])
-                        self.assertNotIn('125.00', draft['questions'][-1]['question'])
+                    if date.endswith("-25"):
+                        self.assertEqual(draft["state"], "question")
+                        self.assertIn(date, draft["questions"][-1]["question"])
+                        self.assertNotIn("125.00", draft["questions"][-1]["question"])
                     else:
-                        self.assertEqual(draft['state'], 'added')
-                        self.assertEqual(draft['questions'], [])
+                        self.assertEqual(draft["state"], "added")
+                        self.assertEqual(draft["questions"], [])
 
-    @format2_only('r5-rules')
+    @format2_only("r5-rules")
     def test_stale_agent_rule_answer_prompts_again_before_saving(self):
-        rule = payment_rule(day='2026-11-15')
+        rule = payment_rule(day="2026-11-15")
         self.seed(rule, [])
         with self.client() as client:
-            identity, draft = self.agent_payment(client, '2026-11-25', '125.00')
-            stale = draft['rule_question']['id']
-            self.op('edited', rule_id=rule['id'], rule={'date': '2026-11-17'})
-            path = f'/api/drafts/{identity}/answer'
-            body = dict(answer='Update the rule too', rule_choice=stale)
+            identity, draft = self.agent_payment(client, "2026-11-25", "125.00")
+            stale = draft["rule_question"]["id"]
+            self.op("edited", rule_id=rule["id"], rule={"date": "2026-11-17"})
+            path = f"/api/drafts/{identity}/answer"
+            body = dict(answer="Update the rule too", rule_choice=stale)
             self.assertEqual(client.post(path, json=body).status_code, 200)
-            current = self.wait_condition(client, identity, lambda d: d['rule_question']['id'] != stale)
-            self.assertEqual(current['state'], 'question')
-            self.assertIn('2026-11-17', current['questions'][-1]['question'])
+            current = self.wait_condition(
+                client, identity, lambda d: d["rule_question"]["id"] != stale
+            )
+            self.assertEqual(current["state"], "question")
+            self.assertIn("2026-11-17", current["questions"][-1]["question"])
             self.assertEqual(client.post(path, json=body).status_code, 409)
             self.assertEqual(list(entries(load(self.ledger))), [])
-            body.update(answer='This payment only', rule_choice=current['rule_question']['id'])
+            body.update(
+                answer="This payment only", rule_choice=current["rule_question"]["id"]
+            )
             self.assertEqual(client.post(path, json=body).status_code, 200)
-            added = self.wait(client, identity, 'added')
-            self.assertEqual(added['result']['next_due'], '2026-12-17')
+            added = self.wait(client, identity, "added")
+            self.assertEqual(added["result"]["next_due"], "2026-12-17")
             self.assertEqual(len(self.calls()), 1)
 
     def test_foreign_planned_cost_note_and_missing_payer_remember(self):
-        r=payment_rule();r['postings'][0].update(amount='10.00',commodity='USD',cost=dict(amount='100.00',commodity='INR',per='total'))
-        self.seed(r);_,_,result=self.add_direct()
-        e=entries(load(self.ledger))[0];self.assertEqual(e['postings'][0]['cost'],r['postings'][0]['cost'])
-        self.assertIn('statement reconciliation will correct',e['notes'][-1]);self.assertTrue(records(self.ledger)[-1]['usual_payment']['estimated'])
-        self.assertTrue(result['usual_payment']['estimated'])
-        declarations=read_json(self.ledger/'data/accounts.json');declarations['accounts']['Equity:Unassigned']={};dump(self.ledger/'data/accounts.json',declarations)
-        r=payment_rule(day='2026-12-15');r['postings'][-1]['account']='Equity:Unassigned';dump(self.ledger/'data/forecast.json',[r]);self.checkpoint('Unassigned payment fixture')
-        drafts=Drafts(self.ledger);draft=drafts.create('Willow')
-        with self.assertRaisesRegex(ValueError,'paying account'):queue_usual(self.settings,drafts,draft,dict(rule_id=r['id'],date='2026-12-15'))
-        queue_usual(self.settings,drafts,draft,dict(rule_id=r['id'],date='2026-12-15',account='Assets:Cash',amount='120',update_rule=True,remember_account=False))
-        with ledger_lock(self.ledger) as fd:Transaction(self.settings,drafts,draft).apply(draft['proposal'],fd)
-        self.assertEqual(read_json(self.ledger/'data/forecast.json')[0]['postings'][-1]['account'],'Equity:Unassigned')
-        draft=drafts.create('Willow next')
-        queue_usual(self.settings,drafts,draft,dict(rule_id=r['id'],date='2027-01-15',account='Assets:Cash',remember_account=True))
-        with ledger_lock(self.ledger) as fd:Transaction(self.settings,drafts,draft).apply(draft['proposal'],fd)
-        self.assertEqual(read_json(self.ledger/'data/forecast.json')[0]['postings'][-1]['account'],'Assets:Cash')
+        r = payment_rule()
+        r["postings"][0].update(
+            amount="10.00",
+            commodity="USD",
+            cost=dict(amount="100.00", commodity="INR", per="total"),
+        )
+        self.seed(r)
+        _, _, result = self.add_direct()
+        e = entries(load(self.ledger))[0]
+        self.assertEqual(e["postings"][0]["cost"], r["postings"][0]["cost"])
+        self.assertIn("statement reconciliation will correct", e["notes"][-1])
+        self.assertTrue(records(self.ledger)[-1]["usual_payment"]["estimated"])
+        self.assertTrue(result["usual_payment"]["estimated"])
+        declarations = read_json(self.ledger / "data/accounts.json")
+        declarations["accounts"]["Equity:Unassigned"] = {}
+        dump(self.ledger / "data/accounts.json", declarations)
+        r = payment_rule(day="2026-12-15")
+        r["postings"][-1]["account"] = "Equity:Unassigned"
+        dump(self.ledger / "data/forecast.json", [r])
+        self.checkpoint("Unassigned payment fixture")
+        drafts = Drafts(self.ledger)
+        draft = drafts.create("Willow")
+        with self.assertRaisesRegex(ValueError, "paying account"):
+            queue_usual(
+                self.settings, drafts, draft, dict(rule_id=r["id"], date="2026-12-15")
+            )
+        queue_usual(
+            self.settings,
+            drafts,
+            draft,
+            dict(
+                rule_id=r["id"],
+                date="2026-12-15",
+                account="Assets:Cash",
+                amount="120",
+                update_rule=True,
+                remember_account=False,
+            ),
+        )
+        with ledger_lock(self.ledger) as fd:
+            Transaction(self.settings, drafts, draft).apply(draft["proposal"], fd)
+        self.assertEqual(
+            read_json(self.ledger / "data/forecast.json")[0]["postings"][-1]["account"],
+            "Equity:Unassigned",
+        )
+        draft = drafts.create("Willow next")
+        queue_usual(
+            self.settings,
+            drafts,
+            draft,
+            dict(
+                rule_id=r["id"],
+                date="2027-01-15",
+                account="Assets:Cash",
+                remember_account=True,
+            ),
+        )
+        with ledger_lock(self.ledger) as fd:
+            Transaction(self.settings, drafts, draft).apply(draft["proposal"], fd)
+        self.assertEqual(
+            read_json(self.ledger / "data/forecast.json")[0]["postings"][-1]["account"],
+            "Assets:Cash",
+        )
 
     def test_automatic_words_hand_add_and_dont_make_rule_preserves_entry(self):
         self.seed(False)
-        draft=Drafts(self.ledger).create('Willow annual membership');drafts=Drafts(self.ledger);drafts.save_time(draft)
-        proposal=ready(new=False);proposal['attachment-names']=[];proposal['entry']['description']='Willow club'
-        draft.update(proposal=proposal,finished_by=dict(actor='user',reason='agent unavailable'));drafts.put(draft)
-        with ledger_lock(self.ledger) as fd:result=Transaction(self.settings,drafts,draft).apply(proposal,fd)
-        rule=read_json(self.ledger/'data/forecast.json')[0]
-        self.assertEqual(rule['schedule']['every'],'year');self.assertEqual(rule['origin']['kind'],'subscription-words')
-        self.assertEqual(len(result['made_rules']),1);entry=deepcopy(entries(load(self.ledger))[0])
-        self.op('removed',rule_id=rule['id'])
-        self.assertEqual(entries(load(self.ledger))[0],entry);removed=read_json(self.ledger/'data/forecast.json')[0]
-        self.assertEqual(removed['removal']['entry-ids'],[entry['id']]);self.assertEqual(removed['lifecycle'],'removed')
-        self.assertEqual(self.op('backfill')['changed'],0)
+        draft = Drafts(self.ledger).create("Willow annual membership")
+        drafts = Drafts(self.ledger)
+        drafts.save_time(draft)
+        proposal = ready(new=False)
+        proposal["attachment-names"] = []
+        proposal["entry"]["description"] = "Willow club"
+        draft.update(
+            proposal=proposal,
+            finished_by=dict(actor="user", reason="agent unavailable"),
+        )
+        drafts.put(draft)
+        with ledger_lock(self.ledger) as fd:
+            result = Transaction(self.settings, drafts, draft).apply(proposal, fd)
+        rule = read_json(self.ledger / "data/forecast.json")[0]
+        self.assertEqual(rule["schedule"]["every"], "year")
+        self.assertEqual(rule["origin"]["kind"], "subscription-words")
+        self.assertEqual(len(result["made_rules"]), 1)
+        entry = deepcopy(entries(load(self.ledger))[0])
+        self.op("removed", rule_id=rule["id"])
+        self.assertEqual(entries(load(self.ledger))[0], entry)
+        removed = read_json(self.ledger / "data/forecast.json")[0]
+        self.assertEqual(removed["removal"]["entry-ids"], [entry["id"]])
+        self.assertEqual(removed["lifecycle"], "removed")
+        self.assertEqual(self.op("backfill")["changed"], 0)
 
-    @format2_only('r2-add')
+    @format2_only("r2-add")
     def test_printed_billing_period_drives_the_saved_rule(self):
         answer = ready(new=False)
-        answer['entry'].update(date='2026-10-15', description='Willow subscription')
-        answer['billing-period'] = 'year'
-        for words in ('Willow 100', 'Willow monthly subscription'):
+        answer["entry"].update(date="2026-10-15", description="Willow subscription")
+        answer["billing-period"] = "year"
+        for words in ("Willow 100", "Willow monthly subscription"):
             with self.subTest(words=words):
-                dump(self.ledger/'data/forecast.json', [])
+                dump(self.ledger / "data/forecast.json", [])
                 self.seed(False, [])
                 self.set_answers(answer)
                 with self.client() as client:
                     identity = self.create(client, words)
                     self.save(client, identity)
-                    draft = self.wait(client, identity, 'added')
-                    self.assertEqual(len(draft['result']['made_rules']), 1)
-                    rule = read_json(self.ledger/'data/forecast.json')[0]
-                    self.assertEqual(rule['schedule']['every'], 'year')
-                    self.assertEqual(rule['date'], '2027-10-15')
+                    draft = self.wait(client, identity, "added")
+                    self.assertEqual(len(draft["result"]["made_rules"]), 1)
+                    rule = read_json(self.ledger / "data/forecast.json")[0]
+                    self.assertEqual(rule["schedule"]["every"], "year")
+                    self.assertEqual(rule["date"], "2027-10-15")
 
     def test_backdated_addition_then_delete_does_not_block_later_saves(self):
         self.seed(False)
-        drafts=Drafts(self.ledger)
+        drafts = Drafts(self.ledger)
+
         def add(day, text):
-            draft=drafts.create(text);drafts.save_time(draft)
-            proposal=ready(new=False);proposal['attachment-names']=[]
-            proposal['entry'].update(date=day,description='Willow club')
-            draft.update(proposal=proposal,finished_by=dict(actor='user',reason='agent unavailable'))
+            draft = drafts.create(text)
+            drafts.save_time(draft)
+            proposal = ready(new=False)
+            proposal["attachment-names"] = []
+            proposal["entry"].update(date=day, description="Willow club")
+            draft.update(
+                proposal=proposal,
+                finished_by=dict(actor="user", reason="agent unavailable"),
+            )
             drafts.put(draft)
             with ledger_lock(self.ledger) as fd:
-                result=Transaction(self.settings,drafts,draft).apply(proposal,fd)
-            drafts.completed(draft,result)
+                result = Transaction(self.settings, drafts, draft).apply(proposal, fd)
+            drafts.completed(draft, result)
             return records(self.ledger)[-1]
-        add('2026-09-15','Willow club monthly membership')
-        latest=records(self.ledger)[-1]
-        self.assertTrue(latest['rule_changes'])
+
+        add("2026-09-15", "Willow club monthly membership")
+        latest = records(self.ledger)[-1]
+        self.assertTrue(latest["rule_changes"])
         from retention_service import Retention
         from replacements import entry_hash
-        service=Retention(self.settings,drafts)
-        entry=entries(load(self.ledger))[0]
-        service.operate(secrets.token_hex(16),dict(action='delete',entry_id=entry['id'],version=entry_hash(entry)))
-        add('2026-10-15','Willow club later payment')
-        self.op('kept',rule_id=read_json(self.ledger/'data/forecast.json')[0]['id'])
-        self.assertTrue(clean(self.ledger))
-        self.assertEqual(len(records(self.ledger)),4)
 
-    @format2_only('r5-rules')
+        service = Retention(self.settings, drafts)
+        entry = entries(load(self.ledger))[0]
+        service.operate(
+            secrets.token_hex(16),
+            dict(action="delete", entry_id=entry["id"], version=entry_hash(entry)),
+        )
+        add("2026-10-15", "Willow club later payment")
+        self.op("kept", rule_id=read_json(self.ledger / "data/forecast.json")[0]["id"])
+        self.assertTrue(clean(self.ledger))
+        self.assertEqual(len(records(self.ledger)), 4)
+
+    @format2_only("r5-rules")
     def test_agent_and_hand_additions_link_and_advance_and_paused_offer(self):
-        r=payment_rule(day='2026-10-01');r['description']='Cafe';self.seed(r)
+        r = payment_rule(day="2026-10-01")
+        r["description"] = "Cafe"
+        self.seed(r)
         with self.client() as client:
-            proposal=ready(new=False);proposal['attachment-names']=[];proposal['entry']['date']='2026-10-04';self.set_answers(proposal)
-            identity=self.create(client,upload=False);self.save(client,identity);result=self.wait(client,identity,'added')['result']
-            self.assertEqual(result['rule']['id'],r['id']);self.assertEqual(result['next_due'],'2026-11-01')
-            self.assertEqual(len(self.calls()),1)
-        self.op('paused',rule_id=r['id'])
-        drafts=Drafts(self.ledger);draft=drafts.create('Cafe');drafts.save_time(draft)
-        proposal=ready(new=False);proposal['attachment-names']=[];proposal['entry']['date']='2026-11-05';draft.update(proposal=proposal,finished_by=dict(actor='user',reason='paused agent'))
-        with ledger_lock(self.ledger) as fd:result=Transaction(self.settings,drafts,draft).apply(proposal,fd)
-        self.assertEqual(result['resume_rules'][0]['id'],r['id']);self.assertEqual(read_json(self.ledger/'data/forecast.json')[0]['lifecycle'],'paused')
-        line=records(self.ledger)[-1]
-        self.assertEqual(line['rule_changes'],[])
-        self.assertEqual(read_json(self.ledger/'data/forecast.json')[0]['lifecycle'],'paused')
+            proposal = ready(new=False)
+            proposal["attachment-names"] = []
+            proposal["entry"]["date"] = "2026-10-04"
+            self.set_answers(proposal)
+            identity = self.create(client, upload=False)
+            self.save(client, identity)
+            result = self.wait(client, identity, "added")["result"]
+            self.assertEqual(result["rule"]["id"], r["id"])
+            self.assertEqual(result["next_due"], "2026-11-01")
+            self.assertEqual(len(self.calls()), 1)
+        self.op("paused", rule_id=r["id"])
+        drafts = Drafts(self.ledger)
+        draft = drafts.create("Cafe")
+        drafts.save_time(draft)
+        proposal = ready(new=False)
+        proposal["attachment-names"] = []
+        proposal["entry"]["date"] = "2026-11-05"
+        draft.update(
+            proposal=proposal, finished_by=dict(actor="user", reason="paused agent")
+        )
+        with ledger_lock(self.ledger) as fd:
+            result = Transaction(self.settings, drafts, draft).apply(proposal, fd)
+        self.assertEqual(result["resume_rules"][0]["id"], r["id"])
+        self.assertEqual(
+            read_json(self.ledger / "data/forecast.json")[0]["lifecycle"], "paused"
+        )
+        line = records(self.ledger)[-1]
+        self.assertEqual(line["rule_changes"], [])
+        self.assertEqual(
+            read_json(self.ledger / "data/forecast.json")[0]["lifecycle"], "paused"
+        )
 
     def test_each_operation_idempotency_changed_payload_stale_and_review_answer(self):
-        self.seed();identity='f000000000000001'
-        for action in ('paused','resumed','ended','restored','removed','restored','edited','kept'):
-            body=dict(action=action,rule_id=identity)
-            if action=='edited':body['rule']={'description':'Willow club revised'}
-            op_id=secrets.token_hex(16);result=operate(self.settings,op_id,body)
-            self.assertTrue(operate(self.settings,op_id,body)['replayed']);self.assertEqual(records(self.ledger)[-1]['rule_action'],action)
-            with self.assertRaisesRegex(ValueError,'different payload'):operate(self.settings,op_id,{**body,'entry_id':'1'*16})
-        with self.assertRaisesRegex(ValueError,'changed'):self.op('paused',rule_id=identity,version='old')
-        with ledger_lock(self.ledger):append(self.ledger,event('rule-review',rule_id=identity,rule_verdict='propose-removal',reason='No longer needed',reviewer='Offline reviewer'))
-        self.checkpoint('Fictional review proposal')
-        self.assertIsNotNone(snapshot(self.settings)['rules'][0]['review']);self.op('kept',rule_id=identity)
-        self.assertIsNone(snapshot(self.settings)['rules'][0]['review'])
-        copy=payment_rule();copy['id']='f000000000000002';self.op('made',rule=copy)
-        self.assertEqual(len(read_json(self.ledger/'data/forecast.json')),2)
+        self.seed()
+        identity = "f000000000000001"
+        for action in (
+            "paused",
+            "resumed",
+            "ended",
+            "restored",
+            "removed",
+            "restored",
+            "edited",
+            "kept",
+        ):
+            body = dict(action=action, rule_id=identity)
+            if action == "edited":
+                body["rule"] = {"description": "Willow club revised"}
+            op_id = secrets.token_hex(16)
+            result = operate(self.settings, op_id, body)
+            self.assertTrue(operate(self.settings, op_id, body)["replayed"])
+            self.assertEqual(records(self.ledger)[-1]["rule_action"], action)
+            with self.assertRaisesRegex(ValueError, "different payload"):
+                operate(self.settings, op_id, {**body, "entry_id": "1" * 16})
+        with self.assertRaisesRegex(ValueError, "changed"):
+            self.op("paused", rule_id=identity, version="old")
+        with ledger_lock(self.ledger):
+            append(
+                self.ledger,
+                event(
+                    "rule-review",
+                    rule_id=identity,
+                    rule_verdict="propose-removal",
+                    reason="No longer needed",
+                    reviewer="Offline reviewer",
+                ),
+            )
+        self.checkpoint("Fictional review proposal")
+        self.assertIsNotNone(snapshot(self.settings)["rules"][0]["review"])
+        self.op("kept", rule_id=identity)
+        self.assertIsNone(snapshot(self.settings)["rules"][0]["review"])
+        copy = payment_rule()
+        copy["id"] = "f000000000000002"
+        self.op("made", rule=copy)
+        self.assertEqual(len(read_json(self.ledger / "data/forecast.json")), 2)
 
     def test_backfill_catch_up_noop(self):
-        a=as_entry(payment_rule(),id='0000000000000001',date='2026-09-15')
-        b={**deepcopy(a),'id':'0000000000000002','date':'2026-10-15'};self.seed(False,[a,b])
-        clock=lambda:datetime(2026,11,1,tzinfo=timezone.utc)
-        made=operate(self.settings,secrets.token_hex(16),{'action':'backfill'},clock=clock)
-        self.assertEqual(made['changed'],1);r=read_json(self.ledger/'data/forecast.json')[0];self.assertEqual(r['origin']['kind'],'history-pass')
-        before=self.bytes();self.assertEqual(operate(self.settings,secrets.token_hex(16),{'action':'backfill'},clock=clock)['changed'],0);self.assertEqual(self.bytes(),before)
-        no_op=secrets.token_hex(16)
-        self.assertEqual(operate(self.settings,no_op,{'action':'backfill'},clock=clock)['changed'],0)
-        self.assertTrue(operate(self.settings,no_op,{'action':'backfill'},clock=clock)['replayed'])
-        with self.assertRaisesRegex(ValueError,'different payload'):operate(self.settings,no_op,{'action':'catch-up'},clock=clock)
-        r['date']=r['schedule']['from']='2026-09-15';dump(self.ledger/'data/forecast.json',[r]);self.checkpoint('Fictional stale rule')
-        self.assertEqual(snapshot(self.settings,clock)['rules'][0]['rule_status'],'stale');caught=self.op('catch-up')
-        self.assertEqual(caught['changed'],1);self.assertEqual(read_json(self.ledger/'data/forecast.json')[0]['date'],'2026-11-15')
-        self.assertEqual(self.op('catch-up')['changed'],0)
+        a = as_entry(payment_rule(), id="0000000000000001", date="2026-09-15")
+        b = {**deepcopy(a), "id": "0000000000000002", "date": "2026-10-15"}
+        self.seed(False, [a, b])
+        clock = lambda: datetime(2026, 11, 1, tzinfo=timezone.utc)
+        made = operate(
+            self.settings, secrets.token_hex(16), {"action": "backfill"}, clock=clock
+        )
+        self.assertEqual(made["changed"], 1)
+        r = read_json(self.ledger / "data/forecast.json")[0]
+        self.assertEqual(r["origin"]["kind"], "history-pass")
+        before = self.bytes()
+        self.assertEqual(
+            operate(
+                self.settings,
+                secrets.token_hex(16),
+                {"action": "backfill"},
+                clock=clock,
+            )["changed"],
+            0,
+        )
+        self.assertEqual(self.bytes(), before)
+        no_op = secrets.token_hex(16)
+        self.assertEqual(
+            operate(self.settings, no_op, {"action": "backfill"}, clock=clock)[
+                "changed"
+            ],
+            0,
+        )
+        self.assertTrue(
+            operate(self.settings, no_op, {"action": "backfill"}, clock=clock)[
+                "replayed"
+            ]
+        )
+        with self.assertRaisesRegex(ValueError, "different payload"):
+            operate(self.settings, no_op, {"action": "catch-up"}, clock=clock)
+        r["date"] = r["schedule"]["from"] = "2026-09-15"
+        dump(self.ledger / "data/forecast.json", [r])
+        self.checkpoint("Fictional stale rule")
+        self.assertEqual(
+            snapshot(self.settings, clock)["rules"][0]["rule_status"], "stale"
+        )
+        caught = self.op("catch-up")
+        self.assertEqual(caught["changed"], 1)
+        self.assertEqual(
+            read_json(self.ledger / "data/forecast.json")[0]["date"], "2026-11-15"
+        )
+        self.assertEqual(self.op("catch-up")["changed"], 0)
 
     def test_atomic_rollback_rule_edits_and_stale_queued_rule(self):
-        self.seed();before=self.bytes()
-        with patch.object(Transaction,'verified_commit',side_effect=RuntimeError('injected verification failure')):
-            with self.assertRaisesRegex(RuntimeError,'injected'):self.op('paused',rule_id='f000000000000001')
-        self.assertEqual(self.bytes(),before);self.assertTrue(clean(self.ledger))
-        drafts=Drafts(self.ledger);draft=drafts.create('Willow');queue_usual(self.settings,drafts,draft,dict(rule_id='f000000000000001',date='2026-11-15'))
-        self.op('edited',rule_id='f000000000000001',rule=dict(description='Willow revised'))
-        before=self.bytes()
+        self.seed()
+        before = self.bytes()
+        with patch.object(
+            Transaction,
+            "verified_commit",
+            side_effect=RuntimeError("injected verification failure"),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "injected"):
+                self.op("paused", rule_id="f000000000000001")
+        self.assertEqual(self.bytes(), before)
+        self.assertTrue(clean(self.ledger))
+        drafts = Drafts(self.ledger)
+        draft = drafts.create("Willow")
+        queue_usual(
+            self.settings,
+            drafts,
+            draft,
+            dict(rule_id="f000000000000001", date="2026-11-15"),
+        )
+        self.op(
+            "edited",
+            rule_id="f000000000000001",
+            rule=dict(description="Willow revised"),
+        )
+        before = self.bytes()
         with ledger_lock(self.ledger) as fd:
-            with self.assertRaisesRegex(ValueError,'rule changed'):Transaction(self.settings,drafts,draft).apply(draft['proposal'],fd)
-        self.assertEqual(self.bytes(),before);self.assertTrue(clean(self.ledger))
+            with self.assertRaisesRegex(ValueError, "rule changed"):
+                Transaction(self.settings, drafts, draft).apply(draft["proposal"], fd)
+        self.assertEqual(self.bytes(), before)
+        self.assertTrue(clean(self.ledger))
 
-    @format2_only('r2-add')
+    @format2_only("r2-add")
     def test_api_reads_usual_fifo_place_and_access(self):
         self.seed()
         with self.client(worker=False) as client:
-            rules = client.get('/api/rules').json()['rules']
-            self.assertEqual(len(rules),1)
-            self.assertEqual(client.get('/api/rules/match',params={'text':'Willow 100 INR'}).json()['rule_id'],'f000000000000001')
-            draft_id=self.create(client,upload=False);drafts=client.app.state.drafts;draft=drafts.get(draft_id)
-            draft.update(state='queued',queued_at='2026-01-01T00:00:00+00:00');drafts.put(draft)
-            path = f'/api/drafts/{draft_id}/usual'
-            body = dict(rule_id=rules[0]['id'], date='2026-11-15', version=rules[0]['version'])
-            self.assertEqual(client.post(path, json={**body, 'version': 'old'}).status_code, 409)
-            response=client.post(path,json=body)
-            self.assertEqual(response.status_code,200,response.text);self.assertEqual(response.json()['queued_at'],'2026-01-01T00:00:00+00:00')
-            client.app.state.worker.process(drafts.get(draft_id));added=client.get('/api/drafts/'+draft_id).json()
-            self.assertEqual(added['state'],'added');self.assertEqual(self.calls(),[])
-            self.assertNotIn('can_undo',added['result'])
-            replay=client.post(path,json=body);self.assertEqual(replay.status_code,200)
-            entry_id=added['result']['entry_id'];self.assertEqual(client.get('/api/rules/from-entry/'+entry_id).status_code,200)
-        with self.client(worker=False,dev=False) as client:
-            response=client.post('/api/rules/operations/'+'1'*32,json=dict(action='paused',rule_id='f000000000000001'));self.assertEqual(response.status_code,403)
+            rules = client.get("/api/rules").json()["rules"]
+            self.assertEqual(len(rules), 1)
+            self.assertEqual(
+                client.get(
+                    "/api/rules/match", params={"text": "Willow 100 INR"}
+                ).json()["rule_id"],
+                "f000000000000001",
+            )
+            draft_id = self.create(client, upload=False)
+            drafts = client.app.state.drafts
+            draft = drafts.get(draft_id)
+            draft.update(state="queued", queued_at="2026-01-01T00:00:00+00:00")
+            drafts.put(draft)
+            path = f"/api/drafts/{draft_id}/usual"
+            body = dict(
+                rule_id=rules[0]["id"], date="2026-11-15", version=rules[0]["version"]
+            )
+            self.assertEqual(
+                client.post(path, json={**body, "version": "old"}).status_code, 409
+            )
+            response = client.post(path, json=body)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()["queued_at"], "2026-01-01T00:00:00+00:00")
+            client.app.state.worker.process(drafts.get(draft_id))
+            added = client.get("/api/drafts/" + draft_id).json()
+            self.assertEqual(added["state"], "added")
+            self.assertEqual(self.calls(), [])
+            self.assertNotIn("can_undo", added["result"])
+            replay = client.post(path, json=body)
+            self.assertEqual(replay.status_code, 200)
+            entry_id = added["result"]["entry_id"]
+            self.assertEqual(
+                client.get("/api/rules/from-entry/" + entry_id).status_code, 200
+            )
+        with self.client(worker=False, dev=False) as client:
+            response = client.post(
+                "/api/rules/operations/" + "1" * 32,
+                json=dict(action="paused", rule_id="f000000000000001"),
+            )
+            self.assertEqual(response.status_code, 403)
 
     def test_rules_cache_hit_date_settings_and_checked_save(self):
-        rule = payment_rule(day='2026-11-15')
-        declarations = read_json(self.ledger/'data/accounts.json')
-        category = 'Expenses:Reed Workshop'
-        declarations['accounts'][category] = declarations['accounts']['Expenses:Food'].copy()
-        dump(self.ledger/'data/accounts.json', declarations)
-        rows = [store_entry(f'{i:016x}', day, 'Reed workshop', [posting(category, '12.00'), posting('Assets:Cash', '-12.00')])
-                for i, day in enumerate(('2026-08-03', '2026-10-22'), 1)]
+        rule = payment_rule(day="2026-11-15")
+        declarations = read_json(self.ledger / "data/accounts.json")
+        category = "Expenses:Reed Workshop"
+        declarations["accounts"][category] = declarations["accounts"][
+            "Expenses:Food"
+        ].copy()
+        dump(self.ledger / "data/accounts.json", declarations)
+        rows = [
+            store_entry(
+                f"{i:016x}",
+                day,
+                "Reed workshop",
+                [posting(category, "12.00"), posting("Assets:Cash", "-12.00")],
+            )
+            for i, day in enumerate(("2026-08-03", "2026-10-22"), 1)
+        ]
         self.seed(rule, rows)
         at = datetime(2026, 11, 15, 12, tzinfo=timezone.utc)
         app = create_app(self.settings, start_worker=False, agent_clock=lambda: at)
-        with TestClient(app) as client, patch('rules_service.snapshot', wraps=snapshot) as build:
-            first = client.get('/api/rules').json()
-            self.assertEqual(first['rules'][0]['rule_status'], 'due')
-            self.assertEqual(len(first['suggestions']), 1)
-            with patch('ledger_lock.ledger_lock', side_effect=AssertionError('Cache hit acquired the ledger lock')):
-                self.assertEqual(client.get('/api/rules').json(), first)
+        with (
+            TestClient(app) as client,
+            patch("rules_service.snapshot", wraps=snapshot) as build,
+        ):
+            first = client.get("/api/rules").json()
+            self.assertEqual(first["rules"][0]["rule_status"], "due")
+            self.assertEqual(len(first["suggestions"]), 1)
+            with patch(
+                "ledger_lock.ledger_lock",
+                side_effect=AssertionError("Cache hit acquired the ledger lock"),
+            ):
+                self.assertEqual(client.get("/api/rules").json(), first)
             self.assertEqual(build.call_count, 1)
 
             at += timedelta(days=1)
-            self.assertEqual(client.get('/api/rules').json()['rules'][0]['rule_status'], 'overdue')
+            self.assertEqual(
+                client.get("/api/rules").json()["rules"][0]["rule_status"], "overdue"
+            )
             self.assertEqual(build.call_count, 2)
-            dump(self.ledger/'data/recurring-settings.json', {'never-automatic': [category]})
-            self.assertEqual(client.get('/api/rules').json()['suggestions'], [])
+            dump(
+                self.ledger / "data/recurring-settings.json",
+                {"never-automatic": [category]},
+            )
+            self.assertEqual(client.get("/api/rules").json()["suggestions"], [])
             self.assertEqual(build.call_count, 3)
-            self.checkpoint('Fictional recurring settings')
+            self.checkpoint("Fictional recurring settings")
 
             _, _, saved = self.add_direct()
-            rule = client.get('/api/rules').json()['rules'][0]
-            self.assertEqual(rule['last_payment']['id'], saved['entry_id'])
-            self.assertEqual(rule['next_due'], '2026-12-15')
+            rule = client.get("/api/rules").json()["rules"][0]
+            self.assertEqual(rule["last_payment"]["id"], saved["entry_id"])
+            self.assertEqual(rule["next_due"], "2026-12-15")
             self.assertEqual(build.call_count, 4)
 
     def test_rules_cache_concurrent_misses_share_one_snapshot(self):
         self.seed()
-        started, second, release = threading.Event(), threading.Event(), threading.Event()
+        started, second, release = (
+            threading.Event(),
+            threading.Event(),
+            threading.Event(),
+        )
         at = datetime(2026, 11, 15, 12, tzinfo=timezone.utc)
 
         def clock():
@@ -500,203 +942,442 @@ class RuleTests(Fixture):
             return snapshot(*args, **kwargs)
 
         app = create_app(self.settings, start_worker=False, agent_clock=clock)
-        with TestClient(app) as client, patch('rules_service.snapshot', side_effect=held_snapshot) as build, ThreadPoolExecutor(2) as pool:
-            first = pool.submit(client.get, '/api/rules')
+        with (
+            TestClient(app) as client,
+            patch("rules_service.snapshot", side_effect=held_snapshot) as build,
+            ThreadPoolExecutor(2) as pool,
+        ):
+            first = pool.submit(client.get, "/api/rules")
             try:
                 self.assertTrue(started.wait(10))
-                later = pool.submit(client.get, '/api/rules')
+                later = pool.submit(client.get, "/api/rules")
                 self.assertTrue(second.wait(10))
             finally:
                 release.set()
             self.assertEqual(first.result().json(), later.result().json())
             self.assertEqual(build.call_count, 1)
 
-    @format2_only('format2-transaction')
+    @format2_only("format2-transaction")
     def test_a_failed_commit_answers_409_with_its_reason_and_keeps_the_rule(self):
         # CI, 2026-11-06: a rule save answered a bare 500. Whatever fails after the checks
         # (strict verification, a jj command), the transaction rolls back and the request
         # answers 409 with a one-line reason, through the worker or without it.
-        self.seed();forecast=self.ledger/'data/forecast.json'
-        before=load(self.ledger)[forecast];head=self.jj('log','-r','@-','--no-graph','-T','commit_id')
-        failures=[(RuntimeError('Ledger commit failed verification: fictional strict check\nmore output'),'(Ledger commit failed verification: fictional strict check)'),
-                  (subprocess.CalledProcessError(1,['jj','--config','snapshot.max-new-file-size=0','-R','/tmp/fixture','commit','-m','x'],stderr='Error: fictional concurrent operation\n'),
-                   '(jj -R /tmp/fixture commit -m x exited 1: Error: fictional concurrent operation)')]
-        for worker in (False,True):
-            for failure,reason in failures:
-                with self.subTest(worker=worker,failure=type(failure).__name__):
-                    with patch('transactions.Transaction.verified_commit',side_effect=failure),self.client(worker=worker) as client,self.assertLogs('worker',level='ERROR') as log:
-                        response=client.post('/api/rules/operations/'+secrets.token_hex(16),json=dict(action='paused',rule_id='f000000000000001'))
-                    self.assertEqual(response.status_code,409,response.text)
-                    self.assertEqual(response.json()['detail'],f'The ledger could not save this change {reason}. Try again; if it fails again, run make doctor.')
+        self.seed()
+        forecast = self.ledger / "data/forecast.json"
+        before = load(self.ledger)[forecast]
+        head = self.jj("log", "-r", "@-", "--no-graph", "-T", "commit_id")
+        failures = [
+            (
+                RuntimeError(
+                    "Ledger commit failed verification: fictional strict check\nmore output"
+                ),
+                "(Ledger commit failed verification: fictional strict check)",
+            ),
+            (
+                subprocess.CalledProcessError(
+                    1,
+                    [
+                        "jj",
+                        "--config",
+                        "snapshot.max-new-file-size=0",
+                        "-R",
+                        "/tmp/fixture",
+                        "commit",
+                        "-m",
+                        "x",
+                    ],
+                    stderr="Error: fictional concurrent operation\n",
+                ),
+                "(jj -R /tmp/fixture commit -m x exited 1: Error: fictional concurrent operation)",
+            ),
+        ]
+        for worker in (False, True):
+            for failure, reason in failures:
+                with self.subTest(worker=worker, failure=type(failure).__name__):
+                    with (
+                        patch(
+                            "transactions.Transaction.verified_commit",
+                            side_effect=failure,
+                        ),
+                        self.client(worker=worker) as client,
+                        self.assertLogs("worker", level="ERROR") as log,
+                    ):
+                        response = client.post(
+                            "/api/rules/operations/" + secrets.token_hex(16),
+                            json=dict(action="paused", rule_id="f000000000000001"),
+                        )
+                    self.assertEqual(response.status_code, 409, response.text)
+                    self.assertEqual(
+                        response.json()["detail"],
+                        f"The ledger could not save this change {reason}. Try again; if it fails again, run make doctor.",
+                    )
                     self.assertIsNotNone(log.records[0].exc_info)
-                    self.assertEqual(load(self.ledger)[forecast],before);self.assertTrue(clean(self.ledger))
-                    self.assertEqual(self.jj('log','-r','@-','--no-graph','-T','commit_id'),head)
+                    self.assertEqual(load(self.ledger)[forecast], before)
+                    self.assertTrue(clean(self.ledger))
+                    self.assertEqual(
+                        self.jj("log", "-r", "@-", "--no-graph", "-T", "commit_id"),
+                        head,
+                    )
         # The same operation then saves normally.
         with self.client(worker=True) as client:
-            response=client.post('/api/rules/operations/'+secrets.token_hex(16),json=dict(action='paused',rule_id='f000000000000001'))
-        self.assertEqual(response.status_code,200,response.text);self.assertEqual(load(self.ledger)[forecast][0]['lifecycle'],'paused')
+            response = client.post(
+                "/api/rules/operations/" + secrets.token_hex(16),
+                json=dict(action="paused", rule_id="f000000000000001"),
+            )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(load(self.ledger)[forecast][0]["lifecycle"], "paused")
 
     def test_an_operations_own_http_answer_passes_through_the_worker(self):
         # Intake's dispatch raises HTTPException for a draft in the wrong state; that answer
         # must reach the client unchanged, not as a failed save.
         import worker
         from fastapi import HTTPException
-        answer=HTTPException(409,'This submission is already in Queue')
-        with self.assertNoLogs('worker',level='ERROR'): self.assertIs(worker.refusal(answer,'intake'),answer)
-        with self.assertLogs('worker',level='ERROR'): self.assertIsInstance(worker.refusal(OSError('disk full'),'intake'),worker.SaveFailed)
+
+        answer = HTTPException(409, "This submission is already in Queue")
+        with self.assertNoLogs("worker", level="ERROR"):
+            self.assertIs(worker.refusal(answer, "intake"), answer)
+        with self.assertLogs("worker", level="ERROR"):
+            self.assertIsInstance(
+                worker.refusal(OSError("disk full"), "intake"), worker.SaveFailed
+            )
 
     def test_cli_shared_operations_match_backfill_and_catch_up(self):
         self.seed()
-        server=self.application/'review-dashboard/server'
-        shutil.copytree(Path(__file__).resolve().parents[1],server,ignore=shutil.ignore_patterns('.venv','tests','__pycache__'))
-        script=self.application/'scripts/ledger/rules.py'
+        server = self.application / "review-dashboard/server"
+        shutil.copytree(
+            Path(__file__).resolve().parents[1],
+            server,
+            ignore=shutil.ignore_patterns(".venv", "tests", "__pycache__"),
+        )
+        script = self.application / "scripts/ledger/rules.py"
+
         def cli(*args):
-            run=subprocess.run([__import__('sys').executable,str(script),'--root',str(self.ledger),*args],env={**os.environ,'LEDGER_DIR':str(self.ledger)},capture_output=True,text=True)
-            self.assertEqual(run.returncode,0,run.stderr);return json.loads(run.stdout)
-        self.assertEqual(len(cli('list')['rules']),1);self.assertEqual(cli('match','Willow 100 INR')['rule_id'],'f000000000000001')
+            run = subprocess.run(
+                [
+                    __import__("sys").executable,
+                    str(script),
+                    "--root",
+                    str(self.ledger),
+                    *args,
+                ],
+                env={**os.environ, "LEDGER_DIR": str(self.ledger)},
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(run.returncode, 0, run.stderr)
+            return json.loads(run.stdout)
+
+        self.assertEqual(len(cli("list")["rules"]), 1)
+        self.assertEqual(cli("match", "Willow 100 INR")["rule_id"], "f000000000000001")
         # One shared word alone is only a suggestion, never a proposal (grade B-2 N2).
-        weak=cli('match','Willow');self.assertEqual((weak['rule_id'],weak['matches']),(None,[]));self.assertEqual([m['id'] for m in weak['suggestions']],['f000000000000001'])
-        payload=self.base/'operation.json';payload.write_text(json.dumps(dict(action='paused',rule_id='f000000000000001')))
-        self.assertEqual(cli('operations',str(payload))['action'],'paused');self.assertEqual(cli('backfill')['changed'],0);self.assertEqual(cli('catch-up')['changed'],0)
+        weak = cli("match", "Willow")
+        self.assertEqual((weak["rule_id"], weak["matches"]), (None, []))
+        self.assertEqual([m["id"] for m in weak["suggestions"]], ["f000000000000001"])
+        payload = self.base / "operation.json"
+        payload.write_text(
+            json.dumps(dict(action="paused", rule_id="f000000000000001"))
+        )
+        self.assertEqual(cli("operations", str(payload))["action"], "paused")
+        self.assertEqual(cli("backfill")["changed"], 0)
+        self.assertEqual(cli("catch-up")["changed"], 0)
 
     def test_receipt_read_waits_for_a_brief_competing_reader(self):
-        self.seed();_,draft,_=self.add_direct()
+        self.seed()
+        _, draft, _ = self.add_direct()
         with self.client(worker=False) as client:
-            held=threading.Event();release=threading.Event()
+            held = threading.Event()
+            release = threading.Event()
+
             def competing_read():
                 with ledger_lock(self.ledger):
-                    held.set();release.wait(2)
-            thread=threading.Thread(target=competing_read);thread.start()
-            self.assertTrue(held.wait(2));timer=threading.Timer(.2,release.set);timer.start()
-            try:
-                response=client.get('/api/drafts/'+draft['id'])
-            finally:
-                release.set();thread.join();timer.cancel()
-            self.assertEqual(response.status_code,200,response.text)
-            self.assertNotIn('can_undo',response.json()['result'])
+                    held.set()
+                    release.wait(2)
 
-    @format2_only('r2-add')
+            thread = threading.Thread(target=competing_read)
+            thread.start()
+            self.assertTrue(held.wait(2))
+            timer = threading.Timer(0.2, release.set)
+            timer.start()
+            try:
+                response = client.get("/api/drafts/" + draft["id"])
+            finally:
+                release.set()
+                thread.join()
+                timer.cancel()
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertNotIn("can_undo", response.json()["result"])
+
+    @format2_only("r2-add")
     def test_usual_evidence_retry_preserves_fifo(self):
         self.seed()
         with self.client(worker=False) as client:
-            identity=self.create(client);drafts=client.app.state.drafts
-            response=client.post('/api/drafts/'+identity+'/usual',json=dict(rule_id='f000000000000001',date='2026-11-15'))
-            self.assertEqual(response.status_code,200,response.text);position=response.json()['queued_at']
-            draft=drafts.get(identity)
-            with patch.object(Transaction,'verified_commit',side_effect=RuntimeError('injected commit failure')):
+            identity = self.create(client)
+            drafts = client.app.state.drafts
+            response = client.post(
+                "/api/drafts/" + identity + "/usual",
+                json=dict(rule_id="f000000000000001", date="2026-11-15"),
+            )
+            self.assertEqual(response.status_code, 200, response.text)
+            position = response.json()["queued_at"]
+            draft = drafts.get(identity)
+            with patch.object(
+                Transaction,
+                "verified_commit",
+                side_effect=RuntimeError("injected commit failure"),
+            ):
                 with ledger_lock(self.ledger) as fd:
-                    with self.assertRaisesRegex(RuntimeError,'injected'):Transaction(self.settings,drafts,draft).apply(draft['proposal'],fd)
-            self.assertEqual(entries(load(self.ledger)),[]);self.assertEqual(read_json(self.ledger/'data/forecast.json')[0]['date'],'2026-10-15')
-            draft.update(state='failed',error='injected');drafts.put(draft)
+                    with self.assertRaisesRegex(RuntimeError, "injected"):
+                        Transaction(self.settings, drafts, draft).apply(
+                            draft["proposal"], fd
+                        )
+            self.assertEqual(entries(load(self.ledger)), [])
+            self.assertEqual(
+                read_json(self.ledger / "data/forecast.json")[0]["date"], "2026-10-15"
+            )
+            draft.update(state="failed", error="injected")
+            drafts.put(draft)
             from outcomes import draft_event
-            self.assertEqual(draft_event(draft,'failed')['usual_payment'],draft['usual_payment'])
-            retry=client.post('/api/drafts/'+identity+'/retry');self.assertEqual(retry.status_code,200);self.assertEqual(retry.json()['queued_at'],position)
-            self.assertEqual(retry.json()['proposal']['status'],'ready')
-            client.app.state.worker.process(drafts.get(identity));added=client.get('/api/drafts/'+identity).json()
-            self.assertEqual(added['state'],'added');self.assertEqual(self.calls(),[])
-            source=self.ledger/added['result']['sources'][0];self.assertTrue(source.is_file())
+
+            self.assertEqual(
+                draft_event(draft, "failed")["usual_payment"], draft["usual_payment"]
+            )
+            retry = client.post("/api/drafts/" + identity + "/retry")
+            self.assertEqual(retry.status_code, 200)
+            self.assertEqual(retry.json()["queued_at"], position)
+            self.assertEqual(retry.json()["proposal"]["status"], "ready")
+            client.app.state.worker.process(drafts.get(identity))
+            added = client.get("/api/drafts/" + identity).json()
+            self.assertEqual(added["state"], "added")
+            self.assertEqual(self.calls(), [])
+            source = self.ledger / added["result"]["sources"][0]
+            self.assertTrue(source.is_file())
 
     def test_review_merge_preserves_rule_link_and_retargets_suppression_evidence(self):
         from review import apply as review_apply, snapshot as review_snapshot, link_pair
-        a=as_entry(payment_rule(),id='0000000000000001',date='2026-10-15')
-        b={**deepcopy(a),'id':'0000000000000002'}
-        r=payment_rule(day='2026-11-15');r.update(lifecycle='removed',origin={'kind':'monthly-history','words':None,'entry-ids':[b['id']],'came-back':False},removal={'date':'2026-10-20','entry-ids':[b['id']]})
-        b['rule']=dict(id=r['id'],occurrence=b['date']);link_pair({a['id']:a,b['id']:b},a['id'],b['id'],'several-candidates')
-        self.seed(r,[a,b]);state=review_snapshot(self.ledger)
-        result=review_apply(self.settings,dict(request_id=secrets.token_hex(16),action='merge',entry_id=a['id'],other_id=b['id'],versions={i:state['entries'][i]['version'] for i in (a['id'],b['id'])}))
-        actual=entries(load(self.ledger));self.assertEqual(len(actual),1);self.assertEqual(actual[0]['rule']['id'],r['id'])
-        saved=read_json(self.ledger/'data/forecast.json')[0]
-        self.assertEqual(saved['origin']['entry-ids'],[actual[0]['id']]);self.assertEqual(saved['removal']['entry-ids'],[actual[0]['id']]);self.assertTrue(records(self.ledger)[-1]['rule_changes'])
+
+        a = as_entry(payment_rule(), id="0000000000000001", date="2026-10-15")
+        b = {**deepcopy(a), "id": "0000000000000002"}
+        r = payment_rule(day="2026-11-15")
+        r.update(
+            lifecycle="removed",
+            origin={
+                "kind": "monthly-history",
+                "words": None,
+                "entry-ids": [b["id"]],
+                "came-back": False,
+            },
+            removal={"date": "2026-10-20", "entry-ids": [b["id"]]},
+        )
+        b["rule"] = dict(id=r["id"], occurrence=b["date"])
+        link_pair({a["id"]: a, b["id"]: b}, a["id"], b["id"], "several-candidates")
+        self.seed(r, [a, b])
+        state = review_snapshot(self.ledger)
+        result = review_apply(
+            self.settings,
+            dict(
+                request_id=secrets.token_hex(16),
+                action="merge",
+                entry_id=a["id"],
+                other_id=b["id"],
+                versions={
+                    i: state["entries"][i]["version"] for i in (a["id"], b["id"])
+                },
+            ),
+        )
+        actual = entries(load(self.ledger))
+        self.assertEqual(len(actual), 1)
+        self.assertEqual(actual[0]["rule"]["id"], r["id"])
+        saved = read_json(self.ledger / "data/forecast.json")[0]
+        self.assertEqual(saved["origin"]["entry-ids"], [actual[0]["id"]])
+        self.assertEqual(saved["removal"]["entry-ids"], [actual[0]["id"]])
+        self.assertTrue(records(self.ledger)[-1]["rule_changes"])
 
     @persona_sensitive
     def test_persona_backfill_and_catch_up_use_real_checked_services(self):
         from settings import APPLICATION
-        for persona,count in [('asha',1),('empty',0),('jordan',1),('sam',1)]:
+
+        for persona, count in [("asha", 1), ("empty", 0), ("jordan", 1), ("sam", 1)]:
             with self.subTest(persona=persona):
-                source=APPLICATION/'fixtures/ledgers'/persona
-                shutil.rmtree(self.ledger/'data');shutil.copytree(source/'data',self.ledger/'data')
-                shutil.copyfile(source/'ledger.json',self.ledger/'ledger.json');shutil.copyfile(source/'AGENTS.md',self.ledger/'AGENTS.md')
-                if (source/'extensions').is_dir():shutil.copytree(source/'extensions',self.ledger/'extensions',dirs_exist_ok=True)
-                if (source/'Bills').is_dir():shutil.copytree(source/'Bills',self.ledger/'Bills',dirs_exist_ok=True)
-                self.checkpoint('Fictional '+persona+' history baseline')
-                clock=lambda:datetime(2026,11,2,tzinfo=timezone.utc)
-                result=operate(self.settings,secrets.token_hex(16),dict(action='backfill'),clock=clock)
-                self.assertEqual(result['changed'],count)
+                source = APPLICATION / "fixtures/ledgers" / persona
+                shutil.rmtree(self.ledger / "data")
+                shutil.copytree(source / "data", self.ledger / "data")
+                shutil.copyfile(source / "ledger.json", self.ledger / "ledger.json")
+                shutil.copyfile(source / "AGENTS.md", self.ledger / "AGENTS.md")
+                if (source / "extensions").is_dir():
+                    shutil.copytree(
+                        source / "extensions",
+                        self.ledger / "extensions",
+                        dirs_exist_ok=True,
+                    )
+                if (source / "Bills").is_dir():
+                    shutil.copytree(
+                        source / "Bills", self.ledger / "Bills", dirs_exist_ok=True
+                    )
+                self.checkpoint("Fictional " + persona + " history baseline")
+                clock = lambda: datetime(2026, 11, 2, tzinfo=timezone.utc)
+                result = operate(
+                    self.settings,
+                    secrets.token_hex(16),
+                    dict(action="backfill"),
+                    clock=clock,
+                )
+                self.assertEqual(result["changed"], count)
                 if count:
-                    created=[c['after'] for c in result['changes']]
-                    self.assertEqual([r['description'] for r in created],['Cedar Studio membership'])
-                    self.assertEqual(created[0]['date'],'2026-11-15')
-                    self.assertTrue(clean(self.ledger));self.assertEqual(records(self.ledger)[-1]['rule_action'],'backfill')
-                caught=operate(self.settings,secrets.token_hex(16),dict(action='catch-up'),clock=clock)
-                self.assertEqual(caught['changed'],count)
-                self.assertEqual(operate(self.settings,secrets.token_hex(16),dict(action='catch-up'),clock=clock)['changed'],0)
+                    created = [c["after"] for c in result["changes"]]
+                    self.assertEqual(
+                        [r["description"] for r in created], ["Cedar Studio membership"]
+                    )
+                    self.assertEqual(created[0]["date"], "2026-11-15")
+                    self.assertTrue(clean(self.ledger))
+                    self.assertEqual(
+                        records(self.ledger)[-1]["rule_action"], "backfill"
+                    )
+                caught = operate(
+                    self.settings,
+                    secrets.token_hex(16),
+                    dict(action="catch-up"),
+                    clock=clock,
+                )
+                self.assertEqual(caught["changed"], count)
+                self.assertEqual(
+                    operate(
+                        self.settings,
+                        secrets.token_hex(16),
+                        dict(action="catch-up"),
+                        clock=clock,
+                    )["changed"],
+                    0,
+                )
 
-    def test_suggestion_dismissal_recomputes_postings_retains_suppression_and_replays(self):
+    def test_suggestion_dismissal_recomputes_postings_retains_suppression_and_replays(
+        self,
+    ):
         from copy import deepcopy
-        rule=payment_rule()
-        rows=[]
-        for i,day in enumerate(('2026-09-03','2026-10-22'),1):
-            entry=as_entry(rule,id=f'{i:016x}',date=day);rows.append(entry)
-        self.seed(False,rows)
-        clock=lambda:datetime(2026,11,2,tzinfo=timezone.utc)
-        suggestion=snapshot(self.settings,clock)['suggestions'][0]['rule']
-        tampered=deepcopy(suggestion);tampered['description']='Caller cannot change this';tampered['postings'][0]['amount']='9999'
-        operation=secrets.token_hex(16);body=dict(action='removed',rule=tampered)
-        result=operate(self.settings,operation,body,clock=clock)
-        self.assertTrue(operate(self.settings,operation,body,clock=clock)['replayed'])
-        stored=read_json(self.ledger/'data/forecast.json')[0]
-        self.assertEqual(stored['description'],rule['description']);self.assertEqual(stored['postings'],rule['postings']);self.assertEqual(stored['lifecycle'],'removed');self.assertEqual(stored['removal']['entry-ids'],[e['id'] for e in rows])
-        self.assertEqual(snapshot(self.settings,clock)['suggestions'],[])
-        line=records(self.ledger)[-1];self.assertEqual(line['rule_action'],'removed');self.assertIsNone(line['rule_changes'][0]['before']);self.assertTrue(clean(self.ledger))
-        with self.assertRaisesRegex(ValueError,'different payload'):operate(self.settings,operation,dict(action='removed',rule=suggestion),clock=clock)
-        with self.assertRaisesRegex(ValueError,'suggestion changed'):operate(self.settings,secrets.token_hex(16),dict(action='removed',rule=suggestion),clock=clock)
-        for invalid in ([1],{'origin':[]},{'origin':{'entry-ids':'invalid'}}):
-            with self.assertRaisesRegex(ValueError,'suggestion'):operate(self.settings,secrets.token_hex(16),dict(action='removed',rule=invalid),clock=clock)
 
-    @format2_only('r2-add')
+        rule = payment_rule()
+        rows = []
+        for i, day in enumerate(("2026-09-03", "2026-10-22"), 1):
+            entry = as_entry(rule, id=f"{i:016x}", date=day)
+            rows.append(entry)
+        self.seed(False, rows)
+        clock = lambda: datetime(2026, 11, 2, tzinfo=timezone.utc)
+        suggestion = snapshot(self.settings, clock)["suggestions"][0]["rule"]
+        tampered = deepcopy(suggestion)
+        tampered["description"] = "Caller cannot change this"
+        tampered["postings"][0]["amount"] = "9999"
+        operation = secrets.token_hex(16)
+        body = dict(action="removed", rule=tampered)
+        result = operate(self.settings, operation, body, clock=clock)
+        self.assertTrue(
+            operate(self.settings, operation, body, clock=clock)["replayed"]
+        )
+        stored = read_json(self.ledger / "data/forecast.json")[0]
+        self.assertEqual(stored["description"], rule["description"])
+        self.assertEqual(stored["postings"], rule["postings"])
+        self.assertEqual(stored["lifecycle"], "removed")
+        self.assertEqual(stored["removal"]["entry-ids"], [e["id"] for e in rows])
+        self.assertEqual(snapshot(self.settings, clock)["suggestions"], [])
+        line = records(self.ledger)[-1]
+        self.assertEqual(line["rule_action"], "removed")
+        self.assertIsNone(line["rule_changes"][0]["before"])
+        self.assertTrue(clean(self.ledger))
+        with self.assertRaisesRegex(ValueError, "different payload"):
+            operate(
+                self.settings,
+                operation,
+                dict(action="removed", rule=suggestion),
+                clock=clock,
+            )
+        with self.assertRaisesRegex(ValueError, "suggestion changed"):
+            operate(
+                self.settings,
+                secrets.token_hex(16),
+                dict(action="removed", rule=suggestion),
+                clock=clock,
+            )
+        for invalid in ([1], {"origin": []}, {"origin": {"entry-ids": "invalid"}}):
+            with self.assertRaisesRegex(ValueError, "suggestion"):
+                operate(
+                    self.settings,
+                    secrets.token_hex(16),
+                    dict(action="removed", rule=invalid),
+                    clock=clock,
+                )
+
+    @format2_only("r2-add")
     def test_declined_guess_is_only_an_editing_draft_choice(self):
         self.seed()
         with self.client() as client:
-            draft=client.post('/api/drafts',json=dict(text='Willow club',declined_rules=['f000000000000001'])).json()
-            self.assertEqual(draft['declined_rules'],['f000000000000001']);self.assertEqual(draft['state'],'editing')
-            response=client.patch('/api/drafts/'+draft['id'],json=dict(declined_rules=[]))
-            self.assertEqual(response.status_code,200);self.assertEqual(response.json()['declined_rules'],['f000000000000001'])
-            for values in (['bad'],['f000000000000001']*2):
-                self.assertEqual(client.patch('/api/drafts/'+draft['id'],json=dict(declined_rules=values)).status_code,422)
-            self.assertEqual(client.get('/api/drafts/'+draft['id']).json()['state'],'editing')
-        self.assertEqual(entries(load(self.ledger)),[]);self.assertEqual(records(self.ledger),[]);self.assertTrue(clean(self.ledger));self.assertEqual(self.calls(),[])
+            draft = client.post(
+                "/api/drafts",
+                json=dict(text="Willow club", declined_rules=["f000000000000001"]),
+            ).json()
+            self.assertEqual(draft["declined_rules"], ["f000000000000001"])
+            self.assertEqual(draft["state"], "editing")
+            response = client.patch(
+                "/api/drafts/" + draft["id"], json=dict(declined_rules=[])
+            )
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()["declined_rules"], ["f000000000000001"])
+            for values in (["bad"], ["f000000000000001"] * 2):
+                self.assertEqual(
+                    client.patch(
+                        "/api/drafts/" + draft["id"], json=dict(declined_rules=values)
+                    ).status_code,
+                    422,
+                )
+            self.assertEqual(
+                client.get("/api/drafts/" + draft["id"]).json()["state"], "editing"
+            )
+        self.assertEqual(entries(load(self.ledger)), [])
+        self.assertEqual(records(self.ledger), [])
+        self.assertTrue(clean(self.ledger))
+        self.assertEqual(self.calls(), [])
 
     def test_new_owner_rule_allocates_an_id_and_rejects_only_real_collisions(self):
-        self.seed(False,[])
-        proposed=payment_rule();proposed['id']=None
-        operation=secrets.token_hex(16);body=dict(action='made',rule=proposed)
-        result=operate(self.settings,operation,body)
-        saved=read_json(self.ledger/'data/forecast.json')[0]
-        self.assertRegex(saved['id'],r'^[0-9a-f]{16}$');self.assertEqual(saved['description'],proposed['description']);self.assertEqual(len(result['changes']),1)
-        self.assertTrue(operate(self.settings,operation,body)['replayed']);self.assertEqual(read_json(self.ledger/'data/forecast.json'),[saved]);self.assertTrue(clean(self.ledger))
-        with self.assertRaisesRegex(ValueError,'already exists'):operate(self.settings,secrets.token_hex(16),dict(action='made',rule=saved))
-        self.assertEqual(len(records(self.ledger)),1)
+        self.seed(False, [])
+        proposed = payment_rule()
+        proposed["id"] = None
+        operation = secrets.token_hex(16)
+        body = dict(action="made", rule=proposed)
+        result = operate(self.settings, operation, body)
+        saved = read_json(self.ledger / "data/forecast.json")[0]
+        self.assertRegex(saved["id"], r"^[0-9a-f]{16}$")
+        self.assertEqual(saved["description"], proposed["description"])
+        self.assertEqual(len(result["changes"]), 1)
+        self.assertTrue(operate(self.settings, operation, body)["replayed"])
+        self.assertEqual(read_json(self.ledger / "data/forecast.json"), [saved])
+        self.assertTrue(clean(self.ledger))
+        with self.assertRaisesRegex(ValueError, "already exists"):
+            operate(
+                self.settings, secrets.token_hex(16), dict(action="made", rule=saved)
+            )
+        self.assertEqual(len(records(self.ledger)), 1)
 
-    @format2_only('r5-rules')
+    @format2_only("r5-rules")
     def test_schedule_notes_are_refused_on_rule_writes(self):
         rule = payment_rule()
-        note = 'Next payment 17 Dec'
-        entry = as_entry(rule, id='a000000000000001', notes=[note])
+        note = "Next payment 17 Dec"
+        entry = as_entry(rule, id="a000000000000001", notes=[note])
         self.seed(rule, [entry])
-        path = self.ledger / 'data/forecast.json'
+        path = self.ledger / "data/forecast.json"
         before = path.read_bytes()
         operations = (
-            dict(action='made', rule={**rule, 'id': 'f000000000000002', 'notes': [note]}),
-            dict(action='edited', rule_id=rule['id'], rule={'notes': [note]}),
-            dict(action='made', entry_id=entry['id']),
+            dict(
+                action="made", rule={**rule, "id": "f000000000000002", "notes": [note]}
+            ),
+            dict(action="edited", rule_id=rule["id"], rule={"notes": [note]}),
+            dict(action="made", entry_id=entry["id"]),
         )
         with self.client(worker=False) as client:
             for body in operations:
                 with self.subTest(body=body):
-                    response = client.post('/api/rules/operations/' + secrets.token_hex(16), json=body)
+                    response = client.post(
+                        "/api/rules/operations/" + secrets.token_hex(16), json=body
+                    )
                     self.assertEqual(response.status_code, 409, response.text)
-                    self.assertIn(f'"{note}"', response.json()['detail'])
-                    self.assertIn(rule['description'], response.json()['detail'])
+                    self.assertIn(f'"{note}"', response.json()["detail"])
+                    self.assertIn(rule["description"], response.json()["detail"])
                     self.assertEqual(path.read_bytes(), before)
                     self.assertEqual(records(self.ledger), [])
         self.assertTrue(clean(self.ledger))
@@ -704,6 +1385,8 @@ class RuleTests(Fixture):
     def test_rule_edits_save_notes_about_other_dates(self):
         rule = payment_rule()
         self.seed(rule)
-        notes = ['price rises in March', 'paid 12 Nov by cash']
-        self.op('edited', rule_id=rule['id'], rule={'notes': notes})
-        self.assertEqual(load(self.ledger)[self.ledger / 'data/forecast.json'][0]['notes'], notes)
+        notes = ["price rises in March", "paid 12 Nov by cash"]
+        self.op("edited", rule_id=rule["id"], rule={"notes": notes})
+        self.assertEqual(
+            load(self.ledger)[self.ledger / "data/forecast.json"][0]["notes"], notes
+        )

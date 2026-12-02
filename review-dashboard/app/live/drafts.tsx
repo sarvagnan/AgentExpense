@@ -1,201 +1,1440 @@
-import {REVIEW_REPLY_FAILED,ReviewIssue,reviewEntryDetails,reviewItemKey,reviewItemTitle} from '../review/weekly-issue';
-import {issueHref,type ReviewItem,type ReviewLink} from '../review/weekly-api';
-import {discardEdit,editSaveReason,prepareFixRetry,runFixRetry} from './edit-recovery';
-import {subscribeWrites} from './direct-writes';
-import {useCommittedError} from './write-completion';
-import {ActionFeedback} from './pending-actions';
-import {accountFieldLabel} from '../account-labels';
-import {useCallback,useEffect,useRef,useState,type KeyboardEvent} from 'react';
-import {dashboard,fetchGzipJson} from '../data';
-import {buildSentence,draftPieces,mentionsPoints,type PatternData} from './builder';
-import {isPointsCurrency,paymentAccounts} from '../../scripts/account-metadata.mjs';
-import {commodityAmount,isCurrency} from '../../scripts/formatting.mjs';
-import {Dialog,Icon,PageHeader,useQueryState,announce,money,plural,evidenceHref} from '../ui';
-import {formatCalendarDate,formatTimestamp} from '../date-time';
-import {api,type Draft} from './api';
-import {AgentNotice,agentBlocked} from './agent-status';
-import {AgentProgress} from './agent-progress';
-import {BalanceNotice} from './balance-refusal';
-import {useAnswer} from './answers';
-import HandFinish,{LedgerFixNotice} from './hand-finish';
-import ReceiptReading from './receipt-reading';
-import Correction from './correction';
-import CurrencyForm from './currency-form';
-import StatementDetail from './statement-detail';
-import {statementHref,type StatementSession} from './statements-api';
-import {FilePreview} from './add';
-import {StatementHandover} from './statement-handover';
-import {LABELS,SOURCES} from './builder';
-import {isRunning,type LiveDrafts} from './use-drafts';
-import {useInteractionSnapshot} from './interaction';
-import {isRemoved} from './api';
-import {LedgerCheckDetail,LEDGER_CHECK_HREF} from './ledger-check';
-export const draftTitle=(d:Draft)=>d.text||d.correction?.before.description||d.files[0]?.original_name||'Files only';
-export const draftStatus=(d:Draft)=>d.ledger_fix?.state==='resolved'?'Resolved':d.state==='editing'?'Saved':d.state==='working'?'Reading':d.state==='queued'?'Next':d.state==='failed'?'Failed':'Question';
-const accountName=(path:string)=>dashboard.meta.accounts[path]?.label||path.split(':').at(-1)||path;
+import {
+  REVIEW_REPLY_FAILED,
+  ReviewIssue,
+  reviewEntryDetails,
+  reviewItemKey,
+  reviewItemTitle,
+} from "../review/weekly-issue";
+import { issueHref, type ReviewItem, type ReviewLink } from "../review/weekly-api";
+import { discardEdit, editSaveReason, prepareFixRetry, runFixRetry } from "./edit-recovery";
+import { subscribeWrites } from "./direct-writes";
+import { useCommittedError } from "./write-completion";
+import { ActionFeedback } from "./pending-actions";
+import { accountFieldLabel } from "../account-labels";
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { dashboard, fetchGzipJson } from "../data";
+import { buildSentence, draftPieces, mentionsPoints, type PatternData } from "./builder";
+import { isPointsCurrency, paymentAccounts } from "../../scripts/account-metadata.mjs";
+import { commodityAmount, isCurrency } from "../../scripts/formatting.mjs";
+import {
+  Dialog,
+  Icon,
+  PageHeader,
+  useQueryState,
+  announce,
+  money,
+  plural,
+  evidenceHref,
+} from "../ui";
+import { formatCalendarDate, formatTimestamp } from "../date-time";
+import { api, type Draft } from "./api";
+import { AgentNotice, agentBlocked } from "./agent-status";
+import { AgentProgress } from "./agent-progress";
+import { BalanceNotice } from "./balance-refusal";
+import { useAnswer } from "./answers";
+import HandFinish, { LedgerFixNotice } from "./hand-finish";
+import ReceiptReading from "./receipt-reading";
+import Correction from "./correction";
+import CurrencyForm from "./currency-form";
+import StatementDetail from "./statement-detail";
+import { statementHref, type StatementSession } from "./statements-api";
+import { FilePreview } from "./add";
+import { StatementHandover } from "./statement-handover";
+import { LABELS, SOURCES } from "./builder";
+import { isRunning, type LiveDrafts } from "./use-drafts";
+import { useInteractionSnapshot } from "./interaction";
+import { isRemoved } from "./api";
+import { LedgerCheckDetail, LEDGER_CHECK_HREF } from "./ledger-check";
+export const draftTitle = (d: Draft) =>
+  d.text || d.correction?.before.description || d.files[0]?.original_name || "Files only";
+export const draftStatus = (d: Draft) =>
+  d.ledger_fix?.state === "resolved"
+    ? "Resolved"
+    : d.state === "editing"
+      ? "Saved"
+      : d.state === "working"
+        ? "Reading"
+        : d.state === "queued"
+          ? "Next"
+          : d.state === "failed"
+            ? "Failed"
+            : "Question";
+const accountName = (path: string) =>
+  dashboard.meta.accounts[path]?.label || path.split(":").at(-1) || path;
 /** A piece as people read it: account labels, the app's money format and dates, never raw paths or numbers. */
-export function pieceText(key:string,value:string,fields:Record<string,{value:string}>){
- if(!value)return '';
- if(key==='date'&&/^\d{4}-\d{2}-\d{2}$/.test(value))return formatCalendarDate(value);
- if(key==='pay'||dashboard.meta.accounts[value])return accountName(value);
- const pay=fields.pay?.value,currency=fields.currency?.value||(pay?dashboard.meta.accounts[pay]?.currency:undefined)||dashboard.meta.ledger.defaultCurrency;
- if(['amount','charged'].includes(key)&&/^-?\d+(?:\.\d+)?$/.test(value.trim()))return commodityAmount(Number(value),currency);
- // Typed words can name an account by its path: show its label instead.
- return Object.keys(dashboard.meta.accounts).sort((a,b)=>b.length-a.length).reduce((text,path)=>text.split(path).join(accountName(path)),value).replace(/\b(?:assets|liabilities|expenses|income|equity)(?::[^\s:,]*)*:(?=\s|$|,)/gi,'').replace(/\s+/g,' ').trim();
+export function pieceText(key: string, value: string, fields: Record<string, { value: string }>) {
+  if (!value) return "";
+  if (key === "date" && /^\d{4}-\d{2}-\d{2}$/.test(value)) return formatCalendarDate(value);
+  if (key === "pay" || dashboard.meta.accounts[value]) return accountName(value);
+  const pay = fields.pay?.value,
+    currency =
+      fields.currency?.value ||
+      (pay ? dashboard.meta.accounts[pay]?.currency : undefined) ||
+      dashboard.meta.ledger.defaultCurrency;
+  if (["amount", "charged"].includes(key) && /^-?\d+(?:\.\d+)?$/.test(value.trim()))
+    return commodityAmount(Number(value), currency);
+  // Typed words can name an account by its path: show its label instead.
+  return Object.keys(dashboard.meta.accounts)
+    .sort((a, b) => b.length - a.length)
+    .reduce((text, path) => text.split(path).join(accountName(path)), value)
+    .replace(/\b(?:assets|liabilities|expenses|income|equity)(?::[^\s:,]*)*:(?=\s|$|,)/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
 }
-export function typedAmount(d:Draft):{amount:number;currency:string}|null{
- const field=d.pieces?.fields?.amount;
- if(!field||field.source!=='typed')return null;
- const match=field.value.match(/-?\d+(?:\.\d+)?/);
- const pay=d.pieces?.fields?.pay?.value,currency=d.pieces?.fields?.currency;
- const code=currency?.source==='typed'?currency.value:(pay?dashboard.meta.accounts[pay]?.currency:undefined)||currency?.value;
- if(isPointsCurrency(code) || mentionsPoints(d.text) && (currency?.source!=='typed' || !isCurrency(code)))return null;
- return match?{amount:Number(match[0]),currency:code||dashboard.meta.ledger.defaultCurrency}:null;
+export function typedAmount(d: Draft): { amount: number; currency: string } | null {
+  const field = d.pieces?.fields?.amount;
+  if (!field || field.source !== "typed") return null;
+  const match = field.value.match(/-?\d+(?:\.\d+)?/);
+  const pay = d.pieces?.fields?.pay?.value,
+    currency = d.pieces?.fields?.currency;
+  const code =
+    currency?.source === "typed"
+      ? currency.value
+      : (pay ? dashboard.meta.accounts[pay]?.currency : undefined) || currency?.value;
+  if (
+    isPointsCurrency(code) ||
+    (mentionsPoints(d.text) && (currency?.source !== "typed" || !isCurrency(code)))
+  )
+    return null;
+  return match
+    ? { amount: Number(match[0]), currency: code || dashboard.meta.ledger.defaultCurrency }
+    : null;
 }
-export function queueGroups(drafts:Draft[]){
- const active=drafts.filter(d=>(d.state!=='added'||['question','failed'].includes(d.receipt_reading?.state||'')||!!d.statement_file&&!d.handover_session)&&!d.trashed_at&&!d.intake_complete);
- return [
-  {name:'Needs you',items:active.filter(d=>(['question','failed'].includes(d.state)||['question','failed'].includes(d.receipt_reading?.state||'')||d.state==='added'&&!!d.statement_file&&!d.handover_session)).sort((a,b)=>b.created_at.localeCompare(a.created_at))},
-  {name:'In progress',items:active.filter(d=>['working','queued'].includes(d.state)).sort((a,b)=>(a.state==='working'?0:1)-(b.state==='working'?0:1)||(a.queued_at||a.created_at).localeCompare(b.queued_at||b.created_at)||a.id.localeCompare(b.id))},
-  {name:'Saved for later',items:active.filter(d=>d.state==='editing'&&(d.text.trim()||d.files.length)).sort((a,b)=>b.created_at.localeCompare(a.created_at))}
- ];
+export function queueGroups(drafts: Draft[]) {
+  const active = drafts.filter(
+    (d) =>
+      (d.state !== "added" ||
+        ["question", "failed"].includes(d.receipt_reading?.state || "") ||
+        (!!d.statement_file && !d.handover_session)) &&
+      !d.trashed_at &&
+      !d.intake_complete,
+  );
+  return [
+    {
+      name: "Needs you",
+      items: active
+        .filter(
+          (d) =>
+            ["question", "failed"].includes(d.state) ||
+            ["question", "failed"].includes(d.receipt_reading?.state || "") ||
+            (d.state === "added" && !!d.statement_file && !d.handover_session),
+        )
+        .sort((a, b) => b.created_at.localeCompare(a.created_at)),
+    },
+    {
+      name: "In progress",
+      items: active
+        .filter((d) => ["working", "queued"].includes(d.state))
+        .sort(
+          (a, b) =>
+            (a.state === "working" ? 0 : 1) - (b.state === "working" ? 0 : 1) ||
+            (a.queued_at || a.created_at).localeCompare(b.queued_at || b.created_at) ||
+            a.id.localeCompare(b.id),
+        ),
+    },
+    {
+      name: "Saved for later",
+      items: active
+        .filter((d) => d.state === "editing" && (d.text.trim() || d.files.length))
+        .sort((a, b) => b.created_at.localeCompare(a.created_at)),
+    },
+  ];
 }
-const PIECE_LABELS:Record<string,string>={...LABELS,from:'From',to:'To'};
+const PIECE_LABELS: Record<string, string> = { ...LABELS, from: "From", to: "To" };
 /** A currency question already names its accounts: a transfer shows From and To, a conversion its card. Never "Missing" for an account the words or the question name. */
-export function currencyPieces(d:Draft,fields:Record<string,{value:string;source:string;note?:string}>){
- const r=d.currency_request;if(!r)return fields;
- const typed=(label:string)=>!!label&&d.text.toLocaleLowerCase().includes(label.toLocaleLowerCase());
- const piece=(account:string,label:string)=>typed(label)?{value:account,source:'typed'}:{value:account,source:'agent',note:'From the question'};
- if(r.kind==='transfer'){
-  // A transfer has no payer or category, and its typed verb ("Sent") is not a description.
-  const rest=Object.fromEntries(Object.entries(fields).filter(([key])=>!['what','pay','category'].includes(key)));
-  return {from:piece(r.sourceAccount,r.sourceLabel),to:piece(r.account,r.accountLabel),...rest};
- }
- return fields.pay?.value?fields:{...fields,pay:piece(r.account,r.accountLabel)};
-}
-export function DraftDetail({draft:d,onAction,onDiscard,onClose,initialEditing=false,blocked=false,progressPoll}:{draft:Draft;onAction:()=>Promise<void>;onClose?:()=>Promise<void>;initialEditing?:boolean;onDiscard?:(id:string,claimToken?:string)=>Promise<void>;blocked?:boolean;online?:boolean|null;progressPoll?:readonly Draft[]}){
- const answer=useAnswer(d),openedAs=useRef(d.state).current,[hand,setHand]=useState(initialEditing),[text,setText]=useState(d.text),[busy,setBusy]=useState(false),[error,setError]=useCommittedError(write=>write.path===`drafts/${d.id}`||write.path.startsWith(`drafts/${d.id}/`));
- const [retryPrepared,setRetryPrepared]=useState<Awaited<ReturnType<typeof prepareFixRetry>>|null>(null),[,refreshWrites]=useState(0);
- useEffect(()=>subscribeWrites(()=>refreshWrites(n=>n+1)),[]);
- const saveReason=editSaveReason(d),saveNotice=saveReason?<p id={`discard-save-${d.id}`} role="status" className="live-hint">{saveReason}</p>:null;
- const pending=useRef<Promise<unknown>>(Promise.resolve()),[patterns,setPatterns]=useState<PatternData>({patterns:{},people:[],accounts:[]});
- useEffect(()=>{let alive=true;if(d.state==='editing')void fetchGzipJson<PatternData>('add-patterns').then(value=>{if(alive)setPatterns(value);},()=>{});return()=>{alive=false;};},[d.id,d.state]);
- const question=d.questions.findLast(q=>q.answer===null),fields={...(d.state==='editing'?draftPieces(buildSentence(text,{...patterns,payments:paymentAccounts(dashboard?.meta?.accounts||{})},d.pieces?.edits||{},!!d.files.length),d.pieces?.edits||{}).fields:d.pieces?.fields||{})};
- const proposed=d.proposal?.entry;
- if(proposed){for(const [key,value] of Object.entries({what:proposed.description,date:proposed.date,amount:proposed.postings.find(p=>Number(p.amount)>0)?.amount,pay:proposed.postings.find(p=>Number(p.amount)<0)?.account})){if(value&&(!fields[key]||!fields[key].value))fields[key]={value,source:'agent'};}}
- const pointsPosting=proposed?.postings.find(p=>dashboard.meta.accounts[p.account]?.kind==='points');
- if(pointsPosting){
-   const amount=pointsPosting.cost || proposed?.postings.find(p=>!isPointsCurrency(p.commodity)&&Number(p.amount)>0) || pointsPosting;
-   fields.amount={value:String(Math.abs(Number(amount.amount))),source:'agent'};
-   fields.currency={value:amount.commodity,source:'agent'};
-   if(amount===pointsPosting || pointsPosting.cost)fields.pay={value:pointsPosting.account,source:'agent'};
- }
- const paymentQuestion=!!question&&!/\b(?:expense|income|category)\s+account\b/i.test(question.question)&&/\b(?:pay|paid|payment|paying|card)\b/i.test(question.question)&&/(?:which|what).*(?:account|card)/i.test(question.question);
- const shownPieces=Object.entries(currencyPieces(d,fields) as Record<string,{value:string;source:string;note?:string}>).filter(([key,piece])=>!(key==='currency'&&fields.amount?.value)&&!(key==='pay'&&!piece.value&&paymentQuestion));
- const payerOptions=Object.entries(dashboard?.meta?.accounts||{}).filter(([,m])=>['bank','card','cash','wallet','loan','person'].includes(m.kind||''));
- async function act(fn:()=>Promise<unknown>,message:string){setBusy(true);setError('');try{await pending.current;await fn();await onAction();announce(message);}catch(e){setError((e as Error).message);}finally{setBusy(false);}}
- async function retryFix(){if(busy)return;setBusy(true);setError('');try{const check=await prepareFixRetry(d);if(check.replace_edits)setRetryPrepared(check);else{await runFixRetry(d,check);await onAction();announce('Item queued again.');}}catch(e){setError((e as Error).message);}finally{setBusy(false);}}
- async function discardCurrent(){if(saveReason)throw Error(saveReason);await answer.flush();if(d.correction)await discardEdit(d,{discard:token=>onDiscard?onDiscard(d.id,token):api.discard(d.id,token)});else await (onDiscard?onDiscard(d.id):api.discard(d.id));answer.clear(true);}
- const discard=<button className="button destructive" disabled={busy||d.state==='working'||!!saveReason} aria-describedby={saveReason?`discard-save-${d.id}`:undefined} onClick={()=>void act(discardCurrent,'Item moved to Trash.')}>{d.ledger_fix?'Discard proposal':'Discard'}</button>;
- // A correction saved before this page opened it: nothing left to edit.
- if(d.correction&&openedAs==='added')return <article className="panel draft-detail" aria-label="Item details" data-draft-id={d.id}><div className="panel-body correction-saved" role="status"><h2 tabIndex={-1}><Icon name="check"/>Correction saved</h2><p><strong>{d.result?.description||draftTitle(d)}</strong></p><p className="live-hint">To change it again, open Edit entry from the entry.</p></div></article>;
- // Old releases could erase the correction payload on Restore. Such a fix
- // must never fall through to the Add form; the erased edits cannot be replayed.
- if(d.ledger_fix&&!d.correction){const entry=dashboard.transactions.find(row=>row.id===d.ledger_fix!.entry_id||row.storeId===d.ledger_fix!.entry_id),href=`${import.meta.env.BASE_URL}explorer/?${new URLSearchParams({...(d.ledger_fix.entry_id?{entry:entry?.id||d.ledger_fix.entry_id}:{}),...(entry?{month:entry.month}:{})})}`;return <article className="panel draft-detail" aria-label="Item details" data-draft-id={d.id}><div className="panel-header"><h2 tabIndex={-1}>{draftTitle(d)}</h2></div><div className="panel-body"><div className="live-notice" role="status"><p>The kept edit details are no longer available. Open the current entry to make a new correction.</p><div className="notice-actions"><a className="button" href={href}>{d.ledger_fix.entry_id?'Open current entry':'Open Explorer'}</a><button className="button" disabled={busy} onClick={()=>void act(discardCurrent,'Proposal discarded.')}>Discard proposal</button></div></div>{error&&<p role="alert">{error}</p>}<ActionFeedback scope="retention" match={item=>item.path===`drafts/${d.id}`}/></div></article>;}
- // The agent is still proposing a ledger-check fix: Edit entry opens once its proposal is ready.
- if(d.ledger_fix&&d.ledger_fix.state!=='resolved'&&['queued','working'].includes(d.state))return <article className="panel draft-detail" aria-label="Item details" data-draft-id={d.id}><div className="panel-header"><div><h2 tabIndex={-1}>{draftTitle(d)}</h2><p>{formatTimestamp(d.queued_at||d.created_at)}</p></div></div><div className="panel-body draft-detail-body"><section className="queue-next" aria-label="Next step">{saveNotice}<div role="status"><strong>{d.state==='working'?'The agent is proposing a fix':'In the queue'}</strong><p>{d.waiting||`${d.ledger_fix.title}. The proposal opens in Edit entry for you to check; nothing changes until you save it.`}</p></div><div className="detail-footer">{discard}<span/></div><div className="action-error-slot">{error&&<p className="live-error" role="alert">{error}</p>}</div><ActionFeedback scope={['entry','retention']} match={item=>item.path===`drafts/${d.id}`||item.path.startsWith(`drafts/${d.id}/`)}/></section></div></article>;
- if(d.correction&&hand)return <Correction entryId={d.correction.entry_id} initialDraft={d} backLabel="Back to Queue" onBack={()=>{setHand(false);void (onClose||onAction)();}}/>;
- if(d.correction)return <article className="panel draft-detail" aria-label="Item details" data-draft-id={d.id}><div className="panel-header"><h2 tabIndex={-1}>{draftTitle(d)}</h2></div><div className="panel-body">
- <h3>{d.ledger_fix?'Ledger check proposal':'Unsaved entry changes'}</h3>{saveNotice||<p>{d.ledger_fix?(d.state==='failed'?'The agent couldn’t finish this proposal. Retry, or continue editing to make the correction yourself.':'This proposal has not been saved. Continue editing to check it and any changes you kept.'):'These edits have not been saved. Continue editing to check and save these changes.'}</p>}
- <ul>{Object.entries(d.hand_form?.entry||{}).filter(([key,value])=>key in (d.correction!.original_form?.entry||d.correction!.before)&&JSON.stringify(value)!==JSON.stringify((d.correction!.original_form?.entry||d.correction!.before)[key])).map(([key,value])=><li key={key}>{key==='description'?`Description: ${d.correction!.before.description} → ${String(value)}`:key==='postings'?'Amounts or accounts changed':key==='date'?`Date: ${formatCalendarDate(String(value))}`:key==='notes'?'Notes changed':`${key.replaceAll('-',' ')} changed`}</li>)}</ul>
- {d.correction.reason&&<p>Reason: {d.correction.reason}</p>}{d.ledger_fix&&<LedgerFixNotice fix={d.ledger_fix} busy={busy} summary actions={false} onDiscard={()=>void act(discardCurrent,'Proposal discarded.')} onEdit={()=>setHand(true)}/>}
- <div className="detail-footer">{discard}<span className="footer-actions">{d.ledger_fix&&d.state==='failed'&&d.ledger_fix.state!=='resolved'&&<button className="button" disabled={busy||blocked} onClick={()=>void retryFix()}>Retry</button>}<button className="button primary" disabled={busy} onClick={()=>setHand(true)}>Continue editing</button></span></div>{error&&<p role="alert">{error}</p>}
- {retryPrepared&&<Dialog title="Replace your edits with a new proposal?" labelId="retry-fix-title" role="alertdialog" initialFocus=".keep-fix-changes" onClose={()=>{if(!busy)setRetryPrepared(null);}}><div className="alert-body"><p>The agent’s new proposal will replace your changes.</p></div><div className="alert-actions hand-cancel-actions"><button className="button keep-fix-changes" disabled={busy} onClick={()=>setRetryPrepared(null)}>Keep my changes</button><button className="button primary" disabled={busy} onClick={()=>void act(async()=>{try{await runFixRetry(d,retryPrepared);}finally{setRetryPrepared(null);}},'Item queued again.')}>Ask the agent again</button></div></Dialog>}
- </div></article>;
- if(hand)return <HandFinish draft={d} onDone={async()=>{setHand(false);await onAction();}}/>;
- return <article className="panel draft-detail" aria-label="Item details" data-draft-id={d.id}><div className="panel-header"><div><h2 tabIndex={-1}>{draftTitle(d)}</h2><p>{formatTimestamp(d.client_time||d.saved_at||d.created_at)}</p></div></div><div className="panel-body draft-detail-body">
- <section className="queue-next" aria-label="Next step">{saveNotice}
- {['question','failed'].includes(d.receipt_reading?.state||'')?<ReceiptReading draft={d} onAction={onAction}/>:d.statement_file&&!d.handover_session?<><p>{d.result?.explanation||'This file is a statement.'}</p><StatementHandover draftId={d.id}/>{discard}</>:d.state==='editing'?<><p>Send when you are ready.</p><div className="detail-footer">{discard}<button className="button primary" disabled={busy||blocked||!text.trim()&&!d.files.length} onClick={()=>void act(async()=>{await api.save(d.id);},'Sent to the agent.')}>Send to the agent</button></div></>:d.refusal?<BalanceNotice refusal={d.refusal}><button className="button" disabled={busy} onClick={()=>setHand(true)}>Finish it yourself</button><button className="button" disabled={busy} onClick={()=>void act(()=>api.resolveRefusal(d.id,'answer'),'Answer the agent with a changed account or date.')}>Answer the agent</button>{discard}</BalanceNotice>:d.currency_request?<CurrencyForm draft={d} onSaved={onAction} blocked={blocked} discard={discard}/>:d.state==='question'&&d.account_question?<div className="account-question"><p><strong>{question?.question||'The agent needs new accounts for this entry.'}</strong></p><h3>Create these accounts?</h3><ul className="account-list">{d.account_question.accounts.map(a=><li key={a}>{a}</li>)}</ul><h3>Entry</h3><ul className="account-list">{d.account_question.postings.map((p,i)=><li key={i}><span title={p.account}>{d.account_question!.accounts.includes(p.account)?p.account:accountFieldLabel(p.account)}</span><span className="money">{money(Number(p.amount),p.commodity)}{p.cost?` · total cost ${money(Number(p.cost.amount),p.cost.commodity)}`:''}</span></li>)}</ul><div className="detail-footer">{discard}<button className="button primary" disabled={busy} onClick={()=>void act(()=>api.approveAccounts(d.id,d.account_question!.proposal_hash),'Entry approved.')}>Create and add</button></div><details className="answer-differently"><summary>Answer the agent instead</summary><form className="draft-question" onSubmit={e=>{e.preventDefault();void act(async()=>{await answer.flush();await api.answer(d.id,answer.text);answer.clear();},'Answer sent.');}}><label><span className="field-label">Your answer</span><>{paymentQuestion?<select className="field" value={answer.text} onChange={e=>answer.set(e.target.value)} disabled={busy}><option value="">Choose an account</option>{payerOptions.map(([a,m])=><option key={a} value={a}>{m.label||a.split(':').at(-1)} ({m.currency})</option>)}</select>:<textarea className="field" rows={3} value={answer.text} onChange={e=>answer.set(e.target.value)} disabled={busy}/>}</></label><p className="live-hint">{answer.text?(answer.serverSaved?'Answer saved to Queue':'Answer kept on this device'):''}</p>{answer.error&&<p role="alert">{answer.error}</p>}<div className="detail-footer"><span/><button className="button" disabled={busy||blocked||!answer.text.trim()}>Send answer</button></div></form></details></div>:d.state==='question'&&d.rule_question?.index===d.questions.length-1?<div className="draft-question">
-   <p><strong>{question?.question}</strong></p>
-   <div className="detail-footer">{discard}<span className="footer-actions">{['This payment only','Update the rule too'].map(choice=>
-     <button key={choice} className="button" disabled={busy||blocked} onClick={()=>void act(()=>api.answer(d.id,choice,d.rule_question!.id),'Answer sent.')}>{choice}</button>
-   )}</span></div>
- </div>:d.state==='question'?<form className="draft-question" onSubmit={e=>{e.preventDefault();void act(async()=>{await answer.flush();await api.answer(d.id,answer.text);answer.clear();},'Answer sent.');}}><label><strong>{question?.question||'The agent needs more information.'}</strong><>{paymentQuestion?<select className="field" value={answer.text} onChange={e=>answer.set(e.target.value)} disabled={busy}><option value="">Choose an account</option>{payerOptions.map(([a,m])=><option key={a} value={a}>{m.label||a.split(':').at(-1)} ({m.currency})</option>)}</select>:<textarea className="field" rows={3} value={answer.text} onChange={e=>answer.set(e.target.value)} disabled={busy}/>}</></label><p className="live-hint">{answer.text?(answer.serverSaved?'Answer saved to Queue':'Answer kept on this device'):''}</p>{answer.error&&<p role="alert">{answer.error}</p>}<div className="detail-footer">{discard}<button className="button primary" disabled={busy||blocked||!answer.text.trim()}>Send answer</button></div></form>:d.state==='failed'?<><strong>The agent couldn’t finish this item.</strong><p>Your words and files are kept.</p>{d.error&&<p>{d.error}</p>}<div className="detail-footer">{discard}<span className="footer-actions"><button className="button" onClick={()=>setHand(true)}>Finish it yourself</button><button className="button primary" disabled={busy||blocked} onClick={()=>void act(()=>api.retry(d.id),'Item queued again.')}>Retry</button></span></div></>:<div role="status"><strong>{d.state==='working'?'The agent is reading it':'In the queue'}</strong><p>{d.waiting||'You can leave this page. Work continues on the server.'}</p>{d.state==='queued'&&<div className="detail-footer">{discard}<span className="footer-actions"><button className="button" onClick={()=>setHand(true)}>Finish it yourself</button></span></div>}</div>}
- 
- {d.state==='working'&&progressPoll&&<AgentProgress path={`drafts/${d.id}`} poll={progressPoll}/>}
- <div className="action-error-slot">{error&&<p className="live-error" role="alert">{error}</p>}</div><ActionFeedback scope={['entry','retention']} match={item=>item.path===`drafts/${d.id}`||item.path.startsWith(`drafts/${d.id}/`)}/></section>
- <section className="draft-words"><h3>Your words</h3>{d.state==='editing'?<label><span className="sr-only">Your words</span><textarea className="field" value={text} rows={4} disabled={busy} onChange={e=>{const value=e.target.value;setText(value);pending.current=pending.current.catch(()=>{}).then(()=>api.edit(d.id,value,draftPieces(buildSentence(value,{...patterns,payments:paymentAccounts(dashboard.meta.accounts)},d.pieces?.edits||{},!!d.files.length),d.pieces?.edits||{}))).then(()=>undefined);}} onBlur={()=>void pending.current.then(()=>onAction()).catch(e=>setError((e as Error).message))}/></label>:<p>{d.text||'Files only — no typed words.'}</p>}</section>
- {(shownPieces.length>0||d.state!=='question')&&<section><h3>Understood as</h3><div className="queue-pieces">{shownPieces.map(([key,piece])=><span key={key} className={`sentence-piece source-${piece.value||piece.source==='agent'?piece.source:'missing'}${d.refusal&&key==='date'?' piece-conflict':''}`}><small>{PIECE_LABELS[key]||key}{piece.value?` · ${piece.note||SOURCES[piece.source as keyof typeof SOURCES]||piece.source}`:''}</small>{pieceText(key,piece.value,fields)||(piece.source==='agent'?SOURCES.agent:'Missing')}</span>)}{question&&d.state!=='question'&&<span className="sentence-piece source-missing"><small>Question</small>{question.question}</span>}{!shownPieces.length&&!(question&&d.state!=='question')&&<p className="live-hint">The agent will check the details when sent.</p>}</div>{d.questions.filter(q=>q.answer!==null).map((q,i)=><div className="earlier-answer" key={i}><p>{q.question}</p><p><strong>You:</strong> {q.answer}</p></div>)}</section>}
- <section><h3>Files</h3>{d.files.length?<ul className="attachments">{d.files.map((f,i)=><li key={f.id}><FilePreview id={d.id} file={f} completed={!!d.receipt_reading} completedUrl={d.receipt_reading&&d.result?.sources?.[i]?evidenceHref(d.result.sources[i]):undefined} note={d.receipt_reading?'Filed with the saved payment':`Filed under Bills/${fields.date?.value||'the entry date'} when added`}/></li>)}</ul>:<p className="live-hint">No files attached.</p>}</section>
- </div></article>;
-}
-export default function Drafts({live}:{live:LiveDrafts}){
- const [reviewId,setReviewId]=useQueryState('review_issue_id',''),[suggestionId]=useQueryState('review_suggestion_id','');
- const [reviewSaved]=useQueryState('review_saved',''),[nextReview]=useQueryState('next_review_issue','');
- const reviewLink:ReviewLink|undefined=reviewId&&suggestionId?{review_issue_id:reviewId,review_suggestion_id:suggestionId}:undefined;
- const [item,setItem]=useQueryState('item',''),[draftId,setId]=useQueryState('draft',''),id=draftId||item,[correct]=useQueryState('correct',''),[edit]=useQueryState('edit',''),[back]=useQueryState('back',''),[session]=useQueryState('session',''),[filed]=useQueryState('filed',''),[check]=useQueryState('check','');
- // Finished statements leave Queue even while the surrounding snapshot is held.
- const [finishedStatements,setFinishedStatements]=useState<Set<string>>(()=>new Set());
- const [closedFindings,setClosedFindings]=useState(()=>new Set<string>());
- const settleFindings=useCallback((keys:string[])=>setClosedFindings(current=>new Set([...current,...keys])),[]);
- const [snapshot,interaction,release]=useInteractionSnapshot({drafts:live.drafts,statements:live.statements,ledgerCheck:live.ledgerCheck,review:live.review},live.online===true);
- // The second ledger check's open problem is the first item in Needs you; once a check passes it leaves the list.
- // Hold row insertion while the person interacts. An already-open check detail
- // still follows live progress, so a held pointer cannot hide the agent's answer.
- const ledgerItem=snapshot.ledgerCheck?.item||null,showCheck=check==='ledger'&&!!snapshot.ledgerCheck;
- const reviewGroups=new Map<string,ReviewItem[]>();
- for(const finding of snapshot.review?.items||[]){
-  if(closedFindings.has(finding.id))continue;
-  const key=reviewItemKey(finding),group=reviewGroups.get(key);
-  if(group)group.push(finding);else reviewGroups.set(key,[finding]);
- }
- const selectedReview=useRef({id:'',key:''});
- const requestedReview=live.review?.items.find(item=>item.id===reviewId);
- if(requestedReview||selectedReview.current.id!==reviewId){
-  selectedReview.current={id:reviewId,key:requestedReview?reviewItemKey(requestedReview):reviewId};
- }
- const reviewItemsForDetail=live.review?.items.filter(item=>reviewItemKey(item)===selectedReview.current.key)||[];
- const groups=queueGroups(snapshot.drafts.filter(d=>!isRemoved(d.id))),drafts=groups.flatMap(g=>g.items),statements=snapshot.statements.filter(s=>!isRemoved(s.id)&&!finishedStatements.has(s.id)).filter(s=>!s.duplicate_of),count=drafts.length+statements.length+(ledgerItem?1:0)+reviewGroups.size;
- function statementChanged(statement?:StatementSession){
-  if(statement?.state==='applied'||statement?.state==='already_filed'){
-   setFinishedStatements(ids=>ids.has(statement.id)?ids:new Set([...ids,statement.id]));
+export function currencyPieces(
+  d: Draft,
+  fields: Record<string, { value: string; source: string; note?: string }>,
+) {
+  const r = d.currency_request;
+  if (!r) return fields;
+  const typed = (label: string) =>
+    !!label && d.text.toLocaleLowerCase().includes(label.toLocaleLowerCase());
+  const piece = (account: string, label: string) =>
+    typed(label)
+      ? { value: account, source: "typed" }
+      : { value: account, source: "agent", note: "From the question" };
+  if (r.kind === "transfer") {
+    // A transfer has no payer or category, and its typed verb ("Sent") is not a description.
+    const rest = Object.fromEntries(
+      Object.entries(fields).filter(([key]) => !["what", "pay", "category"].includes(key)),
+    );
+    return {
+      from: piece(r.sourceAccount, r.sourceLabel),
+      to: piece(r.account, r.accountLabel),
+      ...rest,
+    };
   }
-  // An already-filed result can arrive from a poll while the owner is still using the detail.
-  if(statement?.state!=='already_filed')release();
-  void live.refresh();
- }
- // ?check=ledger selects nothing else while the check's status loads, so the detail never jumps.
- // A correction draft completes on the server before its save answers (the data rebuild runs
- // in between): a poll then leaves it out of Queue, but its Edit entry stays open for "Correction saved".
- const saved=id?live.drafts.find(d=>d.id===id&&d.state==='added'&&!!d.correction):undefined;
- // The ready link and list are separate reads. An explicitly opened fix must
- // follow live progress even if focus held its earlier working row.
- const openedFix=id?live.drafts.find(d=>d.id===id&&!!d.ledger_fix):undefined;
- const selected=openedFix||drafts.find(d=>d.id===id)||saved,details=useRef<HTMLDivElement>(null),typeAhead=useRef({text:'',at:0});
- useEffect(()=>{if(id&&live.online===true&&!drafts.some(d=>d.id===id)&&!saved){setId('','replace');setItem('','replace');}},[id,live.drafts,live.online]);
- useEffect(()=>{if(id||check||reviewId)details.current?.querySelector<HTMLElement>('h2')?.focus({preventScroll:true});},[id,check,reviewId]);
- function keys(event:KeyboardEvent<HTMLElement>){if(event.altKey||event.ctrlKey||event.metaKey)return;const links=[...event.currentTarget.querySelectorAll<HTMLAnchorElement>('a.draft-row')],at=links.indexOf(document.activeElement as HTMLAnchorElement);let next=-1;if(event.key==='ArrowDown')next=Math.min(links.length-1,at+1);else if(event.key==='ArrowUp')next=Math.max(0,at-1);else if(event.key==='Home')next=0;else if(event.key==='End')next=links.length-1;else if(event.key.length===1){const now=Date.now();typeAhead.current={text:(now-typeAhead.current.at<700?typeAhead.current.text:'')+event.key.toLowerCase(),at:now};next=Array.from({length:links.length},(_,i)=>(at+1+i)%links.length).find(i=>links[i].textContent?.trim().toLowerCase().startsWith(typeAhead.current.text))??-1;}if(next>=0){event.preventDefault();links[next]?.focus();}}
- if(/^[a-f0-9]{16}$/.test(correct)){
-  const fallback=`${import.meta.env.BASE_URL}queue/`,target=new URL(back||fallback,location.origin);
-  function returnToQueue(saved?:boolean){
-   if(target.origin!==location.origin||!target.pathname.startsWith(import.meta.env.BASE_URL)){window.location.assign(fallback);return;}
-   if(saved&&reviewLink){target.searchParams.set('review_saved','1');if(nextReview)target.searchParams.set('review_issue_id',nextReview);}
-   const keepSearch=target.pathname!==fallback||target.searchParams.has('check')||target.searchParams.has('review_issue_id');
-   window.location.assign(target.pathname+(keepSearch&&!target.searchParams.has('correct')?target.search:''));
+  return fields.pay?.value ? fields : { ...fields, pay: piece(r.account, r.accountLabel) };
+}
+export function DraftDetail({
+  draft: d,
+  onAction,
+  onDiscard,
+  onClose,
+  initialEditing = false,
+  blocked = false,
+  progressPoll,
+}: {
+  draft: Draft;
+  onAction: () => Promise<void>;
+  onClose?: () => Promise<void>;
+  initialEditing?: boolean;
+  onDiscard?: (id: string, claimToken?: string) => Promise<void>;
+  blocked?: boolean;
+  online?: boolean | null;
+  progressPoll?: readonly Draft[];
+}) {
+  const answer = useAnswer(d),
+    openedAs = useRef(d.state).current,
+    [hand, setHand] = useState(initialEditing),
+    [text, setText] = useState(d.text),
+    [busy, setBusy] = useState(false),
+    [error, setError] = useCommittedError(
+      (write) => write.path === `drafts/${d.id}` || write.path.startsWith(`drafts/${d.id}/`),
+    );
+  const [retryPrepared, setRetryPrepared] = useState<Awaited<
+      ReturnType<typeof prepareFixRetry>
+    > | null>(null),
+    [, refreshWrites] = useState(0);
+  useEffect(() => subscribeWrites(() => refreshWrites((n) => n + 1)), []);
+  const saveReason = editSaveReason(d),
+    saveNotice = saveReason ? (
+      <p id={`discard-save-${d.id}`} role="status" className="live-hint">
+        {saveReason}
+      </p>
+    ) : null;
+  const pending = useRef<Promise<unknown>>(Promise.resolve()),
+    [patterns, setPatterns] = useState<PatternData>({ patterns: {}, people: [], accounts: [] });
+  useEffect(() => {
+    let alive = true;
+    if (d.state === "editing")
+      void fetchGzipJson<PatternData>("add-patterns").then(
+        (value) => {
+          if (alive) setPatterns(value);
+        },
+        () => {},
+      );
+    return () => {
+      alive = false;
+    };
+  }, [d.id, d.state]);
+  const question = d.questions.findLast((q) => q.answer === null),
+    fields = {
+      ...(d.state === "editing"
+        ? draftPieces(
+            buildSentence(
+              text,
+              { ...patterns, payments: paymentAccounts(dashboard?.meta?.accounts || {}) },
+              d.pieces?.edits || {},
+              !!d.files.length,
+            ),
+            d.pieces?.edits || {},
+          ).fields
+        : d.pieces?.fields || {}),
+    };
+  const proposed = d.proposal?.entry;
+  if (proposed) {
+    for (const [key, value] of Object.entries({
+      what: proposed.description,
+      date: proposed.date,
+      amount: proposed.postings.find((p) => Number(p.amount) > 0)?.amount,
+      pay: proposed.postings.find((p) => Number(p.amount) < 0)?.account,
+    })) {
+      if (value && (!fields[key] || !fields[key].value)) fields[key] = { value, source: "agent" };
+    }
   }
-  return <section className="page live-page drafts-page"><PageHeader title="Edit entry"/>
-   <Correction key={correct+suggestionId} entryId={correct} review={reviewLink} backLabel={reviewLink?'Back to review item':back?'Back':'Back to Queue'} onBack={returnToQueue}/></section>;
- }
- const statementTag=(s:StatementSession):[string,string]=>s.state==='saved'?['Saved','editing']:s.state==='reading'?['Reading','working']:s.state==='applying'?['Applying','working']:s.state==='agent_waiting'?['Waiting','queued']:['found','review'].includes(s.state)?['Decisions','question']:['wrong_file','couldnt_read','failed'].includes(s.state)?['Failed','failed']:['Question','question'];
- const statementGroup=(s:StatementSession)=>s.state==='saved'?'Saved for later':['reading','applying','agent_waiting'].includes(s.state)?'In progress':'Needs you';
- return <section className="page live-page drafts-page"><PageHeader title="Queue" subtitle={live.attention?`${live.attention} ${live.attention===1?'needs':'need'} your attention`:'Expenses and statements the agent is helping with.'}><div className="draft-toolbar">{(id||session||filed||reviewId)&&<a className="button phone-draft-back" href={`${import.meta.env.BASE_URL}queue/`}><Icon name="chevron-left"/>All items</a>}{/* An empty Queue offers Add an expense in its panel instead. */}{!(live.online===true&&!count&&!filed&&!session)&&<a className="button" href={`${import.meta.env.BASE_URL}add/`}>Add</a>}<button className="button" onClick={()=>void live.refresh()}>Refresh</button></div></PageHeader>
- {live.online!==false&&<AgentNotice status={live.agent}/>} {live.error&&<div className="live-notice" role="status">{live.online===false&&<strong>Queue needs the live server</strong>}<p>{live.error}</p></div>}{live.online===null&&!live.error&&<p role="status">Loading Queue…</p>}
- {live.discarded&&<p className="live-notice" role="status">Item moved to Trash. <a href={`${import.meta.env.BASE_URL}trash/?item=${live.discarded}`}>Open Trash</a></p>}
- {live.online===true&&!count&&!filed&&!session&&!showCheck&&!saved&&!reviewId&&<div className="panel empty viewing-empty"><Icon name="stack"/><strong>No items waiting.</strong><p>New expenses, questions and statements appear here while the agent works on them.</p><a className="button primary" href={`${import.meta.env.BASE_URL}add/`}>Add an expense</a></div>}
- {!!(count||session||filed||showCheck||saved||reviewId)&&<div className="draft-workspace" {...interaction} data-open={!!(id||session||filed||check||reviewId)}><section className="panel draft-queue queue-table" aria-label="Queue items" onKeyDown={keys}>{groups.map(group=>{const sessions=statements.filter(s=>statementGroup(s)===group.name),totals:Record<string,number>={};for(const d of group.items){if(d.state==='added'&&d.receipt_reading)continue;const a=typedAmount(d);if(a)totals[a.currency]=(totals[a.currency]||0)+a.amount;}const reviewItems=[...reviewGroups].filter(([,findings])=>group.name===(findings.every(finding=>finding.followup==='waiting')?'In progress':'Needs you'));
- const checkRow=group.name==='Needs you'&&ledgerItem,n=group.items.length+sessions.length+reviewItems.length+(checkRow?1:0);return <section key={group.name} aria-label={group.name}><h2 className="queue-heading"><strong>{group.name}</strong><span>{n} {n===1?'item':'items'}{Object.entries(totals).map(([code,total])=>` · ${money(total,code)}`)}</span></h2><ul>{reviewItems.map(([key,findings])=>{const item=findings[0],entry=reviewEntryDetails(item);return <li key={key}><a className="draft-row" href={issueHref(item.id)} aria-current={reviewId&&selectedReview.current.key===key?'true':undefined}><span className="queue-row-copy"><strong>{reviewItemTitle(item)}</strong>
- {entry&&<span className="live-hint">{entry}</span>}
- <span className="live-hint">{findings.some(finding=>finding.followup==='failed')?REVIEW_REPLY_FAILED:findings.length>1?plural(findings.length,'finding'):item.followup==='waiting'?'Waiting for the reviewer':item.first_raised?'Raised before':item.finding_title||(item.kind==='review-issue'?'Weekly review':item.title?null:item.note)}</span></span></a></li>;})}{checkRow&&<li key="ledger-check"><a className="draft-row" aria-current={showCheck?'true':undefined} href={LEDGER_CHECK_HREF}><span className="queue-row-copy"><strong>Ledger check</strong><span className="live-hint"><span className="draft-status state-failed">Problem</span> · {ledgerItem.title}</span></span><span className="queue-amount">—</span></a></li>}{group.items.map((d,i)=>{const a=typedAmount(d),rank=group.items.slice(0,i).filter(item=>item.state==='queued').length,ordinal=rank===0?'Next':rank===1?'2nd':rank===2?'3rd':`${rank+1}th`,tag=d.ledger_fix?.state==='resolved'?'Resolved':d.receipt_reading?.state==='failed'?'Failed':d.state==='queued'?ordinal:draftStatus(d);return <li key={d.id}><a className="draft-row" aria-current={selected?.id===d.id?'true':undefined} href={`${import.meta.env.BASE_URL}queue/?draft=${d.id}`}><span className="queue-row-copy"><strong>{draftTitle(d)}</strong><span className="live-hint"><span className={`draft-status state-${d.ledger_fix?.state==='resolved'?'added':d.receipt_reading?.state==='failed'?'failed':d.receipt_reading?.state==='question'?'question':d.state}`}>{tag}</span> · {formatTimestamp(d.client_time||d.saved_at||d.created_at)}{d.files.length?` · ${plural(d.files.length,'file')}`:''}</span></span><span className="queue-amount">{a?money(a.amount,a.currency):'—'}</span></a></li>;})}{sessions.map(s=><li key={s.id}><a className="draft-row" href={statementHref(s.id)}><span className="queue-row-copy"><strong>{s.original_name}</strong><span className="live-hint"><span className={`draft-status state-${statementTag(s)[1]}`}>{statementTag(s)[0]}</span> · Statement · {formatTimestamp(s.created_at)}</span></span><span className="queue-amount">—</span></a></li>)}</ul></section>;})}</section><div className="draft-detail-wrap" ref={details}>{reviewId?<ReviewIssue key={reviewId} id={reviewId} items={reviewItemsForDetail} held={reviewGroups.get(selectedReview.current.key)||[]} revision={live.review?.revision}
- onChange={async()=>{release();await live.refresh();}} onClose={()=>setReviewId('')} onSettled={settleFindings} returned={reviewSaved==='1'}/>:showCheck&&live.ledgerCheck?<LedgerCheckDetail status={live.ledgerCheck} onChange={async()=>{release();await live.refresh();}}/>:session||filed?<StatementDetail initialId={session} onChange={statementChanged}/>:selected?<DraftDetail key={selected.id} draft={selected} progressPoll={live.drafts} initialEditing={edit==='1'&&!!selected.ledger_fix} onAction={async()=>{release();await live.refresh();}} onClose={async()=>{if(back===`${import.meta.env.BASE_URL}queue/?check=ledger`){window.location.assign(back);return;}setId('');if(item){const url=new URL(location.href);url.searchParams.delete('item');history.replaceState({},'',url);window.dispatchEvent(new Event('ledger-navigate'));}release();await live.refresh();}} onDiscard={async(id,token)=>{await live.discard(id,token);release();}} blocked={agentBlocked(live.agent)}/>:<article className="panel draft-detail queue-choose"><div className="panel-body"><h2>Choose an item</h2><p>Select an item in Queue to see its details.</p></div></article>}</div></div>}
- </section>;
+  const pointsPosting = proposed?.postings.find(
+    (p) => dashboard.meta.accounts[p.account]?.kind === "points",
+  );
+  if (pointsPosting) {
+    const amount =
+      pointsPosting.cost ||
+      proposed?.postings.find((p) => !isPointsCurrency(p.commodity) && Number(p.amount) > 0) ||
+      pointsPosting;
+    fields.amount = { value: String(Math.abs(Number(amount.amount))), source: "agent" };
+    fields.currency = { value: amount.commodity, source: "agent" };
+    if (amount === pointsPosting || pointsPosting.cost)
+      fields.pay = { value: pointsPosting.account, source: "agent" };
+  }
+  const paymentQuestion =
+    !!question &&
+    !/\b(?:expense|income|category)\s+account\b/i.test(question.question) &&
+    /\b(?:pay|paid|payment|paying|card)\b/i.test(question.question) &&
+    /(?:which|what).*(?:account|card)/i.test(question.question);
+  const shownPieces = Object.entries(
+    currencyPieces(d, fields) as Record<string, { value: string; source: string; note?: string }>,
+  ).filter(
+    ([key, piece]) =>
+      !(key === "currency" && fields.amount?.value) &&
+      !(key === "pay" && !piece.value && paymentQuestion),
+  );
+  const payerOptions = Object.entries(dashboard?.meta?.accounts || {}).filter(([, m]) =>
+    ["bank", "card", "cash", "wallet", "loan", "person"].includes(m.kind || ""),
+  );
+  async function act(fn: () => Promise<unknown>, message: string) {
+    setBusy(true);
+    setError("");
+    try {
+      await pending.current;
+      await fn();
+      await onAction();
+      announce(message);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function retryFix() {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const check = await prepareFixRetry(d);
+      if (check.replace_edits) setRetryPrepared(check);
+      else {
+        await runFixRetry(d, check);
+        await onAction();
+        announce("Item queued again.");
+      }
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function discardCurrent() {
+    if (saveReason) throw Error(saveReason);
+    await answer.flush();
+    if (d.correction)
+      await discardEdit(d, {
+        discard: (token) => (onDiscard ? onDiscard(d.id, token) : api.discard(d.id, token)),
+      });
+    else await (onDiscard ? onDiscard(d.id) : api.discard(d.id));
+    answer.clear(true);
+  }
+  const discard = (
+    <button
+      className="button destructive"
+      disabled={busy || d.state === "working" || !!saveReason}
+      aria-describedby={saveReason ? `discard-save-${d.id}` : undefined}
+      onClick={() => void act(discardCurrent, "Item moved to Trash.")}
+    >
+      {d.ledger_fix ? "Discard proposal" : "Discard"}
+    </button>
+  );
+  // A correction saved before this page opened it: nothing left to edit.
+  if (d.correction && openedAs === "added")
+    return (
+      <article className="panel draft-detail" aria-label="Item details" data-draft-id={d.id}>
+        <div className="panel-body correction-saved" role="status">
+          <h2 tabIndex={-1}>
+            <Icon name="check" />
+            Correction saved
+          </h2>
+          <p>
+            <strong>{d.result?.description || draftTitle(d)}</strong>
+          </p>
+          <p className="live-hint">To change it again, open Edit entry from the entry.</p>
+        </div>
+      </article>
+    );
+  // Old releases could erase the correction payload on Restore. Such a fix
+  // must never fall through to the Add form; the erased edits cannot be replayed.
+  if (d.ledger_fix && !d.correction) {
+    const entry = dashboard.transactions.find(
+        (row) => row.id === d.ledger_fix!.entry_id || row.storeId === d.ledger_fix!.entry_id,
+      ),
+      href = `${import.meta.env.BASE_URL}explorer/?${new URLSearchParams({ ...(d.ledger_fix.entry_id ? { entry: entry?.id || d.ledger_fix.entry_id } : {}), ...(entry ? { month: entry.month } : {}) })}`;
+    return (
+      <article className="panel draft-detail" aria-label="Item details" data-draft-id={d.id}>
+        <div className="panel-header">
+          <h2 tabIndex={-1}>{draftTitle(d)}</h2>
+        </div>
+        <div className="panel-body">
+          <div className="live-notice" role="status">
+            <p>
+              The kept edit details are no longer available. Open the current entry to make a new
+              correction.
+            </p>
+            <div className="notice-actions">
+              <a className="button" href={href}>
+                {d.ledger_fix.entry_id ? "Open current entry" : "Open Explorer"}
+              </a>
+              <button
+                className="button"
+                disabled={busy}
+                onClick={() => void act(discardCurrent, "Proposal discarded.")}
+              >
+                Discard proposal
+              </button>
+            </div>
+          </div>
+          {error && <p role="alert">{error}</p>}
+          <ActionFeedback scope="retention" match={(item) => item.path === `drafts/${d.id}`} />
+        </div>
+      </article>
+    );
+  }
+  // The agent is still proposing a ledger-check fix: Edit entry opens once its proposal is ready.
+  if (d.ledger_fix && d.ledger_fix.state !== "resolved" && ["queued", "working"].includes(d.state))
+    return (
+      <article className="panel draft-detail" aria-label="Item details" data-draft-id={d.id}>
+        <div className="panel-header">
+          <div>
+            <h2 tabIndex={-1}>{draftTitle(d)}</h2>
+            <p>{formatTimestamp(d.queued_at || d.created_at)}</p>
+          </div>
+        </div>
+        <div className="panel-body draft-detail-body">
+          <section className="queue-next" aria-label="Next step">
+            {saveNotice}
+            <div role="status">
+              <strong>
+                {d.state === "working" ? "The agent is proposing a fix" : "In the queue"}
+              </strong>
+              <p>
+                {d.waiting ||
+                  `${d.ledger_fix.title}. The proposal opens in Edit entry for you to check; nothing changes until you save it.`}
+              </p>
+            </div>
+            <div className="detail-footer">
+              {discard}
+              <span />
+            </div>
+            <div className="action-error-slot">
+              {error && (
+                <p className="live-error" role="alert">
+                  {error}
+                </p>
+              )}
+            </div>
+            <ActionFeedback
+              scope={["entry", "retention"]}
+              match={(item) =>
+                item.path === `drafts/${d.id}` || item.path.startsWith(`drafts/${d.id}/`)
+              }
+            />
+          </section>
+        </div>
+      </article>
+    );
+  if (d.correction && hand)
+    return (
+      <Correction
+        entryId={d.correction.entry_id}
+        initialDraft={d}
+        backLabel="Back to Queue"
+        onBack={() => {
+          setHand(false);
+          void (onClose || onAction)();
+        }}
+      />
+    );
+  if (d.correction)
+    return (
+      <article className="panel draft-detail" aria-label="Item details" data-draft-id={d.id}>
+        <div className="panel-header">
+          <h2 tabIndex={-1}>{draftTitle(d)}</h2>
+        </div>
+        <div className="panel-body">
+          <h3>{d.ledger_fix ? "Ledger check proposal" : "Unsaved entry changes"}</h3>
+          {saveNotice || (
+            <p>
+              {d.ledger_fix
+                ? d.state === "failed"
+                  ? "The agent couldn’t finish this proposal. Retry, or continue editing to make the correction yourself."
+                  : "This proposal has not been saved. Continue editing to check it and any changes you kept."
+                : "These edits have not been saved. Continue editing to check and save these changes."}
+            </p>
+          )}
+          <ul>
+            {Object.entries(d.hand_form?.entry || {})
+              .filter(
+                ([key, value]) =>
+                  key in (d.correction!.original_form?.entry || d.correction!.before) &&
+                  JSON.stringify(value) !==
+                    JSON.stringify(
+                      (d.correction!.original_form?.entry || d.correction!.before)[key],
+                    ),
+              )
+              .map(([key, value]) => (
+                <li key={key}>
+                  {key === "description"
+                    ? `Description: ${d.correction!.before.description} → ${String(value)}`
+                    : key === "postings"
+                      ? "Amounts or accounts changed"
+                      : key === "date"
+                        ? `Date: ${formatCalendarDate(String(value))}`
+                        : key === "notes"
+                          ? "Notes changed"
+                          : `${key.replaceAll("-", " ")} changed`}
+                </li>
+              ))}
+          </ul>
+          {d.correction.reason && <p>Reason: {d.correction.reason}</p>}
+          {d.ledger_fix && (
+            <LedgerFixNotice
+              fix={d.ledger_fix}
+              busy={busy}
+              summary
+              actions={false}
+              onDiscard={() => void act(discardCurrent, "Proposal discarded.")}
+              onEdit={() => setHand(true)}
+            />
+          )}
+          <div className="detail-footer">
+            {discard}
+            <span className="footer-actions">
+              {d.ledger_fix && d.state === "failed" && d.ledger_fix.state !== "resolved" && (
+                <button
+                  className="button"
+                  disabled={busy || blocked}
+                  onClick={() => void retryFix()}
+                >
+                  Retry
+                </button>
+              )}
+              <button className="button primary" disabled={busy} onClick={() => setHand(true)}>
+                Continue editing
+              </button>
+            </span>
+          </div>
+          {error && <p role="alert">{error}</p>}
+          {retryPrepared && (
+            <Dialog
+              title="Replace your edits with a new proposal?"
+              labelId="retry-fix-title"
+              role="alertdialog"
+              initialFocus=".keep-fix-changes"
+              onClose={() => {
+                if (!busy) setRetryPrepared(null);
+              }}
+            >
+              <div className="alert-body">
+                <p>The agent’s new proposal will replace your changes.</p>
+              </div>
+              <div className="alert-actions hand-cancel-actions">
+                <button
+                  className="button keep-fix-changes"
+                  disabled={busy}
+                  onClick={() => setRetryPrepared(null)}
+                >
+                  Keep my changes
+                </button>
+                <button
+                  className="button primary"
+                  disabled={busy}
+                  onClick={() =>
+                    void act(async () => {
+                      try {
+                        await runFixRetry(d, retryPrepared);
+                      } finally {
+                        setRetryPrepared(null);
+                      }
+                    }, "Item queued again.")
+                  }
+                >
+                  Ask the agent again
+                </button>
+              </div>
+            </Dialog>
+          )}
+        </div>
+      </article>
+    );
+  if (hand)
+    return (
+      <HandFinish
+        draft={d}
+        onDone={async () => {
+          setHand(false);
+          await onAction();
+        }}
+      />
+    );
+  return (
+    <article className="panel draft-detail" aria-label="Item details" data-draft-id={d.id}>
+      <div className="panel-header">
+        <div>
+          <h2 tabIndex={-1}>{draftTitle(d)}</h2>
+          <p>{formatTimestamp(d.client_time || d.saved_at || d.created_at)}</p>
+        </div>
+      </div>
+      <div className="panel-body draft-detail-body">
+        <section className="queue-next" aria-label="Next step">
+          {saveNotice}
+          {["question", "failed"].includes(d.receipt_reading?.state || "") ? (
+            <ReceiptReading draft={d} onAction={onAction} />
+          ) : d.statement_file && !d.handover_session ? (
+            <>
+              <p>{d.result?.explanation || "This file is a statement."}</p>
+              <StatementHandover draftId={d.id} />
+              {discard}
+            </>
+          ) : d.state === "editing" ? (
+            <>
+              <p>Send when you are ready.</p>
+              <div className="detail-footer">
+                {discard}
+                <button
+                  className="button primary"
+                  disabled={busy || blocked || (!text.trim() && !d.files.length)}
+                  onClick={() =>
+                    void act(async () => {
+                      await api.save(d.id);
+                    }, "Sent to the agent.")
+                  }
+                >
+                  Send to the agent
+                </button>
+              </div>
+            </>
+          ) : d.refusal ? (
+            <BalanceNotice refusal={d.refusal}>
+              <button className="button" disabled={busy} onClick={() => setHand(true)}>
+                Finish it yourself
+              </button>
+              <button
+                className="button"
+                disabled={busy}
+                onClick={() =>
+                  void act(
+                    () => api.resolveRefusal(d.id, "answer"),
+                    "Answer the agent with a changed account or date.",
+                  )
+                }
+              >
+                Answer the agent
+              </button>
+              {discard}
+            </BalanceNotice>
+          ) : d.currency_request ? (
+            <CurrencyForm draft={d} onSaved={onAction} blocked={blocked} discard={discard} />
+          ) : d.state === "question" && d.account_question ? (
+            <div className="account-question">
+              <p>
+                <strong>
+                  {question?.question || "The agent needs new accounts for this entry."}
+                </strong>
+              </p>
+              <h3>Create these accounts?</h3>
+              <ul className="account-list">
+                {d.account_question.accounts.map((a) => (
+                  <li key={a}>{a}</li>
+                ))}
+              </ul>
+              <h3>Entry</h3>
+              <ul className="account-list">
+                {d.account_question.postings.map((p, i) => (
+                  <li key={i}>
+                    <span title={p.account}>
+                      {d.account_question!.accounts.includes(p.account)
+                        ? p.account
+                        : accountFieldLabel(p.account)}
+                    </span>
+                    <span className="money">
+                      {money(Number(p.amount), p.commodity)}
+                      {p.cost
+                        ? ` · total cost ${money(Number(p.cost.amount), p.cost.commodity)}`
+                        : ""}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+              <div className="detail-footer">
+                {discard}
+                <button
+                  className="button primary"
+                  disabled={busy}
+                  onClick={() =>
+                    void act(
+                      () => api.approveAccounts(d.id, d.account_question!.proposal_hash),
+                      "Entry approved.",
+                    )
+                  }
+                >
+                  Create and add
+                </button>
+              </div>
+              <details className="answer-differently">
+                <summary>Answer the agent instead</summary>
+                <form
+                  className="draft-question"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void act(async () => {
+                      await answer.flush();
+                      await api.answer(d.id, answer.text);
+                      answer.clear();
+                    }, "Answer sent.");
+                  }}
+                >
+                  <label>
+                    <span className="field-label">Your answer</span>
+                    <>
+                      {paymentQuestion ? (
+                        <select
+                          className="field"
+                          value={answer.text}
+                          onChange={(e) => answer.set(e.target.value)}
+                          disabled={busy}
+                        >
+                          <option value="">Choose an account</option>
+                          {payerOptions.map(([a, m]) => (
+                            <option key={a} value={a}>
+                              {m.label || a.split(":").at(-1)} ({m.currency})
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <textarea
+                          className="field"
+                          rows={3}
+                          value={answer.text}
+                          onChange={(e) => answer.set(e.target.value)}
+                          disabled={busy}
+                        />
+                      )}
+                    </>
+                  </label>
+                  <p className="live-hint">
+                    {answer.text
+                      ? answer.serverSaved
+                        ? "Answer saved to Queue"
+                        : "Answer kept on this device"
+                      : ""}
+                  </p>
+                  {answer.error && <p role="alert">{answer.error}</p>}
+                  <div className="detail-footer">
+                    <span />
+                    <button className="button" disabled={busy || blocked || !answer.text.trim()}>
+                      Send answer
+                    </button>
+                  </div>
+                </form>
+              </details>
+            </div>
+          ) : d.state === "question" && d.rule_question?.index === d.questions.length - 1 ? (
+            <div className="draft-question">
+              <p>
+                <strong>{question?.question}</strong>
+              </p>
+              <div className="detail-footer">
+                {discard}
+                <span className="footer-actions">
+                  {["This payment only", "Update the rule too"].map((choice) => (
+                    <button
+                      key={choice}
+                      className="button"
+                      disabled={busy || blocked}
+                      onClick={() =>
+                        void act(
+                          () => api.answer(d.id, choice, d.rule_question!.id),
+                          "Answer sent.",
+                        )
+                      }
+                    >
+                      {choice}
+                    </button>
+                  ))}
+                </span>
+              </div>
+            </div>
+          ) : d.state === "question" ? (
+            <form
+              className="draft-question"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void act(async () => {
+                  await answer.flush();
+                  await api.answer(d.id, answer.text);
+                  answer.clear();
+                }, "Answer sent.");
+              }}
+            >
+              <label>
+                <strong>{question?.question || "The agent needs more information."}</strong>
+                <>
+                  {paymentQuestion ? (
+                    <select
+                      className="field"
+                      value={answer.text}
+                      onChange={(e) => answer.set(e.target.value)}
+                      disabled={busy}
+                    >
+                      <option value="">Choose an account</option>
+                      {payerOptions.map(([a, m]) => (
+                        <option key={a} value={a}>
+                          {m.label || a.split(":").at(-1)} ({m.currency})
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <textarea
+                      className="field"
+                      rows={3}
+                      value={answer.text}
+                      onChange={(e) => answer.set(e.target.value)}
+                      disabled={busy}
+                    />
+                  )}
+                </>
+              </label>
+              <p className="live-hint">
+                {answer.text
+                  ? answer.serverSaved
+                    ? "Answer saved to Queue"
+                    : "Answer kept on this device"
+                  : ""}
+              </p>
+              {answer.error && <p role="alert">{answer.error}</p>}
+              <div className="detail-footer">
+                {discard}
+                <button
+                  className="button primary"
+                  disabled={busy || blocked || !answer.text.trim()}
+                >
+                  Send answer
+                </button>
+              </div>
+            </form>
+          ) : d.state === "failed" ? (
+            <>
+              <strong>The agent couldn’t finish this item.</strong>
+              <p>Your words and files are kept.</p>
+              {d.error && <p>{d.error}</p>}
+              <div className="detail-footer">
+                {discard}
+                <span className="footer-actions">
+                  <button className="button" onClick={() => setHand(true)}>
+                    Finish it yourself
+                  </button>
+                  <button
+                    className="button primary"
+                    disabled={busy || blocked}
+                    onClick={() => void act(() => api.retry(d.id), "Item queued again.")}
+                  >
+                    Retry
+                  </button>
+                </span>
+              </div>
+            </>
+          ) : (
+            <div role="status">
+              <strong>{d.state === "working" ? "The agent is reading it" : "In the queue"}</strong>
+              <p>{d.waiting || "You can leave this page. Work continues on the server."}</p>
+              {d.state === "queued" && (
+                <div className="detail-footer">
+                  {discard}
+                  <span className="footer-actions">
+                    <button className="button" onClick={() => setHand(true)}>
+                      Finish it yourself
+                    </button>
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+
+          {d.state === "working" && progressPoll && (
+            <AgentProgress path={`drafts/${d.id}`} poll={progressPoll} />
+          )}
+          <div className="action-error-slot">
+            {error && (
+              <p className="live-error" role="alert">
+                {error}
+              </p>
+            )}
+          </div>
+          <ActionFeedback
+            scope={["entry", "retention"]}
+            match={(item) =>
+              item.path === `drafts/${d.id}` || item.path.startsWith(`drafts/${d.id}/`)
+            }
+          />
+        </section>
+        <section className="draft-words">
+          <h3>Your words</h3>
+          {d.state === "editing" ? (
+            <label>
+              <span className="sr-only">Your words</span>
+              <textarea
+                className="field"
+                value={text}
+                rows={4}
+                disabled={busy}
+                onChange={(e) => {
+                  const value = e.target.value;
+                  setText(value);
+                  pending.current = pending.current
+                    .catch(() => {})
+                    .then(() =>
+                      api.edit(
+                        d.id,
+                        value,
+                        draftPieces(
+                          buildSentence(
+                            value,
+                            { ...patterns, payments: paymentAccounts(dashboard.meta.accounts) },
+                            d.pieces?.edits || {},
+                            !!d.files.length,
+                          ),
+                          d.pieces?.edits || {},
+                        ),
+                      ),
+                    )
+                    .then(() => undefined);
+                }}
+                onBlur={() =>
+                  void pending.current
+                    .then(() => onAction())
+                    .catch((e) => setError((e as Error).message))
+                }
+              />
+            </label>
+          ) : (
+            <p>{d.text || "Files only — no typed words."}</p>
+          )}
+        </section>
+        {(shownPieces.length > 0 || d.state !== "question") && (
+          <section>
+            <h3>Understood as</h3>
+            <div className="queue-pieces">
+              {shownPieces.map(([key, piece]) => (
+                <span
+                  key={key}
+                  className={`sentence-piece source-${piece.value || piece.source === "agent" ? piece.source : "missing"}${d.refusal && key === "date" ? " piece-conflict" : ""}`}
+                >
+                  <small>
+                    {PIECE_LABELS[key] || key}
+                    {piece.value
+                      ? ` · ${piece.note || SOURCES[piece.source as keyof typeof SOURCES] || piece.source}`
+                      : ""}
+                  </small>
+                  {pieceText(key, piece.value, fields) ||
+                    (piece.source === "agent" ? SOURCES.agent : "Missing")}
+                </span>
+              ))}
+              {question && d.state !== "question" && (
+                <span className="sentence-piece source-missing">
+                  <small>Question</small>
+                  {question.question}
+                </span>
+              )}
+              {!shownPieces.length && !(question && d.state !== "question") && (
+                <p className="live-hint">The agent will check the details when sent.</p>
+              )}
+            </div>
+            {d.questions
+              .filter((q) => q.answer !== null)
+              .map((q, i) => (
+                <div className="earlier-answer" key={i}>
+                  <p>{q.question}</p>
+                  <p>
+                    <strong>You:</strong> {q.answer}
+                  </p>
+                </div>
+              ))}
+          </section>
+        )}
+        <section>
+          <h3>Files</h3>
+          {d.files.length ? (
+            <ul className="attachments">
+              {d.files.map((f, i) => (
+                <li key={f.id}>
+                  <FilePreview
+                    id={d.id}
+                    file={f}
+                    completed={!!d.receipt_reading}
+                    completedUrl={
+                      d.receipt_reading && d.result?.sources?.[i]
+                        ? evidenceHref(d.result.sources[i])
+                        : undefined
+                    }
+                    note={
+                      d.receipt_reading
+                        ? "Filed with the saved payment"
+                        : `Filed under Bills/${fields.date?.value || "the entry date"} when added`
+                    }
+                  />
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="live-hint">No files attached.</p>
+          )}
+        </section>
+      </div>
+    </article>
+  );
+}
+export default function Drafts({ live }: { live: LiveDrafts }) {
+  const [reviewId, setReviewId] = useQueryState("review_issue_id", ""),
+    [suggestionId] = useQueryState("review_suggestion_id", "");
+  const [reviewSaved] = useQueryState("review_saved", ""),
+    [nextReview] = useQueryState("next_review_issue", "");
+  const reviewLink: ReviewLink | undefined =
+    reviewId && suggestionId
+      ? { review_issue_id: reviewId, review_suggestion_id: suggestionId }
+      : undefined;
+  const [item, setItem] = useQueryState("item", ""),
+    [draftId, setId] = useQueryState("draft", ""),
+    id = draftId || item,
+    [correct] = useQueryState("correct", ""),
+    [edit] = useQueryState("edit", ""),
+    [back] = useQueryState("back", ""),
+    [session] = useQueryState("session", ""),
+    [filed] = useQueryState("filed", ""),
+    [check] = useQueryState("check", "");
+  // Finished statements leave Queue even while the surrounding snapshot is held.
+  const [finishedStatements, setFinishedStatements] = useState<Set<string>>(() => new Set());
+  const [closedFindings, setClosedFindings] = useState(() => new Set<string>());
+  const settleFindings = useCallback(
+    (keys: string[]) => setClosedFindings((current) => new Set([...current, ...keys])),
+    [],
+  );
+  const [snapshot, interaction, release] = useInteractionSnapshot(
+    {
+      drafts: live.drafts,
+      statements: live.statements,
+      ledgerCheck: live.ledgerCheck,
+      review: live.review,
+    },
+    live.online === true,
+  );
+  // The second ledger check's open problem is the first item in Needs you; once a check passes it leaves the list.
+  // Hold row insertion while the person interacts. An already-open check detail
+  // still follows live progress, so a held pointer cannot hide the agent's answer.
+  const ledgerItem = snapshot.ledgerCheck?.item || null,
+    showCheck = check === "ledger" && !!snapshot.ledgerCheck;
+  const reviewGroups = new Map<string, ReviewItem[]>();
+  for (const finding of snapshot.review?.items || []) {
+    if (closedFindings.has(finding.id)) continue;
+    const key = reviewItemKey(finding),
+      group = reviewGroups.get(key);
+    if (group) group.push(finding);
+    else reviewGroups.set(key, [finding]);
+  }
+  const selectedReview = useRef({ id: "", key: "" });
+  const requestedReview = live.review?.items.find((item) => item.id === reviewId);
+  if (requestedReview || selectedReview.current.id !== reviewId) {
+    selectedReview.current = {
+      id: reviewId,
+      key: requestedReview ? reviewItemKey(requestedReview) : reviewId,
+    };
+  }
+  const reviewItemsForDetail =
+    live.review?.items.filter((item) => reviewItemKey(item) === selectedReview.current.key) || [];
+  const groups = queueGroups(snapshot.drafts.filter((d) => !isRemoved(d.id))),
+    drafts = groups.flatMap((g) => g.items),
+    statements = snapshot.statements
+      .filter((s) => !isRemoved(s.id) && !finishedStatements.has(s.id))
+      .filter((s) => !s.duplicate_of),
+    count = drafts.length + statements.length + (ledgerItem ? 1 : 0) + reviewGroups.size;
+  function statementChanged(statement?: StatementSession) {
+    if (statement?.state === "applied" || statement?.state === "already_filed") {
+      setFinishedStatements((ids) =>
+        ids.has(statement.id) ? ids : new Set([...ids, statement.id]),
+      );
+    }
+    // An already-filed result can arrive from a poll while the owner is still using the detail.
+    if (statement?.state !== "already_filed") release();
+    void live.refresh();
+  }
+  // ?check=ledger selects nothing else while the check's status loads, so the detail never jumps.
+  // A correction draft completes on the server before its save answers (the data rebuild runs
+  // in between): a poll then leaves it out of Queue, but its Edit entry stays open for "Correction saved".
+  const saved = id
+    ? live.drafts.find((d) => d.id === id && d.state === "added" && !!d.correction)
+    : undefined;
+  // The ready link and list are separate reads. An explicitly opened fix must
+  // follow live progress even if focus held its earlier working row.
+  const openedFix = id ? live.drafts.find((d) => d.id === id && !!d.ledger_fix) : undefined;
+  const selected = openedFix || drafts.find((d) => d.id === id) || saved,
+    details = useRef<HTMLDivElement>(null),
+    typeAhead = useRef({ text: "", at: 0 });
+  useEffect(() => {
+    if (id && live.online === true && !drafts.some((d) => d.id === id) && !saved) {
+      setId("", "replace");
+      setItem("", "replace");
+    }
+  }, [id, live.drafts, live.online]);
+  useEffect(() => {
+    if (id || check || reviewId)
+      details.current?.querySelector<HTMLElement>("h2")?.focus({ preventScroll: true });
+  }, [id, check, reviewId]);
+  function keys(event: KeyboardEvent<HTMLElement>) {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    const links = [...event.currentTarget.querySelectorAll<HTMLAnchorElement>("a.draft-row")],
+      at = links.indexOf(document.activeElement as HTMLAnchorElement);
+    let next = -1;
+    if (event.key === "ArrowDown") next = Math.min(links.length - 1, at + 1);
+    else if (event.key === "ArrowUp") next = Math.max(0, at - 1);
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = links.length - 1;
+    else if (event.key.length === 1) {
+      const now = Date.now();
+      typeAhead.current = {
+        text:
+          (now - typeAhead.current.at < 700 ? typeAhead.current.text : "") +
+          event.key.toLowerCase(),
+        at: now,
+      };
+      next =
+        Array.from({ length: links.length }, (_, i) => (at + 1 + i) % links.length).find((i) =>
+          links[i].textContent?.trim().toLowerCase().startsWith(typeAhead.current.text),
+        ) ?? -1;
+    }
+    if (next >= 0) {
+      event.preventDefault();
+      links[next]?.focus();
+    }
+  }
+  if (/^[a-f0-9]{16}$/.test(correct)) {
+    const fallback = `${import.meta.env.BASE_URL}queue/`,
+      target = new URL(back || fallback, location.origin);
+    function returnToQueue(saved?: boolean) {
+      if (
+        target.origin !== location.origin ||
+        !target.pathname.startsWith(import.meta.env.BASE_URL)
+      ) {
+        window.location.assign(fallback);
+        return;
+      }
+      if (saved && reviewLink) {
+        target.searchParams.set("review_saved", "1");
+        if (nextReview) target.searchParams.set("review_issue_id", nextReview);
+      }
+      const keepSearch =
+        target.pathname !== fallback ||
+        target.searchParams.has("check") ||
+        target.searchParams.has("review_issue_id");
+      window.location.assign(
+        target.pathname + (keepSearch && !target.searchParams.has("correct") ? target.search : ""),
+      );
+    }
+    return (
+      <section className="page live-page drafts-page">
+        <PageHeader title="Edit entry" />
+        <Correction
+          key={correct + suggestionId}
+          entryId={correct}
+          review={reviewLink}
+          backLabel={reviewLink ? "Back to review item" : back ? "Back" : "Back to Queue"}
+          onBack={returnToQueue}
+        />
+      </section>
+    );
+  }
+  const statementTag = (s: StatementSession): [string, string] =>
+    s.state === "saved"
+      ? ["Saved", "editing"]
+      : s.state === "reading"
+        ? ["Reading", "working"]
+        : s.state === "applying"
+          ? ["Applying", "working"]
+          : s.state === "agent_waiting"
+            ? ["Waiting", "queued"]
+            : ["found", "review"].includes(s.state)
+              ? ["Decisions", "question"]
+              : ["wrong_file", "couldnt_read", "failed"].includes(s.state)
+                ? ["Failed", "failed"]
+                : ["Question", "question"];
+  const statementGroup = (s: StatementSession) =>
+    s.state === "saved"
+      ? "Saved for later"
+      : ["reading", "applying", "agent_waiting"].includes(s.state)
+        ? "In progress"
+        : "Needs you";
+  return (
+    <section className="page live-page drafts-page">
+      <PageHeader
+        title="Queue"
+        subtitle={
+          live.attention
+            ? `${live.attention} ${live.attention === 1 ? "needs" : "need"} your attention`
+            : "Expenses and statements the agent is helping with."
+        }
+      >
+        <div className="draft-toolbar">
+          {(id || session || filed || reviewId) && (
+            <a className="button phone-draft-back" href={`${import.meta.env.BASE_URL}queue/`}>
+              <Icon name="chevron-left" />
+              All items
+            </a>
+          )}
+          {/* An empty Queue offers Add an expense in its panel instead. */}
+          {!(live.online === true && !count && !filed && !session) && (
+            <a className="button" href={`${import.meta.env.BASE_URL}add/`}>
+              Add
+            </a>
+          )}
+          <button className="button" onClick={() => void live.refresh()}>
+            Refresh
+          </button>
+        </div>
+      </PageHeader>
+      {live.online !== false && <AgentNotice status={live.agent} />}{" "}
+      {live.error && (
+        <div className="live-notice" role="status">
+          {live.online === false && <strong>Queue needs the live server</strong>}
+          <p>{live.error}</p>
+        </div>
+      )}
+      {live.online === null && !live.error && <p role="status">Loading Queue…</p>}
+      {live.discarded && (
+        <p className="live-notice" role="status">
+          Item moved to Trash.{" "}
+          <a href={`${import.meta.env.BASE_URL}trash/?item=${live.discarded}`}>Open Trash</a>
+        </p>
+      )}
+      {live.online === true &&
+        !count &&
+        !filed &&
+        !session &&
+        !showCheck &&
+        !saved &&
+        !reviewId && (
+          <div className="panel empty viewing-empty">
+            <Icon name="stack" />
+            <strong>No items waiting.</strong>
+            <p>New expenses, questions and statements appear here while the agent works on them.</p>
+            <a className="button primary" href={`${import.meta.env.BASE_URL}add/`}>
+              Add an expense
+            </a>
+          </div>
+        )}
+      {!!(count || session || filed || showCheck || saved || reviewId) && (
+        <div
+          className="draft-workspace"
+          {...interaction}
+          data-open={!!(id || session || filed || check || reviewId)}
+        >
+          <section
+            className="panel draft-queue queue-table"
+            aria-label="Queue items"
+            onKeyDown={keys}
+          >
+            {groups.map((group) => {
+              const sessions = statements.filter((s) => statementGroup(s) === group.name),
+                totals: Record<string, number> = {};
+              for (const d of group.items) {
+                if (d.state === "added" && d.receipt_reading) continue;
+                const a = typedAmount(d);
+                if (a) totals[a.currency] = (totals[a.currency] || 0) + a.amount;
+              }
+              const reviewItems = [...reviewGroups].filter(
+                ([, findings]) =>
+                  group.name ===
+                  (findings.every((finding) => finding.followup === "waiting")
+                    ? "In progress"
+                    : "Needs you"),
+              );
+              const checkRow = group.name === "Needs you" && ledgerItem,
+                n = group.items.length + sessions.length + reviewItems.length + (checkRow ? 1 : 0);
+              return (
+                <section key={group.name} aria-label={group.name}>
+                  <h2 className="queue-heading">
+                    <strong>{group.name}</strong>
+                    <span>
+                      {n} {n === 1 ? "item" : "items"}
+                      {Object.entries(totals).map(([code, total]) => ` · ${money(total, code)}`)}
+                    </span>
+                  </h2>
+                  <ul>
+                    {reviewItems.map(([key, findings]) => {
+                      const item = findings[0],
+                        entry = reviewEntryDetails(item);
+                      return (
+                        <li key={key}>
+                          <a
+                            className="draft-row"
+                            href={issueHref(item.id)}
+                            aria-current={
+                              reviewId && selectedReview.current.key === key ? "true" : undefined
+                            }
+                          >
+                            <span className="queue-row-copy">
+                              <strong>{reviewItemTitle(item)}</strong>
+                              {entry && <span className="live-hint">{entry}</span>}
+                              <span className="live-hint">
+                                {findings.some((finding) => finding.followup === "failed")
+                                  ? REVIEW_REPLY_FAILED
+                                  : findings.length > 1
+                                    ? plural(findings.length, "finding")
+                                    : item.followup === "waiting"
+                                      ? "Waiting for the reviewer"
+                                      : item.first_raised
+                                        ? "Raised before"
+                                        : item.finding_title ||
+                                          (item.kind === "review-issue"
+                                            ? "Weekly review"
+                                            : item.title
+                                              ? null
+                                              : item.note)}
+                              </span>
+                            </span>
+                          </a>
+                        </li>
+                      );
+                    })}
+                    {checkRow && (
+                      <li key="ledger-check">
+                        <a
+                          className="draft-row"
+                          aria-current={showCheck ? "true" : undefined}
+                          href={LEDGER_CHECK_HREF}
+                        >
+                          <span className="queue-row-copy">
+                            <strong>Ledger check</strong>
+                            <span className="live-hint">
+                              <span className="draft-status state-failed">Problem</span> ·{" "}
+                              {ledgerItem.title}
+                            </span>
+                          </span>
+                          <span className="queue-amount">—</span>
+                        </a>
+                      </li>
+                    )}
+                    {group.items.map((d, i) => {
+                      const a = typedAmount(d),
+                        rank = group.items
+                          .slice(0, i)
+                          .filter((item) => item.state === "queued").length,
+                        ordinal =
+                          rank === 0
+                            ? "Next"
+                            : rank === 1
+                              ? "2nd"
+                              : rank === 2
+                                ? "3rd"
+                                : `${rank + 1}th`,
+                        tag =
+                          d.ledger_fix?.state === "resolved"
+                            ? "Resolved"
+                            : d.receipt_reading?.state === "failed"
+                              ? "Failed"
+                              : d.state === "queued"
+                                ? ordinal
+                                : draftStatus(d);
+                      return (
+                        <li key={d.id}>
+                          <a
+                            className="draft-row"
+                            aria-current={selected?.id === d.id ? "true" : undefined}
+                            href={`${import.meta.env.BASE_URL}queue/?draft=${d.id}`}
+                          >
+                            <span className="queue-row-copy">
+                              <strong>{draftTitle(d)}</strong>
+                              <span className="live-hint">
+                                <span
+                                  className={`draft-status state-${d.ledger_fix?.state === "resolved" ? "added" : d.receipt_reading?.state === "failed" ? "failed" : d.receipt_reading?.state === "question" ? "question" : d.state}`}
+                                >
+                                  {tag}
+                                </span>{" "}
+                                · {formatTimestamp(d.client_time || d.saved_at || d.created_at)}
+                                {d.files.length ? ` · ${plural(d.files.length, "file")}` : ""}
+                              </span>
+                            </span>
+                            <span className="queue-amount">
+                              {a ? money(a.amount, a.currency) : "—"}
+                            </span>
+                          </a>
+                        </li>
+                      );
+                    })}
+                    {sessions.map((s) => (
+                      <li key={s.id}>
+                        <a className="draft-row" href={statementHref(s.id)}>
+                          <span className="queue-row-copy">
+                            <strong>{s.original_name}</strong>
+                            <span className="live-hint">
+                              <span className={`draft-status state-${statementTag(s)[1]}`}>
+                                {statementTag(s)[0]}
+                              </span>{" "}
+                              · Statement · {formatTimestamp(s.created_at)}
+                            </span>
+                          </span>
+                          <span className="queue-amount">—</span>
+                        </a>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              );
+            })}
+          </section>
+          <div className="draft-detail-wrap" ref={details}>
+            {reviewId ? (
+              <ReviewIssue
+                key={reviewId}
+                id={reviewId}
+                items={reviewItemsForDetail}
+                held={reviewGroups.get(selectedReview.current.key) || []}
+                revision={live.review?.revision}
+                onChange={async () => {
+                  release();
+                  await live.refresh();
+                }}
+                onClose={() => setReviewId("")}
+                onSettled={settleFindings}
+                returned={reviewSaved === "1"}
+              />
+            ) : showCheck && live.ledgerCheck ? (
+              <LedgerCheckDetail
+                status={live.ledgerCheck}
+                onChange={async () => {
+                  release();
+                  await live.refresh();
+                }}
+              />
+            ) : session || filed ? (
+              <StatementDetail initialId={session} onChange={statementChanged} />
+            ) : selected ? (
+              <DraftDetail
+                key={selected.id}
+                draft={selected}
+                progressPoll={live.drafts}
+                initialEditing={edit === "1" && !!selected.ledger_fix}
+                onAction={async () => {
+                  release();
+                  await live.refresh();
+                }}
+                onClose={async () => {
+                  if (back === `${import.meta.env.BASE_URL}queue/?check=ledger`) {
+                    window.location.assign(back);
+                    return;
+                  }
+                  setId("");
+                  if (item) {
+                    const url = new URL(location.href);
+                    url.searchParams.delete("item");
+                    history.replaceState({}, "", url);
+                    window.dispatchEvent(new Event("ledger-navigate"));
+                  }
+                  release();
+                  await live.refresh();
+                }}
+                onDiscard={async (id, token) => {
+                  await live.discard(id, token);
+                  release();
+                }}
+                blocked={agentBlocked(live.agent)}
+              />
+            ) : (
+              <article className="panel draft-detail queue-choose">
+                <div className="panel-body">
+                  <h2>Choose an item</h2>
+                  <p>Select an item in Queue to see its details.</p>
+                </div>
+              </article>
+            )}
+          </div>
+        </div>
+      )}
+    </section>
+  );
 }

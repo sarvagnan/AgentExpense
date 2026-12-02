@@ -6,6 +6,7 @@ store snapshot, checks runtime pins and the family's checks on the inspected pla
 just before the native write, and applies with the GIL released; SQLite is the final
 judge. A save is found again by its intake key: the key is the receipt's request hash.
 """
+
 from contextlib import ExitStack, contextmanager
 from functools import cached_property
 import logging
@@ -20,15 +21,40 @@ from write_format2 import WriteRefusal, plan_format2
 
 # Complete user actions that save on format 3. Every other action refuses in its route
 # before any side effect, and its queued items stay pending (`supported`).
-ACTIONS = frozenset({'rename', 'time-limits', 'first-run', 'currency', 'add-account', 'weekly-schedule'})
+ACTIONS = frozenset(
+    {"rename", "time-limits", "first-run", "currency", "add-account", "weekly-schedule"}
+)
 # Every user action that saves. Activation waits until ACTIONS covers them all.
-ALL_ACTIONS = ACTIONS | frozenset({
-    'add', 'hand-add', 'usual', 'bill', 'ledger-fix', 'continue', 'outcome', 'edit', 'receipt-details',
-    'cancel-edit', 'delete', 'restore', 'remove', 'queue-discard', 'queue-restore', 'retention-sweep',
-    'time-limits-cleanup', 'rules', 'statement-apply',
-    'review-action', 'keep', 'owner-message', 'reviewer-turn', 'weekly-review', 'attribute',
-})
-NEEDS_WRITER = 'This operation needs a format 3 writer.'
+ALL_ACTIONS = ACTIONS | frozenset(
+    {
+        "add",
+        "hand-add",
+        "usual",
+        "bill",
+        "ledger-fix",
+        "continue",
+        "outcome",
+        "edit",
+        "receipt-details",
+        "cancel-edit",
+        "delete",
+        "restore",
+        "remove",
+        "queue-discard",
+        "queue-restore",
+        "retention-sweep",
+        "time-limits-cleanup",
+        "rules",
+        "statement-apply",
+        "review-action",
+        "keep",
+        "owner-message",
+        "reviewer-turn",
+        "weekly-review",
+        "attribute",
+    }
+)
+NEEDS_WRITER = "This operation needs a format 3 writer."
 
 
 class StoreBusy(LedgerBusy):
@@ -51,9 +77,11 @@ def revision(root, format3=None):
         format3 = sqlite_identity(root) is not None
     if format3:
         from format3_store import revision as store_revision
+
         return store_revision(root)
     from audit_changes import identity
-    return identity(root, 'main')['commit']
+
+    return identity(root, "main")["commit"]
 
 
 _thread = local()
@@ -61,12 +89,13 @@ _thread = local()
 
 def store(root):
     """This thread's validated handle (the worker keeps one), or a new connection."""
-    if (root / ACTIVATION / 'update').exists():
-        raise ValueError('The ledger is in maintenance during a release update.')
-    cached = getattr(_thread, 'backend', None)
+    if (root / ACTIVATION / "update").exists():
+        raise ValueError("The ledger is in maintenance during a release update.")
+    cached = getattr(_thread, "backend", None)
     if cached and cached[0] == root:
         return cached[1]
     from format3_store import connect
+
     return connect(root)
 
 
@@ -76,6 +105,7 @@ def retain(root, handle):
 
 class Pins:
     """Runtime inputs outside the store domains, read again just before the write."""
+
     def __init__(self):
         self.reads = {}
 
@@ -86,7 +116,10 @@ class Pins:
         for read, expected in self.reads.values():
             if read() != expected:
                 from agentexpense_core import WriteConflict
-                raise WriteConflict('The ledger changed before the write could be applied.')
+
+                raise WriteConflict(
+                    "The ledger changed before the write could be applied."
+                )
 
 
 class LedgerWriter:
@@ -112,9 +145,9 @@ class LedgerWriter:
 
 def receipt_result(row):
     """The saved result with the revision of its own native change."""
-    result = dict(row['result'])
-    if row['kind'] == 'format3':
-        result['commit_id'] = f"{row['incarnation']}-{row['change_number']:020}"
+    result = dict(row["result"])
+    if row["kind"] == "format3":
+        result["commit_id"] = f"{row['incarnation']}-{row['change_number']:020}"
     return result
 
 
@@ -138,19 +171,27 @@ class Session:
         if paths not in self._snapshots:
             if paths and () in self._snapshots:
                 versions, documents = self._snapshots[()]
-                documents = {path: documents[path] for path in paths if path in documents}
+                documents = {
+                    path: documents[path] for path in paths if path in documents
+                }
             else:
-                versions, documents = self._read_snapshot(list(paths) if paths else None)
+                versions, documents = self._read_snapshot(
+                    list(paths) if paths else None
+                )
             self._snapshots[paths] = versions, documents
         return self._snapshots[paths]
 
     def _read_snapshot(self, paths):
-        versions, documents, data_version = self.store.snapshot(paths, include_data_version=True)
+        versions, documents, data_version = self.store.snapshot(
+            paths, include_data_version=True
+        )
         if self._versions is not None and (
-            self._versions['ledger'] != versions['ledger'] or self._data_version != data_version
+            self._versions["ledger"] != versions["ledger"]
+            or self._data_version != data_version
         ):
             from agentexpense_core import WriteConflict
-            raise WriteConflict('The ledger changed before the write could be applied.')
+
+            raise WriteConflict("The ledger changed before the write could be applied.")
         self._versions, self._data_version = versions, data_version
         return versions, documents
 
@@ -165,11 +206,21 @@ class Session:
         if self.format3:
             return self.snapshot(*paths)[1]
         from store import load
-        documents = {path.relative_to(self.ledger).as_posix(): value for path, value in load(self.ledger).items()}
-        return {path: documents[path] for path in paths if path in documents} if paths else documents
+
+        documents = {
+            path.relative_to(self.ledger).as_posix(): value
+            for path, value in load(self.ledger).items()
+        }
+        return (
+            {path: documents[path] for path in paths if path in documents}
+            if paths
+            else documents
+        )
 
     def absolute_documents(self, *paths):
-        return {self.ledger / path: value for path, value in self.documents(*paths).items()}
+        return {
+            self.ledger / path: value for path, value in self.documents(*paths).items()
+        }
 
     def export(self):
         """The session revision as format 2 files, leased until the session ends (format 2: the root)."""
@@ -177,23 +228,34 @@ class Session:
             return self.ledger
         if self._export is None:
             from format3_store import pinned_export
-            self._export = self.leases.enter_context(pinned_export(self.ledger, self.revision))
+
+            self._export = self.leases.enter_context(
+                pinned_export(self.ledger, self.revision)
+            )
         return self._export
 
-    def prior(self, operation, key, *, mismatch='This operation id was used for a different action'):
+    def prior(
+        self,
+        operation,
+        key,
+        *,
+        mismatch="This operation id was used for a different action",
+    ):
         """Format 3's one replay predicate: the saved result for (operation, key), None, or a refusal.
 
         Native receipts record the intake key; imported receipts keep the format 2 request hash,
         which is the same body digest for the families that use one."""
         rows = self.store.receipts(operation)
         for row in rows:
-            if key is not None and row['request_hash'] == key:
+            if key is not None and row["request_hash"] == key:
                 return receipt_result(row)
         if rows:
             raise ValueError(mismatch)
         return None
 
-    def plan(self, family, command, snapshot, context, *, key, read_versions=None, checks=()):
+    def plan(
+        self, family, command, snapshot, context, *, key, read_versions=None, checks=()
+    ):
         """Plan eagerly (a refusal raises WriteRefusal here) and return the apply callable.
 
         Format 3 calls `apply()`; format 2 passes its checked persist callback as today."""
@@ -209,11 +271,14 @@ class Session:
 
         def apply(_persist_format2=None):
             from agentexpense_core import EvidenceBusy
+
             observe_commit = commit_observer.get()
             started, fresh = time.perf_counter(), False
             try:
                 # The receipt with the revision of its own change, also when this replays an earlier save.
-                saved, fresh = plan.apply_format3(self.store, key, before_apply, data_version)
+                saved, fresh = plan.apply_format3(
+                    self.store, key, before_apply, data_version
+                )
             except Exception as exc:
                 # Look for the receipt before classifying the error: a receipt means the save committed.
                 try:
@@ -229,7 +294,8 @@ class Session:
                 if observe_commit is not None:
                     observe_commit(started, fresh)
             # A fresh save is the current revision; a replay or recovered receipt asks for the current one.
-            return self.committed(saved, current=saved['commit_id'] if fresh else None)
+            return self.committed(saved, current=saved["commit_id"] if fresh else None)
+
         return apply
 
     def compute(self, family, command, snapshot, context):
@@ -242,28 +308,43 @@ class Session:
         import json
         from store import _models, validate
 
-        manifest = self.documents('ledger.json')['ledger.json']
-        listed = manifest['extensions']
+        manifest = self.documents("ledger.json")["ledger.json"]
+        listed = manifest["extensions"]
         definitions = self.store.extension_definitions() if listed else {}
         if listed:
-            self._read_snapshot([])  # Keep the definitions on the manifest's snapshot pin.
+            self._read_snapshot(
+                []
+            )  # Keep the definitions on the manifest's snapshot pin.
         try:
-            texts = tuple(definitions[f'{"@" if name == "fuel" else ""}extensions/{name}.json'] for name in listed)
+            texts = tuple(
+                definitions[f"{'@' if name == 'fuel' else ''}extensions/{name}.json"]
+                for name in listed
+            )
         except KeyError as missing:
-            raise ValueError(f'The format 3 store is missing the extension definition {missing.args[0]}.') from None
-        return validate(documents, self.ledger, manifest=manifest, models=_models(json.dumps(listed), texts))
+            raise ValueError(
+                f"The format 3 store is missing the extension definition {missing.args[0]}."
+            ) from None
+        return validate(
+            documents,
+            self.ledger,
+            manifest=manifest,
+            models=_models(json.dumps(listed), texts),
+        )
 
     def _plan(self, family, command, snapshot, context):
         from agentexpense_core import plan_write
-        plan, refusal = plan_write(dict(family=family, command=command), snapshot, context)
+
+        plan, refusal = plan_write(
+            dict(family=family, command=command), snapshot, context
+        )
         if refusal:
             raise WriteRefusal(refusal)
-        return plan, context['operation_id']
+        return plan, context["operation_id"]
 
     def saved(self, operation, key):
         """The native receipt this writer recorded for (operation, key), with its commit."""
         for row in self.store.receipts(operation):
-            if row['kind'] == 'format3' and row['request_hash'] == key:
+            if row["kind"] == "format3" and row["request_hash"] == key:
                 return receipt_result(row)
         return None
 
@@ -276,10 +357,10 @@ class Session:
             try:
                 current = revision(self.ledger, True)
             except Exception:
-                current = result.get('commit_id')
+                current = result.get("commit_id")
         for hook in self.writer.post_commit:
             try:
                 result = hook(result, current)
             except Exception:
-                logging.getLogger(__name__).exception('A post-commit step was deferred')
+                logging.getLogger(__name__).exception("A post-commit step was deferred")
         return result

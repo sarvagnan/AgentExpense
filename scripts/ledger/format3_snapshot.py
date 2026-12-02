@@ -1,4 +1,5 @@
 """Publish verified offline SQLite copies and restore their financial state."""
+
 import argparse
 from contextlib import closing, contextmanager
 import fcntl
@@ -16,38 +17,51 @@ from format3_candidate import CandidateError, check_database
 from format3_store import Compatibility, connect
 from ledger_lock import ledger_lock
 from ledger_manifest import (
-    ACTIVATION, REVIEW_OBJECTS, SQLITE_DATABASE, app_version, module_settings, read_manifest, sqlite_identity,
+    ACTIVATION,
+    REVIEW_OBJECTS,
+    SQLITE_DATABASE,
+    app_version,
+    module_settings,
+    read_manifest,
+    sqlite_identity,
 )
 
-MANIFEST = 'snapshot-manifest.json'
-INPUTS = ('AGENTS.md', 'readers', 'checks', ACTIVATION + '/recovery')
-EVIDENCE = ('Bills', 'data/trash-files', REVIEW_OBJECTS)
-DASHBOARD_CHECKPOINT = 'dashboard-checkpoint.json'
+MANIFEST = "snapshot-manifest.json"
+INPUTS = ("AGENTS.md", "readers", "checks", ACTIVATION + "/recovery")
+EVIDENCE = ("Bills", "data/trash-files", REVIEW_OBJECTS)
+DASHBOARD_CHECKPOINT = "dashboard-checkpoint.json"
 
 
 def inventory(root):
     files = {}
-    for path in sorted(root.rglob('*')):
+    for path in sorted(root.rglob("*")):
         if path.is_symlink():
-            raise CandidateError('Snapshot inputs must not contain symbolic links')
+            raise CandidateError("Snapshot inputs must not contain symbolic links")
         if path.is_file() and path != root / MANIFEST:
-            files[path.relative_to(root).as_posix()] = dict(size=path.stat().st_size,
-                                                           sha256=Compatibility.file_sha256(path))
+            files[path.relative_to(root).as_posix()] = dict(
+                size=path.stat().st_size, sha256=Compatibility.file_sha256(path)
+            )
     return files
 
 
 def database_state(path):
-    with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro&immutable=1', uri=True)) as db:
+    with closing(
+        sqlite3.connect(path.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)
+    ) as db:
         check_database(db)
-        return list(db.execute('SELECT uuid,incarnation,change_number FROM ledger_state').fetchone())
+        return list(
+            db.execute(
+                "SELECT uuid,incarnation,change_number FROM ledger_state"
+            ).fetchone()
+        )
 
 
 @contextmanager
 def staging(destination):
-    prefix = '.agentexpense-snapshot-'
-    with (destination / (prefix + 'lock')).open('a+b') as lock:
+    prefix = ".agentexpense-snapshot-"
+    with (destination / (prefix + "lock")).open("a+b") as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-        for abandoned in destination.glob(prefix + '????????'):
+        for abandoned in destination.glob(prefix + "????????"):
             if abandoned.is_dir() and not abandoned.is_symlink():
                 shutil.rmtree(abandoned)
         with tempfile.TemporaryDirectory(prefix=prefix, dir=destination) as work:
@@ -66,20 +80,39 @@ def publish_snapshot(root, destination, *, release=False):
             elif source.is_file():
                 shutil.copy2(source, target, follow_symlinks=False)
         configuration = read_manifest(generation, check_format=False)
-        reference = module_settings(configuration)['history']['oldLedger']
-        older = (root / reference).resolve() if reference and not Path(reference).is_absolute() and not reference.startswith('~') else None
+        reference = module_settings(configuration)["history"]["oldLedger"]
+        older = (
+            (root / reference).resolve()
+            if reference
+            and not Path(reference).is_absolute()
+            and not reference.startswith("~")
+            else None
+        )
         if older and older.is_relative_to(root) and older.is_file():
             target = generation / older.relative_to(root)
             if not target.exists():
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(older, target)
-        if release and (record := root / 'drafts/data-refresh.json').is_file():
+        if release and (record := root / "drafts/data-refresh.json").is_file():
             shutil.copyfile(record, generation / DASHBOARD_CHECKPOINT)
         state = database_state(generation / SQLITE_DATABASE)
-        body = json.dumps(dict(format=3, state=state, application_version=app_version(),
-                               files=inventory(generation)), sort_keys=True).encode() + b'\n'
+        body = (
+            json.dumps(
+                dict(
+                    format=3,
+                    state=state,
+                    application_version=app_version(),
+                    files=inventory(generation),
+                ),
+                sort_keys=True,
+            ).encode()
+            + b"\n"
+        )
         import hashlib
-        final = destination / (generation.name + '-' + hashlib.sha256(body).hexdigest()[:16])
+
+        final = destination / (
+            generation.name + "-" + hashlib.sha256(body).hexdigest()[:16]
+        )
         if final.exists():
             verify_snapshot(final)
             return final
@@ -97,33 +130,43 @@ def publish_snapshot(root, destination, *, release=False):
 
 def verify_snapshot(snapshot):
     expected = json.loads((snapshot / MANIFEST).read_bytes())
-    if expected['format'] != 3 or expected['files'] != inventory(snapshot):
-        raise CandidateError('Snapshot manifest or file hashes differ')
+    if expected["format"] != 3 or expected["files"] != inventory(snapshot):
+        raise CandidateError("Snapshot manifest or file hashes differ")
     state = database_state(snapshot / SQLITE_DATABASE)
-    if expected['state'] != state or read_manifest(snapshot, check_format=False)['id'] != state[0]:
-        raise CandidateError('Snapshot identity differs')
-    with closing(sqlite3.connect((snapshot / SQLITE_DATABASE).resolve().as_uri() + '?mode=ro&immutable=1', uri=True)) as db:
-        for digest, size in db.execute('SELECT sha256,byte_size FROM review_objects'):
-            if expected['files'].get(f'{REVIEW_OBJECTS}/{digest}') != dict(size=size, sha256=digest):
-                raise CandidateError('Snapshot review evidence differs')
+    if (
+        expected["state"] != state
+        or read_manifest(snapshot, check_format=False)["id"] != state[0]
+    ):
+        raise CandidateError("Snapshot identity differs")
+    with closing(
+        sqlite3.connect(
+            (snapshot / SQLITE_DATABASE).resolve().as_uri() + "?mode=ro&immutable=1",
+            uri=True,
+        )
+    ) as db:
+        for digest, size in db.execute("SELECT sha256,byte_size FROM review_objects"):
+            if expected["files"].get(f"{REVIEW_OBJECTS}/{digest}") != dict(
+                size=size, sha256=digest
+            ):
+                raise CandidateError("Snapshot review evidence differs")
     return state
 
 
 def install_snapshot(snapshot, root, *, replacing=False):
     state = verify_snapshot(snapshot)
     private = root / ACTIVATION
-    pending = private / 'pending'
+    pending = private / "pending"
     if replacing:
-        if pending.exists() and pending.read_text() != 'restore\n':
-            raise CandidateError('Resolve the pending activation before restoring')
+        if pending.exists() and pending.read_text() != "restore\n":
+            raise CandidateError("Resolve the pending activation before restoring")
         if not pending.exists() and not sqlite_identity(root):
-            raise CandidateError('The update checkpoint requires a format 3 ledger')
-        if read_manifest(root, check_format=False).get('id') != state[0]:
-            raise CandidateError('The checkpoint belongs to another ledger')
+            raise CandidateError("The update checkpoint requires a format 3 ledger")
+        if read_manifest(root, check_format=False).get("id") != state[0]:
+            raise CandidateError("The checkpoint belongs to another ledger")
     private.mkdir(mode=0o700, exist_ok=True)
-    atomic_write(pending, b'restore\n')
+    atomic_write(pending, b"restore\n")
     sync(root)
-    with tempfile.TemporaryDirectory(prefix='.restore-', dir=private) as folder:
+    with tempfile.TemporaryDirectory(prefix=".restore-", dir=private) as folder:
         stage = Path(folder)
         db_path = stage / SQLITE_DATABASE
         shutil.copyfile(snapshot / SQLITE_DATABASE, db_path)
@@ -131,16 +174,20 @@ def install_snapshot(snapshot, root, *, replacing=False):
         with closing(sqlite3.connect(db_path)) as db, db:
             db.execute("UPDATE ledger_state SET incarnation=?", (str(uuid4()),))
             db.execute("DELETE FROM backup_pins")
-            db.execute("DELETE FROM evidence_operations WHERE state IN ('intent','switched')")
+            db.execute(
+                "DELETE FROM evidence_operations WHERE state IN ('intent','switched')"
+            )
         with closing(sqlite3.connect(db_path)) as db:
-            if db.execute('PRAGMA journal_mode=WAL').fetchone() != ('wal',):
-                raise CandidateError('Could not reopen the restored database in WAL mode')
+            if db.execute("PRAGMA journal_mode=WAL").fetchone() != ("wal",):
+                raise CandidateError(
+                    "Could not reopen the restored database in WAL mode"
+                )
         sync(db_path)
         for name in EVIDENCE:
             target = root / name
             source = snapshot / name
             if target.is_symlink() or target.parent.is_symlink():
-                raise CandidateError('Unsafe evidence destination')
+                raise CandidateError("Unsafe evidence destination")
             if target.exists():
                 shutil.rmtree(target)
                 sync(target.parent)
@@ -151,12 +198,15 @@ def install_snapshot(snapshot, root, *, replacing=False):
                 target.parent.mkdir(exist_ok=True, parents=True)
                 prepared.rename(target)
                 sync(target.parent)
-        for suffix in ('-wal', '-shm'):
+        for suffix in ("-wal", "-shm"):
             (root / (SQLITE_DATABASE + suffix)).unlink(missing_ok=True)
         db_path.replace(root / SQLITE_DATABASE)
-        atomic_write(root / 'ledger.json', (json.dumps(dict(format=3, id=state[0])) + '\n').encode())
+        atomic_write(
+            root / "ledger.json",
+            (json.dumps(dict(format=3, id=state[0])) + "\n").encode(),
+        )
         if replacing and (record := snapshot / DASHBOARD_CHECKPOINT).is_file():
-            atomic_write(root / 'drafts/data-refresh.json', record.read_bytes())
+            atomic_write(root / "drafts/data-refresh.json", record.read_bytes())
         smoke(root)
     pending.unlink()
     sync(private)
@@ -164,51 +214,71 @@ def install_snapshot(snapshot, root, *, replacing=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=('publish', 'publish-update', 'restore', 'restore-update', 'verify'))
-    parser.add_argument('--root', type=Path, required=True)
-    parser.add_argument('--destination', type=Path)
+    parser.add_argument(
+        "action",
+        choices=("publish", "publish-update", "restore", "restore-update", "verify"),
+    )
+    parser.add_argument("--root", type=Path, required=True)
+    parser.add_argument("--destination", type=Path)
     args = parser.parse_args()
-    if args.action == 'verify':
+    if args.action == "verify":
         print(smoke(args.root))
     elif args.destination is None:
-        parser.error('This operation requires --destination')
-    elif args.action == 'publish':
+        parser.error("This operation requires --destination")
+    elif args.action == "publish":
         with ledger_lock(args.root):
             print(publish_snapshot(args.root, args.destination))
-    elif args.action == 'publish-update':
+    elif args.action == "publish-update":
         with quiesced(args.root):
-            fence = args.root / ACTIVATION / 'update'
+            fence = args.root / ACTIVATION / "update"
             if fence.exists():
-                raise CandidateError('Finish the previous format 3 update first')
-            atomic_write(fence, b'Creating the release checkpoint\n')
+                raise CandidateError("Finish the previous format 3 update first")
+            atomic_write(fence, b"Creating the release checkpoint\n")
             try:
                 connect(args.root).drain_writer()
                 snapshot = publish_snapshot(args.root, args.destination, release=True)
-                atomic_write(fence, (str(snapshot.relative_to(args.root.resolve())) + '\n').encode())
+                atomic_write(
+                    fence,
+                    (str(snapshot.relative_to(args.root.resolve())) + "\n").encode(),
+                )
             except BaseException:
                 fence.unlink()
                 sync(fence.parent)
                 raise
             print(snapshot)
-    elif args.action == 'restore-update':
+    elif args.action == "restore-update":
         with quiesced(args.destination):
             install_snapshot(args.root, args.destination, replacing=True)
     else:
         final = args.destination.resolve()
         if final.exists():
-            parser.error('Restore requires a new destination')
+            parser.error("Restore requires a new destination")
         verify_snapshot(args.root)
-        with tempfile.TemporaryDirectory(prefix='.restore-format3-', dir=final.parent) as work:
-            root = Path(work) / 'ledger'
+        with tempfile.TemporaryDirectory(
+            prefix=".restore-format3-", dir=final.parent
+        ) as work:
+            root = Path(work) / "ledger"
             root.mkdir(mode=0o700)
             for source in args.root.iterdir():
                 name = source.name
-                if name in ('Bills', 'ledger.json', SQLITE_DATABASE, MANIFEST, 'ledger-format3.json',
-                            'expense_ledger.ledger', DASHBOARD_CHECKPOINT):
+                if name in (
+                    "Bills",
+                    "ledger.json",
+                    SQLITE_DATABASE,
+                    MANIFEST,
+                    "ledger-format3.json",
+                    "expense_ledger.ledger",
+                    DASHBOARD_CHECKPOINT,
+                ):
                     continue
                 if source.is_dir():
-                    shutil.copytree(source, root / name,
-                                    ignore=shutil.ignore_patterns('trash-files') if name == 'data' else None)
+                    shutil.copytree(
+                        source,
+                        root / name,
+                        ignore=shutil.ignore_patterns("trash-files")
+                        if name == "data"
+                        else None,
+                    )
                 elif source.is_file():
                     shutil.copy2(source, root / name)
             with quiesced(root):
@@ -218,5 +288,5 @@ def main():
             sync(final.parent)
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()

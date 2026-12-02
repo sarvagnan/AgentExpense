@@ -1,780 +1,3060 @@
-import {useInteractionSnapshot} from './live/interaction';
-import {showEntryChangedNotice} from '../scripts/edit-navigation.mjs';
-import {calendarDayAverage} from '../scripts/daily-average.mjs';
-import {lockModalPage,setPageNotice} from './ui';
-import {api as liveApi} from './live/api';
-import { SettingsDialog } from './settings-dialog';
-import { refreshUpdateStatus } from './live/update-notice';
-import { hasExtension, moduleSettings } from '../scripts/ledger-modules.mjs';
-import { ExtensionFacts } from './extensions';
-import { money as amountMoney, axisMoney } from './formatting';
-import {today, calendarMonths, formatTimestamp} from './date-time';
-import { reviewKeys } from '../scripts/account-metadata.mjs';
-import { useCallback, useContext, useEffect, useMemo, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, Fragment } from 'react';
-import { createPortal } from 'react-dom';
-import { dashboard as data, reloadData, review as reviewData, type DashboardData } from './data';
-import Review from './review/page';
-import {ReviewHistory} from './review/weekly-history';
-import {useReview} from './review/api';
-import Add from './live/add';
-import {clearFirstRunDone} from './first-run';
-import {useAnswerGuard} from './live/answers';
-import {useLiveFocus} from './live/focus';
-import Drafts from './live/drafts';
-import {LedgerCheckBanner} from './live/ledger-check';
-import Trash,{DeleteEntry,RetentionNotice} from './live/retention';
+import { useInteractionSnapshot } from "./live/interaction";
+import { showEntryChangedNotice } from "../scripts/edit-navigation.mjs";
+import { calendarDayAverage } from "../scripts/daily-average.mjs";
+import { lockModalPage, setPageNotice } from "./ui";
+import { api as liveApi } from "./live/api";
+import { SettingsDialog } from "./settings-dialog";
+import { refreshUpdateStatus } from "./live/update-notice";
+import { hasExtension, moduleSettings } from "../scripts/ledger-modules.mjs";
+import { ExtensionFacts } from "./extensions";
+import { money as amountMoney, axisMoney } from "./formatting";
+import { today, calendarMonths, formatTimestamp } from "./date-time";
+import { reviewKeys } from "../scripts/account-metadata.mjs";
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+  Fragment,
+} from "react";
+import { createPortal } from "react-dom";
+import { dashboard as data, reloadData, review as reviewData, type DashboardData } from "./data";
+import Review from "./review/page";
+import { ReviewHistory } from "./review/weekly-history";
+import { useReview } from "./review/api";
+import Add from "./live/add";
+import { clearFirstRunDone } from "./first-run";
+import { useAnswerGuard } from "./live/answers";
+import { useLiveFocus } from "./live/focus";
+import Drafts from "./live/drafts";
+import { LedgerCheckBanner } from "./live/ledger-check";
+import Trash, { DeleteEntry, RetentionNotice } from "./live/retention";
 setPageNotice(RetentionNotice);
-import { useDrafts } from './live/use-drafts';
-import {LiveDraftsContext} from './live/context';
-import ReceiptReading from './live/receipt-reading';
-import { subscribeData, dataVersion, dataStatus, retryDataRefresh as retryData } from './data';
+import { useDrafts } from "./live/use-drafts";
+import { LiveDraftsContext } from "./live/context";
+import ReceiptReading from "./live/receipt-reading";
+import { subscribeData, dataVersion, dataStatus, retryDataRefresh as retryData } from "./data";
 /** The published data snapshot's number; a view that memoizes ledger data depends on it. */
 const useDataVersion = () => useSyncExternalStore(subscribeData, dataVersion, dataVersion);
-import AccountSummary from './account-summary';
-import { displayAccountLabel, summarizeAccounts } from './account-labels';
-import { paymentSide } from './payment-side';
-import { commodityAmount } from '../scripts/formatting.mjs';
-import { niceScale, trendMonths } from './chart-scale';
-import { useEntryTextTooltip } from './entry-text-tooltip';
-import Forecast from './forecast';
-import { sortTransactions, type SortKey, type SortDirection } from './transaction-sort';
+import AccountSummary from "./account-summary";
+import { displayAccountLabel, summarizeAccounts } from "./account-labels";
+import { paymentSide } from "./payment-side";
+import { commodityAmount } from "../scripts/formatting.mjs";
+import { niceScale, trendMonths } from "./chart-scale";
+import { useEntryTextTooltip } from "./entry-text-tooltip";
+import Forecast from "./forecast";
+import { sortTransactions, type SortKey, type SortDirection } from "./transaction-sort";
 import {
-  EntryLink, entryUrl, useSlidingPane, useDocumentScrollLock, Delta, Dialog, Icon, MonthStepper, accountLabel, EvidenceName, evidenceKind, rowTitle, evidenceAction, hasSelectedText, breakable, isTyping, modalOpen, trapModalTab, useScrollMemory, useAppearance, evidenceHref, isFileReference, announce, copyAndAnnounce, useColumnWidths, usePaneWidth, useContextMenu, useWindowActivity, type MenuItem, PageHeader, PanelHeader, SearchField, compactMoney, copyText, dayLabel, dayShort, daysInMonth,
-  currencySymbol, moneyTotal, sumCurrencies, currencyOrder, money, monthLong, monthName, monthShort, plural, useEscape, useQueryState, useRowNavigation, type IconName,
-} from './ui';
+  EntryLink,
+  entryUrl,
+  useSlidingPane,
+  useDocumentScrollLock,
+  Delta,
+  Dialog,
+  Icon,
+  MonthStepper,
+  accountLabel,
+  EvidenceName,
+  evidenceKind,
+  rowTitle,
+  evidenceAction,
+  hasSelectedText,
+  breakable,
+  isTyping,
+  modalOpen,
+  trapModalTab,
+  useScrollMemory,
+  useAppearance,
+  evidenceHref,
+  isFileReference,
+  announce,
+  copyAndAnnounce,
+  useColumnWidths,
+  usePaneWidth,
+  useContextMenu,
+  useWindowActivity,
+  type MenuItem,
+  PageHeader,
+  PanelHeader,
+  SearchField,
+  compactMoney,
+  copyText,
+  dayLabel,
+  dayShort,
+  daysInMonth,
+  currencySymbol,
+  moneyTotal,
+  sumCurrencies,
+  currencyOrder,
+  money,
+  monthLong,
+  monthName,
+  monthShort,
+  plural,
+  useEscape,
+  useQueryState,
+  useRowNavigation,
+  type IconName,
+} from "./ui";
 
-export type View = 'explorer' | 'atlas' | 'journal' | 'forecast' | 'review' | 'accounts' | 'add' | 'queue' | 'trash';
-type Transaction = DashboardData['transactions'][number];
-type Month = DashboardData['months'][number];
+export type View =
+  | "explorer"
+  | "atlas"
+  | "journal"
+  | "forecast"
+  | "review"
+  | "accounts"
+  | "add"
+  | "queue"
+  | "trash";
+type Transaction = DashboardData["transactions"][number];
+type Month = DashboardData["months"][number];
 
-export const VIEWS: { id: View; label: string; href: string; icon: IconName; carriesMonth: boolean }[] = [
-  { id: 'add', label: 'Add', href: 'add/', icon: 'pencil', carriesMonth: false },
-  { id: 'queue', label: 'Queue', href: 'queue/', icon: 'stack', carriesMonth: false },
-  { id: 'review', label: 'Review', href: 'review/', icon: 'review', carriesMonth: false },
-  { id: 'explorer', label: 'Explorer', href: 'explorer/', icon: 'explorer', carriesMonth: true },
-  { id: 'atlas', label: 'Atlas', href: 'atlas/', icon: 'atlas', carriesMonth: true },
-  { id: 'journal', label: 'Journal', href: 'journal/', icon: 'journal', carriesMonth: true },
-  { id: 'forecast', label: 'Forecast', href: 'forecast/', icon: 'forecast', carriesMonth: false },
-  { id: 'accounts', label: 'Accounts', href: 'account-summary/', icon: 'accounts', carriesMonth: false },
+export const VIEWS: {
+  id: View;
+  label: string;
+  href: string;
+  icon: IconName;
+  carriesMonth: boolean;
+}[] = [
+  { id: "add", label: "Add", href: "add/", icon: "pencil", carriesMonth: false },
+  { id: "queue", label: "Queue", href: "queue/", icon: "stack", carriesMonth: false },
+  { id: "review", label: "Review", href: "review/", icon: "review", carriesMonth: false },
+  { id: "explorer", label: "Explorer", href: "explorer/", icon: "explorer", carriesMonth: true },
+  { id: "atlas", label: "Atlas", href: "atlas/", icon: "atlas", carriesMonth: true },
+  { id: "journal", label: "Journal", href: "journal/", icon: "journal", carriesMonth: true },
+  { id: "forecast", label: "Forecast", href: "forecast/", icon: "forecast", carriesMonth: false },
+  {
+    id: "accounts",
+    label: "Accounts",
+    href: "account-summary/",
+    icon: "accounts",
+    carriesMonth: false,
+  },
 ];
 
-const MONEY_IN = new Set(['Income', 'Refund', 'Reimbursement']);
+const MONEY_IN = new Set(["Income", "Refund", "Reimbursement"]);
 /** Expenses show plain; money coming in shows "+"; transfers and reimbursable purchases move money without spending it. */
-export function signedAmount(transaction: Pick<Transaction, 'kind' | 'amount'> & Partial<Pick<Transaction, 'currency'>>) {
-  return `${MONEY_IN.has(transaction.kind) ? '+' : ''}${commodityAmount(transaction.amount, transaction.currency)}`;
+export function signedAmount(
+  transaction: Pick<Transaction, "kind" | "amount"> & Partial<Pick<Transaction, "currency">>,
+) {
+  return `${MONEY_IN.has(transaction.kind) ? "+" : ""}${commodityAmount(transaction.amount, transaction.currency)}`;
 }
-const amountClass = (transaction: Pick<Transaction, 'kind'>) => MONEY_IN.has(transaction.kind) ? 'credit' : transaction.kind === 'Transfer' || transaction.kind === 'Reimbursable purchase' ? 'neutral-amount' : '';
+const amountClass = (transaction: Pick<Transaction, "kind">) =>
+  MONEY_IN.has(transaction.kind)
+    ? "credit"
+    : transaction.kind === "Transfer" || transaction.kind === "Reimbursable purchase"
+      ? "neutral-amount"
+      : "";
 const defaultMonth = () => today().slice(0, 7);
 const monthKeys = () => calendarMonths(data.months.map((month) => month.month));
-const journalMonthKeys = () => calendarMonths([...monthKeys(), ...data.transactions.filter(row => row.kind === 'Points').map(row => row.month)]);
+const journalMonthKeys = () =>
+  calendarMonths([
+    ...monthKeys(),
+    ...data.transactions.filter((row) => row.kind === "Points").map((row) => row.month),
+  ]);
 // An opening-only foreign account affects balances, not spending charts.
-const spendingMonths = () => data.months.filter(item => item.currency).filter(item => item.count > 0 || (!data.months.some(row => row.month === item.month && row.count > 0)
-  && item === (data.months.find(row => row.month === item.month && row.currency === data.meta.ledger.defaultCurrency) || data.months.find(row => row.month === item.month))));
+const spendingMonths = () =>
+  data.months
+    .filter((item) => item.currency)
+    .filter(
+      (item) =>
+        item.count > 0 ||
+        (!data.months.some((row) => row.month === item.month && row.count > 0) &&
+          item ===
+            (data.months.find(
+              (row) =>
+                row.month === item.month && row.currency === data.meta.ledger.defaultCurrency,
+            ) || data.months.find((row) => row.month === item.month))),
+    );
 const describe = (item: { description: string }) => item.description;
-const fullEntryText = (item: Transaction) => `${item.description}. ${item.category}. ${item.displayType}. ${signedAmount(item)}. Payment account: ${paymentSide(item).full}. From ${routeSide(item, -1).full}. To ${routeSide(item, 1).full}. ${item.status === 'Pending' ? 'Unclassified' : 'Cleared'}`;
-const searchText = (item: Transaction) => `${item.description} ${item.ledgerAccount} ${item.paymentAccount} ${item.paymentLabel} ${item.postings.map(p => `${p.account} ${p.label} ${displayAccountLabel(p.account)}`).join(' ')} ${item.amount.toFixed(2)}`;
+const fullEntryText = (item: Transaction) =>
+  `${item.description}. ${item.category}. ${item.displayType}. ${signedAmount(item)}. Payment account: ${paymentSide(item).full}. From ${routeSide(item, -1).full}. To ${routeSide(item, 1).full}. ${item.status === "Pending" ? "Unclassified" : "Cleared"}`;
+const searchText = (item: Transaction) =>
+  `${item.description} ${item.ledgerAccount} ${item.paymentAccount} ${item.paymentLabel} ${item.postings.map((p) => `${p.account} ${p.label} ${displayAccountLabel(p.account)}`).join(" ")} ${item.amount.toFixed(2)}`;
 /** What ⌘C copies for a selected entry: one tab-separated line. */
-const copyLine = (item: Transaction) => [dayLabel(item.date), item.description, signedAmount(item), item.ledgerAccount].join('\t');
+const copyLine = (item: Transaction) =>
+  [dayLabel(item.date), item.description, signedAmount(item), item.ledgerAccount].join("\t");
 /** Opens another view through the app's own link handling, so the page doesn't reload. */
 export function navigate(path: string) {
-  const link = document.createElement('a');
+  const link = document.createElement("a");
   link.href = `${import.meta.env.BASE_URL}${path}`;
-  document.body.append(link); link.click(); link.remove();
+  document.body.append(link);
+  link.click();
+  link.remove();
 }
 /** Context menu commands for a ledger entry. */
-export function entryMenu(item: Transaction, showDetails: () => void, other: 'explorer' | 'journal' | null, month: string): MenuItem[] {
+export function entryMenu(
+  item: Transaction,
+  showDetails: () => void,
+  other: "explorer" | "journal" | null,
+  month: string,
+): MenuItem[] {
   const evidence = item.sources.find(isFileReference);
   const href = item.sources.map(evidenceHref).find(Boolean);
   return [
-    { label: 'Show Details', action: showDetails },
-    { label: 'Open in New Tab', action: () => window.open(entryUrl(item.id), '_blank', 'noopener') },
-    { label: 'Open Evidence', action: () => window.open(href!, '_blank', 'noopener'), disabled: !href },
-    ...(other ? [{ label: other === 'journal' ? 'Show in Journal' : 'Show in Explorer', action: () => navigate(`${other}/?month=${month}&entry=${item.id}`) }] : []),
-    'separator',
-    { label: 'Copy Entry Link', action: () => copyAndAnnounce(entryUrl(item.id), 'entry link') },
-    { label: 'Copy Description', action: () => copyAndAnnounce(item.description, 'description') },
-    { label: 'Copy Amount', action: () => copyAndAnnounce(item.amount.toFixed(item.kind === 'Points' ? 0 : 2), 'amount') },
-    { label: 'Copy Ledger Account', action: () => copyAndAnnounce(item.ledgerAccount, 'ledger account') },
-    { label: 'Copy Evidence Path', action: () => copyAndAnnounce(evidence || '', 'evidence path'), disabled: !evidence },
+    { label: "Show Details", action: showDetails },
+    {
+      label: "Open in New Tab",
+      action: () => window.open(entryUrl(item.id), "_blank", "noopener"),
+    },
+    {
+      label: "Open Evidence",
+      action: () => window.open(href!, "_blank", "noopener"),
+      disabled: !href,
+    },
+    ...(other
+      ? [
+          {
+            label: other === "journal" ? "Show in Journal" : "Show in Explorer",
+            action: () => navigate(`${other}/?month=${month}&entry=${item.id}`),
+          },
+        ]
+      : []),
+    "separator",
+    { label: "Copy Entry Link", action: () => copyAndAnnounce(entryUrl(item.id), "entry link") },
+    { label: "Copy Description", action: () => copyAndAnnounce(item.description, "description") },
+    {
+      label: "Copy Amount",
+      action: () => copyAndAnnounce(item.amount.toFixed(item.kind === "Points" ? 0 : 2), "amount"),
+    },
+    {
+      label: "Copy Ledger Account",
+      action: () => copyAndAnnounce(item.ledgerAccount, "ledger account"),
+    },
+    {
+      label: "Copy Evidence Path",
+      action: () => copyAndAnnounce(evidence || "", "evidence path"),
+      disabled: !evidence,
+    },
   ];
 }
 const isMonth = (value: string) => monthKeys().includes(value);
 
 const SHORTCUTS: [string, [string, string][]][] = [
-  ['Everywhere', [['⌥⌘F', 'Search this view'], ['Esc', 'Close details, a menu or a dialog; clear a search field'], ['Tab', 'Move between controls (turn on Keyboard navigation in System Settings to reach every control)']]],
-  ['Explorer and Journal', [['[  ]', 'Previous or next month']]],
-  ['Entry links in Explorer, Journal and Accounts', [['⌘/Ctrl-click', 'Open the entry in a new tab (middle-click also works)']]],
-  ['Lists of entries and accounts', [['↑  ↓', 'Previous or next entry; open details follow'], ['Home  End', 'First or last entry'], ['A–Z', 'Jump to an entry by its first letters'], ['Return  Space', 'Show the entry’s details'], ['⇧F10', 'Show the entry’s commands (or Control-click it)']]],
-  ['Calendar, Atlas and month buttons', [['←  →  ↑  ↓', 'Move between days or months']]],
-  ['Forecast chart', [['←  →', 'Move between days (click, tap or Tab to the chart first)'], ['Home  End', 'First or last day'], ['Esc', 'Hide the tooltip; focus and the selected day stay on the chart']]],
-  ['Investment value charts', [['←  →', 'Move between NAV dates (click, tap or Tab to the chart first)'], ['Home  End', 'First or last NAV date'], ['Esc', 'Hide the tooltip; focus and the selected date stay on the chart']]],
+  [
+    "Everywhere",
+    [
+      ["⌥⌘F", "Search this view"],
+      ["Esc", "Close details, a menu or a dialog; clear a search field"],
+      [
+        "Tab",
+        "Move between controls (turn on Keyboard navigation in System Settings to reach every control)",
+      ],
+    ],
+  ],
+  ["Explorer and Journal", [["[  ]", "Previous or next month"]]],
+  [
+    "Entry links in Explorer, Journal and Accounts",
+    [["⌘/Ctrl-click", "Open the entry in a new tab (middle-click also works)"]],
+  ],
+  [
+    "Lists of entries and accounts",
+    [
+      ["↑  ↓", "Previous or next entry; open details follow"],
+      ["Home  End", "First or last entry"],
+      ["A–Z", "Jump to an entry by its first letters"],
+      ["Return  Space", "Show the entry’s details"],
+      ["⇧F10", "Show the entry’s commands (or Control-click it)"],
+    ],
+  ],
+  ["Calendar, Atlas and month buttons", [["←  →  ↑  ↓", "Move between days or months"]]],
+  [
+    "Forecast chart",
+    [
+      ["←  →", "Move between days (click, tap or Tab to the chart first)"],
+      ["Home  End", "First or last day"],
+      ["Esc", "Hide the tooltip; focus and the selected day stay on the chart"],
+    ],
+  ],
+  [
+    "Investment value charts",
+    [
+      ["←  →", "Move between NAV dates (click, tap or Tab to the chart first)"],
+      ["Home  End", "First or last NAV date"],
+      ["Esc", "Hide the tooltip; focus and the selected date stay on the chart"],
+    ],
+  ],
 ];
 const VIEW_GUIDE: [string, string][] = [
-  ['Explorer', 'One month: what was spent, by day and by category, and every ledger entry with its postings and evidence. On phones, More month figures expands the average, expense count and largest expense below Spent.'],
-  ['Atlas', 'Twelve months of daily spending side by side; choose a month for its busiest days and latest entries. Up/Down follows the visible card rows as the grid changes width.'],
-  ['Journal', 'Every entry of a month by day, with the day’s net expenses and where each payment came from and went.'],
-  ['Forecast', 'This month so far, then recurring commitments and the usual variable spending to month end, against earlier months.'],
-  ['Accounts', 'Balances on any date, each account’s history, and the entries that moved it. Investments opens the portfolio: mutual funds at the latest NAV on or before that date, with cost and unrealised gain; other investments at contributions. Click, tap or use the value chart’s arrow keys to inspect NAV dates. On phones, Choose account switches accounts and More account context expands the totals and full account list.'],
-  ['Review', 'Check the evidence → choose an account → Resolve. Decisions are saved to the ledger. Unsent work is kept in this browser; Export decisions backs it up.'],
-  ['Appearance', 'The appearance toggle in the sidebar, or Views on phones, switches between Light and Dark. Your first visit starts with the system appearance; your choice is remembered across reloads and tabs.'],
+  [
+    "Explorer",
+    "One month: what was spent, by day and by category, and every ledger entry with its postings and evidence. On phones, More month figures expands the average, expense count and largest expense below Spent.",
+  ],
+  [
+    "Atlas",
+    "Twelve months of daily spending side by side; choose a month for its busiest days and latest entries. Up/Down follows the visible card rows as the grid changes width.",
+  ],
+  [
+    "Journal",
+    "Every entry of a month by day, with the day’s net expenses and where each payment came from and went.",
+  ],
+  [
+    "Forecast",
+    "This month so far, then recurring commitments and the usual variable spending to month end, against earlier months.",
+  ],
+  [
+    "Accounts",
+    "Balances on any date, each account’s history, and the entries that moved it. Investments opens the portfolio: mutual funds at the latest NAV on or before that date, with cost and unrealised gain; other investments at contributions. Click, tap or use the value chart’s arrow keys to inspect NAV dates. On phones, Choose account switches accounts and More account context expands the totals and full account list.",
+  ],
+  [
+    "Review",
+    "Check the evidence → choose an account → Resolve. Decisions are saved to the ledger. Unsent work is kept in this browser; Export decisions backs it up.",
+  ],
+  [
+    "Appearance",
+    "The appearance toggle in the sidebar, or Views on phones, switches between Light and Dark. Your first visit starts with the system appearance; your choice is remembered across reloads and tabs.",
+  ],
 ];
 function HelpDialog({ onClose }: { onClose: () => void }) {
-  return <Dialog title="Help" subtitle="What each view is for, and its keyboard shortcuts" labelId="help-title" onClose={onClose}>
-    <div className="help" tabIndex={0} aria-label="Help">
-      <section><h3>Views</h3><dl className="help-views">{VIEW_GUIDE.map(([view, text]) => <div key={view}><dt>{view}</dt><dd>{view === 'Accounts' && moduleSettings(data.meta.ledger).investments === false ? 'Balances on any date, each account’s history, and the entries that moved it.' : view === 'Accounts' && !data.prices.length ? 'Balances on any date, each account’s history, and investments at recorded cost. Add recorded prices for market values.' : text}</dd></div>)}</dl></section>
-      <section className="help-review"><h3>Review</h3>
-        <details><summary>Backup and moving browsers</summary><p>Export decisions saves a version-2 backup. Import previews its valid, changed and unknown entries before saving valid decisions to the ledger.</p></details>
-        <details><summary>Multiple tabs</summary><p>Every device reads the same ledger queue and count. If another device changes an entry, reload and check it before applying your decision.</p></details>
-        <details><summary>Recovery</summary><p>Unsent edits and failed requests remain in this browser. Resume or discard edits, or retry the saved request. Changes are recorded in Change history.</p></details>
-        {hasExtension(data.meta.ledger, 'fuel') && <details><summary>Fuel Log</summary><p>Open Fuel Log while reviewing an entry to compare its payment and readings. Numbered Entry links open the confirmed ledger entries in a new tab.</p></details>}
-      </section>
-      <section><h3>Keyboard shortcuts</h3><div className="shortcuts">{SHORTCUTS.filter(([group]) => group !== 'Investment value charts' || (moduleSettings(data.meta.ledger).investments !== false && data.prices.length > 0)).map(([group, items]) => <section key={group}><h4>{group}</h4><dl>{items.map(([keys, action]) => <div key={keys}><dt><kbd>{keys}</kbd></dt><dd>{action}</dd></div>)}</dl></section>)}</div>
-        <p className="help-note">In entry details, ↑/↓ or Previous/Next steps through the list. The title, amount and tools stay visible above the scrolling detail body. Esc, Close, or the dimmed page exits. Tab stays inside until you close it. The page behind stays still and returns to its exact scroll position on close.</p>
-        <p className="help-note">Entry titles are links: click for details or ⌘/Ctrl-click or middle-click for a new tab. Drag the title to copy the entry to another app; title links include its URL. Select text in other cells to copy just that part. Right-click anywhere on a row for its commands; Shift+right-click opens the browser’s menu.</p>
-        <p className="help-note">Show All clears Explorer filters. Clear Search in Journal and Accounts keeps other filters. Explorer’s matching subtotal excludes transfers; the month summary shows the whole month.</p>
-        <p className="help-note">Right-click a column heading for Reset Column Widths. Browser shortcuts still work, including ⌘F. If data cannot load, use Retry; Details explains the problem. A successful Retry focuses the loaded view’s heading.</p></section>
-    </div>
-  </Dialog>;
+  return (
+    <Dialog
+      title="Help"
+      subtitle="What each view is for, and its keyboard shortcuts"
+      labelId="help-title"
+      onClose={onClose}
+    >
+      <div className="help" tabIndex={0} aria-label="Help">
+        <section>
+          <h3>Views</h3>
+          <dl className="help-views">
+            {VIEW_GUIDE.map(([view, text]) => (
+              <div key={view}>
+                <dt>{view}</dt>
+                <dd>
+                  {view === "Accounts" && moduleSettings(data.meta.ledger).investments === false
+                    ? "Balances on any date, each account’s history, and the entries that moved it."
+                    : view === "Accounts" && !data.prices.length
+                      ? "Balances on any date, each account’s history, and investments at recorded cost. Add recorded prices for market values."
+                      : text}
+                </dd>
+              </div>
+            ))}
+          </dl>
+        </section>
+        <section className="help-review">
+          <h3>Review</h3>
+          <details>
+            <summary>Backup and moving browsers</summary>
+            <p>
+              Export decisions saves a version-2 backup. Import previews its valid, changed and
+              unknown entries before saving valid decisions to the ledger.
+            </p>
+          </details>
+          <details>
+            <summary>Multiple tabs</summary>
+            <p>
+              Every device reads the same ledger queue and count. If another device changes an
+              entry, reload and check it before applying your decision.
+            </p>
+          </details>
+          <details>
+            <summary>Recovery</summary>
+            <p>
+              Unsent edits and failed requests remain in this browser. Resume or discard edits, or
+              retry the saved request. Changes are recorded in Change history.
+            </p>
+          </details>
+          {hasExtension(data.meta.ledger, "fuel") && (
+            <details>
+              <summary>Fuel Log</summary>
+              <p>
+                Open Fuel Log while reviewing an entry to compare its payment and readings. Numbered
+                Entry links open the confirmed ledger entries in a new tab.
+              </p>
+            </details>
+          )}
+        </section>
+        <section>
+          <h3>Keyboard shortcuts</h3>
+          <div className="shortcuts">
+            {SHORTCUTS.filter(
+              ([group]) =>
+                group !== "Investment value charts" ||
+                (moduleSettings(data.meta.ledger).investments !== false && data.prices.length > 0),
+            ).map(([group, items]) => (
+              <section key={group}>
+                <h4>{group}</h4>
+                <dl>
+                  {items.map(([keys, action]) => (
+                    <div key={keys}>
+                      <dt>
+                        <kbd>{keys}</kbd>
+                      </dt>
+                      <dd>{action}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </section>
+            ))}
+          </div>
+          <p className="help-note">
+            In entry details, ↑/↓ or Previous/Next steps through the list. The title, amount and
+            tools stay visible above the scrolling detail body. Esc, Close, or the dimmed page
+            exits. Tab stays inside until you close it. The page behind stays still and returns to
+            its exact scroll position on close.
+          </p>
+          <p className="help-note">
+            Entry titles are links: click for details or ⌘/Ctrl-click or middle-click for a new tab.
+            Drag the title to copy the entry to another app; title links include its URL. Select
+            text in other cells to copy just that part. Right-click anywhere on a row for its
+            commands; Shift+right-click opens the browser’s menu.
+          </p>
+          <p className="help-note">
+            Show All clears Explorer filters. Clear Search in Journal and Accounts keeps other
+            filters. Explorer’s matching subtotal excludes transfers; the month summary shows the
+            whole month.
+          </p>
+          <p className="help-note">
+            Right-click a column heading for Reset Column Widths. Browser shortcuts still work,
+            including ⌘F. If data cannot load, use Retry; Details explains the problem. A successful
+            Retry focuses the loaded view’s heading.
+          </p>
+        </section>
+      </div>
+    </Dialog>
+  );
 }
-
-
 
 function DataBuilt() {
   // The time never breaks inside itself ("AM" alone on a line); it moves whole to the next line.
-  return <p className="data-built">Data built <span className="data-built-time">{formatTimestamp(data.meta.generatedAt)}</span></p>;
+  return (
+    <p className="data-built">
+      Data built <span className="data-built-time">{formatTimestamp(data.meta.generatedAt)}</span>
+    </p>
+  );
 }
 
-function Identity({onSettings}: {onSettings:()=>void}) {
+function Identity({ onSettings }: { onSettings: () => void }) {
   // Hold the pointer target through activation, not through restored keyboard focus.
-  const [name,{onPointerEnter,onPointerLeave},release]=useInteractionSnapshot(data.meta.ledger.name);
-  const initials=name.trim().split(/\s+/).slice(0,2).map(part=>Array.from(part)[0]).join('').toUpperCase();
-  return <button type="button" className="identity" onPointerEnter={onPointerEnter} onPointerLeave={onPointerLeave} onPointerDown={onPointerEnter} onPointerCancel={release} aria-label={`${name}, Settings`} onClick={e=>{release();e.currentTarget.focus();onSettings();}}><span className="avatar" aria-hidden="true">{initials}</span><span className="identity-text"><span className="identity-name" title={name}>{name}</span><small>Settings</small></span><Icon name="chevron-up-down"/></button>;
+  const [name, { onPointerEnter, onPointerLeave }, release] = useInteractionSnapshot(
+    data.meta.ledger.name,
+  );
+  const initials = name
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((part) => Array.from(part)[0])
+    .join("")
+    .toUpperCase();
+  return (
+    <button
+      type="button"
+      className="identity"
+      onPointerEnter={onPointerEnter}
+      onPointerLeave={onPointerLeave}
+      onPointerDown={onPointerEnter}
+      onPointerCancel={release}
+      aria-label={`${name}, Settings`}
+      onClick={(e) => {
+        release();
+        e.currentTarget.focus();
+        onSettings();
+      }}
+    >
+      <span className="avatar" aria-hidden="true">
+        {initials}
+      </span>
+      <span className="identity-text">
+        <span className="identity-name" title={name}>
+          {name}
+        </span>
+        <small>Settings</small>
+      </span>
+      <Icon name="chevron-up-down" />
+    </button>
+  );
 }
-export function EmptyView({title,expenses=false}: {title:string;expenses?:boolean}) {
-  return <section className="page"><PageHeader title={title}/><div className="panel empty viewing-empty"><strong>{expenses?'No expenses yet.':'No entries yet.'}</strong><p>Your {title.toLowerCase()} will appear as you add expenses.</p><a className="button primary" href={`${import.meta.env.BASE_URL}add/`}>Add your first expense</a></div></section>;
+export function EmptyView({ title, expenses = false }: { title: string; expenses?: boolean }) {
+  return (
+    <section className="page">
+      <PageHeader title={title} />
+      <div className="panel empty viewing-empty">
+        <strong>{expenses ? "No expenses yet." : "No entries yet."}</strong>
+        <p>Your {title.toLowerCase()} will appear as you add expenses.</p>
+        <a className="button primary" href={`${import.meta.env.BASE_URL}add/`}>
+          Add your first expense
+        </a>
+      </div>
+    </section>
+  );
 }
 
-function EmptyMonth({title, month, setMonth}: {title:string; month:string; setMonth:(month:string)=>void}) {
-  const fresh = !data.months.some(row => row.count > 0);
-  return <section className={`page ${title.toLowerCase()}`}><PageHeader title={title} subtitle={monthLong(month)}>
-    <MonthStepper months={monthKeys()} value={month} onChange={setMonth}/>
-  </PageHeader><div className="panel empty viewing-empty"><Icon name={title === 'Atlas' ? 'atlas' : title === 'Journal' ? 'journal' : 'explorer'}/><strong>{month === defaultMonth() ? 'Nothing recorded this month yet' : `Nothing recorded in ${monthLong(month)} yet`}</strong>
-    {fresh ? <><p>Your spending starts here. Once you add an expense, you’ll see {title === 'Atlas' ? 'each category month by month' : title === 'Journal' ? 'every entry and the accounts it moved between' : 'totals, categories and transactions'} here. Your opening balances are in Accounts.</p><a className="button primary" href={`${import.meta.env.BASE_URL}add/`}>Add your first expense</a><a className="button plain" href={`${import.meta.env.BASE_URL}account-summary/`}>See opening balances</a></> : <><p>Add an expense, or go back a month to see earlier entries.</p><a className="button primary" href={`${import.meta.env.BASE_URL}add/`}>Add an expense</a></>}
-  </div></section>;
+function EmptyMonth({
+  title,
+  month,
+  setMonth,
+}: {
+  title: string;
+  month: string;
+  setMonth: (month: string) => void;
+}) {
+  const fresh = !data.months.some((row) => row.count > 0);
+  return (
+    <section className={`page ${title.toLowerCase()}`}>
+      <PageHeader title={title} subtitle={monthLong(month)}>
+        <MonthStepper months={monthKeys()} value={month} onChange={setMonth} />
+      </PageHeader>
+      <div className="panel empty viewing-empty">
+        <Icon name={title === "Atlas" ? "atlas" : title === "Journal" ? "journal" : "explorer"} />
+        <strong>
+          {month === defaultMonth()
+            ? "Nothing recorded this month yet"
+            : `Nothing recorded in ${monthLong(month)} yet`}
+        </strong>
+        {fresh ? (
+          <>
+            <p>
+              Your spending starts here. Once you add an expense, you’ll see{" "}
+              {title === "Atlas"
+                ? "each category month by month"
+                : title === "Journal"
+                  ? "every entry and the accounts it moved between"
+                  : "totals, categories and transactions"}{" "}
+              here. Your opening balances are in Accounts.
+            </p>
+            <a className="button primary" href={`${import.meta.env.BASE_URL}add/`}>
+              Add your first expense
+            </a>
+            <a className="button plain" href={`${import.meta.env.BASE_URL}account-summary/`}>
+              See opening balances
+            </a>
+          </>
+        ) : (
+          <>
+            <p>Add an expense, or go back a month to see earlier entries.</p>
+            <a className="button primary" href={`${import.meta.env.BASE_URL}add/`}>
+              Add an expense
+            </a>
+          </>
+        )}
+      </div>
+    </section>
+  );
 }
 
-function Sidebar({ active, month, attention, unreviewed, important, onHelp, onSettings,trashCount }: { trashCount:number; active: View; month: string; attention: number; unreviewed: number; important: boolean; onHelp: () => void; onSettings: () => void }) {
+function Sidebar({
+  active,
+  month,
+  attention,
+  unreviewed,
+  important,
+  onHelp,
+  onSettings,
+  trashCount,
+}: {
+  trashCount: number;
+  active: View;
+  month: string;
+  attention: number;
+  unreviewed: number;
+  important: boolean;
+  onHelp: () => void;
+  onSettings: () => void;
+}) {
   const [appearance, setAppearance] = useAppearance();
-  const nextAppearance = appearance === 'light' ? 'dark' : 'light';
-  const appearanceLabel = `Switch to ${nextAppearance === 'light' ? 'Light' : 'Dark'} appearance`;
-  const query = month !== defaultMonth() ? `?month=${month}` : '';
-  return <aside className="sidebar">
-    <a className="wordmark" href={`${import.meta.env.BASE_URL}explorer/${query}`} title="Ledger"><span className="wordmark-badge" aria-hidden="true">A</span><span className="sidebar-label">AgentExpense</span></a>
-    <Identity onSettings={onSettings}/><nav aria-label="Views">{VIEWS.map((view, index) => <Fragment key={view.id}>{index===3 && <hr/>}<a key={view.id} href={`${import.meta.env.BASE_URL}${view.href}${view.carriesMonth ? query : ''}`} aria-current={view.id === active ? 'page' : undefined} title={view.label}>
-      <Icon name={view.icon}/><span className="sidebar-label">{view.label}</span>{view.id === 'review' && unreviewed > 0 && <span className={`nav-count ${important?'important':''}`}><span className="sr-only">, </span>{unreviewed}<span className="sr-only"> to review</span></span>}
-      {view.id === 'queue' && attention > 0 && <span className="nav-count"><span className="sr-only">, </span>{attention}<span className="sr-only"> {attention === 1 ? 'needs' : 'need'} attention</span></span>}
-    </a></Fragment>)}</nav>
-    {/* Settings opens from the identity above; announcements go to the page's polite status region. */}
-    <div className="sidebar-footer"><a href={`${import.meta.env.BASE_URL}trash/`} aria-current={active==='trash'?'page':undefined} className="sidebar-button" title="Trash"><Icon name="trash"/><span className="sidebar-label">Trash</span>{trashCount>0&&<span className="sidebar-button-value"><span className="sr-only">, </span>{trashCount}<span className="sr-only"> {trashCount===1?'item':'items'}</span></span>}</a>
-      <button type="button" className="sidebar-button" aria-label={appearanceLabel} title={appearanceLabel} onClick={() => setAppearance(nextAppearance)}>
-        <Icon name={nextAppearance === 'light' ? 'sun' : 'moon'}/><span className="sidebar-label">{nextAppearance === 'light' ? 'Light' : 'Dark'} appearance</span></button>
-      <button type="button" className="sidebar-button" title="Help & Shortcuts" onClick={(event) => { event.currentTarget.focus(); onHelp(); }}><Icon name="help"/><span className="sidebar-label">Help &amp; Shortcuts</span></button>
-      <DataBuilt/>
-    </div>
-  </aside>;
+  const nextAppearance = appearance === "light" ? "dark" : "light";
+  const appearanceLabel = `Switch to ${nextAppearance === "light" ? "Light" : "Dark"} appearance`;
+  const query = month !== defaultMonth() ? `?month=${month}` : "";
+  return (
+    <aside className="sidebar">
+      <a className="wordmark" href={`${import.meta.env.BASE_URL}explorer/${query}`} title="Ledger">
+        <span className="wordmark-badge" aria-hidden="true">
+          A
+        </span>
+        <span className="sidebar-label">AgentExpense</span>
+      </a>
+      <Identity onSettings={onSettings} />
+      <nav aria-label="Views">
+        {VIEWS.map((view, index) => (
+          <Fragment key={view.id}>
+            {index === 3 && <hr />}
+            <a
+              key={view.id}
+              href={`${import.meta.env.BASE_URL}${view.href}${view.carriesMonth ? query : ""}`}
+              aria-current={view.id === active ? "page" : undefined}
+              title={view.label}
+            >
+              <Icon name={view.icon} />
+              <span className="sidebar-label">{view.label}</span>
+              {view.id === "review" && unreviewed > 0 && (
+                <span className={`nav-count ${important ? "important" : ""}`}>
+                  <span className="sr-only">, </span>
+                  {unreviewed}
+                  <span className="sr-only"> to review</span>
+                </span>
+              )}
+              {view.id === "queue" && attention > 0 && (
+                <span className="nav-count">
+                  <span className="sr-only">, </span>
+                  {attention}
+                  <span className="sr-only"> {attention === 1 ? "needs" : "need"} attention</span>
+                </span>
+              )}
+            </a>
+          </Fragment>
+        ))}
+      </nav>
+      {/* Settings opens from the identity above; announcements go to the page's polite status region. */}
+      <div className="sidebar-footer">
+        <a
+          href={`${import.meta.env.BASE_URL}trash/`}
+          aria-current={active === "trash" ? "page" : undefined}
+          className="sidebar-button"
+          title="Trash"
+        >
+          <Icon name="trash" />
+          <span className="sidebar-label">Trash</span>
+          {trashCount > 0 && (
+            <span className="sidebar-button-value">
+              <span className="sr-only">, </span>
+              {trashCount}
+              <span className="sr-only"> {trashCount === 1 ? "item" : "items"}</span>
+            </span>
+          )}
+        </a>
+        <button
+          type="button"
+          className="sidebar-button"
+          aria-label={appearanceLabel}
+          title={appearanceLabel}
+          onClick={() => setAppearance(nextAppearance)}
+        >
+          <Icon name={nextAppearance === "light" ? "sun" : "moon"} />
+          <span className="sidebar-label">
+            {nextAppearance === "light" ? "Light" : "Dark"} appearance
+          </span>
+        </button>
+        <button
+          type="button"
+          className="sidebar-button"
+          title="Help & Shortcuts"
+          onClick={(event) => {
+            event.currentTarget.focus();
+            onHelp();
+          }}
+        >
+          <Icon name="help" />
+          <span className="sidebar-label">Help &amp; Shortcuts</span>
+        </button>
+        <DataBuilt />
+      </div>
+    </aside>
+  );
 }
 
 /** One piece of evidence: a file opens in a new tab and its path can be copied; a note is shown as written. */
 function SourceItem({ path, onCopied }: { path: string; onCopied: (ok: boolean) => void }) {
-  if (!isFileReference(path)) return <li className="source-note">{path.charAt(0).toUpperCase() + path.slice(1)}</li>;
+  if (!isFileReference(path))
+    return <li className="source-note">{path.charAt(0).toUpperCase() + path.slice(1)}</li>;
   const href = evidenceHref(path);
-  return <li><span className="path"><EvidenceName path={path}/><span className="row-sub">{evidenceKind(path)}</span></span><span className="source-actions">{href && <a className="button plain" href={href} target="_blank" rel="noopener" aria-label={`${evidenceAction(path)}: ${path}`} title="Open in a new tab">{evidenceAction(path)}</a>}<button type="button" className="icon-button" aria-label={`Copy ${path}`} title="Copy path" onClick={async () => onCopied(await copyText(path))}><Icon name="copy"/></button></span></li>;
+  return (
+    <li>
+      <span className="path">
+        <EvidenceName path={path} />
+        <span className="row-sub">{evidenceKind(path)}</span>
+      </span>
+      <span className="source-actions">
+        {href && (
+          <a
+            className="button plain"
+            href={href}
+            target="_blank"
+            rel="noopener"
+            aria-label={`${evidenceAction(path)}: ${path}`}
+            title="Open in a new tab"
+          >
+            {evidenceAction(path)}
+          </a>
+        )}
+        <button
+          type="button"
+          className="icon-button"
+          aria-label={`Copy ${path}`}
+          title="Copy path"
+          onClick={async () => onCopied(await copyText(path))}
+        >
+          <Icon name="copy" />
+        </button>
+      </span>
+    </li>
+  );
 }
 
-type EntryPanelProps = { transaction: Transaction | null; onClose: () => void; entries?: Transaction[]; onStep?: (id: string) => void };
-export function TransactionDetails({ transaction, onClose, entries = [], onStep }: EntryPanelProps) {
+type EntryPanelProps = {
+  transaction: Transaction | null;
+  onClose: () => void;
+  entries?: Transaction[];
+  onStep?: (id: string) => void;
+};
+export function TransactionDetails({
+  transaction,
+  onClose,
+  entries = [],
+  onStep,
+}: EntryPanelProps) {
   const pane = useSlidingPane(transaction);
-  return pane.value ? <EntryDetails transaction={pane.value} onClose={onClose} closing={pane.closing} entries={entries} onStep={onStep}/> : null;
+  return pane.value ? (
+    <EntryDetails
+      transaction={pane.value}
+      onClose={onClose}
+      closing={pane.closing}
+      entries={entries}
+      onStep={onStep}
+    />
+  ) : null;
 }
 
-function EntryDetails({ transaction, onClose, closing, entries = [], onStep }: Omit<EntryPanelProps, 'transaction'> & { transaction: Transaction; closing: boolean }) {
+function EntryDetails({
+  transaction,
+  onClose,
+  closing,
+  entries = [],
+  onStep,
+}: Omit<EntryPanelProps, "transaction"> & { transaction: Transaction; closing: boolean }) {
   useDocumentScrollLock();
-  const live=useContext(LiveDraftsContext);
-  const receiptDraft=live?.drafts.find(d=>d.result?.entry_id===(transaction.storeId||transaction.id.split('-')[0])&&d.receipt_reading&&d.receipt_reading.state!=='cancelled');
+  const live = useContext(LiveDraftsContext);
+  const receiptDraft = live?.drafts.find(
+    (d) =>
+      d.result?.entry_id === (transaction.storeId || transaction.id.split("-")[0]) &&
+      d.receipt_reading &&
+      d.receipt_reading.state !== "cancelled",
+  );
   const dialog = useRef<HTMLElement>(null);
   const body = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
-    body.current?.scrollTo({ top: 0, left: 0, behavior: 'instant' });
-    dialog.current?.querySelector<HTMLElement>('#entry-title')?.focus({ preventScroll: true });
+    body.current?.scrollTo({ top: 0, left: 0, behavior: "instant" });
+    dialog.current?.querySelector<HTMLElement>("#entry-title")?.focus({ preventScroll: true });
   }, [transaction.id]);
-  const [correctionOnline,setCorrectionOnline]=useState(false);
-  useEffect(()=>{let alive=true;void liveApi.health().then(r=>{if(alive)setCorrectionOnline(r.ok);},()=>{});return()=>{alive=false;};},[]);
+  const [correctionOnline, setCorrectionOnline] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    void liveApi.health().then(
+      (r) => {
+        if (alive) setCorrectionOnline(r.ok);
+      },
+      () => {},
+    );
+    return () => {
+      alive = false;
+    };
+  }, []);
   const lastId = useRef(transaction.id);
   lastId.current = transaction.id;
   useEffect(() => {
-    const unlock=lockModalPage();
-    dialog.current?.querySelector<HTMLElement>('#entry-title')?.focus({ preventScroll: true });
+    const unlock = lockModalPage();
+    dialog.current?.querySelector<HTMLElement>("#entry-title")?.focus({ preventScroll: true });
     return () => {
       unlock();
-      const row = document.querySelector<HTMLElement>(`[data-row-id="${CSS.escape(lastId.current)}"]`);
+      const row = document.querySelector<HTMLElement>(
+        `[data-row-id="${CSS.escape(lastId.current)}"]`,
+      );
       row?.focus({ preventScroll: true });
     };
   }, []);
   const index = entries.findIndex((entry) => entry.id === transaction.id);
-  const step = (delta: number) => { const next = entries[index + delta]; if (next && index >= 0) onStep?.(next.id); };
-  const pane = usePaneWidth('ledger-inspector-width', 360, 300, 'Entry inspector');
-  useEffect(() => { document.documentElement.style.setProperty('--inspector-width', `${pane.width}px`); }, [pane.width]);
-  const group = data.reimbursementGroups.find((item) => item.id === transaction.reimbursementGroup && item.currency === transaction.currency);
-  const reimbursable = transaction.kind === 'Reimbursable purchase';
+  const step = (delta: number) => {
+    const next = entries[index + delta];
+    if (next && index >= 0) onStep?.(next.id);
+  };
+  const pane = usePaneWidth("ledger-inspector-width", 360, 300, "Entry inspector");
+  useEffect(() => {
+    document.documentElement.style.setProperty("--inspector-width", `${pane.width}px`);
+  }, [pane.width]);
+  const group = data.reimbursementGroups.find(
+    (item) => item.id === transaction.reimbursementGroup && item.currency === transaction.currency,
+  );
+  const reimbursable = transaction.kind === "Reimbursable purchase";
   const [copied, setCopied] = useState<boolean | null>(null);
   const [linkCopied, setLinkCopied] = useState<boolean | null>(null);
-  useEffect(() => { setCopied(null); setLinkCopied(null); }, [transaction.id]);
+  useEffect(() => {
+    setCopied(null);
+    setLinkCopied(null);
+  }, [transaction.id]);
   const closeRef = useRef<HTMLButtonElement>(null);
-  const linked = transaction.source.startsWith('Bills/');
-  const content = <div className="entry-layer" onMouseDown={(event) => { if (event.target === event.currentTarget && !closing) onClose(); }}><aside ref={dialog} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="entry-title" onKeyDown={(event) => {
-    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onClose(); }
-    else if ((event.key === 'ArrowUp' || event.key === 'ArrowDown') && !isTyping(event.target)) { event.preventDefault(); step(event.key === 'ArrowUp' ? -1 : 1); }
-    else trapModalTab(event, dialog.current);
-  }} className={`inspector ${closing ? 'closing' : ''}`} inert={closing} id="transaction-inspector" aria-label="Entry details">
-    {pane.grip}
-    <div className="inspector-header">
-      <div><h2 id="entry-title" tabIndex={-1}>{transaction.description}</h2><p>{dayLabel(transaction.date)} · {transaction.displayType}{transaction.status === 'Pending' ? ' · unclassified' : ''}</p>
-        <p className={`amount-hero ${amountClass(transaction)}`}>{signedAmount(transaction)}</p>
-        {reimbursable && <p>Purchase amount{transaction.originalAmount ? ` · ${transaction.originalAmount} billed` : ''}</p>}</div>
-      <div className="entry-header-tools">{correctionOnline&&<button className="button" onClick={()=>navigate(`queue/?correct=${encodeURIComponent(transaction.storeId||transaction.id.split('-')[0])}&back=${encodeURIComponent(location.pathname+location.search)}`)}>Edit</button>}<button type="button" className="button plain" onClick={async () => setLinkCopied(await copyText(entryUrl(transaction.id)))}><Icon name="copy"/>Copy Link</button><span className={`entry-copy-status ${linkCopied === false ? 'error' : ''}`} role="status">{linkCopied === null ? '' : linkCopied ? 'Link copied' : 'Copy blocked'}</span><div className="entry-navigation"><button type="button" className="icon-button" aria-label="Previous entry" title="Previous entry (↑)" disabled={index <= 0} onClick={() => step(-1)}>↑</button><button type="button" className="icon-button" aria-label="Next entry" title="Next entry (↓)" disabled={index < 0 || index >= entries.length - 1} onClick={() => step(1)}>↓</button><button ref={closeRef} type="button" className="icon-button" onClick={onClose} aria-label="Close details" title="Close (Esc)"><Icon name="close"/></button></div></div>
+  const linked = transaction.source.startsWith("Bills/");
+  const content = (
+    <div
+      className="entry-layer"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget && !closing) onClose();
+      }}
+    >
+      <aside
+        ref={dialog}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="entry-title"
+        onKeyDown={(event) => {
+          if (event.key === "Escape") {
+            event.preventDefault();
+            event.stopPropagation();
+            onClose();
+          } else if (
+            (event.key === "ArrowUp" || event.key === "ArrowDown") &&
+            !isTyping(event.target)
+          ) {
+            event.preventDefault();
+            step(event.key === "ArrowUp" ? -1 : 1);
+          } else trapModalTab(event, dialog.current);
+        }}
+        className={`inspector ${closing ? "closing" : ""}`}
+        inert={closing}
+        id="transaction-inspector"
+        aria-label="Entry details"
+      >
+        {pane.grip}
+        <div className="inspector-header">
+          <div>
+            <h2 id="entry-title" tabIndex={-1}>
+              {transaction.description}
+            </h2>
+            <p>
+              {dayLabel(transaction.date)} · {transaction.displayType}
+              {transaction.status === "Pending" ? " · unclassified" : ""}
+            </p>
+            <p className={`amount-hero ${amountClass(transaction)}`}>{signedAmount(transaction)}</p>
+            {reimbursable && (
+              <p>
+                Purchase amount
+                {transaction.originalAmount ? ` · ${transaction.originalAmount} billed` : ""}
+              </p>
+            )}
+          </div>
+          <div className="entry-header-tools">
+            {correctionOnline && (
+              <button
+                className="button"
+                onClick={() =>
+                  navigate(
+                    `queue/?correct=${encodeURIComponent(transaction.storeId || transaction.id.split("-")[0])}&back=${encodeURIComponent(location.pathname + location.search)}`,
+                  )
+                }
+              >
+                Edit
+              </button>
+            )}
+            <button
+              type="button"
+              className="button plain"
+              onClick={async () => setLinkCopied(await copyText(entryUrl(transaction.id)))}
+            >
+              <Icon name="copy" />
+              Copy Link
+            </button>
+            <span
+              className={`entry-copy-status ${linkCopied === false ? "error" : ""}`}
+              role="status"
+            >
+              {linkCopied === null ? "" : linkCopied ? "Link copied" : "Copy blocked"}
+            </span>
+            <div className="entry-navigation">
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="Previous entry"
+                title="Previous entry (↑)"
+                disabled={index <= 0}
+                onClick={() => step(-1)}
+              >
+                ↑
+              </button>
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="Next entry"
+                title="Next entry (↓)"
+                disabled={index < 0 || index >= entries.length - 1}
+                onClick={() => step(1)}
+              >
+                ↓
+              </button>
+              <button
+                ref={closeRef}
+                type="button"
+                className="icon-button"
+                onClick={onClose}
+                aria-label="Close details"
+                title="Close (Esc)"
+              >
+                <Icon name="close" />
+              </button>
+            </div>
+          </div>
+        </div>
+        <div className="inspector-body" ref={body}>
+          {!correctionOnline && <p className="live-hint">Editing needs the live server.</p>}
+          <dl className="facts">
+            <dt>Category</dt>
+            <dd>{transaction.category}</dd>
+            {transaction.kind === "Transfer" ? (
+              <>
+                <dt>From</dt>
+                <dd>
+                  {transaction.postings
+                    .filter((posting) => posting.amount < 0)
+                    .map((posting) => posting.label)
+                    .join(" + ")}
+                </dd>
+                <dt>To</dt>
+                <dd>
+                  {transaction.postings
+                    .filter((posting) => posting.amount > 0)
+                    .map((posting) => posting.label)
+                    .join(" + ")}
+                </dd>
+                <dt>Personal expense impact</dt>
+                <dd>{money(transaction.signedExpense, transaction.currency)}</dd>
+              </>
+            ) : (
+              <>
+                <dt>
+                  {transaction.kind === "Points"
+                    ? "Programme"
+                    : transaction.kind === "Reimbursement"
+                      ? "Received in"
+                      : "Paid using"}
+                </dt>
+                <dd>{transaction.paymentLabel}</dd>
+              </>
+            )}
+            {transaction.reimbursementParty && (
+              <>
+                <dt>{reimbursable ? "Reimbursable from" : "Reimbursement from"}</dt>
+                <dd>{transaction.reimbursementParty}</dd>
+                <dt>Personal expense impact</dt>
+                <dd>{money(transaction.signedExpense, transaction.currency)}</dd>
+              </>
+            )}
+            <dt>Classification</dt>
+            <dd>{transaction.classification || "Not supplied"}</dd>
+          </dl>
+          <ExtensionFacts transaction={transaction} />
+          {group && (
+            <section className="inspector-section" aria-label={group.label}>
+              <h3>{group.label}</h3>
+              <dl className="facts">
+                <dt>Matched purchases</dt>
+                <dd>{money(group.purchases, group.currency)}</dd>
+                <dt>Received{group.paymentDate ? ` ${dayShort(group.paymentDate)}` : ""}</dt>
+                <dd>{money(group.received, group.currency)}</dd>
+                <dt>{group.outstanding >= 0 ? "Still owed" : "Credit remaining"}</dt>
+                <dd>
+                  {money(Math.abs(group.outstanding), group.currency)}
+                  <span className="row-sub">Across this group</span>
+                </dd>
+              </dl>
+            </section>
+          )}
+          <section className="inspector-section" aria-label="Double-entry postings">
+            <h3>
+              <Icon name="postings" />
+              Postings
+            </h3>
+            <div className="postings">
+              {transaction.postings.map((posting, index) => (
+                <div className="posting" key={`${posting.account}-${index}`}>
+                  <span className="posting-side" title={posting.amount >= 0 ? "Debit" : "Credit"}>
+                    {posting.amount >= 0 ? "Dr" : "Cr"}
+                  </span>
+                  <span>
+                    <span className="posting-name">{posting.label}</span>
+                    <span className="posting-path">{breakable(posting.account)}</span>
+                  </span>
+                  <span className="posting-amount">
+                    {commodityAmount(Math.abs(posting.amount), posting.currency)}
+                    {"cost" in posting && posting.cost !== undefined && (
+                      <span className="row-sub" title={`Cost in ${posting.costCurrency}`}>
+                        Cost {money(Math.abs(posting.cost), posting.costCurrency)}
+                      </span>
+                    )}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </section>
+          {receiptDraft && live && (
+            <section className="inspector-section">
+              <ReceiptReading
+                draft={receiptDraft}
+                onAction={async () => {
+                  await reloadData();
+                  await live.refresh();
+                }}
+              />
+            </section>
+          )}
+          {correctionOnline && (
+            <ReviewHistory
+              key={transaction.id}
+              entry={transaction.storeId || transaction.id.split("-")[0]}
+              revision={live?.review?.revision}
+            />
+          )}
+          {transaction.provenance && (
+            <section className="inspector-section" aria-label="Added from the live page">
+              <h3>Added from the live page</h3>
+              {transaction.provenance.text.length > 240 ? (
+                <details className="provenance-original">
+                  <summary>
+                    <span className="provenance-preview">{transaction.provenance.text}</span>
+                    <span className="provenance-disclose">Show full typed words</span>
+                  </summary>
+                  <p className="provenance-words">{transaction.provenance.text}</p>
+                </details>
+              ) : (
+                <p className="provenance-words">
+                  {transaction.provenance.text || "Files only — no typed words."}
+                </p>
+              )}
+              <p className="live-hint">
+                {formatTimestamp(transaction.provenance.savedAt || transaction.provenance.time)}
+                <br />
+                {transaction.provenance.models.join(", ") || "No agent run"}
+              </p>
+              {transaction.provenance.questions.map((q, i) => (
+                <div className="earlier-answer" key={i}>
+                  <p>{q.question}</p>
+                  <p>
+                    <strong>You:</strong> {q.answer || "Unanswered"}
+                  </p>
+                </div>
+              ))}
+              <p>
+                <strong>Doubts:</strong>{" "}
+                {transaction.provenance.doubts.join("; ") || "None reported"}
+              </p>
+            </section>
+          )}
+          <section className="inspector-section" aria-label="Source evidence">
+            <h3>
+              <Icon name="source" />
+              Evidence
+            </h3>
+            <ul className="source-list">
+              {transaction.sources.map((source) => (
+                <SourceItem key={source} path={source} onCopied={setCopied} />
+              ))}
+            </ul>
+            {transaction.sourceReference && (
+              <dl className="facts">
+                <dt>Reference</dt>
+                <dd>{transaction.sourceReference}</dd>
+              </dl>
+            )}
+            <p className="message">
+              {linked ? (
+                <>
+                  <Icon name="check" />
+                  Filed under Bills/
+                </>
+              ) : (
+                <>
+                  <Icon name="pending" />
+                  Recorded source, not filed under Bills/
+                </>
+              )}
+            </p>
+            {copied !== null && (
+              <p className={`message ${copied ? "success" : "error"}`} role="status">
+                {copied ? (
+                  <>
+                    <Icon name="check" />
+                    Path copied
+                  </>
+                ) : (
+                  "The browser blocked copying. Select the path and press ⌘C."
+                )}
+              </p>
+            )}
+          </section>
+          {correctionOnline && (
+            <DeleteEntry
+              id={transaction.storeId || transaction.id.split("-")[0]}
+              onDeleted={onClose}
+            />
+          )}
+        </div>
+      </aside>
     </div>
-    <div className="inspector-body" ref={body}>
-    {!correctionOnline&&<p className="live-hint">Editing needs the live server.</p>}
-    <dl className="facts">
-      <dt>Category</dt><dd>{transaction.category}</dd>
-      {transaction.kind === 'Transfer' ? <>
-        <dt>From</dt><dd>{transaction.postings.filter((posting) => posting.amount < 0).map((posting) => posting.label).join(' + ')}</dd>
-        <dt>To</dt><dd>{transaction.postings.filter((posting) => posting.amount > 0).map((posting) => posting.label).join(' + ')}</dd>
-        <dt>Personal expense impact</dt><dd>{money(transaction.signedExpense, transaction.currency)}</dd>
-      </> : <><dt>{transaction.kind === 'Points' ? 'Programme' : transaction.kind === 'Reimbursement' ? 'Received in' : 'Paid using'}</dt><dd>{transaction.paymentLabel}</dd></>}
-      {transaction.reimbursementParty && <><dt>{reimbursable ? 'Reimbursable from' : 'Reimbursement from'}</dt><dd>{transaction.reimbursementParty}</dd><dt>Personal expense impact</dt><dd>{money(transaction.signedExpense, transaction.currency)}</dd></>}
-      <dt>Classification</dt><dd>{transaction.classification || 'Not supplied'}</dd>
-    </dl>
-    <ExtensionFacts transaction={transaction}/>
-    {group && <section className="inspector-section" aria-label={group.label}><h3>{group.label}</h3><dl className="facts">
-      <dt>Matched purchases</dt><dd>{money(group.purchases, group.currency)}</dd>
-      <dt>Received{group.paymentDate ? ` ${dayShort(group.paymentDate)}` : ''}</dt><dd>{money(group.received, group.currency)}</dd>
-      <dt>{group.outstanding >= 0 ? 'Still owed' : 'Credit remaining'}</dt><dd>{money(Math.abs(group.outstanding), group.currency)}<span className="row-sub">Across this group</span></dd>
-    </dl></section>}
-    <section className="inspector-section" aria-label="Double-entry postings"><h3><Icon name="postings"/>Postings</h3><div className="postings">
-      {transaction.postings.map((posting, index) => <div className="posting" key={`${posting.account}-${index}`}>
-        <span className="posting-side" title={posting.amount >= 0 ? 'Debit' : 'Credit'}>{posting.amount >= 0 ? 'Dr' : 'Cr'}</span>
-        <span><span className="posting-name">{posting.label}</span><span className="posting-path">{breakable(posting.account)}</span></span>
-        <span className="posting-amount">{commodityAmount(Math.abs(posting.amount), posting.currency)}{'cost' in posting && posting.cost !== undefined && <span className="row-sub" title={`Cost in ${posting.costCurrency}`}>Cost {money(Math.abs(posting.cost), posting.costCurrency)}</span>}</span>
-      </div>)}
-    </div></section>
-    {receiptDraft&&live&&<section className="inspector-section"><ReceiptReading draft={receiptDraft} onAction={async()=>{await reloadData();await live.refresh();}}/></section>}
-    {correctionOnline&&<ReviewHistory key={transaction.id} entry={transaction.storeId||transaction.id.split('-')[0]} revision={live?.review?.revision}/>}
-    {transaction.provenance && <section className="inspector-section" aria-label="Added from the live page"><h3>Added from the live page</h3>{transaction.provenance.text.length>240?<details className="provenance-original"><summary><span className="provenance-preview">{transaction.provenance.text}</span><span className="provenance-disclose">Show full typed words</span></summary><p className="provenance-words">{transaction.provenance.text}</p></details>:<p className="provenance-words">{transaction.provenance.text || 'Files only — no typed words.'}</p>}<p className="live-hint">{formatTimestamp(transaction.provenance.savedAt || transaction.provenance.time)}<br/>{transaction.provenance.models.join(', ') || 'No agent run'}</p>{transaction.provenance.questions.map((q,i)=><div className="earlier-answer" key={i}><p>{q.question}</p><p><strong>You:</strong> {q.answer || 'Unanswered'}</p></div>)}<p><strong>Doubts:</strong> {transaction.provenance.doubts.join('; ') || 'None reported'}</p></section>}
-    <section className="inspector-section" aria-label="Source evidence"><h3><Icon name="source"/>Evidence</h3>
-      <ul className="source-list">{transaction.sources.map((source) => <SourceItem key={source} path={source} onCopied={setCopied}/>)}</ul>
-      {transaction.sourceReference && <dl className="facts"><dt>Reference</dt><dd>{transaction.sourceReference}</dd></dl>}
-      <p className="message">{linked ? <><Icon name="check"/>Filed under Bills/</> : <><Icon name="pending"/>Recorded source, not filed under Bills/</>}</p>
-      {copied !== null && <p className={`message ${copied ? 'success' : 'error'}`} role="status">{copied ? <><Icon name="check"/>Path copied</> : 'The browser blocked copying. Select the path and press ⌘C.'}</p>}
-    </section>
-    {correctionOnline&&<DeleteEntry id={transaction.storeId||transaction.id.split('-')[0]} onDeleted={onClose}/>}
-    </div>
-  </aside></div>;
-  return typeof document === 'undefined' ? content : createPortal(content, document.body);
+  );
+  return typeof document === "undefined" ? content : createPortal(content, document.body);
 }
 
 /** One calendar, beside wide lists and disclosed above narrower lists. */
-function ExplorerDayFilter({ month, current, day, onDay, mixed=false }: Parameters<typeof SpendingCalendar>[0] & {mixed?:boolean}) {
-  const [wide, setWide] = useState(() => typeof matchMedia === 'undefined' || matchMedia('(min-width: 1281px)').matches);
+function ExplorerDayFilter({
+  month,
+  current,
+  day,
+  onDay,
+  mixed = false,
+}: Parameters<typeof SpendingCalendar>[0] & { mixed?: boolean }) {
+  const [wide, setWide] = useState(
+    () => typeof matchMedia === "undefined" || matchMedia("(min-width: 1281px)").matches,
+  );
   const [expanded, setExpanded] = useState(false);
   useEffect(() => {
-    const media = matchMedia('(min-width: 1281px)');
+    const media = matchMedia("(min-width: 1281px)");
     const update = () => setWide(media.matches);
-    update(); media.addEventListener('change', update);
-    return () => media.removeEventListener('change', update);
+    update();
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
   }, []);
-  return <details className="explorer-day-filter" open={wide || expanded} onToggle={(event) => { if (!wide) setExpanded(event.currentTarget.open); }}>
-    <summary>Filter by day{mixed ? ` · ${current.currency}` : ''}{day ? ` · ${dayShort(`${month}-${String(day).padStart(2, '0')}`)}` : ''}</summary>
-    <PanelHeader title={`Daily spending${mixed ? ` · ${current.currency}` : ''}`} meta={day ? `Listing ${dayShort(`${month}-${String(day).padStart(2, '0')}`)} only` : 'Select a day to list only its entries'}/>
-    <SpendingCalendar month={month} current={current} day={day} onDay={onDay}/>
-  </details>;
+  return (
+    <details
+      className="explorer-day-filter"
+      open={wide || expanded}
+      onToggle={(event) => {
+        if (!wide) setExpanded(event.currentTarget.open);
+      }}
+    >
+      <summary>
+        Filter by day{mixed ? ` · ${current.currency}` : ""}
+        {day ? ` · ${dayShort(`${month}-${String(day).padStart(2, "0")}`)}` : ""}
+      </summary>
+      <PanelHeader
+        title={`Daily spending${mixed ? ` · ${current.currency}` : ""}`}
+        meta={
+          day
+            ? `Listing ${dayShort(`${month}-${String(day).padStart(2, "0")}`)} only`
+            : "Select a day to list only its entries"
+        }
+      />
+      <SpendingCalendar month={month} current={current} day={day} onDay={onDay} />
+    </details>
+  );
 }
 
 /** Mon-first calendar of the month's spending; a day filters the entries below. */
-function SpendingCalendar({ month, current, day, onDay }: { month: string; current: Month; day: number | null; onDay: (day: number | null) => void }) {
+function SpendingCalendar({
+  month,
+  current,
+  day,
+  onDay,
+}: {
+  month: string;
+  current: Month;
+  day: number | null;
+  onDay: (day: number | null) => void;
+}) {
   const money = (value: number) => amountMoney(value, current.currency);
   const days = daysInMonth(month);
   const amounts = new Map(current.daily.map((item) => [item.day, item.amount]));
   const max = Math.max(1, ...current.daily.map((item) => item.amount));
-  const lead = (new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)) - 1, 1).getDay() + 6) % 7;
-  const level = (amount: number) => amount <= 0 ? 0 : Math.min(4, Math.ceil(amount / max * 4));
+  const lead =
+    (new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)) - 1, 1).getDay() + 6) % 7;
+  const level = (amount: number) => (amount <= 0 ? 0 : Math.min(4, Math.ceil((amount / max) * 4)));
   const dates = useMemo(() => Array.from({ length: days }, (_, index) => index + 1), [days]);
   const idOf = useCallback((date: number) => String(date), []);
-  const nav = useRowNavigation(dates, idOf, day ? String(day) : null, useCallback(() => undefined, []), 7);
-  return <div className="calendar">
-    <div className="calendar-grid" role="group" aria-label={`Spending by day, ${monthLong(month)}. Use the arrow keys to move between days.`} onKeyDown={nav.onKeyDown}>
-      {['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((name) => <span key={name} className="calendar-weekday" aria-hidden="true">{name}</span>)}
-      {Array.from({ length: lead }, (_, index) => <span key={`lead-${index}`}/>)}
-      {Array.from({ length: days }, (_, index) => {
-        const date = index + 1; const amount = amounts.get(date) || 0;
-        return <button key={date} type="button" className={`calendar-day level-${level(amount)}`} aria-pressed={day === date} {...nav.rowProps(date)}
-          aria-label={`${date} ${monthName(month)}: ${amount < 0 ? `net refund ${money(amount)}` : amount !== 0 ? money(amount) : 'no spending'}`} title={amount !== 0 ? `${dayShort(`${month}-${String(date).padStart(2, '0')}`)}: ${money(amount)}${amount < 0 ? ' net refund' : ''}` : undefined}
-          onClick={() => onDay(day === date ? null : date)}>
-          <span className="calendar-date">{date}</span><span className={`calendar-amount${amount < 0 ? ' credit' : ''}`}>{amount !== 0 ? compactMoney(amount, current.currency).replace(currencySymbol(current.currency), '') : ''}</span>
-        </button>;
-      })}
+  const nav = useRowNavigation(
+    dates,
+    idOf,
+    day ? String(day) : null,
+    useCallback(() => undefined, []),
+    7,
+  );
+  return (
+    <div className="calendar">
+      <div
+        className="calendar-grid"
+        role="group"
+        aria-label={`Spending by day, ${monthLong(month)}. Use the arrow keys to move between days.`}
+        onKeyDown={nav.onKeyDown}
+      >
+        {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((name) => (
+          <span key={name} className="calendar-weekday" aria-hidden="true">
+            {name}
+          </span>
+        ))}
+        {Array.from({ length: lead }, (_, index) => (
+          <span key={`lead-${index}`} />
+        ))}
+        {Array.from({ length: days }, (_, index) => {
+          const date = index + 1;
+          const amount = amounts.get(date) || 0;
+          return (
+            <button
+              key={date}
+              type="button"
+              className={`calendar-day level-${level(amount)}`}
+              aria-pressed={day === date}
+              {...nav.rowProps(date)}
+              aria-label={`${date} ${monthName(month)}: ${amount < 0 ? `net refund ${money(amount)}` : amount !== 0 ? money(amount) : "no spending"}`}
+              title={
+                amount !== 0
+                  ? `${dayShort(`${month}-${String(date).padStart(2, "0")}`)}: ${money(amount)}${amount < 0 ? " net refund" : ""}`
+                  : undefined
+              }
+              onClick={() => onDay(day === date ? null : date)}
+            >
+              <span className="calendar-date">{date}</span>
+              <span className={`calendar-amount${amount < 0 ? " credit" : ""}`}>
+                {amount !== 0
+                  ? compactMoney(amount, current.currency).replace(
+                      currencySymbol(current.currency),
+                      "",
+                    )
+                  : ""}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+      <div className="calendar-legend" aria-hidden="true">
+        <span>Amounts in {current.currency} · Less</span>
+        {[1, 2, 3, 4].map((step) => (
+          <i key={step} className={`level-${step}`} />
+        ))}
+        <span>More</span>
+      </div>
     </div>
-    <div className="calendar-legend" aria-hidden="true"><span>Amounts in {current.currency} · Less</span>{[1, 2, 3, 4].map((step) => <i key={step} className={`level-${step}`}/>)}<span>More</span></div>
-  </div>;
+  );
 }
 
-function CategoryComparison({ current, previous }: { current: Month; previous?: Month['comparison'] }) {
+function CategoryComparison({
+  current,
+  previous,
+}: {
+  current: Month;
+  previous?: Month["comparison"];
+}) {
   const money = (value: number) => amountMoney(value, current.currency);
   const before = new Map(previous?.categories.map((item) => [item.category, item.amount]) || []);
   const rows = current.categories.slice(0, 8);
-  const max = Math.max(1, ...rows.map((item) => Math.max(Math.abs(item.amount), Math.abs(before.get(item.category) || 0))));
-  return <div className="category-list">
-    {rows.map((item) => { const old = before.get(item.category) || 0; return <div key={item.category} className="category-row">
-      <span className="category-name">{item.category}</span>
-      <span className="category-bars" aria-hidden="true"><i className={`bar-current${item.amount < 0 ? ' net-refund' : ''}`} style={{ width: `${item.amount ? Math.max(1, Math.abs(item.amount) / max * 100) : 0}%` }}/>{previous && <i className={`bar-previous${old < 0 ? ' net-refund' : ''}`} style={{ width: `${old ? Math.max(1, Math.abs(old) / max * 100) : 0}%` }}/>}</span>
-      <span className={`category-amount${item.amount < 0 ? ' credit' : ''}`}>{money(item.amount)}</span>
-      <span className="category-change">{!previous ? '' : old ? <Delta value={item.amount} base={old}/> : <span className="delta flat">New</span>}</span>
-    </div>; })}
-  </div>;
+  const max = Math.max(
+    1,
+    ...rows.map((item) =>
+      Math.max(Math.abs(item.amount), Math.abs(before.get(item.category) || 0)),
+    ),
+  );
+  return (
+    <div className="category-list">
+      {rows.map((item) => {
+        const old = before.get(item.category) || 0;
+        return (
+          <div key={item.category} className="category-row">
+            <span className="category-name">{item.category}</span>
+            <span className="category-bars" aria-hidden="true">
+              <i
+                className={`bar-current${item.amount < 0 ? " net-refund" : ""}`}
+                style={{
+                  width: `${item.amount ? Math.max(1, (Math.abs(item.amount) / max) * 100) : 0}%`,
+                }}
+              />
+              {previous && (
+                <i
+                  className={`bar-previous${old < 0 ? " net-refund" : ""}`}
+                  style={{ width: `${old ? Math.max(1, (Math.abs(old) / max) * 100) : 0}%` }}
+                />
+              )}
+            </span>
+            <span className={`category-amount${item.amount < 0 ? " credit" : ""}`}>
+              {money(item.amount)}
+            </span>
+            <span className="category-change">
+              {!previous ? (
+                ""
+              ) : old ? (
+                <Delta value={item.amount} base={old} />
+              ) : (
+                <span className="delta flat">New</span>
+              )}
+            </span>
+          </div>
+        );
+      })}
+    </div>
+  );
 }
 
 /** Compare categories within each native currency; never rank amounts across currencies. */
-function MixedCategories({currents}: {currents:Month[]}) {
-  const categories=[...new Set(currents.flatMap(month=>month.categories.map(row=>row.category)))].sort();
-  const maxima=new Map(currents.map(month=>[month.currency,Math.max(1,...month.categories.map(row=>Math.abs(row.amount)),...(month.comparison?.categories.map(row=>Math.abs(row.amount)) || []))]));
-  return <div className="mixed-categories">{categories.map(category=><section className="mixed-category" key={category}><h4>{category}</h4>{currents.map(month=>{
-    const row=month.categories.find(row=>row.category===category);
-    const old=month.comparison?.categories.find(row=>row.category===category)?.amount || 0;
-    return row && <div className="category-currency currency-series" data-currency={month.currency} key={month.currency}><span>{month.currency}</span><span className="category-bars" aria-hidden="true"><i className="bar-current" style={{width:`${row.amount ? Math.max(1,Math.abs(row.amount)/maxima.get(month.currency)!*100) : 0}%`}}/>{month.comparison && <i className="bar-previous" style={{width:`${old ? Math.max(1,Math.abs(old)/maxima.get(month.currency)!*100) : 0}%`}}/>}</span><span>{money(row.amount,month.currency)}</span>{month.comparison && <span className="category-change">{old ? <Delta value={row.amount} base={old}/> : 'New'}</span>}</div>;
-  })}</section>)}</div>;
+function MixedCategories({ currents }: { currents: Month[] }) {
+  const categories = [
+    ...new Set(currents.flatMap((month) => month.categories.map((row) => row.category))),
+  ].sort();
+  const maxima = new Map(
+    currents.map((month) => [
+      month.currency,
+      Math.max(
+        1,
+        ...month.categories.map((row) => Math.abs(row.amount)),
+        ...(month.comparison?.categories.map((row) => Math.abs(row.amount)) || []),
+      ),
+    ]),
+  );
+  return (
+    <div className="mixed-categories">
+      {categories.map((category) => (
+        <section className="mixed-category" key={category}>
+          <h4>{category}</h4>
+          {currents.map((month) => {
+            const row = month.categories.find((row) => row.category === category);
+            const old =
+              month.comparison?.categories.find((row) => row.category === category)?.amount || 0;
+            return (
+              row && (
+                <div
+                  className="category-currency currency-series"
+                  data-currency={month.currency}
+                  key={month.currency}
+                >
+                  <span>{month.currency}</span>
+                  <span className="category-bars" aria-hidden="true">
+                    <i
+                      className="bar-current"
+                      style={{
+                        width: `${row.amount ? Math.max(1, (Math.abs(row.amount) / maxima.get(month.currency)!) * 100) : 0}%`,
+                      }}
+                    />
+                    {month.comparison && (
+                      <i
+                        className="bar-previous"
+                        style={{
+                          width: `${old ? Math.max(1, (Math.abs(old) / maxima.get(month.currency)!) * 100) : 0}%`,
+                        }}
+                      />
+                    )}
+                  </span>
+                  <span>{money(row.amount, month.currency)}</span>
+                  {month.comparison && (
+                    <span className="category-change">
+                      {old ? <Delta value={row.amount} base={old} /> : "New"}
+                    </span>
+                  )}
+                </div>
+              )
+            );
+          })}
+        </section>
+      ))}
+    </div>
+  );
 }
 
-export function Explorer({ month, setMonth }: { month: string; setMonth: (month: string, mode?: 'push' | 'replace') => void }) {
+export function Explorer({
+  month,
+  setMonth,
+}: {
+  month: string;
+  setMonth: (month: string, mode?: "push" | "replace") => void;
+}) {
   const version = useDataVersion();
   const [summaryExpanded, setSummaryExpanded] = useState(false);
-  const [query, setQuery] = useQueryState('q', '');
-  const [sort, setSort] = useQueryState('sort', 'date-desc', (value) => /^(date|description|category|paymentLabel|status|amount)-(asc|desc)$/.test(value));
-  const [sortKey, sortDirection] = sort.split('-') as [SortKey, SortDirection];
-  const [category, setCategory] = useQueryState('category', '');
-  const [dayParam, setDayParam] = useQueryState('day', '', (value) => /^\d{1,2}$/.test(value));
+  const [query, setQuery] = useQueryState("q", "");
+  const [sort, setSort] = useQueryState("sort", "date-desc", (value) =>
+    /^(date|description|category|paymentLabel|status|amount)-(asc|desc)$/.test(value),
+  );
+  const [sortKey, sortDirection] = sort.split("-") as [SortKey, SortDirection];
+  const [category, setCategory] = useQueryState("category", "");
+  const [dayParam, setDayParam] = useQueryState("day", "", (value) => /^\d{1,2}$/.test(value));
   const day = dayParam ? Number(dayParam) : null;
-  const setDay = (value: number | null) => setDayParam(value ? String(value) : '');
-  const [selectedId, setSelectedId] = useQueryState('entry', '');
+  const setDay = (value: number | null) => setDayParam(value ? String(value) : "");
+  const [selectedId, setSelectedId] = useQueryState("entry", "");
   const menu = useContextMenu();
   useScrollMemory(`explorer:${month}`, 'tbody tr[data-selected="true"]');
-  const { widths, resizer } = useColumnWidths('ledger-explorer-columns', { date: 84, category: 120, payment: 152, amount: 112 });
+  const { widths, resizer } = useColumnWidths("ledger-explorer-columns", {
+    date: 84,
+    category: 120,
+    payment: 152,
+    amount: 112,
+  });
   const [cursor, setCursor] = useState<string | null>(null);
   const textTooltip = useEntryTextTooltip();
-  const currents = spendingMonths().filter(item => item.month === month);
+  const currents = spendingMonths().filter((item) => item.month === month);
   const current = currents[0];
   const previous = current?.comparison;
   const inProgress = month === data.meta.today.slice(0, 7);
-  const comparisonPeriod = inProgress ? `by day ${Number(data.meta.today.slice(8, 10))}` : 'whole month';
-  const totals = Object.fromEntries(currents.map(item => [item.currency, item.total]));
+  const comparisonPeriod = inProgress
+    ? `by day ${Number(data.meta.today.slice(8, 10))}`
+    : "whole month";
+  const totals = Object.fromEntries(currents.map((item) => [item.currency, item.total]));
   const count = currents.reduce((sum, item) => sum + item.count, 0);
   const pending = currents.reduce((sum, item) => sum + item.pending, 0);
-  const monthTransactions = useMemo(() => data.transactions.filter((item) => item.month === month && !item.postings.some(posting=>posting.account==='Equity:Opening Balances')), [month, version]);
+  const monthTransactions = useMemo(
+    () =>
+      data.transactions.filter(
+        (item) =>
+          item.month === month &&
+          !item.postings.some((posting) => posting.account === "Equity:Opening Balances"),
+      ),
+    [month, version],
+  );
   const selected = monthTransactions.find((item) => item.id === selectedId) || null;
   const categories = [...new Set(monthTransactions.map((item) => item.category))].sort();
   const needle = query.trim().toLowerCase();
-  const filtered = sortTransactions(monthTransactions.filter((item) => (!category || item.category === category) && (!day || Number(item.date.slice(8, 10)) === day)
-    && (!needle || searchText(item).toLowerCase().includes(needle))), sortKey, sortDirection, sortKey === 'paymentLabel' ? item => paymentSide(item).short : undefined);
-  const expenses = monthTransactions.filter((item) => item.kind === 'Expense');
-  const largestRows = currencyOrder(expenses.map(item => item.currency)).map(currency => expenses.filter(item => item.currency === currency).sort((a, b) => b.amount - a.amount)[0]);
+  const filtered = sortTransactions(
+    monthTransactions.filter(
+      (item) =>
+        (!category || item.category === category) &&
+        (!day || Number(item.date.slice(8, 10)) === day) &&
+        (!needle || searchText(item).toLowerCase().includes(needle)),
+    ),
+    sortKey,
+    sortDirection,
+    sortKey === "paymentLabel" ? (item) => paymentSide(item).short : undefined,
+  );
+  const expenses = monthTransactions.filter((item) => item.kind === "Expense");
+  const largestRows = currencyOrder(expenses.map((item) => item.currency)).map(
+    (currency) =>
+      expenses.filter((item) => item.currency === currency).sort((a, b) => b.amount - a.amount)[0],
+  );
   const largest = largestRows[0];
-  const averagePeriod = calendarDayAverage(month,[]);
-  const averages = Object.fromEntries(currents.map(item => [item.currency, calendarDayAverage(month,item.daily).average ?? 0]));
+  const averagePeriod = calendarDayAverage(month, []);
+  const averages = Object.fromEntries(
+    currents.map((item) => [item.currency, calendarDayAverage(month, item.daily).average ?? 0]),
+  );
   const filtersActive = !!(category || day || needle);
-  const matchingExpenses = sumCurrencies(filtered.filter(item => item.kind !== 'Points'), (item: Transaction) => item.signedExpense);
-  const showAll = () => { setQuery(''); setCategory(''); setDay(null); requestAnimationFrame(() => document.getElementById('explorer-search')?.focus({ preventScroll: true })); };
-  const changeMonth = (value: string) => { setMonth(value); setCategory(''); setDay(null); setSelectedId(''); };
-  const select = useCallback((item: Transaction) => { setSelectedId(item.id); setCursor(item.id); }, [setSelectedId]);
+  const matchingExpenses = sumCurrencies(
+    filtered.filter((item) => item.kind !== "Points"),
+    (item: Transaction) => item.signedExpense,
+  );
+  const showAll = () => {
+    setQuery("");
+    setCategory("");
+    setDay(null);
+    requestAnimationFrame(() =>
+      document.getElementById("explorer-search")?.focus({ preventScroll: true }),
+    );
+  };
+  const changeMonth = (value: string) => {
+    setMonth(value);
+    setCategory("");
+    setDay(null);
+    setSelectedId("");
+  };
+  const select = useCallback(
+    (item: Transaction) => {
+      setSelectedId(item.id);
+      setCursor(item.id);
+    },
+    [setSelectedId],
+  );
   const idOf = useCallback((item: Transaction) => item.id, []);
-  const follow = useCallback((item: Transaction) => { setCursor(item.id); if (selectedId) setSelectedId(item.id, 'replace'); }, [selectedId, setSelectedId]);
+  const follow = useCallback(
+    (item: Transaction) => {
+      setCursor(item.id);
+      if (selectedId) setSelectedId(item.id, "replace");
+    },
+    [selectedId, setSelectedId],
+  );
   const rows = useRowNavigation(filtered, idOf, cursor || selectedId || null, follow, 0, describe);
-  const close = useCallback(() => { const id = selectedId; setSelectedId(''); if (id) requestAnimationFrame(() => rows.focusRow(id, true)); }, [selectedId, setSelectedId, rows]);
+  const close = useCallback(() => {
+    const id = selectedId;
+    setSelectedId("");
+    if (id) requestAnimationFrame(() => rows.focusRow(id, true));
+  }, [selectedId, setSelectedId, rows]);
   useEscape(!!selected, close);
   function sortBy(key: SortKey) {
-    setSort(`${key}-${key === sortKey ? (sortDirection === 'asc' ? 'desc' : 'asc') : key === 'amount' || key === 'date' ? 'desc' : 'asc'}`);
+    setSort(
+      `${key}-${key === sortKey ? (sortDirection === "asc" ? "desc" : "asc") : key === "amount" || key === "date" ? "desc" : "asc"}`,
+    );
   }
-  if (!current || !data.months.some(row=>row.count>0)) return <EmptyMonth title="Explorer" month={month} setMonth={changeMonth}/>;
-  const columns: { key: SortKey; label: string; numeric?: boolean; className?: string; width?: string }[] = [
-    { key: 'date', label: 'Date', width: 'date' }, { key: 'description', label: 'Description' }, { key: 'category', label: 'Category', className: 'col-category', width: 'category' },
-    { key: 'paymentLabel', label: 'Payment account', className: 'col-payment', width: 'payment' }, { key: 'amount', label: 'Amount', numeric: true, width: 'amount' },
+  if (!current || !data.months.some((row) => row.count > 0))
+    return <EmptyMonth title="Explorer" month={month} setMonth={changeMonth} />;
+  const columns: {
+    key: SortKey;
+    label: string;
+    numeric?: boolean;
+    className?: string;
+    width?: string;
+  }[] = [
+    { key: "date", label: "Date", width: "date" },
+    { key: "description", label: "Description" },
+    { key: "category", label: "Category", className: "col-category", width: "category" },
+    { key: "paymentLabel", label: "Payment account", className: "col-payment", width: "payment" },
+    { key: "amount", label: "Amount", numeric: true, width: "amount" },
   ];
-  const openMenu = (event: Parameters<typeof menu.open>[0], item: Transaction, row: HTMLElement | null) => menu.open(event, entryMenu(item, () => select(item), 'journal', month), row);
+  const openMenu = (
+    event: Parameters<typeof menu.open>[0],
+    item: Transaction,
+    row: HTMLElement | null,
+  ) =>
+    menu.open(
+      event,
+      entryMenu(item, () => select(item), "journal", month),
+      row,
+    );
 
-  return <div className="split">
-    {textTooltip.element}
-    <section className="page explorer">
-      {typeof location!=='undefined'&&showEntryChangedNotice(location.search,month)&&<p className="live-notice" role="status">The saved entry changed since these edits were kept. This is the current entry. Your old edits and proposal remain in Queue for comparison.</p>}
-      <PageHeader title="Explorer" subtitle={`${monthLong(month)} · ${inProgress ? `recorded through ${dayShort(data.meta.today)}` : 'complete month'}`}>
-        <MonthStepper months={monthKeys()} value={month} onChange={changeMonth}/>
-        <SearchField id="explorer-search" value={query} onChange={setQuery} label="Search this month's entries" placeholder="Search entries" scope={monthShort(month)}/>
-      </PageHeader>
-      <section className="metrics" data-expanded={summaryExpanded} aria-label={filtersActive ? 'Whole month summary' : 'Month summary'}>
-        <div className="metric"><p className="metric-label">{filtersActive ? 'Spent · whole month' : 'Spent'}</p><p className="metric-value">{moneyTotal(totals)}</p><p className="metric-note">{currents.map(item => <span className="currency-comparison" key={item.currency}>{currents.length > 1 && `${item.currency}: `}{item.comparison ? <Delta value={item.total} base={item.comparison.total} suffix={`vs ${monthName(item.comparison.month)}${inProgress ? ' ' : ' · '}${comparisonPeriod}`}/> : 'No previous month in this currency'}</span>)}</p></div>
-        <div className="metric" id="explorer-summary-average"><p className="metric-label">Average per calendar day</p><p className="metric-value">{averagePeriod.days ? moneyTotal(averages) : '—'}</p><p className="metric-note">{averagePeriod.days ? `${averagePeriod.toDate ? 'Total to date' : 'Total'} ÷ ${plural(averagePeriod.days, 'day')}` : 'No average for a future month'}</p></div>
-        <div className="metric" id="explorer-summary-count"><p className="metric-label">Expenses</p><p className="metric-value">{count}</p><p className="metric-note">{pending ? <a href={`${import.meta.env.BASE_URL}review/`}>{pending} unclassified</a> : 'All classified'} · {plural(monthTransactions.length, 'ledger entry', 'ledger entries')}</p></div>
-        <div className="metric" id="explorer-summary-largest"><p className="metric-label">Largest expense{currents.length > 1 ? ' · per currency' : ''}</p><p className="metric-value">{largest ? moneyTotal(Object.fromEntries(largestRows.map(item => [item.currency, item.amount]))) : '—'}</p><p className="metric-note" title={largest?.description}>{largestRows.map(item => item.description).join(' + ') || 'No expenses'}</p></div>
-        <button type="button" className="button plain summary-toggle" aria-expanded={summaryExpanded} aria-controls="explorer-summary-average explorer-summary-count explorer-summary-largest" onClick={() => setSummaryExpanded(value => !value)}>{summaryExpanded ? 'Fewer month figures' : 'More month figures'}<Icon name="chevron-up-down"/></button>
+  return (
+    <div className="split">
+      {textTooltip.element}
+      <section className="page explorer">
+        {typeof location !== "undefined" && showEntryChangedNotice(location.search, month) && (
+          <p className="live-notice" role="status">
+            The saved entry changed since these edits were kept. This is the current entry. Your old
+            edits and proposal remain in Queue for comparison.
+          </p>
+        )}
+        <PageHeader
+          title="Explorer"
+          subtitle={`${monthLong(month)} · ${inProgress ? `recorded through ${dayShort(data.meta.today)}` : "complete month"}`}
+        >
+          <MonthStepper months={monthKeys()} value={month} onChange={changeMonth} />
+          <SearchField
+            id="explorer-search"
+            value={query}
+            onChange={setQuery}
+            label="Search this month's entries"
+            placeholder="Search entries"
+            scope={monthShort(month)}
+          />
+        </PageHeader>
+        <section
+          className="metrics"
+          data-expanded={summaryExpanded}
+          aria-label={filtersActive ? "Whole month summary" : "Month summary"}
+        >
+          <div className="metric">
+            <p className="metric-label">{filtersActive ? "Spent · whole month" : "Spent"}</p>
+            <p className="metric-value">{moneyTotal(totals)}</p>
+            <p className="metric-note">
+              {currents.map((item) => (
+                <span className="currency-comparison" key={item.currency}>
+                  {currents.length > 1 && `${item.currency}: `}
+                  {item.comparison ? (
+                    <Delta
+                      value={item.total}
+                      base={item.comparison.total}
+                      suffix={`vs ${monthName(item.comparison.month)}${inProgress ? " " : " · "}${comparisonPeriod}`}
+                    />
+                  ) : (
+                    "No previous month in this currency"
+                  )}
+                </span>
+              ))}
+            </p>
+          </div>
+          <div className="metric" id="explorer-summary-average">
+            <p className="metric-label">Average per calendar day</p>
+            <p className="metric-value">{averagePeriod.days ? moneyTotal(averages) : "—"}</p>
+            <p className="metric-note">
+              {averagePeriod.days
+                ? `${averagePeriod.toDate ? "Total to date" : "Total"} ÷ ${plural(averagePeriod.days, "day")}`
+                : "No average for a future month"}
+            </p>
+          </div>
+          <div className="metric" id="explorer-summary-count">
+            <p className="metric-label">Expenses</p>
+            <p className="metric-value">{count}</p>
+            <p className="metric-note">
+              {pending ? (
+                <a href={`${import.meta.env.BASE_URL}review/`}>{pending} unclassified</a>
+              ) : (
+                "All classified"
+              )}{" "}
+              · {plural(monthTransactions.length, "ledger entry", "ledger entries")}
+            </p>
+          </div>
+          <div className="metric" id="explorer-summary-largest">
+            <p className="metric-label">
+              Largest expense{currents.length > 1 ? " · per currency" : ""}
+            </p>
+            <p className="metric-value">
+              {largest
+                ? moneyTotal(
+                    Object.fromEntries(largestRows.map((item) => [item.currency, item.amount])),
+                  )
+                : "—"}
+            </p>
+            <p className="metric-note" title={largest?.description}>
+              {largestRows.map((item) => item.description).join(" + ") || "No expenses"}
+            </p>
+          </div>
+          <button
+            type="button"
+            className="button plain summary-toggle"
+            aria-expanded={summaryExpanded}
+            aria-controls="explorer-summary-average explorer-summary-count explorer-summary-largest"
+            onClick={() => setSummaryExpanded((value) => !value)}
+          >
+            {summaryExpanded ? "Fewer month figures" : "More month figures"}
+            <Icon name="chevron-up-down" />
+          </button>
+        </section>
+        <div className="explorer-body with-aside">
+          <section className="panel entries-panel">
+            <PanelHeader
+              title="Ledger entries"
+              meta={
+                filtersActive
+                  ? `${plural(filtered.length, "entry", "entries")} of ${monthTransactions.length} shown`
+                  : undefined
+              }
+            >
+              {filtersActive && filtered.length > 0 && (
+                <button type="button" className="button plain" onClick={showAll}>
+                  Show All
+                </button>
+              )}
+              <label className="sr-only" htmlFor="explorer-category">
+                Category
+              </label>
+              <select
+                id="explorer-category"
+                className="field"
+                value={category}
+                onChange={(event) => setCategory(event.target.value)}
+              >
+                <option value="">All categories</option>
+                {categories.map((item) => (
+                  <option key={item} value={item}>
+                    {item}
+                  </option>
+                ))}
+              </select>
+            </PanelHeader>
+            {filtersActive && filtered.length > 0 && (
+              <p className="matching-total" role="status">
+                {filtered.length} matching · <strong>{moneyTotal(matchingExpenses)}</strong> net
+                expenses <span>· transfers excluded</span>
+              </p>
+            )}
+            <div className="table-scroll">
+              <table className="data-table entries-table" role="table">
+                <colgroup>
+                  <col className="col-date" style={{ width: widths.date }} />
+                  <col />
+                  <col className="col-category" style={{ width: widths.category }} />
+                  <col className="col-payment" style={{ width: widths.payment }} />
+                  <col className="col-amount" style={{ width: widths.amount }} />
+                </colgroup>
+                <thead>
+                  <tr>
+                    {columns.map(({ key, label, numeric, className, width }) => (
+                      <th
+                        key={key}
+                        className={`${numeric ? "th-num" : ""} ${className || ""}`}
+                        aria-label={label}
+                        aria-sort={
+                          sortKey === key
+                            ? sortDirection === "asc"
+                              ? "ascending"
+                              : "descending"
+                            : "none"
+                        }
+                      >
+                        <button
+                          type="button"
+                          className="sort-button"
+                          title={`Sort by ${label.toLowerCase()}`}
+                          onClick={() => sortBy(key)}
+                        >
+                          {label}
+                          <span className="sort-indicator" aria-hidden="true">
+                            {sortKey === key ? (sortDirection === "asc" ? "▲" : "▼") : ""}
+                          </span>
+                        </button>
+                        {width
+                          ? resizer(width, label)
+                          : key === "description" && resizer("description", label, "category")}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody onKeyDown={rows.onKeyDown}>
+                  {filtered.map((item) => (
+                    <tr
+                      key={item.id}
+                      className="interactive"
+                      data-selected={item.id === selectedId}
+                      onClick={(event) => {
+                        if (hasSelectedText(event)) return;
+                        select(item);
+                        rows.focusRow(item.id);
+                      }}
+                      onContextMenu={(event) => openMenu(event, item, event.currentTarget)}
+                    >
+                      <td className="date">{dayShort(item.date)}</td>
+                      <td className="col-description">
+                        <EntryLink
+                          entryId={item.id}
+                          className="row-open"
+                          {...rows.rowProps(item)}
+                          aria-label={fullEntryText(item)}
+                          title={item.description}
+                          aria-current={item.id === selectedId ? "true" : undefined}
+                          aria-controls="transaction-inspector"
+                          data-copy={copyLine(item)}
+                          onOpen={() => {
+                            select(item);
+                            rows.focusRow(item.id);
+                          }}
+                          onFocus={(event) => {
+                            setCursor(item.id);
+                            textTooltip.show(event, fullEntryText(item));
+                          }}
+                          onBlur={textTooltip.hide}
+                          onKeyDown={(event) => {
+                            if (menu.keyOpens(event))
+                              openMenu(event, item, event.currentTarget.closest("tr"));
+                          }}
+                        >
+                          <span className="row-title" title={item.description}>
+                            {rowTitle(item.description)}
+                          </span>
+                          <span className="phone-entry-meta">
+                            {item.category} · {paymentSide(item).short}
+                          </span>
+                          <span className="row-sub-line">
+                            {item.status === "Pending" && (
+                              <span className="status pending">
+                                <Icon name="pending" />
+                                Unclassified
+                              </span>
+                            )}
+                          </span>
+                        </EntryLink>
+                      </td>
+                      <td className="col-category" title={item.category}>
+                        {item.category}
+                      </td>
+                      <td
+                        className="col-payment"
+                        title={paymentSide(item).full}
+                        aria-label={paymentSide(item).full}
+                      >
+                        <span className="payment-name">{paymentSide(item).short}</span>
+                      </td>
+                      <td className={`num ${amountClass(item)}`}>{signedAmount(item)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {filtered.length === 0 && (
+                <div className="empty">
+                  <strong>No matching entries</strong>
+                  <span>Try another search or category, or show all entries.</span>
+                  <button type="button" className="button" onClick={showAll}>
+                    Show All
+                  </button>
+                </div>
+              )}
+            </div>
+          </section>
+          <aside className="explorer-aside panel" aria-label="The month at a glance">
+            <div className="explorer-day-filters">
+              {currents.map((item) => (
+                <ExplorerDayFilter
+                  key={item.currency}
+                  mixed={currents.length > 1}
+                  month={month}
+                  current={item}
+                  day={day}
+                  onDay={setDay}
+                />
+              ))}
+            </div>
+            <section className="aside-section">
+              <div className="aside-section-head">
+                <h3>Categories</h3>
+                <p>
+                  <span className="key key-current" />
+                  {monthName(month)}
+                  {(previous || currents.some((item) => item.comparison)) && (
+                    <>
+                      {" "}
+                      <span className="key key-previous" />
+                      {monthName(currents.find((item) => item.comparison)!.comparison!.month)}
+                    </>
+                  )}{" "}
+                  · {comparisonPeriod}
+                  {currents.length > 1 &&
+                    ` · ${currents.map((item) => item.currency).join(" and ")} shown separately.`}
+                </p>
+              </div>
+              {currents.length > 1 ? (
+                <MixedCategories currents={currents} />
+              ) : (
+                <CategoryComparison current={current} previous={previous} />
+              )}
+            </section>
+          </aside>
+        </div>
+        <SpendingTrend />
       </section>
-      <div className="explorer-body with-aside">
-      <section className="panel entries-panel">
-        <PanelHeader title="Ledger entries" meta={filtersActive ? `${plural(filtered.length, 'entry', 'entries')} of ${monthTransactions.length} shown` : undefined}>
-          {filtersActive && filtered.length > 0 && <button type="button" className="button plain" onClick={showAll}>Show All</button>}
-          <label className="sr-only" htmlFor="explorer-category">Category</label>
-          <select id="explorer-category" className="field" value={category} onChange={(event) => setCategory(event.target.value)}><option value="">All categories</option>{categories.map((item) => <option key={item} value={item}>{item}</option>)}</select>
-        </PanelHeader>
-        {filtersActive && filtered.length > 0 && <p className="matching-total" role="status">{filtered.length} matching · <strong>{moneyTotal(matchingExpenses)}</strong> net expenses <span>· transfers excluded</span></p>}
-        <div className="table-scroll"><table className="data-table entries-table" role="table">
-          <colgroup><col className="col-date" style={{ width: widths.date }}/><col/><col className="col-category" style={{ width: widths.category }}/><col className="col-payment" style={{ width: widths.payment }}/><col className="col-amount" style={{ width: widths.amount }}/></colgroup>
-          <thead><tr>{columns.map(({ key, label, numeric, className, width }) => <th key={key} className={`${numeric ? 'th-num' : ''} ${className || ''}`} aria-label={label} aria-sort={sortKey === key ? (sortDirection === 'asc' ? 'ascending' : 'descending') : 'none'}>
-            <button type="button" className="sort-button" title={`Sort by ${label.toLowerCase()}`} onClick={() => sortBy(key)}>{label}<span className="sort-indicator" aria-hidden="true">{sortKey === key ? (sortDirection === 'asc' ? '▲' : '▼') : ''}</span></button>
-            {width ? resizer(width, label) : key === 'description' && resizer('description', label, 'category')}
-          </th>)}</tr></thead>
-          <tbody onKeyDown={rows.onKeyDown}>{filtered.map((item) => <tr key={item.id} className="interactive" data-selected={item.id === selectedId} onClick={(event) => { if (hasSelectedText(event)) return; select(item); rows.focusRow(item.id); }}
-            onContextMenu={(event) => openMenu(event, item, event.currentTarget)}>
-            <td className="date">{dayShort(item.date)}</td>
-            <td className="col-description"><EntryLink entryId={item.id} className="row-open" {...rows.rowProps(item)} aria-label={fullEntryText(item)} title={item.description} aria-current={item.id === selectedId ? 'true' : undefined} aria-controls="transaction-inspector" data-copy={copyLine(item)} onOpen={() => { select(item); rows.focusRow(item.id); }} onFocus={(event) => { setCursor(item.id); textTooltip.show(event, fullEntryText(item)); }} onBlur={textTooltip.hide}
-              onKeyDown={(event) => { if (menu.keyOpens(event)) openMenu(event, item, event.currentTarget.closest('tr')); }}>
-              <span className="row-title" title={item.description}>{rowTitle(item.description)}</span>
-              <span className="phone-entry-meta">{item.category} · {paymentSide(item).short}</span><span className="row-sub-line">{item.status === 'Pending' && <span className="status pending"><Icon name="pending"/>Unclassified</span>}</span></EntryLink></td>
-            <td className="col-category" title={item.category}>{item.category}</td>
-            <td className="col-payment" title={paymentSide(item).full} aria-label={paymentSide(item).full}><span className="payment-name">{paymentSide(item).short}</span></td>
-            <td className={`num ${amountClass(item)}`}>{signedAmount(item)}</td>
-          </tr>)}</tbody>
-        </table>{filtered.length === 0 && <div className="empty"><strong>No matching entries</strong><span>Try another search or category, or show all entries.</span><button type="button" className="button" onClick={showAll}>Show All</button></div>}</div>
-      </section>
-      <aside className="explorer-aside panel" aria-label="The month at a glance">
-        <div className="explorer-day-filters">{currents.map(item => <ExplorerDayFilter key={item.currency} mixed={currents.length>1} month={month} current={item} day={day} onDay={setDay}/>)}</div>
-        <section className="aside-section"><div className="aside-section-head"><h3>Categories</h3><p><span className="key key-current"/>{monthName(month)}{(previous || currents.some(item=>item.comparison)) && <> <span className="key key-previous"/>{monthName(currents.find(item=>item.comparison)!.comparison!.month)}</>} · {comparisonPeriod}{currents.length>1 && ` · ${currents.map(item=>item.currency).join(' and ')} shown separately.`}</p></div>{currents.length>1 ? <MixedCategories currents={currents}/> : <CategoryComparison current={current} previous={previous}/>}</section>
-      </aside>
-      </div>
-      <SpendingTrend/>
-    </section>
-    <TransactionDetails transaction={selected} onClose={close} entries={filtered} onStep={(id) => setSelectedId(id, 'replace')}/>
-    {menu.element}
-  </div>;
+      <TransactionDetails
+        transaction={selected}
+        onClose={close}
+        entries={filtered}
+        onStep={(id) => setSelectedId(id, "replace")}
+      />
+      {menu.element}
+    </div>
+  );
 }
 
 function SpendingTrend() {
   // Only recorded months can end the range. Navigation also offers empty months.
-  const keys=trendMonths(data.months.map(row=>row.month),data.meta.today);
-  const currencies=currencyOrder(data.months.filter(row=>keys.includes(row.month) && row.count>0).map(row=>row.currency));
-  if(!currencies.length)return null;
-  return <section className="panel spending-trend"><PanelHeader title="Spending · twelve months" meta={`${monthLong(keys[0])} – ${monthLong(keys.at(-1)!)}`}/><div className="trend-charts">{currencies.map(currency=><TrendChart key={currency} currency={currency} keys={keys} mixed={currencies.length>1}/>)}</div><p className="panel-note">{currencies.length>1 ? 'Each currency has its own total and chart. Amounts are never converted.' : 'Months without recorded spending have no point.'}</p></section>;
+  const keys = trendMonths(
+    data.months.map((row) => row.month),
+    data.meta.today,
+  );
+  const currencies = currencyOrder(
+    data.months
+      .filter((row) => keys.includes(row.month) && row.count > 0)
+      .map((row) => row.currency),
+  );
+  if (!currencies.length) return null;
+  return (
+    <section className="panel spending-trend">
+      <PanelHeader
+        title="Spending · twelve months"
+        meta={`${monthLong(keys[0])} – ${monthLong(keys.at(-1)!)}`}
+      />
+      <div className="trend-charts">
+        {currencies.map((currency) => (
+          <TrendChart
+            key={currency}
+            currency={currency}
+            keys={keys}
+            mixed={currencies.length > 1}
+          />
+        ))}
+      </div>
+      <p className="panel-note">
+        {currencies.length > 1
+          ? "Each currency has its own total and chart. Amounts are never converted."
+          : "Months without recorded spending have no point."}
+      </p>
+    </section>
+  );
 }
 
 /** One currency's twelve months, drawn at the width it is shown so its text stays on the type scale. */
-function TrendChart({currency,keys,mixed}:{currency:string;keys:string[];mixed:boolean}) {
-  const [width,setWidth]=useState(560);
-  const frame=useRef<HTMLDivElement>(null);
-  useEffect(()=>{
-    const element=frame.current;if(!element)return;
-    const observer=new ResizeObserver(([entry])=>setWidth(Math.max(240,Math.round(entry.contentRect.width))));
+function TrendChart({
+  currency,
+  keys,
+  mixed,
+}: {
+  currency: string;
+  keys: string[];
+  mixed: boolean;
+}) {
+  const [width, setWidth] = useState(560);
+  const frame = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const element = frame.current;
+    if (!element) return;
+    const observer = new ResizeObserver(([entry]) =>
+      setWidth(Math.max(240, Math.round(entry.contentRect.width))),
+    );
     observer.observe(element);
-    return ()=>observer.disconnect();
-  },[]);
-  const rows=keys.map(key=>data.months.find(row=>row.month===key && row.currency===currency && row.count>0));
-  const values=rows.map(row=>row?.total || 0);
-  const {low,top,ticks}=niceScale(Math.min(...values),Math.max(...values),4);
-  const [H,left,right,topPad,bottom]=[180,52,12,12,28];
-  const step=(width-left-right)/keys.length;
-  const x=(index:number)=>left+step*(index+.5);
-  const y=(value:number)=>topPad+(top-value)/(top-low)*(H-topPad-bottom);
-  const segments:string[][]=[];let segment:string[]=[];
-  rows.forEach((row,i)=>{if(row)segment.push(`${x(i).toFixed(1)},${y(row.total).toFixed(1)}`);else if(segment.length){segments.push(segment);segment=[];}});if(segment.length)segments.push(segment);
+    return () => observer.disconnect();
+  }, []);
+  const rows = keys.map((key) =>
+    data.months.find((row) => row.month === key && row.currency === currency && row.count > 0),
+  );
+  const values = rows.map((row) => row?.total || 0);
+  const { low, top, ticks } = niceScale(Math.min(...values), Math.max(...values), 4);
+  const [H, left, right, topPad, bottom] = [180, 52, 12, 12, 28];
+  const step = (width - left - right) / keys.length;
+  const x = (index: number) => left + step * (index + 0.5);
+  const y = (value: number) => topPad + ((top - value) / (top - low)) * (H - topPad - bottom);
+  const segments: string[][] = [];
+  let segment: string[] = [];
+  rows.forEach((row, i) => {
+    if (row) segment.push(`${x(i).toFixed(1)},${y(row.total).toFixed(1)}`);
+    else if (segment.length) {
+      segments.push(segment);
+      segment = [];
+    }
+  });
+  if (segment.length) segments.push(segment);
   // Every month is labelled when there is room; otherwise every other one, always keeping the last.
-  const every=step<34?2:1;
-  return <figure className="trend-currency currency-series" data-currency={currency}><figcaption>{mixed ? <><i className="currency-key" aria-hidden="true"/>{currency} spending</> : 'Spending'}</figcaption><div className="trend-frame" ref={frame}><svg width={width} height={H} viewBox={`0 0 ${width} ${H}`} role="img" aria-label={`Twelve-month spending in ${currency}, ${monthLong(keys[0])} to ${monthLong(keys.at(-1)!)}. Each currency has its own axis; missing months have no point.`}>
-      {ticks.map(value=><g key={value}><path className="trend-grid" d={`M${left} ${y(value)}H${width-right}`}/><text x={left-8} y={y(value)+4} textAnchor="end">{axisMoney(value,top,currency)}</text></g>)}
-      {segments.map((points,i)=><polyline key={i} className="trend-line" points={points.join(' ')}/>)}
-      {rows.map((row,i)=>row && <circle key={row.month} className="trend-dot" cx={x(i)} cy={y(row.total)} r="3"><title>{`${monthLong(row.month)}: ${money(row.total,currency)}`}</title></circle>)}
-      {keys.map((key,i)=>(i%every===(keys.length-1)%every) && <text key={key} x={x(i)} y={H-8} textAnchor="middle">{monthName(key).slice(0,3)}</text>)}
-    </svg></div><details><summary>Monthly amounts in {currency}</summary><dl>{rows.filter((row):row is Month=>!!row).map(row=><div key={row.month}><dt>{monthLong(row.month)}</dt><dd>{money(row.total,currency)}</dd></div>)}</dl></details></figure>;
+  const every = step < 34 ? 2 : 1;
+  return (
+    <figure className="trend-currency currency-series" data-currency={currency}>
+      <figcaption>
+        {mixed ? (
+          <>
+            <i className="currency-key" aria-hidden="true" />
+            {currency} spending
+          </>
+        ) : (
+          "Spending"
+        )}
+      </figcaption>
+      <div className="trend-frame" ref={frame}>
+        <svg
+          width={width}
+          height={H}
+          viewBox={`0 0 ${width} ${H}`}
+          role="img"
+          aria-label={`Twelve-month spending in ${currency}, ${monthLong(keys[0])} to ${monthLong(keys.at(-1)!)}. Each currency has its own axis; missing months have no point.`}
+        >
+          {ticks.map((value) => (
+            <g key={value}>
+              <path className="trend-grid" d={`M${left} ${y(value)}H${width - right}`} />
+              <text x={left - 8} y={y(value) + 4} textAnchor="end">
+                {axisMoney(value, top, currency)}
+              </text>
+            </g>
+          ))}
+          {segments.map((points, i) => (
+            <polyline key={i} className="trend-line" points={points.join(" ")} />
+          ))}
+          {rows.map(
+            (row, i) =>
+              row && (
+                <circle key={row.month} className="trend-dot" cx={x(i)} cy={y(row.total)} r="3">
+                  <title>{`${monthLong(row.month)}: ${money(row.total, currency)}`}</title>
+                </circle>
+              ),
+          )}
+          {keys.map(
+            (key, i) =>
+              i % every === (keys.length - 1) % every && (
+                <text key={key} x={x(i)} y={H - 8} textAnchor="middle">
+                  {monthName(key).slice(0, 3)}
+                </text>
+              ),
+          )}
+        </svg>
+      </div>
+      <details>
+        <summary>Monthly amounts in {currency}</summary>
+        <dl>
+          {rows
+            .filter((row): row is Month => !!row)
+            .map((row) => (
+              <div key={row.month}>
+                <dt>{monthLong(row.month)}</dt>
+                <dd>{money(row.total, currency)}</dd>
+              </div>
+            ))}
+        </dl>
+      </details>
+    </figure>
+  );
 }
 
-export function Atlas(props: {month: string; setMonth: (month: string, mode?: 'push'|'replace') => void}) {
-  const currencies = currencyOrder(spendingMonths().map(item => item.currency));
-  if (!data.months.some(row => row.month === props.month && row.currency)) return <EmptyMonth title="Atlas" {...props}/>;
-  const sections = currencies.map(currency => <CurrencyAtlas mixed={currencies.length > 1} key={currency} {...props} month={data.months.some(item => item.currency === currency && item.month === props.month) ? props.month : data.months.filter(item => item.currency === currency).at(-1)!.month} currency={currency}/>);
+export function Atlas(props: {
+  month: string;
+  setMonth: (month: string, mode?: "push" | "replace") => void;
+}) {
+  const currencies = currencyOrder(spendingMonths().map((item) => item.currency));
+  if (!data.months.some((row) => row.month === props.month && row.currency))
+    return <EmptyMonth title="Atlas" {...props} />;
+  const sections = currencies.map((currency) => (
+    <CurrencyAtlas
+      mixed={currencies.length > 1}
+      key={currency}
+      {...props}
+      month={
+        data.months.some((item) => item.currency === currency && item.month === props.month)
+          ? props.month
+          : data.months.filter((item) => item.currency === currency).at(-1)!.month
+      }
+      currency={currency}
+    />
+  ));
   // Two currencies share one page title; each has its own section heading and month window.
-  return <section className="page atlas">{currencies.length > 1 && <PageHeader title="Atlas" subtitle={ATLAS_SUBTITLE}/>}{sections}</section>;
+  return (
+    <section className="page atlas">
+      {currencies.length > 1 && <PageHeader title="Atlas" subtitle={ATLAS_SUBTITLE} />}
+      {sections}
+    </section>
+  );
 }
-const ATLAS_SUBTITLE = 'Daily spending across twelve months. Bars are scaled within each month. Choose a month to see its detail.';
+const ATLAS_SUBTITLE =
+  "Daily spending across twelve months. Bars are scaled within each month. Choose a month to see its detail.";
 
-function CurrencyAtlas({ month, setMonth, currency, mixed }: { mixed: boolean; currency: string; month: string; setMonth: (month: string, mode?: 'push' | 'replace') => void }) {
+function CurrencyAtlas({
+  month,
+  setMonth,
+  currency,
+  mixed,
+}: {
+  mixed: boolean;
+  currency: string;
+  month: string;
+  setMonth: (month: string, mode?: "push" | "replace") => void;
+}) {
   const money = (value: number) => amountMoney(value, currency);
-  const currencyMonths = spendingMonths().filter(item => item.currency === currency);
-  const keys = currencyMonths.map(item => item.month);
+  const currencyMonths = spendingMonths().filter((item) => item.currency === currency);
+  const keys = currencyMonths.map((item) => item.month);
   const selectedIndex = keys.indexOf(month);
-  const [windowEnd, setWindowEnd] = useState(() => Math.max(Math.min(11, keys.length - 1), selectedIndex));
+  const [windowEnd, setWindowEnd] = useState(() =>
+    Math.max(Math.min(11, keys.length - 1), selectedIndex),
+  );
   const windowStart = Math.max(0, windowEnd - 11);
   const months = currencyMonths.slice(windowStart, windowEnd + 1);
   const current = currencyMonths[selectedIndex] || currencyMonths.at(-1)!;
   const days = daysInMonth(month);
-  const daily = Array.from({ length: days }, (_, index) => current.daily.find((item) => item.day === index + 1)?.amount || 0);
+  const daily = Array.from(
+    { length: days },
+    (_, index) => current.daily.find((item) => item.day === index + 1)?.amount || 0,
+  );
   const maxDay = Math.max(1, ...daily);
   const minDay = Math.min(0, ...daily);
-  const barStyle = (amount: number, low: number, high: number, minimum: number) => ({ height: `${amount ? Math.max(minimum, Math.abs(amount) / (high - low) * 100) : 0}%`, bottom: `${(Math.min(0, amount) - low) / (high - low) * 100}%` });
-  const averagePeriod = calendarDayAverage(month,current.daily);
-  const average = averagePeriod.average;
-  const monthEntries = data.transactions.filter((item) => item.month === month && item.currency === currency);
-  const topDays = daily.map((amount, index) => ({ day: index + 1, amount })).filter((item) => item.amount > 0).sort((a, b) => b.amount - a.amount).slice(0, 5).map((item) => {
-    const key = `${month}-${String(item.day).padStart(2, '0')}`;
-    const entries = monthEntries.filter((entry) => entry.date === key && entry.kind === 'Expense').sort((a, b) => b.amount - a.amount);
-    return { ...item, key, entries };
+  const barStyle = (amount: number, low: number, high: number, minimum: number) => ({
+    height: `${amount ? Math.max(minimum, (Math.abs(amount) / (high - low)) * 100) : 0}%`,
+    bottom: `${((Math.min(0, amount) - low) / (high - low)) * 100}%`,
   });
-  const recent = monthEntries.filter((item) => item.kind !== 'Transfer').sort((a, b) => b.date.localeCompare(a.date) || b.sequence - a.sequence).slice(0, 6);
+  const averagePeriod = calendarDayAverage(month, current.daily);
+  const average = averagePeriod.average;
+  const monthEntries = data.transactions.filter(
+    (item) => item.month === month && item.currency === currency,
+  );
+  const topDays = daily
+    .map((amount, index) => ({ day: index + 1, amount }))
+    .filter((item) => item.amount > 0)
+    .sort((a, b) => b.amount - a.amount)
+    .slice(0, 5)
+    .map((item) => {
+      const key = `${month}-${String(item.day).padStart(2, "0")}`;
+      const entries = monthEntries
+        .filter((entry) => entry.date === key && entry.kind === "Expense")
+        .sort((a, b) => b.amount - a.amount);
+      return { ...item, key, entries };
+    });
+  const recent = monthEntries
+    .filter((item) => item.kind !== "Transfer")
+    .sort((a, b) => b.date.localeCompare(a.date) || b.sequence - a.sequence)
+    .slice(0, 6);
   const monthId = useCallback((item: Month) => item.month, []);
-  const pick = useCallback((item: Month, mode: 'push' | 'replace' = 'push') => setMonth(item.month, mode), [setMonth]);
-  const cards = useRowNavigation(months, monthId, month, pick, 'grid');
+  const pick = useCallback(
+    (item: Month, mode: "push" | "replace" = "push") => setMonth(item.month, mode),
+    [setMonth],
+  );
+  const cards = useRowNavigation(months, monthId, month, pick, "grid");
   const shift = (direction: -1 | 1) => {
-    const end = Math.min(keys.length - 1, Math.max(Math.min(11, keys.length - 1), windowEnd + direction));
+    const end = Math.min(
+      keys.length - 1,
+      Math.max(Math.min(11, keys.length - 1), windowEnd + direction),
+    );
     const start = Math.max(0, end - 11);
     setWindowEnd(end);
     if (selectedIndex < start) setMonth(keys[start]);
     if (selectedIndex > end) setMonth(keys[end]);
   };
-  const windowControl = <div className="segmented" role="group" aria-label={`Twelve-month window${mixed ? ` for ${currency}` : ''}`}>
-        <button type="button" className="icon-button" aria-label="Earlier months" title="Earlier months" disabled={windowEnd <= Math.min(11, keys.length - 1)} onClick={() => shift(-1)}><Icon name="chevron-left"/></button>
-        <span className="segmented-label">{monthShort(months[0].month)} – {monthShort(months.at(-1)!.month)}</span>
-        <button type="button" className="icon-button" aria-label="Later months" title="Later months" disabled={windowEnd >= keys.length - 1} onClick={() => shift(1)}><Icon name="chevron-right"/></button>
-      </div>;
-  const Section = mixed ? 'section' : Fragment;
-  return <Section {...(mixed ? { className: 'atlas-currency currency-series', 'data-currency': currency, 'aria-labelledby': `atlas-${currency}` } : {})}>{mixed
-    ? <header className="atlas-currency-header"><h2 id={`atlas-${currency}`}><i className="currency-key" aria-hidden="true"/>{currency} spending</h2>{windowControl}</header>
-    : <PageHeader title="Atlas" subtitle={ATLAS_SUBTITLE}>{windowControl}</PageHeader>}
-    <div className="atlas-grid" role="group" aria-label="Months. Use the arrow keys to move between months." onKeyDown={cards.onKeyDown}>{months.map((item) => {
-      const localMax = Math.max(1, ...item.daily.map((entry) => entry.amount));
-      const localMin = Math.min(0, ...item.daily.map((entry) => entry.amount));
-      return <button key={item.month} type="button" className="atlas-card" aria-label={`${monthLong(item.month)} · ${money(item.total)} · ${plural(item.count, 'expense')}`} title={`${monthLong(item.month)} · ${money(item.total)}`} aria-pressed={item.month === month} {...cards.rowProps(item)} onClick={() => setMonth(item.month)}>
-        <span className="atlas-card-head"><span>{monthLong(item.month)}</span><span>{compactMoney(item.total, currency)}</span></span>
-        <span className="mini-bars" aria-hidden="true">{Array.from({ length: daysInMonth(item.month) }, (_, index) => { const amount = item.daily.find((entry) => entry.day === index + 1)?.amount || 0; return <i key={index} className={amount < 0 ? 'net-refund' : undefined} style={barStyle(amount, localMin, localMax, 4)}/>; })}{localMin < 0 && <b className="net-zero" style={{ bottom: `${-localMin / (localMax - localMin) * 100}%` }}/>}</span>
-        <span className="atlas-card-foot">{plural(item.count, 'expense')}</span>
-      </button>;
-    })}</div>
-    <section className="panel atlas-detail">
-      <PanelHeader title={monthLong(month)} meta={`${plural(current.count, 'expense')} · ${plural(days, 'day')} · ${average === null ? 'No average for a future month' : `${money(average)} per calendar day (${averagePeriod.toDate ? 'total to date' : 'total'} ÷ ${averagePeriod.days})`}`}><span className="atlas-total">{money(current.total)}</span></PanelHeader>
-      <div className="atlas-detail-grid">
-        <section><h3>Daily spending</h3>
-          <div className="day-chart" role="img" aria-label={`Daily spending in ${monthLong(month)}; highest ${money(maxDay)}${average === null ? '' : `, average ${money(average)}`}${minDay < 0 ? `; net refunds below zero, lowest ${money(minDay)}` : ''}`}>
-            <span className="day-chart-max">{compactMoney(maxDay)}</span>
-            <div className="day-chart-bars">{daily.map((amount, index) => <i key={index} className={amount < 0 ? 'net-refund' : undefined} title={`${index + 1} ${monthName(month)}: ${money(amount)}${amount < 0 ? ' net refund' : ''}`} style={barStyle(amount, minDay, maxDay, 2)}/>)}
-              {minDay < 0 && <b className="net-zero" style={{ bottom: `${-minDay / (maxDay - minDay) * 100}%` }}><span>0</span></b>}
-              {average !== null && <b className="day-chart-average" style={{ bottom: `${(average - minDay) / (maxDay - minDay) * 100}%` }}><span>Average</span></b>}</div>
-            <div className="day-chart-axis"><span>1</span><span>8</span><span>15</span><span>22</span><span>{days}</span></div>
-          </div>
-        </section>
-        <section><h3>Highest-spending days</h3><ol className="ranked-list">{topDays.map((item) => <li key={item.day}><a className="ranked-link" href={`${import.meta.env.BASE_URL}explorer/?month=${month}&day=${item.day}`} title={`List ${dayShort(item.key)} in Explorer`}>
-          <span className="date">{dayShort(item.key)}</span>
-          <span><span className="row-title">{plural(item.entries.length, 'expense')}</span><span className="row-sub" title={item.entries[0]?.description}>{item.entries.length > 1 ? 'Largest: ' : ''}{item.entries[0]?.description}</span></span>
-          <span className="num">{money(item.amount)}</span>
-        </a></li>)}</ol></section>
-        <section><h3>Latest entries</h3><ol className="ranked-list">{recent.map((item) => <li key={item.id}><a className="ranked-link" href={`${import.meta.env.BASE_URL}explorer/?month=${month}&entry=${item.id}`} title="Show in Explorer">
-          <span className="date">{dayShort(item.date)}</span>
-          <span><span className="row-title" title={item.description}>{item.description}</span><span className="row-sub">{item.category}</span></span>
-          <span className={`num ${amountClass(item)}`}>{signedAmount(item)}</span>
-        </a></li>)}</ol>
-          <a className="more-link" href={`${import.meta.env.BASE_URL}explorer/${month !== defaultMonth() ? `?month=${month}` : ''}`}>All {plural(monthEntries.length, 'entry', 'entries')} in Explorer</a></section>
+  const windowControl = (
+    <div
+      className="segmented"
+      role="group"
+      aria-label={`Twelve-month window${mixed ? ` for ${currency}` : ""}`}
+    >
+      <button
+        type="button"
+        className="icon-button"
+        aria-label="Earlier months"
+        title="Earlier months"
+        disabled={windowEnd <= Math.min(11, keys.length - 1)}
+        onClick={() => shift(-1)}
+      >
+        <Icon name="chevron-left" />
+      </button>
+      <span className="segmented-label">
+        {monthShort(months[0].month)} – {monthShort(months.at(-1)!.month)}
+      </span>
+      <button
+        type="button"
+        className="icon-button"
+        aria-label="Later months"
+        title="Later months"
+        disabled={windowEnd >= keys.length - 1}
+        onClick={() => shift(1)}
+      >
+        <Icon name="chevron-right" />
+      </button>
+    </div>
+  );
+  const Section = mixed ? "section" : Fragment;
+  return (
+    <Section
+      {...(mixed
+        ? {
+            className: "atlas-currency currency-series",
+            "data-currency": currency,
+            "aria-labelledby": `atlas-${currency}`,
+          }
+        : {})}
+    >
+      {mixed ? (
+        <header className="atlas-currency-header">
+          <h2 id={`atlas-${currency}`}>
+            <i className="currency-key" aria-hidden="true" />
+            {currency} spending
+          </h2>
+          {windowControl}
+        </header>
+      ) : (
+        <PageHeader title="Atlas" subtitle={ATLAS_SUBTITLE}>
+          {windowControl}
+        </PageHeader>
+      )}
+      <div
+        className="atlas-grid"
+        role="group"
+        aria-label="Months. Use the arrow keys to move between months."
+        onKeyDown={cards.onKeyDown}
+      >
+        {months.map((item) => {
+          const localMax = Math.max(1, ...item.daily.map((entry) => entry.amount));
+          const localMin = Math.min(0, ...item.daily.map((entry) => entry.amount));
+          return (
+            <button
+              key={item.month}
+              type="button"
+              className="atlas-card"
+              aria-label={`${monthLong(item.month)} · ${money(item.total)} · ${plural(item.count, "expense")}`}
+              title={`${monthLong(item.month)} · ${money(item.total)}`}
+              aria-pressed={item.month === month}
+              {...cards.rowProps(item)}
+              onClick={() => setMonth(item.month)}
+            >
+              <span className="atlas-card-head">
+                <span>{monthLong(item.month)}</span>
+                <span>{compactMoney(item.total, currency)}</span>
+              </span>
+              <span className="mini-bars" aria-hidden="true">
+                {Array.from({ length: daysInMonth(item.month) }, (_, index) => {
+                  const amount = item.daily.find((entry) => entry.day === index + 1)?.amount || 0;
+                  return (
+                    <i
+                      key={index}
+                      className={amount < 0 ? "net-refund" : undefined}
+                      style={barStyle(amount, localMin, localMax, 4)}
+                    />
+                  );
+                })}
+                {localMin < 0 && (
+                  <b
+                    className="net-zero"
+                    style={{ bottom: `${(-localMin / (localMax - localMin)) * 100}%` }}
+                  />
+                )}
+              </span>
+              <span className="atlas-card-foot">{plural(item.count, "expense")}</span>
+            </button>
+          );
+        })}
       </div>
-    </section>
-  </Section>;
+      <section className="panel atlas-detail">
+        <PanelHeader
+          title={monthLong(month)}
+          meta={`${plural(current.count, "expense")} · ${plural(days, "day")} · ${average === null ? "No average for a future month" : `${money(average)} per calendar day (${averagePeriod.toDate ? "total to date" : "total"} ÷ ${averagePeriod.days})`}`}
+        >
+          <span className="atlas-total">{money(current.total)}</span>
+        </PanelHeader>
+        <div className="atlas-detail-grid">
+          <section>
+            <h3>Daily spending</h3>
+            <div
+              className="day-chart"
+              role="img"
+              aria-label={`Daily spending in ${monthLong(month)}; highest ${money(maxDay)}${average === null ? "" : `, average ${money(average)}`}${minDay < 0 ? `; net refunds below zero, lowest ${money(minDay)}` : ""}`}
+            >
+              <span className="day-chart-max">{compactMoney(maxDay)}</span>
+              <div className="day-chart-bars">
+                {daily.map((amount, index) => (
+                  <i
+                    key={index}
+                    className={amount < 0 ? "net-refund" : undefined}
+                    title={`${index + 1} ${monthName(month)}: ${money(amount)}${amount < 0 ? " net refund" : ""}`}
+                    style={barStyle(amount, minDay, maxDay, 2)}
+                  />
+                ))}
+                {minDay < 0 && (
+                  <b
+                    className="net-zero"
+                    style={{ bottom: `${(-minDay / (maxDay - minDay)) * 100}%` }}
+                  >
+                    <span>0</span>
+                  </b>
+                )}
+                {average !== null && (
+                  <b
+                    className="day-chart-average"
+                    style={{ bottom: `${((average - minDay) / (maxDay - minDay)) * 100}%` }}
+                  >
+                    <span>Average</span>
+                  </b>
+                )}
+              </div>
+              <div className="day-chart-axis">
+                <span>1</span>
+                <span>8</span>
+                <span>15</span>
+                <span>22</span>
+                <span>{days}</span>
+              </div>
+            </div>
+          </section>
+          <section>
+            <h3>Highest-spending days</h3>
+            <ol className="ranked-list">
+              {topDays.map((item) => (
+                <li key={item.day}>
+                  <a
+                    className="ranked-link"
+                    href={`${import.meta.env.BASE_URL}explorer/?month=${month}&day=${item.day}`}
+                    title={`List ${dayShort(item.key)} in Explorer`}
+                  >
+                    <span className="date">{dayShort(item.key)}</span>
+                    <span>
+                      <span className="row-title">{plural(item.entries.length, "expense")}</span>
+                      <span className="row-sub" title={item.entries[0]?.description}>
+                        {item.entries.length > 1 ? "Largest: " : ""}
+                        {item.entries[0]?.description}
+                      </span>
+                    </span>
+                    <span className="num">{money(item.amount)}</span>
+                  </a>
+                </li>
+              ))}
+            </ol>
+          </section>
+          <section>
+            <h3>Latest entries</h3>
+            <ol className="ranked-list">
+              {recent.map((item) => (
+                <li key={item.id}>
+                  <a
+                    className="ranked-link"
+                    href={`${import.meta.env.BASE_URL}explorer/?month=${month}&entry=${item.id}`}
+                    title="Show in Explorer"
+                  >
+                    <span className="date">{dayShort(item.date)}</span>
+                    <span>
+                      <span className="row-title" title={item.description}>
+                        {item.description}
+                      </span>
+                      <span className="row-sub">{item.category}</span>
+                    </span>
+                    <span className={`num ${amountClass(item)}`}>{signedAmount(item)}</span>
+                  </a>
+                </li>
+              ))}
+            </ol>
+            <a
+              className="more-link"
+              href={`${import.meta.env.BASE_URL}explorer/${month !== defaultMonth() ? `?month=${month}` : ""}`}
+            >
+              All {plural(monthEntries.length, "entry", "entries")} in Explorer
+            </a>
+          </section>
+        </div>
+      </section>
+    </Section>
+  );
 }
 
-function CurrencyJournalSummary({ month, rows, current, mixed }: { mixed:boolean; month: string; rows: Transaction[]; current: Month }) {
+function CurrencyJournalSummary({
+  month,
+  rows,
+  current,
+  mixed,
+}: {
+  mixed: boolean;
+  month: string;
+  rows: Transaction[];
+  current: Month;
+}) {
   const money = (value: number) => amountMoney(value, current.currency);
   const days = daysInMonth(month);
   const cumulative: number[] = [];
-  for (let day = 1; day <= days; day += 1) cumulative.push((cumulative.at(-1) || 0) + (current.daily.find((item) => item.day === day)?.amount || 0));
+  for (let day = 1; day <= days; day += 1)
+    cumulative.push(
+      (cumulative.at(-1) || 0) + (current.daily.find((item) => item.day === day)?.amount || 0),
+    );
   const lineMax = Math.max(1, ...cumulative);
   const lineMin = Math.min(0, ...cumulative);
-  const recordedDays = data.meta.today.startsWith(month) ? Number(data.meta.today.slice(8, 10)) : days;
-  const points = cumulative.slice(0, recordedDays).map((value, index) => `${index / (days - 1) * 300},${96 - (value - lineMin) / (lineMax - lineMin) * 88}`).join(' ');
+  const recordedDays = data.meta.today.startsWith(month)
+    ? Number(data.meta.today.slice(8, 10))
+    : days;
+  const points = cumulative
+    .slice(0, recordedDays)
+    .map(
+      (value, index) =>
+        `${(index / (days - 1)) * 300},${96 - ((value - lineMin) / (lineMax - lineMin)) * 88}`,
+    )
+    .join(" ");
   const maxCategory = Math.max(1, ...current.categories.map((item) => Math.abs(item.amount)));
-  const all = data.transactions.filter((item) => item.month === month && item.currency === current.currency);
+  const all = data.transactions.filter(
+    (item) => item.month === month && item.currency === current.currency,
+  );
   const withSource = all.filter((item) => item.sources.length > 0).length;
-  return <aside className="journal-summary panel" aria-label="Month summary">
-    <section><PanelHeader title={`${monthLong(month)}${mixed ? ` · ${current.currency}` : ''}`} meta="Spent this month"><span className="summary-total">{money(current.total)}</span></PanelHeader>
-      <div className="panel-body"><svg className="sparkline" viewBox="0 0 300 100" preserveAspectRatio="none" role="img" aria-label={`Cumulative spending reached ${money(cumulative[recordedDays - 1] || 0)} by day ${recordedDays}`}><polyline points={points} fill="none" vectorEffect="non-scaling-stroke"/></svg>
-        <div className="sparkline-axis"><span>1 {monthName(month).slice(0, 3)}</span><span>Cumulative</span><span>{days} {monthName(month).slice(0, 3)}</span></div></div></section>
-    <section className="summary-section"><h3>{current.categories.length > 8 ? `Top 8 of ${current.categories.length} categories` : 'By category'}</h3>
-      <div className="summary-categories">{current.categories.slice(0, 8).map((item) => <div key={item.category}><span>{item.category}</span><span className={`num${item.amount < 0 ? ' credit' : ''}`}>{money(item.amount)}</span><i className={item.amount < 0 ? 'net-refund' : undefined} style={{ width: `${Math.abs(item.amount) / maxCategory * 100}%` }}/></div>)}</div></section>
-    <section className="summary-section"><h3>Ledger integrity</h3><p>Every entry keeps its postings and its source.</p>
-      <dl className="facts"><dt>Entries</dt><dd className="num">{all.length}</dd><dt>Unclassified</dt><dd className="num">{current.pending}</dd><dt>With source evidence</dt><dd className="num">{withSource} of {all.length}</dd>{rows.length !== all.length && <><dt>Shown by search</dt><dd className="num">{rows.length}</dd></>}</dl></section>
-  </aside>;
+  return (
+    <aside className="journal-summary panel" aria-label="Month summary">
+      <section>
+        <PanelHeader
+          title={`${monthLong(month)}${mixed ? ` · ${current.currency}` : ""}`}
+          meta="Spent this month"
+        >
+          <span className="summary-total">{money(current.total)}</span>
+        </PanelHeader>
+        <div className="panel-body">
+          <svg
+            className="sparkline"
+            viewBox="0 0 300 100"
+            preserveAspectRatio="none"
+            role="img"
+            aria-label={`Cumulative spending reached ${money(cumulative[recordedDays - 1] || 0)} by day ${recordedDays}`}
+          >
+            <polyline points={points} fill="none" vectorEffect="non-scaling-stroke" />
+          </svg>
+          <div className="sparkline-axis">
+            <span>1 {monthName(month).slice(0, 3)}</span>
+            <span>Cumulative</span>
+            <span>
+              {days} {monthName(month).slice(0, 3)}
+            </span>
+          </div>
+        </div>
+      </section>
+      <section className="summary-section">
+        <h3>
+          {current.categories.length > 8
+            ? `Top 8 of ${current.categories.length} categories`
+            : "By category"}
+        </h3>
+        <div className="summary-categories">
+          {current.categories.slice(0, 8).map((item) => (
+            <div key={item.category}>
+              <span>{item.category}</span>
+              <span className={`num${item.amount < 0 ? " credit" : ""}`}>{money(item.amount)}</span>
+              <i
+                className={item.amount < 0 ? "net-refund" : undefined}
+                style={{ width: `${(Math.abs(item.amount) / maxCategory) * 100}%` }}
+              />
+            </div>
+          ))}
+        </div>
+      </section>
+      <section className="summary-section">
+        <h3>Ledger integrity</h3>
+        <p>Every entry keeps its postings and its source.</p>
+        <dl className="facts">
+          <dt>Entries</dt>
+          <dd className="num">{all.length}</dd>
+          <dt>Unclassified</dt>
+          <dd className="num">{current.pending}</dd>
+          <dt>With source evidence</dt>
+          <dd className="num">
+            {withSource} of {all.length}
+          </dd>
+          {rows.length !== all.length && (
+            <>
+              <dt>Shown by search</dt>
+              <dd className="num">{rows.length}</dd>
+            </>
+          )}
+        </dl>
+      </section>
+    </aside>
+  );
 }
 
-function JournalSummary({month, rows}: {month: string; rows: Transaction[]}) {
-  const currents=spendingMonths().filter(item => item.month === month);
-  return <div>{currents.map(current => <CurrencyJournalSummary mixed={currents.length>1} key={current.currency} month={month} rows={rows.filter(item => item.currency === current.currency)} current={current}/>)}</div>;
+function JournalSummary({ month, rows }: { month: string; rows: Transaction[] }) {
+  const currents = spendingMonths().filter((item) => item.month === month);
+  return (
+    <div>
+      {currents.map((current) => (
+        <CurrencyJournalSummary
+          mixed={currents.length > 1}
+          key={current.currency}
+          month={month}
+          rows={rows.filter((item) => item.currency === current.currency)}
+          current={current}
+        />
+      ))}
+    </div>
+  );
 }
 
 /** One side of an entry's movement: its accounts, summarized when an order has many item postings. */
 function routeSide(item: Transaction, sign: 1 | -1) {
-  return summarizeAccounts(item.postings.filter(posting => sign > 0 ? posting.amount > 0 : posting.amount < 0));
+  return summarizeAccounts(
+    item.postings.filter((posting) => (sign > 0 ? posting.amount > 0 : posting.amount < 0)),
+  );
 }
 
-type JournalKey = 'description' | 'type' | 'amount';
-export function Journal({ month, setMonth }: { month: string; setMonth: (month: string, mode?: 'push' | 'replace') => void }) {
+type JournalKey = "description" | "type" | "amount";
+export function Journal({
+  month,
+  setMonth,
+}: {
+  month: string;
+  setMonth: (month: string, mode?: "push" | "replace") => void;
+}) {
   const version = useDataVersion();
-  const [query, setQuery] = useQueryState('q', '');
-  const [order, setOrder] = useQueryState('order', 'newest', (value) => value === 'newest' || value === 'oldest');
-  const [sort, setSort] = useQueryState('sort', 'ledger', (value) => value === 'ledger' || /^(description|type|amount)-(asc|desc)$/.test(value));
-  const [sortKey, sortDirection] = (sort === 'ledger' ? [null, 'asc'] : sort.split('-')) as [JournalKey | null, 'asc' | 'desc'];
-  const [selectedId, setSelectedId] = useQueryState('entry', '');
+  const [query, setQuery] = useQueryState("q", "");
+  const [order, setOrder] = useQueryState(
+    "order",
+    "newest",
+    (value) => value === "newest" || value === "oldest",
+  );
+  const [sort, setSort] = useQueryState(
+    "sort",
+    "ledger",
+    (value) => value === "ledger" || /^(description|type|amount)-(asc|desc)$/.test(value),
+  );
+  const [sortKey, sortDirection] = (sort === "ledger" ? [null, "asc"] : sort.split("-")) as [
+    JournalKey | null,
+    "asc" | "desc",
+  ];
+  const [selectedId, setSelectedId] = useQueryState("entry", "");
   const [cursor, setCursor] = useState<string | null>(null);
   const textTooltip = useEntryTextTooltip();
-  const { widths, resizer } = useColumnWidths('ledger-journal-columns', { type: 120, route: 260, amount: 128 });
+  const { widths, resizer } = useColumnWidths("ledger-journal-columns", {
+    type: 120,
+    route: 260,
+    amount: 128,
+  });
   const needle = query.trim().toLowerCase();
   // Days follow the chosen order; within a day, entries keep the ledger's sequence unless a column is sorted.
   const grouped = useMemo(() => {
-    const matches = data.transactions.filter((item) => item.month === month && (!needle || `${searchText(item)} ${item.source} ${item.sources.join(' ')}`.toLowerCase().includes(needle)));
-    const days = [...new Set(matches.map((item) => item.date))].sort((a, b) => order === 'newest' ? b.localeCompare(a) : a.localeCompare(b));
-    const factor = sortDirection === 'asc' ? 1 : -1;
-    return days.map((date) => [date, matches.filter((item) => item.date === date).sort((a, b) => !sortKey ? (order === 'newest' ? b.sequence - a.sequence : a.sequence - b.sequence)
-      : factor * (sortKey === 'amount' ? a.currency.localeCompare(b.currency) || a.amount - b.amount : String(sortKey === 'type' ? a.displayType : a.description).localeCompare(String(sortKey === 'type' ? b.displayType : b.description))))] as [string, Transaction[]]);
+    const matches = data.transactions.filter(
+      (item) =>
+        item.month === month &&
+        (!needle ||
+          `${searchText(item)} ${item.source} ${item.sources.join(" ")}`
+            .toLowerCase()
+            .includes(needle)),
+    );
+    const days = [...new Set(matches.map((item) => item.date))].sort((a, b) =>
+      order === "newest" ? b.localeCompare(a) : a.localeCompare(b),
+    );
+    const factor = sortDirection === "asc" ? 1 : -1;
+    return days.map(
+      (date) =>
+        [
+          date,
+          matches
+            .filter((item) => item.date === date)
+            .sort((a, b) =>
+              !sortKey
+                ? order === "newest"
+                  ? b.sequence - a.sequence
+                  : a.sequence - b.sequence
+                : factor *
+                  (sortKey === "amount"
+                    ? a.currency.localeCompare(b.currency) || a.amount - b.amount
+                    : String(sortKey === "type" ? a.displayType : a.description).localeCompare(
+                        String(sortKey === "type" ? b.displayType : b.description),
+                      )),
+            ),
+        ] as [string, Transaction[]],
+    );
   }, [month, needle, order, sortKey, sortDirection, version]);
   const rows = useMemo(() => grouped.flatMap(([, entries]) => entries), [grouped]);
   const selected = rows.find((item) => item.id === selectedId) || null;
   const idOf = useCallback((item: Transaction) => item.id, []);
-  const follow = useCallback((item: Transaction) => { setCursor(item.id); if (selectedId) setSelectedId(item.id, 'replace'); }, [selectedId, setSelectedId]);
+  const follow = useCallback(
+    (item: Transaction) => {
+      setCursor(item.id);
+      if (selectedId) setSelectedId(item.id, "replace");
+    },
+    [selectedId, setSelectedId],
+  );
   const nav = useRowNavigation(rows, idOf, cursor || selectedId || null, follow, 0, describe);
-  const close = useCallback(() => { const id = selectedId; setSelectedId(''); if (id) requestAnimationFrame(() => nav.focusRow(id, true)); }, [selectedId, setSelectedId, nav]);
+  const close = useCallback(() => {
+    const id = selectedId;
+    setSelectedId("");
+    if (id) requestAnimationFrame(() => nav.focusRow(id, true));
+  }, [selectedId, setSelectedId, nav]);
   useEscape(!!selected, close);
   const menu = useContextMenu();
   useScrollMemory(`journal:${month}`, '.journal-table tbody tr[data-selected="true"]');
-  const openMenu = (event: Parameters<typeof menu.open>[0], item: Transaction, row: HTMLElement | null) => menu.open(event, entryMenu(item, () => { setSelectedId(item.id); setCursor(item.id); }, 'explorer', month), row);
-  const choose = (item: Transaction) => { setSelectedId(item.id); setCursor(item.id); nav.focusRow(item.id); };
-  const heading = (key: JournalKey, label: string, width?: string, numeric = false) => <th className={numeric ? 'th-num' : ''} aria-label={label} aria-sort={sortKey === key ? (sortDirection === 'asc' ? 'ascending' : 'descending') : 'none'}>
-    <button type="button" className="sort-button" title={`Sort each day by ${label.toLowerCase()}`} onClick={() => setSort(sortKey === key ? (sortDirection === (key === 'amount' ? 'desc' : 'asc') ? `${key}-${key === 'amount' ? 'asc' : 'desc'}` : 'ledger') : `${key}-${key === 'amount' ? 'desc' : 'asc'}`)}>{label}<span className="sort-indicator" aria-hidden="true">{sortKey === key ? (sortDirection === 'asc' ? '▲' : '▼') : ''}</span></button>
-    {width && resizer(width, label)}</th>;
-  return <div className="split">
-    {menu.element}{textTooltip.element}
-    <section className="page journal">
-      <PageHeader title="Journal" subtitle={`Every ledger entry in ${monthLong(month)}, by day`}>
-        <MonthStepper months={journalMonthKeys()} value={month} onChange={(value) => { setMonth(value); setSelectedId(''); }}/>
-        <label className="compact-field"><span className="sr-only">Day order</span><select className="field" value={order} onChange={(event) => setOrder(event.target.value)}><option value="newest">Newest day first</option><option value="oldest">Oldest day first</option></select></label>
-        <SearchField id="journal-search" value={query} onChange={setQuery} label="Search this month's entries and evidence" placeholder="Search entries" scope={monthShort(month)}/>
-      </PageHeader>
-      <div className="journal-layout with-summary">
-        <section className="panel journal-book" aria-label={`Journal for ${monthLong(month)}`}>
-          <div className="table-scroll"><table className="data-table journal-table" role="table">
-            <colgroup><col/><col style={{ width: widths.type }}/><col style={{ width: widths.route }}/><col style={{ width: widths.amount }}/></colgroup>
-            <thead><tr>{heading('description', 'Description')}{heading('type', 'Type', 'type')}<th aria-label="From → To">From → To{resizer('route', 'From → To')}</th>{heading('amount', 'Amount', 'amount', true)}</tr></thead>
-            {grouped.map(([date, entries]) => { const net = sumCurrencies(entries.filter((item) => item.kind === 'Expense' || item.kind === 'Refund'), (item: Transaction) => item.signedExpense); return <tbody key={date} onKeyDown={nav.onKeyDown}>
-              <tr className="journal-day-row"><th colSpan={4} scope="rowgroup"><span className="journal-day-name">{dayLabel(date)}</span><span className="journal-day-total">{plural(entries.length, 'entry', 'entries')} · Net expenses for the day <strong>{moneyTotal(net)}</strong></span></th></tr>
-              {entries.map((item) => { const from = routeSide(item, -1); const to = routeSide(item, 1);
-                return <tr key={item.id} className="interactive" data-selected={item.id === selectedId} onClick={(event) => { if (!hasSelectedText(event)) choose(item); }} onContextMenu={(event) => openMenu(event, item, event.currentTarget)}>
-                  <td><EntryLink entryId={item.id} className="row-open" {...nav.rowProps(item)} aria-label={fullEntryText(item)} title={item.description} aria-current={item.id === selectedId ? 'true' : undefined} aria-controls="transaction-inspector" data-copy={copyLine(item)}
-                    onFocus={(event) => { setCursor(item.id); textTooltip.show(event, fullEntryText(item)); }} onBlur={textTooltip.hide} onOpen={() => choose(item)} onKeyDown={(event) => { if (menu.keyOpens(event)) openMenu(event, item, event.currentTarget.closest('tr')); }}>
-                    <span className="row-title" title={item.description}>{rowTitle(item.description)}</span><span className="row-sub" title={item.category}>{item.category}{item.status === 'Pending' && <>{' · '}<span className="status pending"><Icon name="pending"/>Unclassified</span></>}</span></EntryLink></td>
-                  <td className="journal-type" title={item.displayType}>{item.displayType}</td>
-                  <td className="journal-route" title={`${from.full} → ${to.full}`}><span className="route-line">{from.short}</span><span className="route-line"><span className="journal-arrow" aria-hidden="true">→ </span><span className="sr-only">to </span>{to.short}</span></td>
-                  <td className={`num ${amountClass(item)}`}>{signedAmount(item)}</td>
-                </tr>; })}
-            </tbody>; })}
-          </table>
-          {rows.length === 0 && <div className="empty"><strong>No matching entries</strong><span>Try another search, or clear it to see the whole month.</span><button type="button" className="button" onClick={() => { setQuery(''); requestAnimationFrame(() => document.getElementById('journal-search')?.focus({ preventScroll: true })); }}>Clear Search</button></div>}</div>
-        </section>
-        <JournalSummary month={month} rows={rows}/>
-      </div>
-    </section>
-    <TransactionDetails transaction={selected} onClose={close} entries={rows} onStep={(id) => setSelectedId(id, 'replace')}/>
-  </div>;
+  const openMenu = (
+    event: Parameters<typeof menu.open>[0],
+    item: Transaction,
+    row: HTMLElement | null,
+  ) =>
+    menu.open(
+      event,
+      entryMenu(
+        item,
+        () => {
+          setSelectedId(item.id);
+          setCursor(item.id);
+        },
+        "explorer",
+        month,
+      ),
+      row,
+    );
+  const choose = (item: Transaction) => {
+    setSelectedId(item.id);
+    setCursor(item.id);
+    nav.focusRow(item.id);
+  };
+  const heading = (key: JournalKey, label: string, width?: string, numeric = false) => (
+    <th
+      className={numeric ? "th-num" : ""}
+      aria-label={label}
+      aria-sort={sortKey === key ? (sortDirection === "asc" ? "ascending" : "descending") : "none"}
+    >
+      <button
+        type="button"
+        className="sort-button"
+        title={`Sort each day by ${label.toLowerCase()}`}
+        onClick={() =>
+          setSort(
+            sortKey === key
+              ? sortDirection === (key === "amount" ? "desc" : "asc")
+                ? `${key}-${key === "amount" ? "asc" : "desc"}`
+                : "ledger"
+              : `${key}-${key === "amount" ? "desc" : "asc"}`,
+          )
+        }
+      >
+        {label}
+        <span className="sort-indicator" aria-hidden="true">
+          {sortKey === key ? (sortDirection === "asc" ? "▲" : "▼") : ""}
+        </span>
+      </button>
+      {width && resizer(width, label)}
+    </th>
+  );
+  return (
+    <div className="split">
+      {menu.element}
+      {textTooltip.element}
+      <section className="page journal">
+        <PageHeader title="Journal" subtitle={`Every ledger entry in ${monthLong(month)}, by day`}>
+          <MonthStepper
+            months={journalMonthKeys()}
+            value={month}
+            onChange={(value) => {
+              setMonth(value);
+              setSelectedId("");
+            }}
+          />
+          <label className="compact-field">
+            <span className="sr-only">Day order</span>
+            <select
+              className="field"
+              value={order}
+              onChange={(event) => setOrder(event.target.value)}
+            >
+              <option value="newest">Newest day first</option>
+              <option value="oldest">Oldest day first</option>
+            </select>
+          </label>
+          <SearchField
+            id="journal-search"
+            value={query}
+            onChange={setQuery}
+            label="Search this month's entries and evidence"
+            placeholder="Search entries"
+            scope={monthShort(month)}
+          />
+        </PageHeader>
+        <div className="journal-layout with-summary">
+          <section className="panel journal-book" aria-label={`Journal for ${monthLong(month)}`}>
+            <div className="table-scroll">
+              <table className="data-table journal-table" role="table">
+                <colgroup>
+                  <col />
+                  <col style={{ width: widths.type }} />
+                  <col style={{ width: widths.route }} />
+                  <col style={{ width: widths.amount }} />
+                </colgroup>
+                <thead>
+                  <tr>
+                    {heading("description", "Description")}
+                    {heading("type", "Type", "type")}
+                    <th aria-label="From → To">From → To{resizer("route", "From → To")}</th>
+                    {heading("amount", "Amount", "amount", true)}
+                  </tr>
+                </thead>
+                {grouped.map(([date, entries]) => {
+                  const net = sumCurrencies(
+                    entries.filter((item) => item.kind === "Expense" || item.kind === "Refund"),
+                    (item: Transaction) => item.signedExpense,
+                  );
+                  return (
+                    <tbody key={date} onKeyDown={nav.onKeyDown}>
+                      <tr className="journal-day-row">
+                        <th colSpan={4} scope="rowgroup">
+                          <span className="journal-day-name">{dayLabel(date)}</span>
+                          <span className="journal-day-total">
+                            {plural(entries.length, "entry", "entries")} · Net expenses for the day{" "}
+                            <strong>{moneyTotal(net)}</strong>
+                          </span>
+                        </th>
+                      </tr>
+                      {entries.map((item) => {
+                        const from = routeSide(item, -1);
+                        const to = routeSide(item, 1);
+                        return (
+                          <tr
+                            key={item.id}
+                            className="interactive"
+                            data-selected={item.id === selectedId}
+                            onClick={(event) => {
+                              if (!hasSelectedText(event)) choose(item);
+                            }}
+                            onContextMenu={(event) => openMenu(event, item, event.currentTarget)}
+                          >
+                            <td>
+                              <EntryLink
+                                entryId={item.id}
+                                className="row-open"
+                                {...nav.rowProps(item)}
+                                aria-label={fullEntryText(item)}
+                                title={item.description}
+                                aria-current={item.id === selectedId ? "true" : undefined}
+                                aria-controls="transaction-inspector"
+                                data-copy={copyLine(item)}
+                                onFocus={(event) => {
+                                  setCursor(item.id);
+                                  textTooltip.show(event, fullEntryText(item));
+                                }}
+                                onBlur={textTooltip.hide}
+                                onOpen={() => choose(item)}
+                                onKeyDown={(event) => {
+                                  if (menu.keyOpens(event))
+                                    openMenu(event, item, event.currentTarget.closest("tr"));
+                                }}
+                              >
+                                <span className="row-title" title={item.description}>
+                                  {rowTitle(item.description)}
+                                </span>
+                                <span className="row-sub" title={item.category}>
+                                  {item.category}
+                                  {item.status === "Pending" && (
+                                    <>
+                                      {" · "}
+                                      <span className="status pending">
+                                        <Icon name="pending" />
+                                        Unclassified
+                                      </span>
+                                    </>
+                                  )}
+                                </span>
+                              </EntryLink>
+                            </td>
+                            <td className="journal-type" title={item.displayType}>
+                              {item.displayType}
+                            </td>
+                            <td className="journal-route" title={`${from.full} → ${to.full}`}>
+                              <span className="route-line">{from.short}</span>
+                              <span className="route-line">
+                                <span className="journal-arrow" aria-hidden="true">
+                                  →{" "}
+                                </span>
+                                <span className="sr-only">to </span>
+                                {to.short}
+                              </span>
+                            </td>
+                            <td className={`num ${amountClass(item)}`}>{signedAmount(item)}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  );
+                })}
+              </table>
+              {rows.length === 0 && (
+                <div className="empty">
+                  <strong>No matching entries</strong>
+                  <span>Try another search, or clear it to see the whole month.</span>
+                  <button
+                    type="button"
+                    className="button"
+                    onClick={() => {
+                      setQuery("");
+                      requestAnimationFrame(() =>
+                        document.getElementById("journal-search")?.focus({ preventScroll: true }),
+                      );
+                    }}
+                  >
+                    Clear Search
+                  </button>
+                </div>
+              )}
+            </div>
+          </section>
+          <JournalSummary month={month} rows={rows} />
+        </div>
+      </section>
+      <TransactionDetails
+        transaction={selected}
+        onClose={close}
+        entries={rows}
+        onStep={(id) => setSelectedId(id, "replace")}
+      />
+    </div>
+  );
 }
 
 /** The view an Edit entry page was opened from, from its back address; Queue otherwise. */
-export function editOrigin(view: View, search = typeof location === 'undefined' ? '' : location.search): View {
+export function editOrigin(
+  view: View,
+  search = typeof location === "undefined" ? "" : location.search,
+): View {
   const params = new URLSearchParams(search);
-  if (view !== 'queue' || !params.get('correct')) return view;
-  const back = params.get('back') || '';
-  const path = back.startsWith(import.meta.env.BASE_URL) ? back.slice(import.meta.env.BASE_URL.length) : '';
-  return VIEWS.find(item => path.split(/[/?]/)[0] === item.href.replace(/\/$/, ''))?.id ?? view;
+  if (view !== "queue" || !params.get("correct")) return view;
+  const back = params.get("back") || "";
+  const path = back.startsWith(import.meta.env.BASE_URL)
+    ? back.slice(import.meta.env.BASE_URL.length)
+    : "";
+  return VIEWS.find((item) => path.split(/[/?]/)[0] === item.href.replace(/\/$/, ""))?.id ?? view;
 }
 
-const TITLES: Record<View, string> = { explorer: 'Explorer', atlas: 'Atlas', journal: 'Journal', forecast: 'Forecast', accounts: 'Accounts', review: 'Review', add: 'Add', queue: 'Queue', trash: 'Trash' };
+const TITLES: Record<View, string> = {
+  explorer: "Explorer",
+  atlas: "Atlas",
+  journal: "Journal",
+  forecast: "Forecast",
+  accounts: "Accounts",
+  review: "Review",
+  add: "Add",
+  queue: "Queue",
+  trash: "Trash",
+};
 
 export default function Dashboard({ view }: { view: View }) {
-  const [month, setMonth] = useQueryState('month', defaultMonth(), view === 'journal' ? value => journalMonthKeys().includes(value) : isMonth);
+  const [month, setMonth] = useQueryState(
+    "month",
+    defaultMonth(),
+    view === "journal" ? (value) => journalMonthKeys().includes(value) : isMonth,
+  );
   // A data reload re-renders the open view in place; remounting it would drop focus, open dialogs and typing.
   useDataVersion();
   const live = useDrafts();
   // Settings shows the update notice, when the server turns it on, from this earlier read.
-  useEffect(()=>{if(live.online)void refreshUpdateStatus();},[live.online]);
+  useEffect(() => {
+    if (live.online) void refreshUpdateStatus();
+  }, [live.online]);
   useAnswerGuard();
   useLiveFocus(view);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
-  const [settingsQuery,setSettingsQuery]=useQueryState('settings','');
-  const [settingsOpen,setSettingsOpen] = useState(!!settingsQuery);
-  useEffect(()=>{if(settingsQuery)setSettingsOpen(true);},[settingsQuery]);
-  const [status, setStatus] = useState('');
-  const [reviewSection,setReviewSection]=useQueryState('section','entries');
-  const reviewLive=useReview(view==='review'&&reviewSection!=='weekly');
-  const unreviewed=reviewLive.counts.count;
-  const important=!!reviewLive.counts.important;
-  useEffect(()=>{const listener=(event:Event)=>setStatus((event as CustomEvent<string>).detail);window.addEventListener('ledger-status',listener);return()=>window.removeEventListener('ledger-status',listener);},[]);
+  const [settingsQuery, setSettingsQuery] = useQueryState("settings", "");
+  const [settingsOpen, setSettingsOpen] = useState(!!settingsQuery);
+  useEffect(() => {
+    if (settingsQuery) setSettingsOpen(true);
+  }, [settingsQuery]);
+  const [status, setStatus] = useState("");
+  const [reviewSection, setReviewSection] = useQueryState("section", "entries");
+  const reviewLive = useReview(view === "review" && reviewSection !== "weekly");
+  const unreviewed = reviewLive.counts.count;
+  const important = !!reviewLive.counts.important;
+  useEffect(() => {
+    const listener = (event: Event) => setStatus((event as CustomEvent<string>).detail);
+    window.addEventListener("ledger-status", listener);
+    return () => window.removeEventListener("ledger-status", listener);
+  }, []);
   // Edit entry lives at queue/?correct=…&back=<origin>; the navigation keeps that origin selected.
   const navView = editOrigin(view);
   const [more, setMore] = useState(false);
-  const viewsButton=useRef<HTMLButtonElement>(null);
-  const closeViews=()=>{setMore(false);viewsButton.current?.focus();};
-  useEffect(()=>{
-    if(!more)return;
-    const key=(e:KeyboardEvent)=>{if(e.key==='Escape'){e.preventDefault();closeViews();}};
-    const outside=(e:PointerEvent)=>{if(!(e.target as Element).closest('#phone-more-views,.phone-live-nav button')){e.preventDefault();closeViews();}};
-    document.addEventListener('keydown',key);document.addEventListener('pointerdown',outside);
-    return()=>{document.removeEventListener('keydown',key);document.removeEventListener('pointerdown',outside);};
-  },[more]);
+  const viewsButton = useRef<HTMLButtonElement>(null);
+  const closeViews = () => {
+    setMore(false);
+    viewsButton.current?.focus();
+  };
+  useEffect(() => {
+    if (!more) return;
+    const key = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeViews();
+      }
+    };
+    const outside = (e: PointerEvent) => {
+      if (!(e.target as Element).closest("#phone-more-views,.phone-live-nav button")) {
+        e.preventDefault();
+        closeViews();
+      }
+    };
+    document.addEventListener("keydown", key);
+    document.addEventListener("pointerdown", outside);
+    return () => {
+      document.removeEventListener("keydown", key);
+      document.removeEventListener("pointerdown", outside);
+    };
+  }, [more]);
   const [appearance, setAppearance] = useAppearance();
   useEffect(() => setMore(false), [view]);
   // The first-run confirmation belongs to the first visit to Add only.
-  useEffect(() => { if (view !== 'add') clearFirstRunDone(); }, [view]);
+  useEffect(() => {
+    if (view !== "add") clearFirstRunDone();
+  }, [view]);
   useWindowActivity();
-  useEffect(() => { if (view !== 'accounts') document.title = `${TITLES[view]} — Ledger`; }, [view]);
+  useEffect(() => {
+    if (view !== "accounts") document.title = `${TITLES[view]} — Ledger`;
+  }, [view]);
   useEffect(() => {
     // ⌥⌘F is the Mac shortcut for focusing a window's search field; ⌘F stays the browser's Find.
     const onKey = (event: KeyboardEvent) => {
-      const findKey = event.code === 'KeyF' || event.key.toLowerCase() === 'f' || event.key === 'ƒ';
-      if (!(event.metaKey && event.altKey && findKey) || modalOpen() || (isTyping(event.target) && (event.target as HTMLElement).closest('.search-field'))) return;
-      const field = document.querySelector<HTMLInputElement>('.page .search-field input');
-      if (field) { event.preventDefault(); field.focus(); field.select(); }
+      const findKey = event.code === "KeyF" || event.key.toLowerCase() === "f" || event.key === "ƒ";
+      if (
+        !(event.metaKey && event.altKey && findKey) ||
+        modalOpen() ||
+        (isTyping(event.target) && (event.target as HTMLElement).closest(".search-field"))
+      )
+        return;
+      const field = document.querySelector<HTMLInputElement>(".page .search-field input");
+      if (field) {
+        event.preventDefault();
+        field.focus();
+        field.select();
+      }
     };
     // [ and ] step the month in views that have a month, unless a text field has focus.
     const onStep = (event: KeyboardEvent) => {
-      if ((event.key !== '[' && event.key !== ']') || event.metaKey || event.ctrlKey || isTyping(event.target) || modalOpen() || document.querySelector('[role="menu"]')) return;
-      const button = document.querySelector<HTMLButtonElement>(`.page .month-stepper .icon-button[aria-label="${event.key === '[' ? 'Previous' : 'Next'} month"]`);
-      if (button && !button.disabled) { event.preventDefault(); button.click(); }
+      if (
+        (event.key !== "[" && event.key !== "]") ||
+        event.metaKey ||
+        event.ctrlKey ||
+        isTyping(event.target) ||
+        modalOpen() ||
+        document.querySelector('[role="menu"]')
+      )
+        return;
+      const button = document.querySelector<HTMLButtonElement>(
+        `.page .month-stepper .icon-button[aria-label="${event.key === "[" ? "Previous" : "Next"} month"]`,
+      );
+      if (button && !button.disabled) {
+        event.preventDefault();
+        button.click();
+      }
     };
     const onCopy = (event: ClipboardEvent) => {
-      const row = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('[data-copy]');
+      const row = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>(
+        "[data-copy]",
+      );
       const selection = window.getSelection();
-      if (!row || (selection && !selection.isCollapsed && selection.toString().trim()) || !event.clipboardData) return;
-      event.clipboardData.setData('text/plain', row.dataset.copy || '');
+      if (
+        !row ||
+        (selection && !selection.isCollapsed && selection.toString().trim()) ||
+        !event.clipboardData
+      )
+        return;
+      event.clipboardData.setData("text/plain", row.dataset.copy || "");
       event.preventDefault();
-      announce('Copied the selected entry');
+      announce("Copied the selected entry");
     };
-    window.addEventListener('keydown', onKey);
-    window.addEventListener('keydown', onStep);
-    document.addEventListener('copy', onCopy);
-    return () => { window.removeEventListener('keydown', onKey); window.removeEventListener('keydown', onStep); document.removeEventListener('copy', onCopy); };
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("keydown", onStep);
+    document.addEventListener("copy", onCopy);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("keydown", onStep);
+      document.removeEventListener("copy", onCopy);
+    };
   }, []);
-  return <LiveDraftsContext.Provider value={live}><main className={`app ${view === 'add' || view === 'queue' ? 'live-view' : ''}${live.ledgerCheck?.item ? ' has-ledger-banner' : ''}`}><a className="skip-link" href="#main-content" onClick={(event) => { event.preventDefault(); document.querySelector<HTMLElement>('.content h1')?.focus({ preventScroll: true }); }}>Skip to content</a><Sidebar active={navView} month={month} attention={live.attention} unreviewed={unreviewed} important={important} onHelp={() => setShortcutsOpen(true)} onSettings={()=>setSettingsOpen(true)} trashCount={live.trashCount}/><p className="sr-only navigation-status" role="status" aria-live="polite" aria-atomic="true">{status}</p>
-    <div className="content" id="main-content" tabIndex={-1}><header className="phone-top"><span className="wordmark"><span className="wordmark-badge" aria-hidden="true">A</span>AgentExpense</span><Identity onSettings={()=>setSettingsOpen(true)}/></header><Add live={live} active={view==='add'}/>{view === 'add' ? null : view === 'queue' ? <Drafts live={live}/> : view === 'trash' ? <Trash/> : <div key={view}>{view === 'explorer' ? <Explorer month={month} setMonth={setMonth}/> : view === 'atlas' ? <Atlas month={month} setMonth={setMonth}/> : view === 'journal' ? (data.transactions.some(row=>row.month===month) ? <Journal month={month} setMonth={setMonth}/> : <EmptyMonth title="Journal" month={month} setMonth={setMonth}/>) : view === 'forecast' ? <Forecast online={live.online}/> : view === 'accounts' ? <AccountSummary/> : <Review live={reviewLive} section={reviewSection} setSection={setReviewSection} agent={live.agent} foreground={live.drafts.some(d=>d.state==='queued')}/>}</div>}</div>
-    <LedgerCheckBanner status={live.ledgerCheck}/>
-    {dataStatus?.data_stale&&<aside className="data-refresh-notice" role="status" aria-label="Dashboard data status">{dataStatus.refresh_error?<>Views could not refresh. <button className="text-button" onClick={()=>void retryData()}>Retry refresh</button></>:<>Updating views… Totals show the previous saved version.</>}</aside>}
-    <nav className="phone-live-nav" aria-label="Quick navigation">{VIEWS.slice(0,3).map(v=><a key={v.id} href={`${import.meta.env.BASE_URL}${v.href}`} aria-current={navView===v.id?'page':undefined}><Icon name={v.icon}/>{v.label}{(v.id==='queue'?live.attention: v.id==='review'?unreviewed:0)>0 && <span className={`nav-count ${v.id==='review'&&important?'important':''}`} aria-label={v.id==='queue'?`${live.attention} ${live.attention===1?'needs':'need'} attention`:`${unreviewed} to review`}>{v.id==='queue'?live.attention:unreviewed}</span>}</a>)}<button ref={viewsButton} type="button" aria-current={navView==='trash'||VIEWS.slice(3).some(v=>v.id===navView) ? 'page' : undefined} aria-expanded={more} aria-controls="phone-more-views" onClick={()=>{setMore(!more);if(!more)requestAnimationFrame(()=>document.querySelector<HTMLElement>('#phone-more-views a')?.focus());}}><Icon name="explorer"/>Views</button></nav>
-    {more && <div className="phone-more-views panel" id="phone-more-views"><nav aria-label="Other views">{VIEWS.slice(3).map(v=><a key={v.id} href={`${import.meta.env.BASE_URL}${v.href}`} aria-current={v.id === navView ? 'page' : undefined}><Icon name={v.icon}/>{v.label}</a>)}</nav>
-      {/* Quiet rows in the links' style; Settings and Close views stay the sheet's two buttons. */}
-      <div className="phone-more-rows"><button type="button" className="appearance" onClick={()=>setAppearance(appearance==='light'?'dark':'light')}><Icon name={appearance==='light'?'moon':'sun'}/>{appearance==='light'?'Dark':'Light'} appearance</button><a className="sheet-row" aria-current={view==='trash'?'page':undefined} href={`${import.meta.env.BASE_URL}trash/`}><Icon name="trash"/>Trash{live.trashCount>0&&<span className="sheet-count"><span className="sr-only">, </span>{live.trashCount}<span className="sr-only"> {live.trashCount===1?'item':'items'}</span></span>}</a><button type="button" className="sheet-row" onClick={() => { closeViews(); setShortcutsOpen(true); }}><Icon name="help"/>Help &amp; Shortcuts</button></div>
-      <button className="button" onClick={() => { closeViews(); setSettingsOpen(true); }}>Settings</button><button className="button" onClick={closeViews}>Close views</button></div>}
-    {settingsOpen && <SettingsDialog agent={live.agent} onClose={()=>{setSettingsOpen(false);setSettingsQuery('','replace');}}/>}
-    {shortcutsOpen && <HelpDialog onClose={() => setShortcutsOpen(false)}/>}
-  </main></LiveDraftsContext.Provider>;
+  return (
+    <LiveDraftsContext.Provider value={live}>
+      <main
+        className={`app ${view === "add" || view === "queue" ? "live-view" : ""}${live.ledgerCheck?.item ? " has-ledger-banner" : ""}`}
+      >
+        <a
+          className="skip-link"
+          href="#main-content"
+          onClick={(event) => {
+            event.preventDefault();
+            document.querySelector<HTMLElement>(".content h1")?.focus({ preventScroll: true });
+          }}
+        >
+          Skip to content
+        </a>
+        <Sidebar
+          active={navView}
+          month={month}
+          attention={live.attention}
+          unreviewed={unreviewed}
+          important={important}
+          onHelp={() => setShortcutsOpen(true)}
+          onSettings={() => setSettingsOpen(true)}
+          trashCount={live.trashCount}
+        />
+        <p
+          className="sr-only navigation-status"
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+        >
+          {status}
+        </p>
+        <div className="content" id="main-content" tabIndex={-1}>
+          <header className="phone-top">
+            <span className="wordmark">
+              <span className="wordmark-badge" aria-hidden="true">
+                A
+              </span>
+              AgentExpense
+            </span>
+            <Identity onSettings={() => setSettingsOpen(true)} />
+          </header>
+          <Add live={live} active={view === "add"} />
+          {view === "add" ? null : view === "queue" ? (
+            <Drafts live={live} />
+          ) : view === "trash" ? (
+            <Trash />
+          ) : (
+            <div key={view}>
+              {view === "explorer" ? (
+                <Explorer month={month} setMonth={setMonth} />
+              ) : view === "atlas" ? (
+                <Atlas month={month} setMonth={setMonth} />
+              ) : view === "journal" ? (
+                data.transactions.some((row) => row.month === month) ? (
+                  <Journal month={month} setMonth={setMonth} />
+                ) : (
+                  <EmptyMonth title="Journal" month={month} setMonth={setMonth} />
+                )
+              ) : view === "forecast" ? (
+                <Forecast online={live.online} />
+              ) : view === "accounts" ? (
+                <AccountSummary />
+              ) : (
+                <Review
+                  live={reviewLive}
+                  section={reviewSection}
+                  setSection={setReviewSection}
+                  agent={live.agent}
+                  foreground={live.drafts.some((d) => d.state === "queued")}
+                />
+              )}
+            </div>
+          )}
+        </div>
+        <LedgerCheckBanner status={live.ledgerCheck} />
+        {dataStatus?.data_stale && (
+          <aside className="data-refresh-notice" role="status" aria-label="Dashboard data status">
+            {dataStatus.refresh_error ? (
+              <>
+                Views could not refresh.{" "}
+                <button className="text-button" onClick={() => void retryData()}>
+                  Retry refresh
+                </button>
+              </>
+            ) : (
+              <>Updating views… Totals show the previous saved version.</>
+            )}
+          </aside>
+        )}
+        <nav className="phone-live-nav" aria-label="Quick navigation">
+          {VIEWS.slice(0, 3).map((v) => (
+            <a
+              key={v.id}
+              href={`${import.meta.env.BASE_URL}${v.href}`}
+              aria-current={navView === v.id ? "page" : undefined}
+            >
+              <Icon name={v.icon} />
+              {v.label}
+              {(v.id === "queue" ? live.attention : v.id === "review" ? unreviewed : 0) > 0 && (
+                <span
+                  className={`nav-count ${v.id === "review" && important ? "important" : ""}`}
+                  aria-label={
+                    v.id === "queue"
+                      ? `${live.attention} ${live.attention === 1 ? "needs" : "need"} attention`
+                      : `${unreviewed} to review`
+                  }
+                >
+                  {v.id === "queue" ? live.attention : unreviewed}
+                </span>
+              )}
+            </a>
+          ))}
+          <button
+            ref={viewsButton}
+            type="button"
+            aria-current={
+              navView === "trash" || VIEWS.slice(3).some((v) => v.id === navView)
+                ? "page"
+                : undefined
+            }
+            aria-expanded={more}
+            aria-controls="phone-more-views"
+            onClick={() => {
+              setMore(!more);
+              if (!more)
+                requestAnimationFrame(() =>
+                  document.querySelector<HTMLElement>("#phone-more-views a")?.focus(),
+                );
+            }}
+          >
+            <Icon name="explorer" />
+            Views
+          </button>
+        </nav>
+        {more && (
+          <div className="phone-more-views panel" id="phone-more-views">
+            <nav aria-label="Other views">
+              {VIEWS.slice(3).map((v) => (
+                <a
+                  key={v.id}
+                  href={`${import.meta.env.BASE_URL}${v.href}`}
+                  aria-current={v.id === navView ? "page" : undefined}
+                >
+                  <Icon name={v.icon} />
+                  {v.label}
+                </a>
+              ))}
+            </nav>
+            {/* Quiet rows in the links' style; Settings and Close views stay the sheet's two buttons. */}
+            <div className="phone-more-rows">
+              <button
+                type="button"
+                className="appearance"
+                onClick={() => setAppearance(appearance === "light" ? "dark" : "light")}
+              >
+                <Icon name={appearance === "light" ? "moon" : "sun"} />
+                {appearance === "light" ? "Dark" : "Light"} appearance
+              </button>
+              <a
+                className="sheet-row"
+                aria-current={view === "trash" ? "page" : undefined}
+                href={`${import.meta.env.BASE_URL}trash/`}
+              >
+                <Icon name="trash" />
+                Trash
+                {live.trashCount > 0 && (
+                  <span className="sheet-count">
+                    <span className="sr-only">, </span>
+                    {live.trashCount}
+                    <span className="sr-only"> {live.trashCount === 1 ? "item" : "items"}</span>
+                  </span>
+                )}
+              </a>
+              <button
+                type="button"
+                className="sheet-row"
+                onClick={() => {
+                  closeViews();
+                  setShortcutsOpen(true);
+                }}
+              >
+                <Icon name="help" />
+                Help &amp; Shortcuts
+              </button>
+            </div>
+            <button
+              className="button"
+              onClick={() => {
+                closeViews();
+                setSettingsOpen(true);
+              }}
+            >
+              Settings
+            </button>
+            <button className="button" onClick={closeViews}>
+              Close views
+            </button>
+          </div>
+        )}
+        {settingsOpen && (
+          <SettingsDialog
+            agent={live.agent}
+            onClose={() => {
+              setSettingsOpen(false);
+              setSettingsQuery("", "replace");
+            }}
+          />
+        )}
+        {shortcutsOpen && <HelpDialog onClose={() => setShortcutsOpen(false)} />}
+      </main>
+    </LiveDraftsContext.Provider>
+  );
 }

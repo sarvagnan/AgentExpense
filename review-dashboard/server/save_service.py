@@ -4,6 +4,7 @@ It precedes drafts.mutex and statements.mutex in the existing lock order. It
 never acquires either. A preview uses ordinary full checks, with model reuse;
 only a locked commit can advance the validated baseline.
 """
+
 from pathlib import Path
 
 from ledger_lock import ledger_lock
@@ -70,10 +71,15 @@ class SaveService:
             self.canonical.clear()
             self.stamp = fingerprint(self.root)
             import logging
-            logging.getLogger(__name__).warning('Full startup/external ledger check failed; saves require a full check')
+
+            logging.getLogger(__name__).warning(
+                "Full startup/external ledger check failed; saves require a full check"
+            )
 
     def accepted(self, identity, documents, native=None):
-        self.index = LedgerIndex(documents, self.root, previous=self.index, native=native)
+        self.index = LedgerIndex(
+            documents, self.root, previous=self.index, native=native
+        )
         self.stamp = fingerprint(self.root)
         self.incremental_checks += 1
 

@@ -12,6 +12,7 @@ For JPEGs, install jpegtran (libjpeg-turbo-progs on Debian, jpeg-turbo on Homebr
 For PNGs, install oxipng (the oxipng package on Debian and Homebrew).
 Images are left untouched when their compressor is missing from PATH.
 """
+
 from functools import lru_cache
 import os
 import shutil
@@ -29,14 +30,21 @@ EXTENSIONS = {".jpg", ".jpeg", ".png"}
 
 @lru_cache(maxsize=None)
 def report_missing(tool: str) -> None:
-    print(f"{tool} is missing from PATH. Leaving its images untouched.", file=sys.stderr)
+    print(
+        f"{tool} is missing from PATH. Leaving its images untouched.", file=sys.stderr
+    )
 
 
 def same_pixels(a: Path, b: Path) -> bool:
     with Image.open(a) as x, Image.open(b) as y:
         if x.size != y.size:
             return False
-        if x.mode != y.mode or x.mode == "P" or "transparency" in x.info or "transparency" in y.info:
+        if (
+            x.mode != y.mode
+            or x.mode == "P"
+            or "transparency" in x.info
+            or "transparency" in y.info
+        ):
             # Compare the colours and alpha after decoding palette entries and transparency.
             # Comparing as RGBA is exact because 16-bit PNGs never get this far.
             x, y = x.convert("RGBA"), y.convert("RGBA")
@@ -46,13 +54,25 @@ def same_pixels(a: Path, b: Path) -> bool:
 def candidates(path: Path, fmt: str, work: Path) -> list[Path]:
     if fmt == "PNG":
         out = work / "oxipng.png"
-        subprocess.run(["oxipng", "--quiet", "-o", "4", "--out", str(out), "--", str(path)], check=True)
+        subprocess.run(
+            ["oxipng", "--quiet", "-o", "4", "--out", str(out), "--", str(path)],
+            check=True,
+        )
         return [out]
     outs = []
     for name, extra in (("baseline", []), ("progressive", ["-progressive"])):
         out = work / f"{name}.jpg"
         subprocess.run(
-            ["jpegtran", "-copy", "all", "-optimize", *extra, "-outfile", str(out), str(path)],
+            [
+                "jpegtran",
+                "-copy",
+                "all",
+                "-optimize",
+                *extra,
+                "-outfile",
+                str(out),
+                str(path),
+            ],
             check=True,
         )
         outs.append(out)
@@ -90,7 +110,10 @@ def compress(path: Path) -> tuple[str, int]:
         os.utime(staged, ns=(before.st_atime_ns, before.st_mtime_ns))
         os.replace(staged, path)
     saved = before.st_size - size
-    return f"{before.st_size:,} -> {size:,} bytes, {100 * saved / before.st_size:.0f}% smaller", saved
+    return (
+        f"{before.st_size:,} -> {size:,} bytes, {100 * saved / before.st_size:.0f}% smaller",
+        saved,
+    )
 
 
 def main() -> None:
@@ -100,8 +123,11 @@ def main() -> None:
     for arg in map(Path, sys.argv[1:]):
         if arg.is_dir():
             files += sorted(
-                p for p in arg.rglob("*")
-                if p.is_file() and p.suffix.lower() in EXTENSIONS and not p.name.startswith(".")
+                p
+                for p in arg.rglob("*")
+                if p.is_file()
+                and p.suffix.lower() in EXTENSIONS
+                and not p.name.startswith(".")
             )
         elif arg.is_file():
             files.append(arg)

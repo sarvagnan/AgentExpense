@@ -1,4 +1,5 @@
 """Server-issued capability for a committed review batch."""
+
 from contextlib import closing
 from dataclasses import dataclass, field, replace
 from functools import cached_property
@@ -15,7 +16,8 @@ import time
 
 from settings import APPLICATION, UPLOAD_FILE_BYTES  # Install shared script paths.
 import sys
-sys.path.insert(0, str(APPLICATION / 'scripts/ledger'))
+
+sys.path.insert(0, str(APPLICATION / "scripts/ledger"))
 from audit import records, reject_invisible
 from audit_changes import IDENTITY, bounded_read, read_jj, require_repository
 from store import entries, load
@@ -27,69 +29,116 @@ SOURCE = UPLOAD_FILE_BYTES
 # Bound each model request by both prepared bytes and image count.
 VISUAL_BYTES = 16 * 1024 * 1024
 VISUAL_LIMIT = 20
-TEXT_EXTENSIONS = {'.csv', '.md', '.txt'}
-WORKBOOK_EXTENSIONS = {'.xls', '.xlsx'}
-COMMIT = r'[0-9a-f]{40}'
-SQLITE_REVISION = r'[0-9a-fA-F-]{36}-[0-9]{20}'
+TEXT_EXTENSIONS = {".csv", ".md", ".txt"}
+WORKBOOK_EXTENSIONS = {".xls", ".xlsx"}
+COMMIT = r"[0-9a-f]{40}"
+SQLITE_REVISION = r"[0-9a-fA-F-]{36}-[0-9]{20}"
 TOOLS = {
-    'pending': ('List the selected audit lines, rule obligations and carry-over questions', None, 'limit'),
-    'audit_line': ('Read a selected audit record', 'line_id', None),
-    'entry': ('Read a linked or discovered entry', 'entry_id', None),
-    'rule': ('Read a linked rule and payment history', 'rule_id', None),
-    'statement': ('Read a linked filed statement', 'statement_id', None),
-    'revision': ('Inspect a selected audit revision and parent diff', 'line_id', 'parent_index'),
-    'evidence': ('Read evidence by its issued ID', 'evidence_id', 'page'),
-    'precedent': ('Find earlier payee or account examples and owner decisions', None, None),
-    'period_checks': ('Check duplicates, balances and statements for the pinned period', None, None),
-    'run_facts': ('Read the current run verdicts, decisions, counts and period checks for its summary', None, None),
+    "pending": (
+        "List the selected audit lines, rule obligations and carry-over questions",
+        None,
+        "limit",
+    ),
+    "audit_line": ("Read a selected audit record", "line_id", None),
+    "entry": ("Read a linked or discovered entry", "entry_id", None),
+    "rule": ("Read a linked rule and payment history", "rule_id", None),
+    "statement": ("Read a linked filed statement", "statement_id", None),
+    "revision": (
+        "Inspect a selected audit revision and parent diff",
+        "line_id",
+        "parent_index",
+    ),
+    "evidence": ("Read evidence by its issued ID", "evidence_id", "page"),
+    "precedent": (
+        "Find earlier payee or account examples and owner decisions",
+        None,
+        None,
+    ),
+    "period_checks": (
+        "Check duplicates, balances and statements for the pinned period",
+        None,
+        None,
+    ),
+    "run_facts": (
+        "Read the current run verdicts, decisions, counts and period checks for its summary",
+        None,
+        None,
+    ),
 }
-NAMES = {'review_' + name for name in TOOLS}
+NAMES = {"review_" + name for name in TOOLS}
 
 
 def encode(value):
-    return json.dumps(value, ensure_ascii=False, separators=(',', ':'))
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
 def lookup_calls(calls):
-    return [dict(tool='review_' + name, arguments=dict(zip(TOOLS[name][1:], args))) for name, args in calls]
+    return [
+        dict(tool="review_" + name, arguments=dict(zip(TOOLS[name][1:], args)))
+        for name, args in calls
+    ]
 
 
 def git(root, *args, limit=HISTORY_BYTES):
     require_repository(root)
-    return bounded_read(['git', '--git-dir=' + str(root / '.git'), '--literal-pathspecs', *args], root, limit)
+    return bounded_read(
+        ["git", "--git-dir=" + str(root / ".git"), "--literal-pathspecs", *args],
+        root,
+        limit,
+    )
 
 
 def committed_snapshot(root, work, revision, *, audit_only=False):
-    target = work / 'snapshot'
+    target = work / "snapshot"
     if archive.activated(root):
         from format3_store import pinned_export
         from shutil import copytree, ignore_patterns
+
         if not re.fullmatch(SQLITE_REVISION, revision):
-            raise ValueError('invalid_revision')
+            raise ValueError("invalid_revision")
         with pinned_export(root, revision) as sealed:
-            copytree(sealed, target, ignore=ignore_patterns('Bills', 'trash-files', 'ledger-format3.json'))
+            copytree(
+                sealed,
+                target,
+                ignore=ignore_patterns("Bills", "trash-files", "ledger-format3.json"),
+            )
         return target
-    info = read_jj(root, 'log', '-r', revision + ' & ::main', '--no-graph', '-T', 'commit_id', limit=256)
+    info = read_jj(
+        root,
+        "log",
+        "-r",
+        revision + " & ::main",
+        "--no-graph",
+        "-T",
+        "commit_id",
+        limit=256,
+    )
     if info != revision:
-        raise ValueError('revision_unavailable')
+        raise ValueError("revision_unavailable")
     target.mkdir()
     budget = 128 * 1024 * 1024
-    paths = ('--', 'data/additions', 'ledger.json') if audit_only else ()
-    for row in git(root, 'ls-tree', '-rz', revision, *paths).split(b'\0'):
-        metadata, _, name = row.partition(b'\t')
-        if not metadata.startswith((b'100644 blob ', b'100755 blob ')):
+    paths = ("--", "data/additions", "ledger.json") if audit_only else ()
+    for row in git(root, "ls-tree", "-rz", revision, *paths).split(b"\0"):
+        metadata, _, name = row.partition(b"\t")
+        if not metadata.startswith((b"100644 blob ", b"100755 blob ")):
             continue
         path = name.decode()
-        if path not in ('ledger.json', 'AGENTS.md', 'data/prices/mutual-funds.prices') and not re.fullmatch(
-                r'(?:data/(?:expenses/|statements/)?[^/]+|extensions/[^/]+)\.json|data/additions/\d{4}\.jsonl', path):
+        if path not in (
+            "ledger.json",
+            "AGENTS.md",
+            "data/prices/mutual-funds.prices",
+        ) and not re.fullmatch(
+            r"(?:data/(?:expenses/|statements/)?[^/]+|extensions/[^/]+)\.json|data/additions/\d{4}\.jsonl",
+            path,
+        ):
             continue
-        data = git(root, 'cat-file', 'blob', metadata.split()[2].decode(), limit=budget)
+        data = git(root, "cat-file", "blob", metadata.split()[2].decode(), limit=budget)
         budget -= len(data)
         destination = target / path
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_bytes(data)
-    if not (target / 'ledger.json').is_file():
-        raise ValueError('snapshot_unavailable')
+    if not (target / "ledger.json").is_file():
+        raise ValueError("snapshot_unavailable")
     return target
 
 
@@ -108,138 +157,224 @@ class ReviewGrant:
     rule_sources: dict = field(default_factory=dict)
 
 
-def issue_grant(root, work, revision, lines, evidence=None, *, rules=(), timeout=180, snapshot=None, documents=None,
-                line_limit=3):
-    if not re.fullmatch(COMMIT, revision) and not (archive.activated(root) and
-            re.fullmatch(SQLITE_REVISION, revision)):
-        raise ValueError('invalid_revision')
+def issue_grant(
+    root,
+    work,
+    revision,
+    lines,
+    evidence=None,
+    *,
+    rules=(),
+    timeout=180,
+    snapshot=None,
+    documents=None,
+    line_limit=3,
+):
+    if not re.fullmatch(COMMIT, revision) and not (
+        archive.activated(root) and re.fullmatch(SQLITE_REVISION, revision)
+    ):
+        raise ValueError("invalid_revision")
     if len(lines) > line_limit or len(rules) > 3:
-        raise ValueError('batch_limit')
+        raise ValueError("batch_limit")
     expires = time.time() + min(timeout, 180)
     snapshot = snapshot or committed_snapshot(root, work, revision)
     evidence = json.loads(encode(evidence or {}))
-    scoped = {row['id']: row for row in records(snapshot) if row['id'] in lines}
+    scoped = {row["id"]: row for row in records(snapshot) if row["id"] in lines}
     if len(scoped) != len(lines):
-        raise ValueError('invalid_batch_lines')
+        raise ValueError("invalid_batch_lines")
     linked = {identity: line_entry_ids(row) for identity, row in scoped.items()}
     entry_ids = set().union(*linked.values())
     cited, alternate, statement_entries = {}, [], {}
     if entry_ids:
         documents = load(snapshot) if documents is None else documents
-        statements = documents[snapshot / 'data/card-statements.json']
+        statements = documents[snapshot / "data/card-statements.json"]
         for entry in entries(documents):
-            identity = entry['id']
+            identity = entry["id"]
             if identity not in entry_ids:
                 continue
-            cited[identity] = list(entry['evidence'])
+            cited[identity] = list(entry["evidence"])
             for summary, _ in entry_statements(entry, statements):
-                path = summary['source']
+                path = summary["source"]
                 cited[identity].append(path)
                 statement_entries.setdefault(path, set()).add(identity)
     for identity, row in scoped.items():
-        current_paths = {path for entry_id in linked[identity] for path in cited.get(entry_id, ()) if path.startswith('Bills/')}
+        current_paths = {
+            path
+            for entry_id in linked[identity]
+            for path in cited.get(entry_id, ())
+            if path.startswith("Bills/")
+        }
         paths = evidence_paths(row) | current_paths
         sources = {path: revision for path in sorted(paths)}
-        if row['kind'] == 'change' and (info := recorded_revision(root, revision, row)):
-            for change in row['paths']:
-                if change['path'].startswith('Bills/'):
-                    sources[change['path']] = info['parents'][0] if change['status'] == 'removed' else info['commit']
-                if change.get('source', '').startswith('Bills/'):
-                    sources[change['source']] = info['parents'][0]
+        if row["kind"] == "change" and (info := recorded_revision(root, revision, row)):
+            for change in row["paths"]:
+                if change["path"].startswith("Bills/"):
+                    sources[change["path"]] = (
+                        info["parents"][0]
+                        if change["status"] == "removed"
+                        else info["commit"]
+                    )
+                if change.get("source", "").startswith("Bills/"):
+                    sources[change["source"]] = info["parents"][0]
         # A hand change can have a historical version of the same file.
-        current = [(path, revision) for path in sorted(current_paths) if sources[path] != revision]
+        current = [
+            (path, revision)
+            for path in sorted(current_paths)
+            if sources[path] != revision
+        ]
         for path, commit in [*sources.items(), *current]:
             key = [identity, path]
             handle = hashlib.sha256(encode(key).encode()).hexdigest()[:32]
-            if handle in evidence and evidence[handle].get('revision', revision) != commit:
+            if (
+                handle in evidence
+                and evidence[handle].get("revision", revision) != commit
+            ):
                 previous = handle
-                handle = hashlib.sha256(encode([*key, commit]).encode()).hexdigest()[:32]
+                handle = hashlib.sha256(encode([*key, commit]).encode()).hexdigest()[
+                    :32
+                ]
                 if handle not in evidence:
                     alternate.append((previous, handle))
-            source = evidence.setdefault(handle, {'path': path, 'line': identity, 'revision': commit})
-            if commit == revision and (associated := statement_entries.get(path, set()) & linked[identity]):
-                source['entry_ids'] = sorted(associated)
+            source = evidence.setdefault(
+                handle, {"path": path, "line": identity, "revision": commit}
+            )
+            if commit == revision and (
+                associated := statement_entries.get(path, set()) & linked[identity]
+            ):
+                source["entry_ids"] = sorted(associated)
     validate_evidence(root, revision, evidence.values())
     for previous, handle in alternate:
         source = evidence[previous]
-        original = source.get('revision', revision)
-        current = evidence[handle]['revision']
+        original = source.get("revision", revision)
+        current = evidence[handle]["revision"]
         if archive.activated(root):
-            lookup = ReviewLookup(root, ReviewGrant(str(snapshot), revision, (), (), {}, expires, ''))
+            lookup = ReviewLookup(
+                root, ReviewGrant(str(snapshot), revision, (), (), {}, expires, "")
+            )
             try:
-                blob = lookup.source(source['path'], original) if original else None
-                identical = blob is not None and blob == lookup.source(source['path'], current)
+                blob = lookup.source(source["path"], original) if original else None
+                identical = blob is not None and blob == lookup.source(
+                    source["path"], current
+                )
             except (OSError, ValueError):
                 identical = False
         else:
-            identical = original and (blob := git(root, 'ls-tree', '-z', original, '--', source['path'])) and blob == git(
-                root, 'ls-tree', '-z', current, '--', source['path'])
+            identical = (
+                original
+                and (blob := git(root, "ls-tree", "-z", original, "--", source["path"]))
+                and blob == git(root, "ls-tree", "-z", current, "--", source["path"])
+            )
         if identical:
             # Preserve the existing handle and visual order when the file is identical.
             if current == revision:
-                source['revision'] = current
-            if 'entry_ids' in evidence[handle]:
-                source['entry_ids'] = evidence[handle]['entry_ids']
+                source["revision"] = current
+            if "entry_ids" in evidence[handle]:
+                source["entry_ids"] = evidence[handle]["entry_ids"]
             del evidence[handle]
     prepare_review_shadow(snapshot)
-    return ReviewGrant(str(snapshot), revision, tuple(lines), tuple(rules), evidence, expires, secrets.token_hex(32))
+    return ReviewGrant(
+        str(snapshot),
+        revision,
+        tuple(lines),
+        tuple(rules),
+        evidence,
+        expires,
+        secrets.token_hex(32),
+    )
 
 
 def validate_evidence(root, revision, sources):
     active = archive.activated(root)
     revisions = None
     for source in sources:
-        evidence_path(source['path'])
-        historical = source.get('revision', revision)
+        evidence_path(source["path"])
+        historical = source.get("revision", revision)
         if active:
             if historical and historical != revision:
                 if revisions is None:
                     revisions = set(archive.revisions(root))
                 if historical not in revisions:
-                    raise ValueError('invalid_evidence_revision')
-        elif historical and (not re.fullmatch(COMMIT, historical) or read_jj(
-                root, 'log', '-r', f'{historical} & ::{revision}', '--no-graph', '-T', 'commit_id', limit=256) != historical):
-            raise ValueError('invalid_evidence_revision')
+                    raise ValueError("invalid_evidence_revision")
+        elif historical and (
+            not re.fullmatch(COMMIT, historical)
+            or read_jj(
+                root,
+                "log",
+                "-r",
+                f"{historical} & ::{revision}",
+                "--no-graph",
+                "-T",
+                "commit_id",
+                limit=256,
+            )
+            != historical
+        ):
+            raise ValueError("invalid_evidence_revision")
 
 
 def probe_grant(root):
-    return ReviewGrant(str(root), '', (), (), {}, time.time()+180, secrets.token_hex(32))
+    return ReviewGrant(
+        str(root), "", (), (), {}, time.time() + 180, secrets.token_hex(32)
+    )
 
 
 def evidence_path(value):
-    parts = value.split('/')
-    if len(parts) < 2 or parts[0] != 'Bills' or any(p in ('', '.', '..') or '\\' in p or '\0' in p for p in parts):
-        raise ValueError('invalid_evidence_path')
+    parts = value.split("/")
+    if (
+        len(parts) < 2
+        or parts[0] != "Bills"
+        or any(p in ("", ".", "..") or "\\" in p or "\0" in p for p in parts)
+    ):
+        raise ValueError("invalid_evidence_path")
     return Path(*parts)
 
 
-
 def source_records(line):
-    fields = ('files', 'statement', 'before', 'after', 'bill', 'rule_changes', 'entries', 'rules', 'details')
+    fields = (
+        "files",
+        "statement",
+        "before",
+        "after",
+        "bill",
+        "rule_changes",
+        "entries",
+        "rules",
+        "details",
+    )
     return [line[key] for key in fields if key in line]
 
 
 def evidence_paths(row):
     value = source_records(row)
-    return {path for key, many in [('filed_path', False), ('source', False), ('evidence', True), ('sources', True)]
-            for path in identifiers(value, key, many=many) if path.startswith('Bills/')}
+    return {
+        path
+        for key, many in [
+            ("filed_path", False),
+            ("source", False),
+            ("evidence", True),
+            ("sources", True),
+        ]
+        for path in identifiers(value, key, many=many)
+        if path.startswith("Bills/")
+    }
 
 
 def line_entry_ids(row):
     from review_decisions import targets
-    return targets(row)[0] | set(identifiers(source_records(row), 'entry-id'))
+
+    return targets(row)[0] | set(identifiers(source_records(row), "entry-id"))
 
 
 def entry_statements(entry, statements):
     """Filed membership and the printed rows for an entry, independent of its current date."""
-    accounts = {p['account'] for p in entry['postings']}
-    membership = entry.get('statement') or {}
+    accounts = {p["account"] for p in entry["postings"]}
+    membership = entry.get("statement") or {}
     for summary in statements:
-        if summary.get('kind') == 'bank':
-            rows = [m for m in summary['members'] if m.get('entry-id') == entry['id']]
-            if rows or summary.get('assertion-id') == entry['id']:
+        if summary.get("kind") == "bank":
+            rows = [m for m in summary["members"] if m.get("entry-id") == entry["id"]]
+            if rows or summary.get("assertion-id") == entry["id"]:
                 yield summary, rows
-        elif summary['end'] == membership.get('end') and summary['account'] in accounts:
+        elif summary["end"] == membership.get("end") and summary["account"] in accounts:
             yield summary, [membership]
 
 
@@ -258,7 +393,16 @@ def identifiers(value, key, *, many=False):
 
 
 class ReviewLookup:
-    def __init__(self, root, grant, visuals=None, receipts=None, *, omitted=None, sqlite_enabled=None):
+    def __init__(
+        self,
+        root,
+        grant,
+        visuals=None,
+        receipts=None,
+        *,
+        omitted=None,
+        sqlite_enabled=None,
+    ):
         self.root, self.grant = root, grant
         self.ledger = Path(grant.snapshot)
         self.visuals = visuals or {}
@@ -283,7 +427,7 @@ class ReviewLookup:
     def lines(self):
         if not self.grant.lines:
             return {}
-        index = {row['id']: row for row in records(self.ledger)}
+        index = {row["id"]: row for row in records(self.ledger)}
         return {identity: index[identity] for identity in self.grant.lines}
 
     @cached_property
@@ -297,136 +441,224 @@ class ReviewLookup:
     def registry(self):
         tools = {}
         for name, (description, identity, option) in TOOLS.items():
-            args = {'cursor': {'type': 'string'}}
+            args = {"cursor": {"type": "string"}}
             if identity:
-                args[identity] = {'type': 'string'}
+                args[identity] = {"type": "string"}
             if option:
-                args[option] = {'type': 'integer'}
-            if name == 'precedent':
-                args.update({key: {'type': 'string'} for key in ('entry_id', 'payee', 'account')})
-            tools['review_' + name] = (getattr(self, name), description, args, [identity] if identity else [])
+                args[option] = {"type": "integer"}
+            if name == "precedent":
+                args.update(
+                    {
+                        key: {"type": "string"}
+                        for key in ("entry_id", "payee", "account")
+                    }
+                )
+            tools["review_" + name] = (
+                getattr(self, name),
+                description,
+                args,
+                [identity] if identity else [],
+            )
         return tools
 
     def precedent(self, store, entry_id=None, payee=None, account=None, cursor=None):
         from review_decisions import entry_issues
 
         def normalized(name):
-            return re.sub(r'[^\w]+', ' ', name.casefold()).strip()
+            return re.sub(r"[^\w]+", " ", name.casefold()).strip()
 
         def merchant(entry):
-            return re.split(r'\s+[—–·]\s+', entry['description'], maxsplit=1)[0]
+            return re.split(r"\s+[—–·]\s+", entry["description"], maxsplit=1)[0]
 
         if entry_id and entry_id not in self.source_entries | self.discovered:
-            return {'status': 'outside_grant'}
-        actual = {e['id']: e for e in store.VISIBLE}
-        entry_id = entry_id or (next(iter(self.source_entries)) if len(self.source_entries) == 1 else None)
+            return {"status": "outside_grant"}
+        actual = {e["id"]: e for e in store.VISIBLE}
+        entry_id = entry_id or (
+            next(iter(self.source_entries)) if len(self.source_entries) == 1 else None
+        )
         anchor = actual.get(entry_id)
         if not payee and not account and anchor:
             payee = merchant(anchor)
         if not (payee or account) or account and account not in store.DECLARED:
-            return {'status': 'invalid_arguments'}
-        candidates = [e for e in actual.values() if e['id'] != entry_id and (not anchor or e['date'] <= anchor['date'])
-                      and (not payee or normalized(merchant(e)) == normalized(payee))
-                      and (not account or any(p['account'] == account for p in e['postings']))]
-        ranked = store.search_entries(' '.join(filter(None, [payee, account])), limit=None, candidates=candidates)
+            return {"status": "invalid_arguments"}
+        candidates = [
+            e
+            for e in actual.values()
+            if e["id"] != entry_id
+            and (not anchor or e["date"] <= anchor["date"])
+            and (not payee or normalized(merchant(e)) == normalized(payee))
+            and (not account or any(p["account"] == account for p in e["postings"]))
+        ]
+        ranked = store.search_entries(
+            " ".join(filter(None, [payee, account])), limit=None, candidates=candidates
+        )
         rows = records(self.ledger)
         by_entry, outcomes, matches, evidence = entry_issues(rows), {}, [], {}
         for row in rows:
-            if 'review_issue_id' in row:
-                outcomes.setdefault(row['review_issue_id'], []).append(row)
+            if "review_issue_id" in row:
+                outcomes.setdefault(row["review_issue_id"], []).append(row)
         for entry in ranked:
             history = []
-            related = (r for issue in by_entry.get(entry['id'], ()) for r in outcomes.get(issue, ()))
-            for row in sorted(related, key=lambda r: (r['time'], r['id'])):
-                if row['kind'] == 'review-message' and row['actor'] != 'user':
+            related = (
+                r
+                for issue in by_entry.get(entry["id"], ())
+                for r in outcomes.get(issue, ())
+            )
+            for row in sorted(related, key=lambda r: (r["time"], r["id"])):
+                if row["kind"] == "review-message" and row["actor"] != "user":
                     continue
-                item = {k: row[k] for k in ('id', 'kind', 'time', 'text', 'note', 'entry_id', 'rule_id') if k in row}
-                item['evidence_ids'] = []
-                for file in row.get('message_evidence', []):
-                    handle = hashlib.sha256(file['path'].encode()).hexdigest()[:32]
+                item = {
+                    k: row[k]
+                    for k in (
+                        "id",
+                        "kind",
+                        "time",
+                        "text",
+                        "note",
+                        "entry_id",
+                        "rule_id",
+                    )
+                    if k in row
+                }
+                item["evidence_ids"] = []
+                for file in row.get("message_evidence", []):
+                    handle = hashlib.sha256(file["path"].encode()).hexdigest()[:32]
                     evidence[handle] = file
-                    item['evidence_ids'].append(handle)
+                    item["evidence_ids"].append(handle)
                 history.append(item)
             matches.append(dict(entry=entry, history=history))
-        days = [e['date'] for e in ranked]
-        result = self.page('precedent', [entry_id, payee, account],
-                           dict(matches=matches, oldest=min(days, default=None), newest=max(days, default=None)), cursor)
-        if result['status'] == 'available':
-            self.discovered.update(e['id'] for e in ranked)
+        days = [e["date"] for e in ranked]
+        result = self.page(
+            "precedent",
+            [entry_id, payee, account],
+            dict(
+                matches=matches,
+                oldest=min(days, default=None),
+                newest=max(days, default=None),
+            ),
+            cursor,
+        )
+        if result["status"] == "available":
+            self.discovered.update(e["id"] for e in ranked)
             self.grant.evidence.update(evidence)
         return result
 
     def period_checks(self, store, cursor=None):
         report = self.period_report(store)
-        return self.page('period_checks', [], report, cursor) if report is not None else {'status': 'outside_grant'}
+        return (
+            self.page("period_checks", [], report, cursor)
+            if report is not None
+            else {"status": "outside_grant"}
+        )
 
     def period_report(self, store):
         from check_store import check_card_statements
         from review import snapshot
         from strict_check import StrictCheckError, check
+
         if not self.lines:
             return None
-        if not hasattr(self, '_period_report'):
-            selected = [e for e in store.VISIBLE if e['id'] in self.source_entries]
-            days = [e['date'] for e in selected] + [row['statement']['periodEnd'] for row in self.lines.values()
-                    if row['kind'] == 'statement' and (row.get('statement') or {}).get('periodEnd')]
-            days = days or [row['time'][:10] for row in self.lines.values()]
+        if not hasattr(self, "_period_report"):
+            selected = [e for e in store.VISIBLE if e["id"] in self.source_entries]
+            days = [e["date"] for e in selected] + [
+                row["statement"]["periodEnd"]
+                for row in self.lines.values()
+                if row["kind"] == "statement"
+                and (row.get("statement") or {}).get("periodEnd")
+            ]
+            days = days or [row["time"][:10] for row in self.lines.values()]
             start, end = min(days), max(days)
             mismatches, duplicates = [], {}
 
             def failure(kind, day, **details):
-                where = 'period' if day and start <= day <= end else 'outside_period' if day else 'unknown'
+                where = (
+                    "period"
+                    if day and start <= day <= end
+                    else "outside_period"
+                    if day
+                    else "unknown"
+                )
                 mismatches.append(dict(check=kind, scope=where, date=day, **details))
 
             try:
                 check(self.documents, self.ledger)
             except StrictCheckError as exc:
-                failure(exc.kind, (exc.refusal or {}).get('date'), balance=exc.refusal)
+                failure(exc.kind, (exc.refusal or {}).get("date"), balance=exc.refusal)
             try:
-                statements = check_card_statements(self.documents, self.ledger)['statements']
+                statements = check_card_statements(self.documents, self.ledger)[
+                    "statements"
+                ]
             except ValueError as exc:
-                days_in_error = re.findall(r'\b\d{4}-\d{2}-\d{2}\b', str(exc))
-                failure('statement_membership_or_balance', next(iter(days_in_error), None))
+                days_in_error = re.findall(r"\b\d{4}-\d{2}-\d{2}\b", str(exc))
+                failure(
+                    "statement_membership_or_balance", next(iter(days_in_error), None)
+                )
                 statements = []
-            state = snapshot(self.ledger, documents=self.documents, lines=records(self.ledger))
-            for pair in state['items']:
-                if pair['kind'] == 'duplicate' and any(start <= e['date'] <= end for e in pair['entries']):
-                    ids = tuple(sorted(e['id'] for e in pair['entries']))
-                    duplicates[ids] = pair['machineReason']
+            state = snapshot(
+                self.ledger, documents=self.documents, lines=records(self.ledger)
+            )
+            for pair in state["items"]:
+                if pair["kind"] == "duplicate" and any(
+                    start <= e["date"] <= end for e in pair["entries"]
+                ):
+                    ids = tuple(sorted(e["id"] for e in pair["entries"]))
+                    duplicates[ids] = pair["machineReason"]
             for entry in selected:
-                amount = state['entries'][entry['id']]['amount']
-                for other in store.entries_near(entry['date'], amount=amount):
-                    if other['id'] != entry['id']:
-                        same_ref = bool(entry['references'] and entry['references'] == other.get('references'))
-                        duplicates.setdefault(tuple(sorted((entry['id'], other['id']))),
-                                              'matching_reference' if same_ref else 'matching_amount_near_date')
-            self._period_report = dict(period=[start, end], mismatches=mismatches, statements=statements,
-                                       suspected_duplicates=[dict(entries=ids, reason=why) for ids, why in sorted(duplicates.items())])
+                amount = state["entries"][entry["id"]]["amount"]
+                for other in store.entries_near(entry["date"], amount=amount):
+                    if other["id"] != entry["id"]:
+                        same_ref = bool(
+                            entry["references"]
+                            and entry["references"] == other.get("references")
+                        )
+                        duplicates.setdefault(
+                            tuple(sorted((entry["id"], other["id"]))),
+                            "matching_reference"
+                            if same_ref
+                            else "matching_amount_near_date",
+                        )
+            self._period_report = dict(
+                period=[start, end],
+                mismatches=mismatches,
+                statements=statements,
+                suspected_duplicates=[
+                    dict(entries=ids, reason=why)
+                    for ids, why in sorted(duplicates.items())
+                ],
+            )
         return self._period_report
 
     def check(self):
-        return {'status': 'expired_grant'} if time.time() >= self.grant.expires else None
+        return (
+            {"status": "expired_grant"} if time.time() >= self.grant.expires else None
+        )
 
     def continuation(self, tool, args, raw, cursor):
         digest = hashlib.sha256(raw.encode()).hexdigest()
         binding = encode([tool, args, digest])
+
         def token(offset):
-            mac = hmac.digest(bytes.fromhex(self.grant.key), (str(offset) + binding).encode(), 'sha256').hex()
-            return f'{offset:x}.{mac}'
+            mac = hmac.digest(
+                bytes.fromhex(self.grant.key),
+                (str(offset) + binding).encode(),
+                "sha256",
+            ).hex()
+            return f"{offset:x}.{mac}"
+
         if cursor is None:
             return 0, token
-        if re.fullmatch(r'[0-9a-f]{1,12}\.[0-9a-f]{64}', cursor):
-            offset = int(cursor.split('.')[0], 16)
+        if re.fullmatch(r"[0-9a-f]{1,12}\.[0-9a-f]{64}", cursor):
+            offset = int(cursor.split(".")[0], 16)
             if hmac.compare_digest(cursor, token(offset)):
                 return offset, token
-        raise ValueError('invalid_cursor')
+        raise ValueError("invalid_cursor")
 
     def page(self, tool, args, value, cursor=None):
         result = self.page_slice(tool, args, encode(value), cursor)
         if result is None:
-            return {'status': 'invalid_cursor'}
+            return {"status": "invalid_cursor"}
         data, following = result
-        return {'status': 'available', 'data': data, 'next': following}
+        return {"status": "available", "data": data, "next": following}
 
     def page_slice(self, tool, args, raw, cursor=None):
         # Chunk serialized JSON so even an oversized individual field can be read.
@@ -439,72 +671,119 @@ class ReviewLookup:
         while len(json.dumps(raw[offset:end]).encode()) > PAGE - 256:
             end = offset + (end - offset) * 3 // 4
         if self.receipts and end == len(raw):
-            with self.receipts.open('a') as output:
-                output.write(encode([tool, args]) + '\n')
+            with self.receipts.open("a") as output:
+                output.write(encode([tool, args]) + "\n")
         return raw[offset:end], token(end) if end < len(raw) else None
 
     def pending(self, cursor=None, limit=3):
         if error := self.check():
             return error
         if not 1 <= limit <= 3:
-            return {'status': 'invalid_arguments'}
-        rows = [{k: row[k] for k in ('id', 'time', 'kind', 'outcome', 'entry_id', 'entry_ids', 'rule_id') if k in row}
-                for row in self.lines.values()]
+            return {"status": "invalid_arguments"}
+        rows = [
+            {
+                k: row[k]
+                for k in (
+                    "id",
+                    "time",
+                    "kind",
+                    "outcome",
+                    "entry_id",
+                    "entry_ids",
+                    "rule_id",
+                )
+                if k in row
+            }
+            for row in self.lines.values()
+        ]
         for item in rows:
-            source = self.lines[item['id']]
-            item['evidence_ids'] = list(self.evidence_handles(source))
-            if item['id'] in self.grant.required:
-                item['required'] = lookup_calls(self.grant.required[item['id']])
-            if source['kind'] == 'statement':
-                item['statement_id'] = next((s['id'] for s in self.documents[self.ledger/'data/card-statements.json']
-                                             if statement_matches(source, s)), None)
+            source = self.lines[item["id"]]
+            item["evidence_ids"] = list(self.evidence_handles(source))
+            if item["id"] in self.grant.required:
+                item["required"] = lookup_calls(self.grant.required[item["id"]])
+            if source["kind"] == "statement":
+                item["statement_id"] = next(
+                    (
+                        s["id"]
+                        for s in self.documents[
+                            self.ledger / "data/card-statements.json"
+                        ]
+                        if statement_matches(source, s)
+                    ),
+                    None,
+                )
         try:
-            offset, token = self.continuation('pending', [limit], encode(rows), cursor)
+            offset, token = self.continuation("pending", [limit], encode(rows), cursor)
         except ValueError:
-            return {'status': 'invalid_cursor'}
+            return {"status": "invalid_cursor"}
         end = offset + limit
-        result = {'items': rows[offset:end], 'rules': list(self.grant.rules),
-                  'next': token(end) if end < len(rows) else None}
+        result = {
+            "items": rows[offset:end],
+            "rules": list(self.grant.rules),
+            "next": token(end) if end < len(rows) else None,
+        }
         if self.grant.rule_sources:
-            result['rule_requirements'] = {
-                rule: dict(required=lookup_calls([('rule', [rule])]), sources=sources)
-                for rule, sources in self.grant.rule_sources.items()}
+            result["rule_requirements"] = {
+                rule: dict(required=lookup_calls([("rule", [rule])]), sources=sources)
+                for rule, sources in self.grant.rule_sources.items()
+            }
         if self.grant.carry:
-            result['carry'] = list(self.grant.carry)
+            result["carry"] = list(self.grant.carry)
         if len(encode(result).encode()) > PAGE:
-            return {'status': 'page_limit', 'note': 'Read individual audit lines for source handles and required calls.',
-                    **result, 'items': [{'id': row['id']} for row in rows[offset:end]]}
+            return {
+                "status": "page_limit",
+                "note": "Read individual audit lines for source handles and required calls.",
+                **result,
+                "items": [{"id": row["id"]} for row in rows[offset:end]],
+            }
         return result
 
     def run_facts(self, cursor=None):
         if self.grant.report is None:
-            return {'status': 'outside_grant'}
-        return self.page('run_facts', [], self.grant.report, cursor)
+            return {"status": "outside_grant"}
+        return self.page("run_facts", [], self.grant.report, cursor)
 
     def evidence_handles(self, value):
-        return self.evidence_handles_text(value.get('id'), encode(value))
+        return self.evidence_handles_text(value.get("id"), encode(value))
 
     def evidence_handles_text(self, identity, raw):
-        return {handle: dict(label=source.get('label') or Path(source['path']).name, pages=source.get('pages'),
-                             **({'too_many_pages': self.omitted[handle]} if handle in self.omitted else {}))
-                for handle, source in self.grant.evidence.items()
-                if source.get('line') == identity and 'line' in source
-                or identity in source.get('entry_ids', ())
-                or encode(source['path']) in raw}
+        return {
+            handle: dict(
+                label=source.get("label") or Path(source["path"]).name,
+                pages=source.get("pages"),
+                **(
+                    {"too_many_pages": self.omitted[handle]}
+                    if handle in self.omitted
+                    else {}
+                ),
+            )
+            for handle, source in self.grant.evidence.items()
+            if source.get("line") == identity
+            and "line" in source
+            or identity in source.get("entry_ids", ())
+            or encode(source["path"]) in raw
+        }
 
     def audit_line(self, line_id, cursor=None):
         if line_id not in self.lines:
-            return {'status': 'outside_grant'}
-        value = dict(record=self.lines[line_id], evidence=self.evidence_handles(self.lines[line_id]))
+            return {"status": "outside_grant"}
+        value = dict(
+            record=self.lines[line_id],
+            evidence=self.evidence_handles(self.lines[line_id]),
+        )
         if line_id in self.grant.required:
-            value['required'] = lookup_calls(self.grant.required[line_id])
-        return self.page('audit_line', [line_id], value, cursor)
+            value["required"] = lookup_calls(self.grant.required[line_id])
+        return self.page("audit_line", [line_id], value, cursor)
 
     def entry_changes(self, entry_id):
         if entry_id not in self.source_entries | self.discovered:
             return None
-        changes = [change for line in self.lines.values()
-                   for change in [line, *line.get('entries', [])] if change.get('entry_id', change.get('id')) == entry_id]
+        changes = [
+            change
+            for line in self.lines.values()
+            for change in [line, *line.get("entries", [])]
+            if change.get("entry_id", change.get("id")) == entry_id
+        ]
         return changes
 
     def entry_reply(self, wire_id, entry_id, cursor=None):
@@ -512,20 +791,30 @@ class ReviewLookup:
         if changes is None:
             return None
         if backend := sqlite_backend(self.sqlite_enabled):
+
             def sqlite_query(view):
                 raw, statements, accounts = self.sqlite.review(view, entry_id)
-                handles = self.evidence_handles_text(entry_id if raw is not None else None, raw or '{}')
-                body = (f'{{"entry":{raw or "null"},"changes":{encode(changes)},'
-                        f'"statements":{statements},"evidence":{encode(handles)},"accounts":{accounts}}}')
-                page = self.page_slice('entry', [entry_id], body, cursor)
+                handles = self.evidence_handles_text(
+                    entry_id if raw is not None else None, raw or "{}"
+                )
+                body = (
+                    f'{{"entry":{raw or "null"},"changes":{encode(changes)},'
+                    f'"statements":{statements},"evidence":{encode(handles)},"accounts":{accounts}}}'
+                )
+                page = self.page_slice("entry", [entry_id], body, cursor)
                 return backend.review_reply(wire_id, *(page or (None, None)))
+
             return self.sqlite.read(backend, sqlite_query, lambda: None, sealed=True)
 
         def query(snapshot):
             raw = snapshot.entry_text(entry_id)
-            handles = self.evidence_handles_text(entry_id if raw is not None else None, raw or '{}')
-            body = snapshot.review_entry_text(entry_id, encode(changes), encode(handles))
-            page = self.page_slice('entry', [entry_id], body, cursor)
+            handles = self.evidence_handles_text(
+                entry_id if raw is not None else None, raw or "{}"
+            )
+            body = snapshot.review_entry_text(
+                entry_id, encode(changes), encode(handles)
+            )
+            page = self.page_slice("entry", [entry_id], body, cursor)
             return snapshot.review_reply(wire_id, *(page or (None, None)))
 
         return self.core.read(query, lambda: None)
@@ -533,68 +822,164 @@ class ReviewLookup:
     def entry(self, entry_id, cursor=None):
         changes = self.entry_changes(entry_id)
         if changes is None:
-            return {'status': 'outside_grant'}
-        item = next((e for e in entries(self.documents) if e['id'] == entry_id), None)
-        accounts = self.documents[self.ledger/'data/accounts.json']['accounts']
-        memberships = [summary for summary, _ in entry_statements(item, self.documents[self.ledger/'data/card-statements.json'])] if item else []
-        return self.page('entry', [entry_id], dict(entry=item, changes=changes, statements=memberships, evidence=self.evidence_handles(item or {}),
-                         accounts={p['account']: accounts[p['account']] for p in item['postings']} if item else {}), cursor)
+            return {"status": "outside_grant"}
+        item = next((e for e in entries(self.documents) if e["id"] == entry_id), None)
+        accounts = self.documents[self.ledger / "data/accounts.json"]["accounts"]
+        memberships = (
+            [
+                summary
+                for summary, _ in entry_statements(
+                    item, self.documents[self.ledger / "data/card-statements.json"]
+                )
+            ]
+            if item
+            else []
+        )
+        return self.page(
+            "entry",
+            [entry_id],
+            dict(
+                entry=item,
+                changes=changes,
+                statements=memberships,
+                evidence=self.evidence_handles(item or {}),
+                accounts={
+                    p["account"]: accounts[p["account"]] for p in item["postings"]
+                }
+                if item
+                else {},
+            ),
+            cursor,
+        )
 
     def rule(self, rule_id, cursor=None):
         from recurring import payment_history, same_payment, varying_details
         from rules_service import digest, ignored_entries
-        if rule_id not in self.grant.rules and not any(rule_id == line.get('rule_id') or
-                any(x['id'] == rule_id for x in line.get('rule_changes', [])) for line in self.lines.values()):
-            return {'status': 'outside_grant'}
-        rule = next((r for r in self.documents[self.ledger/'data/forecast.json'] if r['id'] == rule_id), None)
-        accounts = self.documents[self.ledger/'data/accounts.json']['accounts']
+
+        if rule_id not in self.grant.rules and not any(
+            rule_id == line.get("rule_id")
+            or any(x["id"] == rule_id for x in line.get("rule_changes", []))
+            for line in self.lines.values()
+        ):
+            return {"status": "outside_grant"}
+        rule = next(
+            (
+                r
+                for r in self.documents[self.ledger / "data/forecast.json"]
+                if r["id"] == rule_id
+            ),
+            None,
+        )
+        accounts = self.documents[self.ledger / "data/accounts.json"]["accounts"]
         lines = records(self.ledger)
         ignored = ignored_entries(lines)
-        actual = [e for e in entries(self.documents) if e['id'] not in ignored]
-        history = [line for line in lines if rule_id == line.get('rule_id') or
-                   any(x['id'] == rule_id for x in line.get('rule_changes', []))]
-        paid = [] if rule is None else payment_history(rule, actual, accounts) if rule['amount'] == 'varies' else [
-            e for e in actual if (e.get('rule') or {}).get('id') == rule_id or same_payment(e, rule, accounts)]
-        return self.page('rule', [rule_id], dict(rule=rule, history=history, evidence=self.evidence_handles(rule or {}),
-                         settings=self.documents.get(self.ledger/'data/recurring-settings.json', {}),
-                         **(dict(version=digest(rule), payments=paid,
-                                 **varying_details(rule, actual, accounts)) if rule else {})), cursor)
+        actual = [e for e in entries(self.documents) if e["id"] not in ignored]
+        history = [
+            line
+            for line in lines
+            if rule_id == line.get("rule_id")
+            or any(x["id"] == rule_id for x in line.get("rule_changes", []))
+        ]
+        paid = (
+            []
+            if rule is None
+            else payment_history(rule, actual, accounts)
+            if rule["amount"] == "varies"
+            else [
+                e
+                for e in actual
+                if (e.get("rule") or {}).get("id") == rule_id
+                or same_payment(e, rule, accounts)
+            ]
+        )
+        return self.page(
+            "rule",
+            [rule_id],
+            dict(
+                rule=rule,
+                history=history,
+                evidence=self.evidence_handles(rule or {}),
+                settings=self.documents.get(
+                    self.ledger / "data/recurring-settings.json", {}
+                ),
+                **(
+                    dict(
+                        version=digest(rule),
+                        payments=paid,
+                        **varying_details(rule, actual, accounts),
+                    )
+                    if rule
+                    else {}
+                ),
+            ),
+            cursor,
+        )
 
     def statement(self, statement_id, cursor=None):
         from reconcile_statement import filed_details
-        summaries = self.documents[self.ledger/'data/card-statements.json']
-        summary = next((s for s in summaries if s['id'] == statement_id), None)
-        associated = summary and any(source['path'] == summary['source'] and source.get('entry_ids')
-                                     for source in self.grant.evidence.values())
-        if not summary or not (associated or any(statement_matches(line, summary) for line in self.lines.values())):
-            return {'status': 'outside_grant'}
+
+        summaries = self.documents[self.ledger / "data/card-statements.json"]
+        summary = next((s for s in summaries if s["id"] == statement_id), None)
+        associated = summary and any(
+            source["path"] == summary["source"] and source.get("entry_ids")
+            for source in self.grant.evidence.values()
+        )
+        if not summary or not (
+            associated
+            or any(statement_matches(line, summary) for line in self.lines.values())
+        ):
+            return {"status": "outside_grant"}
         result = filed_details(self.ledger, self.documents, summary)
-        result['evidence'] = self.evidence_handles(summary)
-        result['decisions'] = [line.get('decisions') for line in self.lines.values() if statement_matches(line, summary)]
-        result['chain'] = [s for s in summaries if s['account'] == summary['account']]
-        self.discovered.update(identifiers(result, 'entry_id'))
-        return self.page('statement', [statement_id], result, cursor)
+        result["evidence"] = self.evidence_handles(summary)
+        result["decisions"] = [
+            line.get("decisions")
+            for line in self.lines.values()
+            if statement_matches(line, summary)
+        ]
+        result["chain"] = [s for s in summaries if s["account"] == summary["account"]]
+        self.discovered.update(identifiers(result, "entry_id"))
+        return self.page("statement", [statement_id], result, cursor)
 
     def revision(self, line_id, parent_index=0, cursor=None):
         line = self.lines.get(line_id)
         if not line:
-            return {'status': 'outside_grant'}
-        if line['kind'] == 'baseline':
-            return self.page('revision', [line_id, parent_index], line, cursor)
+            return {"status": "outside_grant"}
+        if line["kind"] == "baseline":
+            return self.page("revision", [line_id, parent_index], line, cursor)
         info = recorded_revision(self.root, self.grant.revision, line)
         if not info:
-            return {'status': 'revision_unavailable'}
-        if not 0 <= parent_index < len(info['parents']):
-            return {'status': 'invalid_parent'}
+            return {"status": "revision_unavailable"}
+        if not 0 <= parent_index < len(info["parents"]):
+            return {"status": "invalid_parent"}
         if archive.activated(self.root):
             patch = archive.parent_diff(self.root, line_id, parent_index)
             if patch is None:
-                return {'status': 'revision_unavailable'}
+                return {"status": "revision_unavailable"}
         else:
-            patch = read_jj(self.root, 'diff', '--from', info['parents'][parent_index], '--to', info['commit'],
-                            '--git', archive.diff_files(line), limit=HISTORY_BYTES)
-        return self.page('revision', [line_id, parent_index], dict(info, diff=patch, paths=line.get('paths'),
-                         entries=line.get('entries'), rules=line.get('rules'), moved=bool(line.get('commit') and line['commit'] != info['commit'])), cursor)
+            patch = read_jj(
+                self.root,
+                "diff",
+                "--from",
+                info["parents"][parent_index],
+                "--to",
+                info["commit"],
+                "--git",
+                archive.diff_files(line),
+                limit=HISTORY_BYTES,
+            )
+        return self.page(
+            "revision",
+            [line_id, parent_index],
+            dict(
+                info,
+                diff=patch,
+                paths=line.get("paths"),
+                entries=line.get("entries"),
+                rules=line.get("rules"),
+                moved=bool(line.get("commit") and line["commit"] != info["commit"]),
+            ),
+            cursor,
+        )
 
     def source(self, path, revision):
         relative = evidence_path(path)
@@ -603,130 +988,203 @@ class ReviewLookup:
             if revision and re.fullmatch(COMMIT, revision):
                 return archive.source(root, revision, path)
             if revision and revision != self.grant.revision:
-                raise ValueError('invalid_revision')
+                raise ValueError("invalid_revision")
             from ledger_manifest import ACTIVATION
-            root = root / ACTIVATION / 'exports' / self.grant.revision
+
+            root = root / ACTIVATION / "exports" / self.grant.revision
             revision = None
         if not revision:
             directory = os.open(root, os.O_DIRECTORY | os.O_NOFOLLOW)
             try:
                 for part in relative.parts[:-1]:
-                    child = os.open(part, os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+                    child = os.open(
+                        part, os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory
+                    )
                     os.close(directory)
                     directory = child
-                with os.fdopen(os.open(relative.name, os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=directory), 'rb') as stream:
+                with os.fdopen(
+                    os.open(
+                        relative.name, os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=directory
+                    ),
+                    "rb",
+                ) as stream:
                     if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-                        raise ValueError('evidence_unavailable')
+                        raise ValueError("evidence_unavailable")
                     data = stream.read(SOURCE + 1)
             finally:
                 os.close(directory)
         else:
             if not re.fullmatch(COMMIT, revision):
-                raise ValueError('invalid_revision')
-            listed = git(self.root, 'ls-tree', '-rz', '-l', revision, '--', path).rstrip(b'\0')
-            metadata, _, name = listed.partition(b'\t')
+                raise ValueError("invalid_revision")
+            listed = git(
+                self.root, "ls-tree", "-rz", "-l", revision, "--", path
+            ).rstrip(b"\0")
+            metadata, _, name = listed.partition(b"\t")
             row = metadata.split()
-            if name != path.encode() or len(row) != 4 or row[0] not in (b'100644', b'100755'):
-                raise ValueError('evidence_unavailable')
-            data = git(self.root, 'cat-file', 'blob', row[2].decode(), limit=SOURCE) if int(row[3]) <= SOURCE else None
+            if (
+                name != path.encode()
+                or len(row) != 4
+                or row[0] not in (b"100644", b"100755")
+            ):
+                raise ValueError("evidence_unavailable")
+            data = (
+                git(self.root, "cat-file", "blob", row[2].decode(), limit=SOURCE)
+                if int(row[3]) <= SOURCE
+                else None
+            )
         return data if data is not None and len(data) <= SOURCE else None
 
     def statement_export(self, path):
         if Path(path).suffix.lower() in WORKBOOK_EXTENSIONS:
-            return next((s['id'] for s in self.documents[self.ledger / 'data/card-statements.json']
-                         if s['kind'] == 'bank' and s['source'] == path), None)
+            return next(
+                (
+                    s["id"]
+                    for s in self.documents[self.ledger / "data/card-statements.json"]
+                    if s["kind"] == "bank" and s["source"] == path
+                ),
+                None,
+            )
 
     def evidence_pages(self, identity):
         """Pages requiring a lookup, or None for a source that could not be read."""
         import pypdfium2 as pdfium
+
         source = self.grant.evidence[identity]
-        visuals = {v['page'] for v in self.visuals.get(identity, [])}
+        visuals = {v["page"] for v in self.visuals.get(identity, [])}
         omitted = self.omitted.get(identity, {})
         try:
-            data = self.source(source['path'], source.get('revision', self.grant.revision))
+            data = self.source(
+                source["path"], source.get("revision", self.grant.revision)
+            )
             if data is None:
                 return None
-            if Path(source['path']).suffix.lower() in TEXT_EXTENSIONS:
+            if Path(source["path"]).suffix.lower() in TEXT_EXTENSIONS:
                 evidence_text(data)
                 return {1}
-            if data.startswith(b'%PDF'):
+            if data.startswith(b"%PDF"):
                 with pdfium.PdfDocument(data) as pdf:
-                    pages = source.get('pages', range(1, len(pdf)+1))
+                    pages = source.get("pages", range(1, len(pdf) + 1))
                     if not 0 < len(pdf) <= 100 or not pages:
                         return None
-                    skipped = {i for start, end in omitted.get('ranges', []) for i in range(start, end + 1)}
+                    skipped = {
+                        i
+                        for start, end in omitted.get("ranges", [])
+                        for i in range(start, end + 1)
+                    }
                     required = set(pages) - visuals - skipped
                     for index in required:
                         if not 1 <= index <= len(pdf):
                             return None
-                        with closing(pdf[index-1]) as item, closing(item.get_textpage()) as text:
+                        with (
+                            closing(pdf[index - 1]) as item,
+                            closing(item.get_textpage()) as text,
+                        ):
                             if not text.get_text_bounded().strip():
                                 return None
                     return required
             if len(visuals) > 1 or omitted:
                 return visuals
-            return set() if visuals or self.statement_export(source['path']) else None
+            return set() if visuals or self.statement_export(source["path"]) else None
         except (OSError, ValueError, pdfium.PdfiumError):
             return None
 
     def evidence(self, evidence_id, page=1, cursor=None):
         if evidence_id not in self.grant.evidence:
-            return {'status': 'outside_grant'}
+            return {"status": "outside_grant"}
         import pypdfium2 as pdfium
         from PIL import Image, UnidentifiedImageError
+
         source = self.grant.evidence[evidence_id]
-        path = source['path']
-        label = source.get('label', Path(path).name)
+        path = source["path"]
+        label = source.get("label", Path(path).name)
         omitted = self.omitted.get(evidence_id, {})
-        if omitted and not 1 <= page <= omitted['pages']:
-            return {'status': 'invalid_page'}
-        if any(first <= page <= last for first, last in omitted.get('ranges', [])):
-            return dict(status='too_many_pages', label=label, page=page, pages=omitted['pages'])
+        if omitted and not 1 <= page <= omitted["pages"]:
+            return {"status": "invalid_page"}
+        if any(first <= page <= last for first, last in omitted.get("ranges", [])):
+            return dict(
+                status="too_many_pages", label=label, page=page, pages=omitted["pages"]
+            )
         try:
-            data = self.source(path, source.get('revision', self.grant.revision))
+            data = self.source(path, source.get("revision", self.grant.revision))
             if data is None:
-                return {'status': 'oversized', 'label': label}
-            result = dict(label=label, required=source.get('pages', 'all'), visuals=self.visuals.get(evidence_id, []))
+                return {"status": "oversized", "label": label}
+            result = dict(
+                label=label,
+                required=source.get("pages", "all"),
+                visuals=self.visuals.get(evidence_id, []),
+            )
             if Path(path).suffix.lower() in TEXT_EXTENSIONS:
                 if page != 1:
-                    return {'status': 'invalid_page'}
+                    return {"status": "invalid_page"}
                 result.update(page=1, pages=1, text=evidence_text(data))
             elif statement_id := self.statement_export(path):
-                return dict(status='statement_export', label=label, statement_id=statement_id,
-                            note='Bank statement export reconciled by Statements. Check the filed statement record.')
-            elif data.startswith(b'%PDF'):
+                return dict(
+                    status="statement_export",
+                    label=label,
+                    statement_id=statement_id,
+                    note="Bank statement export reconciled by Statements. Check the filed statement record.",
+                )
+            elif data.startswith(b"%PDF"):
                 with pdfium.PdfDocument(data) as pdf:
                     if not 0 < len(pdf) <= 100:
-                        return {'status': 'oversized', 'label': label}
+                        return {"status": "oversized", "label": label}
                     if not 1 <= page <= len(pdf):
-                        return {'status': 'invalid_page'}
-                    with closing(pdf[page-1]) as item, closing(item.get_textpage()) as text:
-                        result.update(page=page, pages=len(pdf), text=text.get_text_bounded())
-                        if not result['text'].strip() and not any(v['page'] == page for v in result['visuals']):
-                            return {'status': 'visual_unavailable', 'label': label, 'page': page, 'pages': len(pdf)}
-            elif result['visuals']:
-                visual = next((v for v in result['visuals'] if v['page'] == page), None)
+                        return {"status": "invalid_page"}
+                    with (
+                        closing(pdf[page - 1]) as item,
+                        closing(item.get_textpage()) as text,
+                    ):
+                        result.update(
+                            page=page, pages=len(pdf), text=text.get_text_bounded()
+                        )
+                        if not result["text"].strip() and not any(
+                            v["page"] == page for v in result["visuals"]
+                        ):
+                            return {
+                                "status": "visual_unavailable",
+                                "label": label,
+                                "page": page,
+                                "pages": len(pdf),
+                            }
+            elif result["visuals"]:
+                visual = next((v for v in result["visuals"] if v["page"] == page), None)
                 if visual is None:
-                    return {'status': 'invalid_page'}
-                result.update(page=page, pages=omitted.get('pages', len(result['visuals'])), visuals=[visual])
+                    return {"status": "invalid_page"}
+                result.update(
+                    page=page,
+                    pages=omitted.get("pages", len(result["visuals"])),
+                    visuals=[visual],
+                )
             else:
-                with Image.open(io.BytesIO(data), formats=['PNG', 'JPEG', 'WEBP']) as image:
+                with Image.open(
+                    io.BytesIO(data), formats=["PNG", "JPEG", "WEBP"]
+                ) as image:
                     # Large images that fit the attachment budget already have a visual.
-                    status = 'oversized' if image.width * image.height > PIXELS else 'visual_unavailable'
-                return {'status': status, 'label': label}
+                    status = (
+                        "oversized"
+                        if image.width * image.height > PIXELS
+                        else "visual_unavailable"
+                    )
+                return {"status": status, "label": label}
         except Image.DecompressionBombError:
-            return {'status': 'oversized', 'label': label}
+            return {"status": "oversized", "label": label}
         except UnidentifiedImageError:
-            return {'status': 'unsupported', 'label': label}
+            return {"status": "unsupported", "label": label}
         except pdfium.PdfiumError as exc:
-            return {'status': 'password_required' if exc.err_code == 4 else 'evidence_unavailable', 'label': label}
+            return {
+                "status": "password_required"
+                if exc.err_code == 4
+                else "evidence_unavailable",
+                "label": label,
+            }
         except (OSError, ValueError):
-            return {'status': 'evidence_unavailable', 'label': label}
-        return self.page('evidence', [evidence_id, page], result, cursor)
+            return {"status": "evidence_unavailable", "label": label}
+        return self.page("evidence", [evidence_id, page], result, cursor)
 
     def images(self, work):
         import pypdfium2 as pdfium
         from PIL import Image, ImageOps
+
         images, total, prepared = [], 0, {}
 
         def attach(page, prepare, *args):
@@ -736,23 +1194,30 @@ class ReviewLookup:
             content, suffix = prepare(*args)
             if total + len(content) > VISUAL_BYTES:
                 return False
-            target = work / f'review-image-{len(images)+1}.{suffix}'
+            target = work / f"review-image-{len(images) + 1}.{suffix}"
             target.write_bytes(content)
             total += len(content)
             images.append(target)
-            self.visuals.setdefault(identity, []).append(dict(page=page, image=len(images)))
+            self.visuals.setdefault(identity, []).append(
+                dict(page=page, image=len(images))
+            )
             return True
 
         def omit(first, last, count):
-            self.omitted.setdefault(identity, dict(pages=count, ranges=[]))['ranges'].append((first, last))
+            self.omitted.setdefault(identity, dict(pages=count, ranges=[]))[
+                "ranges"
+            ].append((first, last))
 
         for identity, source in self.grant.evidence.items():
             if self.check():
                 break
-            if Path(source['path']).suffix.lower() in TEXT_EXTENSIONS | WORKBOOK_EXTENSIONS:
+            if (
+                Path(source["path"]).suffix.lower()
+                in TEXT_EXTENSIONS | WORKBOOK_EXTENSIONS
+            ):
                 continue
-            revision = source.get('revision', self.grant.revision)
-            key = (source['path'], revision, tuple(source.get('pages') or ()))
+            revision = source.get("revision", self.grant.revision)
+            key = (source["path"], revision, tuple(source.get("pages") or ()))
             if key in prepared:
                 previous = prepared[key]
                 if previous in self.visuals:
@@ -762,26 +1227,37 @@ class ReviewLookup:
                 continue
             prepared[key] = identity
             try:
-                data = self.source(source['path'], revision)
+                data = self.source(source["path"], revision)
                 if not data:
                     continue
-                if data.startswith(b'%PDF'):
+                if data.startswith(b"%PDF"):
                     with pdfium.PdfDocument(data) as pdf:
                         if not 0 < len(pdf) <= 100:
                             continue
-                        explicit = source.get('pages')
-                        pages = explicit if explicit is not None else range(1, len(pdf)+1)
+                        explicit = source.get("pages")
+                        pages = (
+                            explicit if explicit is not None else range(1, len(pdf) + 1)
+                        )
                         for i in pages:
                             if self.check():
                                 break
                             if 1 <= i <= len(pdf):
-                                with closing(pdf[i-1]) as item, closing(item.get_textpage()) as text:
+                                with (
+                                    closing(pdf[i - 1]) as item,
+                                    closing(item.get_textpage()) as text,
+                                ):
                                     scan = not text.get_text_bounded().strip()
                                 render_page = scan or i == 1 or explicit is not None
-                                if render_page and not attach(i, render, pdf, i) and scan:
+                                if (
+                                    render_page
+                                    and not attach(i, render, pdf, i)
+                                    and scan
+                                ):
                                     omit(i, i, len(pdf))
                 else:
-                    with Image.open(io.BytesIO(data), formats=['PNG', 'JPEG', 'WEBP']) as image:
+                    with Image.open(
+                        io.BytesIO(data), formats=["PNG", "JPEG", "WEBP"]
+                    ) as image:
                         count, _ = receipt_tiles(image)
                         resize = count > 1 or image.width * image.height > PIXELS
                         image_format = image.format
@@ -789,18 +1265,30 @@ class ReviewLookup:
                     if len(images) >= VISUAL_LIMIT:
                         omit(1, count, count)
                     elif resize:
-                        with Image.open(io.BytesIO(data), formats=[image_format]) as image:
+                        with Image.open(
+                            io.BytesIO(data), formats=[image_format]
+                        ) as image:
                             ImageOps.exif_transpose(image, in_place=True)
                             _, tiles = receipt_tiles(image)
                             for page, box in enumerate(tiles, 1):
-                                if self.check() or not attach(page, resize_receipt, image, box):
+                                if self.check() or not attach(
+                                    page, resize_receipt, image, box
+                                ):
                                     omit(page, count, count)
                                     break
                     else:
-                        suffix = {'PNG': 'png', 'JPEG': 'jpg', 'WEBP': 'webp'}[image_format]
+                        suffix = {"PNG": "png", "JPEG": "jpg", "WEBP": "webp"}[
+                            image_format
+                        ]
                         if not attach(1, lambda: (data, suffix)):
                             omit(1, 1, 1)
-            except (ValueError, OSError, SyntaxError, pdfium.PdfiumError, Image.DecompressionBombError):
+            except (
+                ValueError,
+                OSError,
+                SyntaxError,
+                pdfium.PdfiumError,
+                Image.DecompressionBombError,
+            ):
                 # A render failure leaves the source unavailable, even if some tiles were written.
                 self.omitted.pop(identity, None)
                 for _ in self.visuals.pop(identity, ()):
@@ -813,34 +1301,49 @@ class ReviewLookup:
 
 def recorded_revision(root, pinned, line):
     if archive.activated(root):
-        return archive.revision_info(root, line['id'])
-    for candidate, pattern in ((line.get('commit'), COMMIT), (line.get('change_id'), '[k-z]{32}')):
+        return archive.revision_info(root, line["id"])
+    for candidate, pattern in (
+        (line.get("commit"), COMMIT),
+        (line.get("change_id"), "[k-z]{32}"),
+    ):
         if candidate and re.fullmatch(pattern, candidate):
-            result = read_jj(root, 'log', '-r', f'{candidate} & ::{pinned}', '--no-graph', '-T', IDENTITY, limit=HISTORY_BYTES)
+            result = read_jj(
+                root,
+                "log",
+                "-r",
+                f"{candidate} & ::{pinned}",
+                "--no-graph",
+                "-T",
+                IDENTITY,
+                limit=HISTORY_BYTES,
+            )
             if result:
                 return json.loads(result)
     return None
 
 
 def statement_matches(line, summary):
-    source = line.get('statement') or {}
-    return line['kind'] == 'statement' and (source.get('periodEnd'), source.get('account')) == (summary['end'], summary['account'])
+    source = line.get("statement") or {}
+    return line["kind"] == "statement" and (
+        source.get("periodEnd"),
+        source.get("account"),
+    ) == (summary["end"], summary["account"])
 
 
 def render(pdf, index):
-    with closing(pdf[index-1]) as page:
+    with closing(pdf[index - 1]) as page:
         width, height = page.get_size()
-        scale = min(2, int(PIXELS ** .5) / max(width, height))
+        scale = min(2, int(PIXELS**0.5) / max(width, height))
         with closing(page.render(scale=scale)) as bitmap:
             output = io.BytesIO()
-            bitmap.to_pil().save(output, format='PNG')
-    return output.getvalue(), 'png'
+            bitmap.to_pil().save(output, format="PNG")
+    return output.getvalue(), "png"
 
 
 def evidence_text(data):
-    text = data.decode('utf-8')
+    text = data.decode("utf-8")
     # Markdown can use tabs and either Unix or Windows line endings.
-    reject_invisible(text.translate({9: None, 10: None, 13: None}), 'evidence')
+    reject_invisible(text.translate({9: None, 10: None, 13: None}), "evidence")
     return text
 
 
@@ -865,17 +1368,19 @@ def resize_receipt(image, box):
     from PIL import Image
 
     image = image.crop(box) if box else image
-    scale = min(1, (PIXELS / (image.width * image.height)) ** .5)
+    scale = min(1, (PIXELS / (image.width * image.height)) ** 0.5)
     width = max(1, min(PIXELS, int(image.width * scale)))
     height = max(1, min(PIXELS // width, int(image.height * scale)))
     transparent = image.has_transparency_data
-    resized = image.convert('RGBA' if transparent else 'RGB').resize((width, height), Image.Resampling.LANCZOS)
+    resized = image.convert("RGBA" if transparent else "RGB").resize(
+        (width, height), Image.Resampling.LANCZOS
+    )
     output = io.BytesIO()
     if transparent:
-        resized.save(output, format='PNG')
-        return output.getvalue(), 'png'
-    resized.save(output, format='JPEG', quality=85)
-    return output.getvalue(), 'jpg'
+        resized.save(output, format="PNG")
+        return output.getvalue(), "png"
+    resized.save(output, format="JPEG", quality=85)
+    return output.getvalue(), "jpg"
 
 
 def review_wire_schema(schema):
@@ -883,30 +1388,52 @@ def review_wire_schema(schema):
     from store_models import WIRE_DROPPED
 
     def project(node):
-        result = {key: value for key, value in node.items() if key not in WIRE_DROPPED | {'not', 'maxItems'}}
-        if result.get('minItems', 0) > 1:
-            result['minItems'] = 1
-        for key in ('properties', '$defs'):
+        result = {
+            key: value
+            for key, value in node.items()
+            if key not in WIRE_DROPPED | {"not", "maxItems"}
+        }
+        if result.get("minItems", 0) > 1:
+            result["minItems"] = 1
+        for key in ("properties", "$defs"):
             if key in result:
-                result[key] = {name: project(value) for name, value in result[key].items()}
-        for key in ('anyOf', 'allOf', 'oneOf'):
+                result[key] = {
+                    name: project(value) for name, value in result[key].items()
+                }
+        for key in ("anyOf", "allOf", "oneOf"):
             if key in result:
                 result[key] = [project(value) for value in result[key]]
-        if 'items' in result:
-            result['items'] = project(result['items'])
+        if "items" in result:
+            result["items"] = project(result["items"])
         return result
 
     return project(schema)
 
 
-def review_task(settings, work, grant, prompt, schema, deadline, *, prepared=None, **options):
+def review_task(
+    settings, work, grant, prompt, schema, deadline, *, prepared=None, **options
+):
     from adapters import get_adapter, require_isolation
     from adapters.base import LookupTools, Task
     from bookkeeping_policy import review_policy
     from ledger_manifest import read_manifest
-    reviewer = settings.for_role('review')
+
+    reviewer = settings.for_role("review")
     require_isolation(get_adapter(reviewer), reviewer)
-    lookups = LookupTools.for_settings(reviewer, grant=grant, work=work, prepared=prepared)
+    lookups = LookupTools.for_settings(
+        reviewer, grant=grant, work=work, prepared=prepared
+    )
     snapshot = Path(grant.snapshot)
-    policy = review_policy(replace(reviewer, ledger=snapshot), fuel='fuel' in read_manifest(snapshot).get('extensions', {}))
-    return Task('\n\n'.join((prompt, *policy)), lookups.images, lookups, review_wire_schema(schema), deadline, work=work, **options)
+    policy = review_policy(
+        replace(reviewer, ledger=snapshot),
+        fuel="fuel" in read_manifest(snapshot).get("extensions", {}),
+    )
+    return Task(
+        "\n\n".join((prompt, *policy)),
+        lookups.images,
+        lookups,
+        review_wire_schema(schema),
+        deadline,
+        work=work,
+        **options,
+    )

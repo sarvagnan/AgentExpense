@@ -1,6 +1,7 @@
 """Format 3 startup, committed reads, the post-commit hook and Queue recovery.
 
 Saves go through `ledger_writer` (one complete save on either format)."""
+
 from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 
@@ -27,41 +28,79 @@ def read_settings(settings):
 
 def after_commit(settings):
     """The seam's post-commit hook: publish the new revision and check it in the background."""
+
     def committed(result, current):
         from ledger_check import committed as check
         from data_refresh import get
+
         if refresh := get(settings.ledger):
-            refresh.request(current)  # A replay asks again for the current revision; its receipt keeps its own commit.
+            refresh.request(
+                current
+            )  # A replay asks again for the current revision; its receipt keeps its own commit.
             result = refresh.result(result)
         check(settings.ledger)
         return result
+
     return committed
+
 
 def finish_drafts(store, drafts):
     """Replay only durable results suited to the draft or receipt being recovered."""
     for draft in drafts.all(include_discarded=True):
-        if draft.get('trashed_at') or draft.get('intake_complete'):
+        if draft.get("trashed_at") or draft.get("intake_complete"):
             continue
-        saved = next(((row, receipt['result']) for receipt in store.receipts(draft['id'])
-                      if ((row := receipt['audit'] or {}).get('kind') == 'draft' and row.get('outcome') == 'added')
-                      or (row.get('kind') == 'rule' and receipt['result'].get('entry_id'))), None)
-        reading = draft.get('receipt_reading', {})
-        receipt = next(((receipt['audit']['receipt'], receipt['result']) for receipt in store.receipts(reading['operation_id'])
-                        if (receipt['audit'] or {}).get('kind') == 'correction' and receipt['audit'].get('receipt')),
-                       None) if reading.get('operation_id') else None
+        saved = next(
+            (
+                (row, receipt["result"])
+                for receipt in store.receipts(draft["id"])
+                if (
+                    (row := receipt["audit"] or {}).get("kind") == "draft"
+                    and row.get("outcome") == "added"
+                )
+                or (row.get("kind") == "rule" and receipt["result"].get("entry_id"))
+            ),
+            None,
+        )
+        reading = draft.get("receipt_reading", {})
+        receipt = (
+            next(
+                (
+                    (receipt["audit"]["receipt"], receipt["result"])
+                    for receipt in store.receipts(reading["operation_id"])
+                    if (receipt["audit"] or {}).get("kind") == "correction"
+                    and receipt["audit"].get("receipt")
+                ),
+                None,
+            )
+            if reading.get("operation_id")
+            else None
+        )
         with drafts.mutex:
-            latest = drafts.get(draft['id'], include_discarded=True)
-            if saved is not None and latest['state'] != 'added':
+            latest = drafts.get(draft["id"], include_discarded=True)
+            if saved is not None and latest["state"] != "added":
                 row, result = saved
-                if row.get('incarnation'):
-                    result = {**result, 'commit_id': f'{row["incarnation"]}-{row["change_number"]:020}'}
+                if row.get("incarnation"):
+                    result = {
+                        **result,
+                        "commit_id": f"{row['incarnation']}-{row['change_number']:020}",
+                    }
                 drafts.completed(latest, result)
-            if receipt and latest.get('receipt_reading', {}).get('state') in ('reading', 'ready', 'question', 'queued'):
+            if receipt and latest.get("receipt_reading", {}).get("state") in (
+                "reading",
+                "ready",
+                "question",
+                "queued",
+            ):
                 details, result = receipt
-                choice = details['choice']
-                latest['receipt_reading'].update(
-                    state='done', choice=choice, result=result,
-                    message='Entry kept. Receipt notes saved.' if choice == 'keep' else 'Receipt details saved.')
+                choice = details["choice"]
+                latest["receipt_reading"].update(
+                    state="done",
+                    choice=choice,
+                    result=result,
+                    message="Entry kept. Receipt notes saved."
+                    if choice == "keep"
+                    else "Receipt details saved.",
+                )
                 drafts.put(latest)
 
 
@@ -70,10 +109,22 @@ def retention_reader(retention, settings, export=None):
     import json
     from retention_service import Retention
 
-    with nullcontext(replace(settings, ledger=export)) if export else read_settings(settings) as reader:
+    with (
+        nullcontext(replace(settings, ledger=export))
+        if export
+        else read_settings(settings) as reader
+    ):
         service = Retention(reader, retention.drafts, retention.clock)
         service.statements = retention.statements
-        rows = json.loads((reader.ledger / 'ledger-format3.json').read_bytes())['tables']['entry_origins']
-        service.history.initial.update(row['entry_id'] for row in rows if row['first_root'])
-        service.history.times.update((row['entry_id'], row['addition_time']) for row in rows if row['addition_time'])
+        rows = json.loads((reader.ledger / "ledger-format3.json").read_bytes())[
+            "tables"
+        ]["entry_origins"]
+        service.history.initial.update(
+            row["entry_id"] for row in rows if row["first_root"]
+        )
+        service.history.times.update(
+            (row["entry_id"], row["addition_time"])
+            for row in rows
+            if row["addition_time"]
+        )
         yield service

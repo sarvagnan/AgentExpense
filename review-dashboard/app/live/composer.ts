@@ -1,202 +1,765 @@
-import {useAddInterpretation,type FileChoice} from './add-intake';
-import {rememberResults} from './add-visit';
-import type {StatementSession} from './statements-api';
-import {clientTime} from '../date-time';
-import { dashboard } from '../data';
-import { paymentAccounts } from '../../scripts/account-metadata.mjs';
-import {useDeferredValue, useEffect, useMemo, useRef, useState} from 'react';
-import {fetchGzipJson} from '../data';
-import {announce} from '../ui';
-import {api,isRemoved,isRemovalPending, ApiError, request, upload, type Attachment, type Draft} from './api';
-import {buildSentence, draftPieces, type PatternData} from './builder';
-import {readStored, writeStored, findRecoveryDraft, restorePieceEdits} from './persistence';
-import {draftsChanged} from './use-drafts';
-const KEY='ledger-add-v1';
-type UsualRequest={rule_id:string;version?:string;date:string;amount?:string;update_rule?:boolean;account?:string;remember_account?:boolean;another_anyway?:boolean;amount_anyway?:boolean;bill_only?:boolean;pay_by?:string};
-type Recovery={updatedAt?:number;id:string|null;text:string;edits:Record<string,string>;declined_rules?:string[];fileChoices?:Record<string,FileChoice>;uploads?:{key:string;name:string;error:string;cancelled?:boolean}[]};
-export type Pending={key:string;name:string;file?:File;progress:number;error:string;busy:boolean;cancelled?:boolean;controller?:AbortController};
-const blank=():Recovery=>({id:null,text:'',edits:{},declined_rules:[]});
-function recover():Recovery {const x=readStored<Recovery>(KEY);return x && typeof x.text==='string' && (!x.id || /^[a-f0-9]{32}$/.test(x.id)) && (!x.declined_rules||Array.isArray(x.declined_rules)&&x.declined_rules.every(v=>typeof v==='string'&&/^[a-f0-9]{16}$/.test(v))) && x.edits && typeof x.edits==='object' && Object.values(x.edits).every(v=>typeof v==='string')?x:blank();}
-const fingerprint=(f:Recovery)=>JSON.stringify([f.text,f.edits,f.declined_rules||[]]);
-const EMPTY:PatternData={patterns:{},people:[],accounts:[]};
+import { useAddInterpretation, type FileChoice } from "./add-intake";
+import { rememberResults } from "./add-visit";
+import type { StatementSession } from "./statements-api";
+import { clientTime } from "../date-time";
+import { dashboard } from "../data";
+import { paymentAccounts } from "../../scripts/account-metadata.mjs";
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { fetchGzipJson } from "../data";
+import { announce } from "../ui";
+import {
+  api,
+  isRemoved,
+  isRemovalPending,
+  ApiError,
+  request,
+  upload,
+  type Attachment,
+  type Draft,
+} from "./api";
+import { buildSentence, draftPieces, type PatternData } from "./builder";
+import { readStored, writeStored, findRecoveryDraft, restorePieceEdits } from "./persistence";
+import { draftsChanged } from "./use-drafts";
+const KEY = "ledger-add-v1";
+type UsualRequest = {
+  rule_id: string;
+  version?: string;
+  date: string;
+  amount?: string;
+  update_rule?: boolean;
+  account?: string;
+  remember_account?: boolean;
+  another_anyway?: boolean;
+  amount_anyway?: boolean;
+  bill_only?: boolean;
+  pay_by?: string;
+};
+type Recovery = {
+  updatedAt?: number;
+  id: string | null;
+  text: string;
+  edits: Record<string, string>;
+  declined_rules?: string[];
+  fileChoices?: Record<string, FileChoice>;
+  uploads?: { key: string; name: string; error: string; cancelled?: boolean }[];
+};
+export type Pending = {
+  key: string;
+  name: string;
+  file?: File;
+  progress: number;
+  error: string;
+  busy: boolean;
+  cancelled?: boolean;
+  controller?: AbortController;
+};
+const blank = (): Recovery => ({ id: null, text: "", edits: {}, declined_rules: [] });
+function recover(): Recovery {
+  const x = readStored<Recovery>(KEY);
+  return x &&
+    typeof x.text === "string" &&
+    (!x.id || /^[a-f0-9]{32}$/.test(x.id)) &&
+    (!x.declined_rules ||
+      (Array.isArray(x.declined_rules) &&
+        x.declined_rules.every((v) => typeof v === "string" && /^[a-f0-9]{16}$/.test(v)))) &&
+    x.edits &&
+    typeof x.edits === "object" &&
+    Object.values(x.edits).every((v) => typeof v === "string")
+    ? x
+    : blank();
+}
+const fingerprint = (f: Recovery) => JSON.stringify([f.text, f.edits, f.declined_rules || []]);
+const EMPTY: PatternData = { patterns: {}, people: [], accounts: [] };
 /** Mounted across routes so requests, File objects and recovery outlive Add's page. */
-export function useComposer(active:boolean){
-  const [form,setForm]=useState(recover),[draft,setDraft]=useState<Draft|null>(null),[patterns,setPatterns]=useState(EMPTY);
-  const [pending,setPending]=useState<Pending[]>(()=> (form.uploads||[]).map(p=>({...p,progress:0,busy:false,error:p.error||'Upload interrupted. Choose this file again.'})));
-  const [localOK,setLocalOK]=useState(true),[synced,setSynced]=useState(''),[syncError,setSyncError]=useState('');
-  const [patternError,setPatternError]=useState(''),[error,setError]=useState(''),[saving,setSaving]=useState(false),[success,setSuccess]=useState(''),[lastSavedId,setLastSavedId]=useState(''),[recovering,setRecovering]=useState(!!form.id);
-  const [passwords,setPasswords]=useState<Record<string,string>>({});
-  const interpretation=useAddInterpretation(form.id,form.text,draft?.files.map(f=>f.id).join(',')||'',form.fileChoices||{},passwords,active&&!recovering,saving);
-  const current=useRef(form),uploads=useRef(pending),creation=useRef<Promise<Draft>|null>(null),syncing=useRef<Promise<void>|null>(null),savingRef=useRef(false),generation=useRef(0),fileRequest=useRef(0),restoration=useRef<Promise<void>|null>(null);
-  current.current=form;uploads.current=pending;
-  const {accounts,ledger}=dashboard.meta;
-  const patternData=useMemo(()=>({...patterns,extensions:ledger.extensions,payments:paymentAccounts(accounts)}),[patterns,ledger.extensions,accounts]);
-  const previewText=useDeferredValue(form.text),hasFiles=!!draft?.files.length;
-  const built=useMemo(()=>buildSentence(previewText,patternData,form.edits,hasFiles),[previewText,patternData,form.edits,hasFiles]);
-  function pieces(value:Recovery,files:boolean){
-    const {accounts,ledger}=dashboard.meta;
-    return draftPieces(buildSentence(value.text,{...patterns,extensions:ledger.extensions,payments:accounts},value.edits,files),value.edits);
+export function useComposer(active: boolean) {
+  const [form, setForm] = useState(recover),
+    [draft, setDraft] = useState<Draft | null>(null),
+    [patterns, setPatterns] = useState(EMPTY);
+  const [pending, setPending] = useState<Pending[]>(() =>
+    (form.uploads || []).map((p) => ({
+      ...p,
+      progress: 0,
+      busy: false,
+      error: p.error || "Upload interrupted. Choose this file again.",
+    })),
+  );
+  const [localOK, setLocalOK] = useState(true),
+    [synced, setSynced] = useState(""),
+    [syncError, setSyncError] = useState("");
+  const [patternError, setPatternError] = useState(""),
+    [error, setError] = useState(""),
+    [saving, setSaving] = useState(false),
+    [success, setSuccess] = useState(""),
+    [lastSavedId, setLastSavedId] = useState(""),
+    [recovering, setRecovering] = useState(!!form.id);
+  const [passwords, setPasswords] = useState<Record<string, string>>({});
+  const interpretation = useAddInterpretation(
+    form.id,
+    form.text,
+    draft?.files.map((f) => f.id).join(",") || "",
+    form.fileChoices || {},
+    passwords,
+    active && !recovering,
+    saving,
+  );
+  const current = useRef(form),
+    uploads = useRef(pending),
+    creation = useRef<Promise<Draft> | null>(null),
+    syncing = useRef<Promise<void> | null>(null),
+    savingRef = useRef(false),
+    generation = useRef(0),
+    fileRequest = useRef(0),
+    restoration = useRef<Promise<void> | null>(null);
+  current.current = form;
+  uploads.current = pending;
+  const { accounts, ledger } = dashboard.meta;
+  const patternData = useMemo(
+    () => ({ ...patterns, extensions: ledger.extensions, payments: paymentAccounts(accounts) }),
+    [patterns, ledger.extensions, accounts],
+  );
+  const previewText = useDeferredValue(form.text),
+    hasFiles = !!draft?.files.length;
+  const built = useMemo(
+    () => buildSentence(previewText, patternData, form.edits, hasFiles),
+    [previewText, patternData, form.edits, hasFiles],
+  );
+  function pieces(value: Recovery, files: boolean) {
+    const { accounts, ledger } = dashboard.meta;
+    return draftPieces(
+      buildSentence(
+        value.text,
+        { ...patterns, extensions: ledger.extensions, payments: accounts },
+        value.edits,
+        files,
+      ),
+      value.edits,
+    );
   }
-  const localTimer=useRef<ReturnType<typeof setTimeout>|null>(null);
-  function persist(next=current.current,items=uploads.current){
-    if(localTimer.current!==null){clearTimeout(localTimer.current);localTimer.current=null;}
-    const ok=writeStored(KEY,{...next,uploads:items.map(p=>({key:p.key,name:p.name,error:p.error,cancelled:p.cancelled}))});
-    setLocalOK(ok);return ok;
+  const localTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  function persist(next = current.current, items = uploads.current) {
+    if (localTimer.current !== null) {
+      clearTimeout(localTimer.current);
+      localTimer.current = null;
+    }
+    const ok = writeStored(KEY, {
+      ...next,
+      uploads: items.map((p) => ({
+        key: p.key,
+        name: p.name,
+        error: p.error,
+        cancelled: p.cancelled,
+      })),
+    });
+    setLocalOK(ok);
+    return ok;
   }
-  function update(next:Recovery,deferLocal=false){
-    const previous=current.current;
-    if(next.text!==previous.text&&(!next.id||next.id!==previous.id))setDirectPath(null);
-    if(next.id&&(isRemovalPending(next.id)||next.id===usualRetry.current?.id&&fingerprint(next)!==fingerprint(usualRetry.current.submitted))){
-      next={...next,id:null};setDraft(null);setDirectPath(null);
+  function update(next: Recovery, deferLocal = false) {
+    const previous = current.current;
+    if (next.text !== previous.text && (!next.id || next.id !== previous.id)) setDirectPath(null);
+    if (
+      next.id &&
+      (isRemovalPending(next.id) ||
+        (next.id === usualRetry.current?.id &&
+          fingerprint(next) !== fingerprint(usualRetry.current.submitted)))
+    ) {
+      next = { ...next, id: null };
+      setDraft(null);
+      setDirectPath(null);
     }
-    if(next.id&&next.id===previous.id&&next.declined_rules!==previous.declined_rules){
-      next={...next,declined_rules:[...new Set([...(previous.declined_rules||[]),...(next.declined_rules||[])])]};
+    if (next.id && next.id === previous.id && next.declined_rules !== previous.declined_rules) {
+      next = {
+        ...next,
+        declined_rules: [
+          ...new Set([...(previous.declined_rules || []), ...(next.declined_rules || [])]),
+        ],
+      };
     }
-    if(next.text!==previous.text||JSON.stringify(next.edits)!==JSON.stringify(previous.edits)||JSON.stringify(next.declined_rules)!==JSON.stringify(previous.declined_rules)){
-      next={...next,updatedAt:Math.max(Date.now(),(previous.updatedAt||0)+1)};
+    if (
+      next.text !== previous.text ||
+      JSON.stringify(next.edits) !== JSON.stringify(previous.edits) ||
+      JSON.stringify(next.declined_rules) !== JSON.stringify(previous.declined_rules)
+    ) {
+      next = { ...next, updatedAt: Math.max(Date.now(), (previous.updatedAt || 0) + 1) };
     }
-    current.current=next;setForm(next);setSuccess('');
-    if(!deferLocal)persist(next);
-    else if(localTimer.current===null)localTimer.current=setTimeout(()=>persist(),0);
+    current.current = next;
+    setForm(next);
+    setSuccess("");
+    if (!deferLocal) persist(next);
+    else if (localTimer.current === null) localTimer.current = setTimeout(() => persist(), 0);
   }
-  function changeUploads(fn:(xs:Pending[])=>Pending[]){const next=fn(uploads.current);uploads.current=next;setPending(next);persist(current.current,next);}
-  useEffect(()=>{if(!active)return;let alive=true;void fetchGzipJson<PatternData>('add-patterns').then(x=>{if(alive)setPatterns(x);},()=>{if(alive)setPatternError('History suggestions are unavailable. You can still describe the expense.');});return()=>{alive=false;};},[active]);
-  async function ensureDraft():Promise<Draft>{
+  function changeUploads(fn: (xs: Pending[]) => Pending[]) {
+    const next = fn(uploads.current);
+    uploads.current = next;
+    setPending(next);
+    persist(current.current, next);
+  }
+  useEffect(() => {
+    if (!active) return;
+    let alive = true;
+    void fetchGzipJson<PatternData>("add-patterns").then(
+      (x) => {
+        if (alive) setPatterns(x);
+      },
+      () => {
+        if (alive)
+          setPatternError(
+            "History suggestions are unavailable. You can still describe the expense.",
+          );
+      },
+    );
+    return () => {
+      alive = false;
+    };
+  }, [active]);
+  async function ensureDraft(): Promise<Draft> {
     await restoration.current;
-    if(current.current.id){const d=await api.get(current.current.id);if(d.trashed_at){forgetDiscarded(d.id);throw Error('This item moved to Trash.');}return d;}
-    const value=current.current;
-    if(!creation.current)creation.current=api.create(value.text,pieces(value,hasFiles),value.updatedAt||0,value.declined_rules).then(d=>{update({...current.current,id:d.id});setDraft(d);draftsChanged();return d;}).finally(()=>{creation.current=null;});
+    if (current.current.id) {
+      const d = await api.get(current.current.id);
+      if (d.trashed_at) {
+        forgetDiscarded(d.id);
+        throw Error("This item moved to Trash.");
+      }
+      return d;
+    }
+    const value = current.current;
+    if (!creation.current)
+      creation.current = api
+        .create(value.text, pieces(value, hasFiles), value.updatedAt || 0, value.declined_rules)
+        .then((d) => {
+          update({ ...current.current, id: d.id });
+          setDraft(d);
+          draftsChanged();
+          return d;
+        })
+        .finally(() => {
+          creation.current = null;
+        });
     return creation.current;
   }
-  async function sync(){
+  async function sync() {
     await restoration.current;
-    if(savingRef.current)return;
-    if(syncing.current)return syncing.current;
-    if(!current.current.id && !current.current.text.trim())return;
-    const run=generation.current;
-    syncing.current=(async()=>{try{
-      const d=await ensureDraft();
-      // A retry or newer composer may take ownership while the draft read is in flight.
-      // Its words must never be written back to the earlier payment. A failed usual
-      // request also owns its submitted draft until its explicit Retry completes.
-      if(run!==generation.current||savingRef.current||current.current.id!==d.id||usualRetry.current?.id===d.id)return;
-      if(d.trashed_at){forgetDiscarded(d.id);return;}if(d.state!=='editing')return;
-      let copy:Recovery;
-      do{copy=current.current;const saved=await api.edit(d.id,copy.text,pieces(copy,!!d.files.length),copy.updatedAt||0,copy.declined_rules);if(isRemoved(d.id)||current.current.id!==d.id)return;if(saved.declined_rules?.some(id=>!current.current.declined_rules?.includes(id)))update({...current.current,declined_rules:saved.declined_rules});setSynced(fingerprint(copy));setSyncError('');setDraft(old=>old?.id===saved.id?{...saved,files:old.files}:saved);}while(fingerprint(copy)!==fingerprint(current.current) && !savingRef.current);
-    }catch(e){if(run===generation.current&&(e as Error).name!=='AbortError')setSyncError(`Could not save to Queue. ${(e as Error).message}`);}finally{syncing.current=null;}})();
+    if (savingRef.current) return;
+    if (syncing.current) return syncing.current;
+    if (!current.current.id && !current.current.text.trim()) return;
+    const run = generation.current;
+    syncing.current = (async () => {
+      try {
+        const d = await ensureDraft();
+        // A retry or newer composer may take ownership while the draft read is in flight.
+        // Its words must never be written back to the earlier payment. A failed usual
+        // request also owns its submitted draft until its explicit Retry completes.
+        if (
+          run !== generation.current ||
+          savingRef.current ||
+          current.current.id !== d.id ||
+          usualRetry.current?.id === d.id
+        )
+          return;
+        if (d.trashed_at) {
+          forgetDiscarded(d.id);
+          return;
+        }
+        if (d.state !== "editing") return;
+        let copy: Recovery;
+        do {
+          copy = current.current;
+          const saved = await api.edit(
+            d.id,
+            copy.text,
+            pieces(copy, !!d.files.length),
+            copy.updatedAt || 0,
+            copy.declined_rules,
+          );
+          if (isRemoved(d.id) || current.current.id !== d.id) return;
+          if (saved.declined_rules?.some((id) => !current.current.declined_rules?.includes(id)))
+            update({ ...current.current, declined_rules: saved.declined_rules });
+          setSynced(fingerprint(copy));
+          setSyncError("");
+          setDraft((old) => (old?.id === saved.id ? { ...saved, files: old.files } : saved));
+        } while (fingerprint(copy) !== fingerprint(current.current) && !savingRef.current);
+      } catch (e) {
+        if (run === generation.current && (e as Error).name !== "AbortError")
+          setSyncError(`Could not save to Queue. ${(e as Error).message}`);
+      } finally {
+        syncing.current = null;
+      }
+    })();
     return syncing.current;
   }
-  useEffect(()=>{if(recovering||saving)return;const timer=setTimeout(()=>void sync(),350);return()=>clearTimeout(timer);},[form.text,form.edits,form.id,form.declined_rules,patterns,recovering,saving]);
-  function restore(requested?:string|null):Promise<void>{
-    if(restoration.current)return restoration.current.then(()=>requested && requested!==current.current.id?restore(requested):undefined);
-    const task=restoreSnapshot(requested).finally(()=>{restoration.current=null;});
-    restoration.current=task;return task;
+  useEffect(() => {
+    if (recovering || saving) return;
+    const timer = setTimeout(() => void sync(), 350);
+    return () => clearTimeout(timer);
+  }, [form.text, form.edits, form.id, form.declined_rules, patterns, recovering, saving]);
+  function restore(requested?: string | null): Promise<void> {
+    if (restoration.current)
+      return restoration.current.then(() =>
+        requested && requested !== current.current.id ? restore(requested) : undefined,
+      );
+    const task = restoreSnapshot(requested).finally(() => {
+      restoration.current = null;
+    });
+    restoration.current = task;
+    return task;
   }
-  async function restoreSnapshot(requested?:string|null):Promise<void>{
-    const run=++generation.current,started=current.current;
-    let id=requested||current.current.id;
-    try{
-      if(!id){const list=await api.list();if(run!==generation.current || current.current.id || current.current!==started)return;id=findRecoveryDraft(current.current,list)?.id||null;}
-      if(!id)return;
-      setRecovering(true);const ticket=++fileRequest.current;const d=await api.get(id);if(run!==generation.current)return;
-      const edited=current.current!==started;
-      if(d.state==='editing'&&!d.intake_complete&&!d.trashed_at){
-        if(edited&&!current.current.id&&(!started.id||started.id===id))update({...current.current,id});
-        if(ticket===fileRequest.current&&current.current.id===id||!edited&&ticket===fileRequest.current)setDraft(d);
-        if(!edited&&(id!==current.current.id || (d.client_updated_at||0)>(current.current.updatedAt||0) || (!current.current.text && !Object.keys(current.current.edits).length))){
-          const next={id,updatedAt:d.client_updated_at||0,text:d.text,edits:restorePieceEdits(d.pieces),fileChoices:current.current.id===id?current.current.fileChoices:undefined,declined_rules:d.declined_rules||[]};current.current=next;setForm(next);persist(next);setSynced(fingerprint(next));
-        }
-        if(d.declined_rules?.some(id=>!current.current.declined_rules?.includes(id)))update({...current.current,declined_rules:[...new Set([...(current.current.declined_rules||[]),...d.declined_rules])]});
-        changeUploads(xs=>xs.filter(p=>!d.files.some(f=>f.id===p.key)));
-      }else{
-        if(d.result)rememberResults([{id:d.id,type:'draft'}]);if(d.intake_result)rememberResults([...d.intake_result.statements.map(s=>({id:s.id,type:'statement' as const})),...d.intake_result.drafts.map(x=>({id:x.id,type:'draft' as const}))].reverse());
-        if(!requested&&current.current===started){const list=await api.list();if(run!==generation.current)return;if(current.current===started){const latest=findRecoveryDraft(started,list);if(latest&&latest.id!==id)return restoreSnapshot(latest.id);}}
-        if(current.current===started){update(blank());setDraft(null);}else if(current.current.id===id){update({...current.current,id:null});setDraft(null);}
-        setSuccess('Your previous item is in Queue.');
+  async function restoreSnapshot(requested?: string | null): Promise<void> {
+    const run = ++generation.current,
+      started = current.current;
+    let id = requested || current.current.id;
+    try {
+      if (!id) {
+        const list = await api.list();
+        if (run !== generation.current || current.current.id || current.current !== started) return;
+        id = findRecoveryDraft(current.current, list)?.id || null;
       }
-    }catch(e){
-      if(run!==generation.current)return;
-      if(e instanceof ApiError&&e.status===404){
-        if(!requested&&current.current===started){const list=await api.list().catch(()=>[]);if(run!==generation.current)return;if(current.current===started){const latest=findRecoveryDraft(started,list);if(latest)return restoreSnapshot(latest.id);}}
-        if(current.current.id===id){update({...current.current,id:null});setDraft(null);}
-        setError('Your previous item is no longer available. Your words are kept; choose any files again.');
-      }else if(id)setSyncError(`Could not restore Queue. ${(e as Error).message}`);
+      if (!id) return;
+      setRecovering(true);
+      const ticket = ++fileRequest.current;
+      const d = await api.get(id);
+      if (run !== generation.current) return;
+      const edited = current.current !== started;
+      if (d.state === "editing" && !d.intake_complete && !d.trashed_at) {
+        if (edited && !current.current.id && (!started.id || started.id === id))
+          update({ ...current.current, id });
+        if (
+          (ticket === fileRequest.current && current.current.id === id) ||
+          (!edited && ticket === fileRequest.current)
+        )
+          setDraft(d);
+        if (
+          !edited &&
+          (id !== current.current.id ||
+            (d.client_updated_at || 0) > (current.current.updatedAt || 0) ||
+            (!current.current.text && !Object.keys(current.current.edits).length))
+        ) {
+          const next = {
+            id,
+            updatedAt: d.client_updated_at || 0,
+            text: d.text,
+            edits: restorePieceEdits(d.pieces),
+            fileChoices: current.current.id === id ? current.current.fileChoices : undefined,
+            declined_rules: d.declined_rules || [],
+          };
+          current.current = next;
+          setForm(next);
+          persist(next);
+          setSynced(fingerprint(next));
+        }
+        if (d.declined_rules?.some((id) => !current.current.declined_rules?.includes(id)))
+          update({
+            ...current.current,
+            declined_rules: [
+              ...new Set([...(current.current.declined_rules || []), ...d.declined_rules]),
+            ],
+          });
+        changeUploads((xs) => xs.filter((p) => !d.files.some((f) => f.id === p.key)));
+      } else {
+        if (d.result) rememberResults([{ id: d.id, type: "draft" }]);
+        if (d.intake_result)
+          rememberResults(
+            [
+              ...d.intake_result.statements.map((s) => ({ id: s.id, type: "statement" as const })),
+              ...d.intake_result.drafts.map((x) => ({ id: x.id, type: "draft" as const })),
+            ].reverse(),
+          );
+        if (!requested && current.current === started) {
+          const list = await api.list();
+          if (run !== generation.current) return;
+          if (current.current === started) {
+            const latest = findRecoveryDraft(started, list);
+            if (latest && latest.id !== id) return restoreSnapshot(latest.id);
+          }
+        }
+        if (current.current === started) {
+          update(blank());
+          setDraft(null);
+        } else if (current.current.id === id) {
+          update({ ...current.current, id: null });
+          setDraft(null);
+        }
+        setSuccess("Your previous item is in Queue.");
+      }
+    } catch (e) {
+      if (run !== generation.current) return;
+      if (e instanceof ApiError && e.status === 404) {
+        if (!requested && current.current === started) {
+          const list = await api.list().catch(() => []);
+          if (run !== generation.current) return;
+          if (current.current === started) {
+            const latest = findRecoveryDraft(started, list);
+            if (latest) return restoreSnapshot(latest.id);
+          }
+        }
+        if (current.current.id === id) {
+          update({ ...current.current, id: null });
+          setDraft(null);
+        }
+        setError(
+          "Your previous item is no longer available. Your words are kept; choose any files again.",
+        );
+      } else if (id) setSyncError(`Could not restore Queue. ${(e as Error).message}`);
+    } finally {
+      if (run === generation.current) setRecovering(false);
     }
-    finally{if(run===generation.current)setRecovering(false);}
   }
-  async function refreshFiles(id:string){const ticket=++fileRequest.current;const d=await api.get(id);if(current.current.id===id && ticket===fileRequest.current)setDraft(d);draftsChanged();}
+  async function refreshFiles(id: string) {
+    const ticket = ++fileRequest.current;
+    const d = await api.get(id);
+    if (current.current.id === id && ticket === fileRequest.current) setDraft(d);
+    draftsChanged();
+  }
   // Three requests keep uploads moving without starting the two-minute XHR clock
   // for every waiting file. The server serializes staging under the draft mutex.
-  const uploadQueue=useRef<{item:Pending;target:Promise<Draft>}[]>([]),activeUploads=useRef(0);
-  function pumpUploads(){
-    while(activeUploads.current<3 && uploadQueue.current.length){
-      const {item,target}=uploadQueue.current.shift()!;
-      if(item.controller?.signal.aborted)continue;
+  const uploadQueue = useRef<{ item: Pending; target: Promise<Draft> }[]>([]),
+    activeUploads = useRef(0);
+  function pumpUploads() {
+    while (activeUploads.current < 3 && uploadQueue.current.length) {
+      const { item, target } = uploadQueue.current.shift()!;
+      if (item.controller?.signal.aborted) continue;
       activeUploads.current++;
-      void sendFile(item,target).finally(()=>{activeUploads.current--;pumpUploads();});
+      void sendFile(item, target).finally(() => {
+        activeUploads.current--;
+        pumpUploads();
+      });
     }
   }
-  async function sendFile(item:Pending,target:Promise<Draft>){
-    changeUploads(xs=>xs.map(p=>p.key===item.key?{...p,busy:true,error:''}:p));
-    try{
-      const d=await target;if(d.state!=='editing')throw Error('This item has already been saved. Open Queue.');
-      if(item.controller?.signal.aborted)return;
-      await upload(d.id,item.file!,progress=>changeUploads(xs=>xs.map(p=>p.key===item.key?{...p,progress}:p)),item.controller?.signal,item.key);
-      if(item.controller?.signal.aborted)await api.cancelUpload(d.id,item.key);
-      await refreshFiles(d.id);changeUploads(xs=>xs.filter(p=>p.key!==item.key));
-    }catch(e){if(!item.controller?.signal.aborted)changeUploads(xs=>xs.map(p=>p.key===item.key?{...p,busy:false,error:(e as Error).message}:p));}
+  async function sendFile(item: Pending, target: Promise<Draft>) {
+    changeUploads((xs) =>
+      xs.map((p) => (p.key === item.key ? { ...p, busy: true, error: "" } : p)),
+    );
+    try {
+      const d = await target;
+      if (d.state !== "editing") throw Error("This item has already been saved. Open Queue.");
+      if (item.controller?.signal.aborted) return;
+      await upload(
+        d.id,
+        item.file!,
+        (progress) =>
+          changeUploads((xs) => xs.map((p) => (p.key === item.key ? { ...p, progress } : p))),
+        item.controller?.signal,
+        item.key,
+      );
+      if (item.controller?.signal.aborted) await api.cancelUpload(d.id, item.key);
+      await refreshFiles(d.id);
+      changeUploads((xs) => xs.filter((p) => p.key !== item.key));
+    } catch (e) {
+      if (!item.controller?.signal.aborted)
+        changeUploads((xs) =>
+          xs.map((p) =>
+            p.key === item.key ? { ...p, busy: false, error: (e as Error).message } : p,
+          ),
+        );
+    }
   }
-  function pick(files:File[]){if(savingRef.current||recovering)return;const items=files.map(file=>({key:crypto.randomUUID().replaceAll('-',''),name:file.name,file,progress:0,error:'',busy:true,controller:new AbortController()}));changeUploads(xs=>[...xs,...items]);if(items.length){const target=ensureDraft();uploadQueue.current.push(...items.map(item=>({item,target})));pumpUploads();}}
-  async function cancel(item:Pending){item.cancelled=true;item.controller?.abort();changeUploads(xs=>xs.map(p=>p.key===item.key?{...p,busy:true,cancelled:true}:p));try{const d=await ensureDraft();await api.cancelUpload(d.id,item.key);await refreshFiles(d.id);changeUploads(xs=>xs.filter(p=>p.key!==item.key));}catch(e){changeUploads(xs=>xs.map(p=>p.key===item.key?{...p,busy:false,error:`Could not confirm cancellation. ${(e as Error).message}`}:p));}}
-  function retry(item:Pending){if(item.cancelled){void cancel(item);return;}if(!item.file)return;changeUploads(xs=>xs.filter(p=>p.key!==item.key));pick([item.file]);}
-  async function remove(file:Attachment){const id=current.current.id!;await api.remove(id,file.id);await refreshFiles(id);}
+  function pick(files: File[]) {
+    if (savingRef.current || recovering) return;
+    const items = files.map((file) => ({
+      key: crypto.randomUUID().replaceAll("-", ""),
+      name: file.name,
+      file,
+      progress: 0,
+      error: "",
+      busy: true,
+      controller: new AbortController(),
+    }));
+    changeUploads((xs) => [...xs, ...items]);
+    if (items.length) {
+      const target = ensureDraft();
+      uploadQueue.current.push(...items.map((item) => ({ item, target })));
+      pumpUploads();
+    }
+  }
+  async function cancel(item: Pending) {
+    item.cancelled = true;
+    item.controller?.abort();
+    changeUploads((xs) =>
+      xs.map((p) => (p.key === item.key ? { ...p, busy: true, cancelled: true } : p)),
+    );
+    try {
+      const d = await ensureDraft();
+      await api.cancelUpload(d.id, item.key);
+      await refreshFiles(d.id);
+      changeUploads((xs) => xs.filter((p) => p.key !== item.key));
+    } catch (e) {
+      changeUploads((xs) =>
+        xs.map((p) =>
+          p.key === item.key
+            ? {
+                ...p,
+                busy: false,
+                error: `Could not confirm cancellation. ${(e as Error).message}`,
+              }
+            : p,
+        ),
+      );
+    }
+  }
+  function retry(item: Pending) {
+    if (item.cancelled) {
+      void cancel(item);
+      return;
+    }
+    if (!item.file) return;
+    changeUploads((xs) => xs.filter((p) => p.key !== item.key));
+    pick([item.file]);
+  }
+  async function remove(file: Attachment) {
+    const id = current.current.id!;
+    await api.remove(id, file.id);
+    await refreshFiles(id);
+  }
   // The usual-payment card on show: a fixed card offers Add as usual first; a varying card needs a choice before anything is sent.
-  const [directPath,setDirectPath]=useState<string|null>(null);
-  const [usualCard,setUsualCard]=useState<''|'fixed'|'varies'>(''),ruleDecisionNeeded=usualCard==='varies';
-  const usualRetry=useRef<{id:string;signature:string;body:{bill_only?:boolean};submitted:Recovery}|null>(null);
-  const completedUsual=useRef(new Set<string>());
-  function finishUsual(id:string,bill:boolean,submitted:Recovery){
-    if(completedUsual.current.has(id))return;completedUsual.current.add(id);
-    rememberResults([{id,type:'draft'}]);
-    if(current.current.id===id){update(fingerprint(current.current)===fingerprint(submitted)?blank():{...current.current,id:null});setDraft(null);setPasswords({});changeUploads(()=>[]);setSynced('');}
-    setError('');setLastSavedId(id);setSuccess(bill?'Saved. Your unpaid bill is recorded.':'Saved. Your usual payment is recorded.');draftsChanged();
+  const [directPath, setDirectPath] = useState<string | null>(null);
+  const [usualCard, setUsualCard] = useState<"" | "fixed" | "varies">(""),
+    ruleDecisionNeeded = usualCard === "varies";
+  const usualRetry = useRef<{
+    id: string;
+    signature: string;
+    body: { bill_only?: boolean };
+    submitted: Recovery;
+  } | null>(null);
+  const completedUsual = useRef(new Set<string>());
+  function finishUsual(id: string, bill: boolean, submitted: Recovery) {
+    if (completedUsual.current.has(id)) return;
+    completedUsual.current.add(id);
+    rememberResults([{ id, type: "draft" }]);
+    if (current.current.id === id) {
+      update(
+        fingerprint(current.current) === fingerprint(submitted)
+          ? blank()
+          : { ...current.current, id: null },
+      );
+      setDraft(null);
+      setPasswords({});
+      changeUploads(() => []);
+      setSynced("");
+    }
+    setError("");
+    setLastSavedId(id);
+    setSuccess(
+      bill ? "Saved. Your unpaid bill is recorded." : "Saved. Your usual payment is recorded.",
+    );
+    draftsChanged();
   }
-  useEffect(()=>{const saved=(event:Event)=>{const detail=(event as CustomEvent<{path:string;result:Draft}>).detail,match=detail?.path.match(/^drafts\/([^/]+)\/(bill|usual)$/);if(!match)return;const attempt=usualRetry.current;if(attempt?.id===match[1])finishUsual(attempt.id,match[2]==='bill',attempt.submitted);else if(current.current.id===match[1]&&detail.result.state==='added')finishUsual(match[1],match[2]==='bill',{...current.current,text:detail.result.text,edits:restorePieceEdits(detail.result.pieces)});};window.addEventListener('direct-write-saved',saved);return()=>window.removeEventListener('direct-write-saved',saved);},[]);
-  async function saveUsual(id:string,body:{bill_only?:boolean}){
-    const {bill_only,...payload}=body;
-    const path=`drafts/${id}/${bill_only?'bill':'usual'}`;setDirectPath(path);
-    const result=await request<Draft>(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)},120000);
-    if(result.refusal)throw new ApiError(409,'A confirmed balance would change.',{detail:result.refusal});
+  useEffect(() => {
+    const saved = (event: Event) => {
+      const detail = (event as CustomEvent<{ path: string; result: Draft }>).detail,
+        match = detail?.path.match(/^drafts\/([^/]+)\/(bill|usual)$/);
+      if (!match) return;
+      const attempt = usualRetry.current;
+      if (attempt?.id === match[1]) finishUsual(attempt.id, match[2] === "bill", attempt.submitted);
+      else if (current.current.id === match[1] && detail.result.state === "added")
+        finishUsual(match[1], match[2] === "bill", {
+          ...current.current,
+          text: detail.result.text,
+          edits: restorePieceEdits(detail.result.pieces),
+        });
+    };
+    window.addEventListener("direct-write-saved", saved);
+    return () => window.removeEventListener("direct-write-saved", saved);
+  }, []);
+  async function saveUsual(id: string, body: { bill_only?: boolean }) {
+    const { bill_only, ...payload } = body;
+    const path = `drafts/${id}/${bill_only ? "bill" : "usual"}`;
+    setDirectPath(path);
+    const result = await request<Draft>(
+      path,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      },
+      120000,
+    );
+    if (result.refusal)
+      throw new ApiError(409, "A confirmed balance would change.", { detail: result.refusal });
     return result;
   }
-  const lastSave=useRef<UsualRequest|undefined>(undefined);
-  async function save(usual?:UsualRequest){
-    if(savingRef.current||uploads.current.some(p=>p.busy))return;
-    lastSave.current=usual;savingRef.current=true;setSaving(true);setError('');const submitted=current.current;
-    try{await syncing.current;const d=await ensureDraft();if(d.state==='editing'){await api.edit(d.id,submitted.text,pieces(submitted,!!d.files.length),submitted.updatedAt||0,submitted.declined_rules);
-        if(usual){const signature=JSON.stringify(usual);if(usualRetry.current?.id!==d.id||usualRetry.current.signature!==signature)usualRetry.current={id:d.id,signature,body:{...usual,...clientTime()},submitted};await saveUsual(d.id,usualRetry.current.body);}else if(d.files.length){
-          const result=await request<{blocked:boolean;statements:StatementSession[];drafts:Draft[]}>(`drafts/${d.id}/continue`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({choices:current.current.fileChoices||{},passwords,...clientTime()})},120000);
-          if(result.blocked)throw Error('Check the file choices, account and password before continuing.');
-          rememberResults([...result.statements.map(s=>({id:s.id,type:'statement' as const})),...result.drafts.map(x=>({id:x.id,type:'draft' as const}))].reverse());
+  const lastSave = useRef<UsualRequest | undefined>(undefined);
+  async function save(usual?: UsualRequest) {
+    if (savingRef.current || uploads.current.some((p) => p.busy)) return;
+    lastSave.current = usual;
+    savingRef.current = true;
+    setSaving(true);
+    setError("");
+    const submitted = current.current;
+    try {
+      await syncing.current;
+      const d = await ensureDraft();
+      if (d.state === "editing") {
+        await api.edit(
+          d.id,
+          submitted.text,
+          pieces(submitted, !!d.files.length),
+          submitted.updatedAt || 0,
+          submitted.declined_rules,
+        );
+        if (usual) {
+          const signature = JSON.stringify(usual);
+          if (usualRetry.current?.id !== d.id || usualRetry.current.signature !== signature)
+            usualRetry.current = {
+              id: d.id,
+              signature,
+              body: { ...usual, ...clientTime() },
+              submitted,
+            };
+          await saveUsual(d.id, usualRetry.current.body);
+        } else if (d.files.length) {
+          const result = await request<{
+            blocked: boolean;
+            statements: StatementSession[];
+            drafts: Draft[];
+          }>(
+            `drafts/${d.id}/continue`,
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                choices: current.current.fileChoices || {},
+                passwords,
+                ...clientTime(),
+              }),
+            },
+            120000,
+          );
+          if (result.blocked)
+            throw Error("Check the file choices, account and password before continuing.");
+          rememberResults(
+            [
+              ...result.statements.map((s) => ({ id: s.id, type: "statement" as const })),
+              ...result.drafts.map((x) => ({ id: x.id, type: "draft" as const })),
+            ].reverse(),
+          );
           setPasswords({});
-        }else {await api.save(d.id);rememberResults([{id:d.id,type:'draft'}]);}}else if(usual && usualRetry.current?.id===d.id){await saveUsual(d.id,usualRetry.current.body);}else throw Error('This item has already been sent. Open Queue to see it.');if(usual){finishUsual(d.id,!!usual.bill_only,submitted);return true;}if(current.current.id===d.id)update(current.current.text===submitted.text&&JSON.stringify(current.current.edits)===JSON.stringify(submitted.edits)?blank():{...current.current,id:null});setDraft(null);setPasswords({});changeUploads(()=>[]);setSynced('');setLastSavedId(d.id);setSuccess('Saved. The agent is working on it in Queue.');draftsChanged();announce('Saved to Queue. Ready for the next expense.');return true;}
-    catch(e){if(e instanceof ApiError&&e.refusal)draftsChanged();else setError(`Could not save. ${(e as Error).message}`);return false;}
-    finally{savingRef.current=false;setSaving(false);}
+        } else {
+          await api.save(d.id);
+          rememberResults([{ id: d.id, type: "draft" }]);
+        }
+      } else if (usual && usualRetry.current?.id === d.id) {
+        await saveUsual(d.id, usualRetry.current.body);
+      } else throw Error("This item has already been sent. Open Queue to see it.");
+      if (usual) {
+        finishUsual(d.id, !!usual.bill_only, submitted);
+        return true;
+      }
+      if (current.current.id === d.id)
+        update(
+          current.current.text === submitted.text &&
+            JSON.stringify(current.current.edits) === JSON.stringify(submitted.edits)
+            ? blank()
+            : { ...current.current, id: null },
+        );
+      setDraft(null);
+      setPasswords({});
+      changeUploads(() => []);
+      setSynced("");
+      setLastSavedId(d.id);
+      setSuccess("Saved. The agent is working on it in Queue.");
+      draftsChanged();
+      announce("Saved to Queue. Ready for the next expense.");
+      return true;
+    } catch (e) {
+      if (e instanceof ApiError && e.refusal) draftsChanged();
+      else setError(`Could not save. ${(e as Error).message}`);
+      return false;
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
   }
-  const serverSaved=!!form.id&&fingerprint(form)===synced;
-  useEffect(()=>{
-    const flush=()=>localTimer.current===null?localOK:persist();
-    const guard=(e:BeforeUnloadEvent)=>{
-      if((!flush()&&!!current.current.text&&(!current.current.id||fingerprint(current.current)!==synced))||uploads.current.some(p=>p.busy)){
-        e.preventDefault();e.returnValue='';
+  const serverSaved = !!form.id && fingerprint(form) === synced;
+  useEffect(() => {
+    const flush = () => (localTimer.current === null ? localOK : persist());
+    const guard = (e: BeforeUnloadEvent) => {
+      if (
+        (!flush() &&
+          !!current.current.text &&
+          (!current.current.id || fingerprint(current.current) !== synced)) ||
+        uploads.current.some((p) => p.busy)
+      ) {
+        e.preventDefault();
+        e.returnValue = "";
       }
     };
-    window.addEventListener('beforeunload',guard);window.addEventListener('pagehide',flush);
-    return()=>{window.removeEventListener('beforeunload',guard);window.removeEventListener('pagehide',flush);};
-  },[localOK,synced]);
-  function forgetDiscarded(id:string){if(current.current.id!==id)return;for(const item of uploads.current)item.controller?.abort();uploadQueue.current=[];changeUploads(()=>[]);generation.current++;fileRequest.current++;setRecovering(false);update(blank());setDraft(null);setPasswords({});setError('');setSyncError('');setSynced('');}
-  function retryStorage(){persist();void sync();}
-  async function retrySave(){const attempt=usualRetry.current;if(!attempt||completedUsual.current.has(attempt.id))return save(lastSave.current);if(savingRef.current)return;savingRef.current=true;setSaving(true);setError('');try{await saveUsual(attempt.id,attempt.body);finishUsual(attempt.id,!!attempt.body.bill_only,attempt.submitted);return true;}catch(e){setError(`Could not save. ${(e as Error).message}`);return false;}finally{savingRef.current=false;setSaving(false);}}
-  return {retrySave,directPath,usualCard,setUsualCard,ruleDecisionNeeded,form,draft,interpretation,passwords,setPasswords,patterns:patternData,pending,patternError,error,saving,success,forgetDiscarded,lastSavedId,recovering,built,previewText,localOK,serverSaved,syncError,update,pick,cancel,retry,remove,save,restore,retryStorage,forgetUpload:(key:string)=>changeUploads(xs=>xs.filter(p=>p.key!==key))};
+    window.addEventListener("beforeunload", guard);
+    window.addEventListener("pagehide", flush);
+    return () => {
+      window.removeEventListener("beforeunload", guard);
+      window.removeEventListener("pagehide", flush);
+    };
+  }, [localOK, synced]);
+  function forgetDiscarded(id: string) {
+    if (current.current.id !== id) return;
+    for (const item of uploads.current) item.controller?.abort();
+    uploadQueue.current = [];
+    changeUploads(() => []);
+    generation.current++;
+    fileRequest.current++;
+    setRecovering(false);
+    update(blank());
+    setDraft(null);
+    setPasswords({});
+    setError("");
+    setSyncError("");
+    setSynced("");
+  }
+  function retryStorage() {
+    persist();
+    void sync();
+  }
+  async function retrySave() {
+    const attempt = usualRetry.current;
+    if (!attempt || completedUsual.current.has(attempt.id)) return save(lastSave.current);
+    if (savingRef.current) return;
+    savingRef.current = true;
+    setSaving(true);
+    setError("");
+    try {
+      await saveUsual(attempt.id, attempt.body);
+      finishUsual(attempt.id, !!attempt.body.bill_only, attempt.submitted);
+      return true;
+    } catch (e) {
+      setError(`Could not save. ${(e as Error).message}`);
+      return false;
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
+  }
+  return {
+    retrySave,
+    directPath,
+    usualCard,
+    setUsualCard,
+    ruleDecisionNeeded,
+    form,
+    draft,
+    interpretation,
+    passwords,
+    setPasswords,
+    patterns: patternData,
+    pending,
+    patternError,
+    error,
+    saving,
+    success,
+    forgetDiscarded,
+    lastSavedId,
+    recovering,
+    built,
+    previewText,
+    localOK,
+    serverSaved,
+    syncError,
+    update,
+    pick,
+    cancel,
+    retry,
+    remove,
+    save,
+    restore,
+    retryStorage,
+    forgetUpload: (key: string) => changeUploads((xs) => xs.filter((p) => p.key !== key)),
+  };
 }
-export type Composer=ReturnType<typeof useComposer>;
+export type Composer = ReturnType<typeof useComposer>;

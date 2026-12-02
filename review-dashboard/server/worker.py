@@ -1,4 +1,5 @@
 """One durable FIFO worker per ledger, independent of HTTP request lifetimes."""
+
 import fcntl
 import logging
 from pathlib import Path
@@ -13,21 +14,54 @@ import agent_timeouts
 from daily_refresh import DailyRefresh
 from outcomes import queue_outcome, OutcomeTransaction
 from agent import now
-from transactions import BalanceRefusal, Transaction, AccountError, ProposalError, LedgerBusy, clean, command_failure, ledger_lock, refresh
-from ledger_lock import LedgerLockTimeout, REQUEST_LOCK_WAIT, ledger_contended, remaining_wait, request_deadline
+from transactions import (
+    BalanceRefusal,
+    Transaction,
+    AccountError,
+    ProposalError,
+    LedgerBusy,
+    clean,
+    command_failure,
+    ledger_lock,
+    refresh,
+)
+from ledger_lock import (
+    LedgerLockTimeout,
+    REQUEST_LOCK_WAIT,
+    ledger_contended,
+    remaining_wait,
+    request_deadline,
+)
 from ledger_writer import supported
 import save_timing
 
 
 # FileNotFoundError passes through too: endpoints answer a missing item with their own 404 or 409.
 # So does HTTPException, which an operation raises for its own answer (intake's state checks).
-REFUSALS = (ValueError, TypeError, KeyError, ArithmeticError, FileNotFoundError, HTTPException, LedgerLockTimeout)
+REFUSALS = (
+    ValueError,
+    TypeError,
+    KeyError,
+    ArithmeticError,
+    FileNotFoundError,
+    HTTPException,
+    LedgerLockTimeout,
+)
 
 
 def draft_kind(draft):
     """The user action a queued draft saves (its save timing kind)."""
-    return ('ledger-fix' if draft.get('ledger_fix') else 'bill' if draft.get('bill_request') else 'usual' if draft.get('usual_payment')
-            else 'hand-add' if draft.get('finished_by') else 'add')
+    return (
+        "ledger-fix"
+        if draft.get("ledger_fix")
+        else "bill"
+        if draft.get("bill_request")
+        else "usual"
+        if draft.get("usual_payment")
+        else "hand-add"
+        if draft.get("finished_by")
+        else "add"
+    )
 
 
 class SaveFailed(ValueError):
@@ -39,12 +73,18 @@ class SaveFailed(ValueError):
 def refusal(exc, kind):
     """The exception a worker.call endpoint answers with: refusals as they are, anything else
     as SaveFailed with a one-line reason."""
-    if isinstance(exc, REFUSALS): return exc
+    if isinstance(exc, REFUSALS):
+        return exc
     import logging
-    logging.getLogger(__name__).error('%s failed and was not saved', kind, exc_info=exc)
-    if isinstance(exc, subprocess.CalledProcessError): reason = command_failure(exc)
-    else: reason = (str(exc).strip().splitlines() or [type(exc).__name__])[0][:300]
-    return SaveFailed(f'The ledger could not save this change ({reason}). Try again; if it fails again, run make doctor.')
+
+    logging.getLogger(__name__).error("%s failed and was not saved", kind, exc_info=exc)
+    if isinstance(exc, subprocess.CalledProcessError):
+        reason = command_failure(exc)
+    else:
+        reason = (str(exc).strip().splitlines() or [type(exc).__name__])[0][:300]
+    return SaveFailed(
+        f"The ledger could not save this change ({reason}). Try again; if it fails again, run make doctor."
+    )
 
 
 class Worker:
@@ -59,13 +99,19 @@ class Worker:
         self.retry_interval = 30
         self.daily_refresh = DailyRefresh(settings)
         from agent_pause import AgentPause
+
         self.pause = AgentPause(settings.ledger, settings=settings)
-        self.review_pause = AgentPause(settings.ledger, settings=settings.for_role('review'))
+        self.review_pause = AgentPause(
+            settings.ledger, settings=settings.for_role("review")
+        )
         self.pause.on_finished = lambda: self.wake.set()
         from weekly_review_service import WeeklyReview
-        self.weekly = WeeklyReview(settings, self.review_pause, self.stop_event, clock=lambda: self.clock())
 
-    def call(self, operation, kind='call', *, after_reply=()):
+        self.weekly = WeeklyReview(
+            settings, self.review_pause, self.stop_event, clock=lambda: self.clock()
+        )
+
+    def call(self, operation, kind="call", *, after_reply=()):
         """Run a checked human operation on this ledger's FIFO worker.
 
         The service owns locking/recovery/audit. An unsent or interrupted HTTP
@@ -75,13 +121,23 @@ class Worker:
         """
         if not self.thread:
             try:
-                with save_timing.operation(kind): return operation()
-            except Exception as exc: raise refusal(exc, kind) from exc
+                with save_timing.operation(kind):
+                    return operation()
+            except Exception as exc:
+                raise refusal(exc, kind) from exc
         done = threading.Event()
-        job=dict(queued_at=now(), operation=operation, done=done, kind=kind, after_reply=after_reply,
-                 timing=save_timing.queued(), request=request_deadline.get() is not None)
+        job = dict(
+            queued_at=now(),
+            operation=operation,
+            done=done,
+            kind=kind,
+            after_reply=after_reply,
+            timing=save_timing.queued(),
+            request=request_deadline.get() is not None,
+        )
         with self.drafts.mutex:
-            if self.stop_event.is_set(): raise ValueError('The server is stopping; retry this action')
+            if self.stop_event.is_set():
+                raise ValueError("The server is stopping; retry this action")
             self.calls.append(job)
         self.wake.set()
         wait = remaining_wait()
@@ -89,41 +145,48 @@ class Worker:
         while not done.wait(wait):
             contended = ledger_contended(self.settings.ledger, external_only=True)
             with self.drafts.mutex:
-                if job not in self.calls: break
+                if job not in self.calls:
+                    break
                 if contended and contended_once:
                     self.calls.remove(job)
                     raise LedgerLockTimeout
             contended_once = contended
             wait = 1 if contended else REQUEST_LOCK_WAIT
         done.wait()  # A picked-up operation reports its checked result.
-        error = job.get('error')
-        if isinstance(error, Exception): raise refusal(error, kind) from error
-        return job['result']
+        error = job.get("error")
+        if isinstance(error, Exception):
+            raise refusal(error, kind) from error
+        return job["result"]
 
     def cancel_receipt(self, entry_id):
         with self.drafts.mutex:
             signal = self.receipt_cancellations.get(entry_id)
-            if signal: signal.set()
+            if signal:
+                signal.set()
 
     def start(self):
-        self.lease = (self.drafts.root / '.worker.lock').open('a+b')
+        self.lease = (self.drafts.root / ".worker.lock").open("a+b")
         try:
             fcntl.flock(self.lease.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             self.lease.close()
-            raise RuntimeError('Another expense worker already owns this ledger')
+            raise RuntimeError("Another expense worker already owns this ledger")
         from corrections import recover_pending
         from review_decisions import owner_transaction, recover_owner
+
         try:
             from ledger_manifest import sqlite_identity
+
             if bool(sqlite_identity(self.settings.ledger)) != self.active_sqlite:
-                raise ValueError('The ledger format changed. Restart the dashboard server.')
+                raise ValueError(
+                    "The ledger format changed. Restart the dashboard server."
+                )
             if not self.active_sqlite:
                 owner = owner_transaction(self.settings)
                 if owner.journal.exists():
                     with ledger_lock(owner.root):
                         recover_owner(owner)
-                recover_pending(self.settings,self.drafts)
+                recover_pending(self.settings, self.drafts)
                 self.cleanup_saved_journals()
                 self.weekly.sweep_workspaces()
         except BaseException:
@@ -133,27 +196,41 @@ class Worker:
         if not self.active_sqlite and getattr(self, "statements", None):
             self.statements.recover_work()
         for draft in self.drafts.all():
-            if draft.pop('discard_requested',None):self.drafts.put(draft)
-            if draft.get('receipt_reading',{}).get('state')=='reading':
-                reading=draft['receipt_reading']
-                reading.update(state='queued',consecutive_timeouts=0)
-                if reading.get('run',{}).get('end') is None and reading.get('run'):
-                    reading['run'].update(end=now(),outcome='interrupted',error='Server restarted during receipt reading')
-                    reading.setdefault('runs',[]).append(reading['run'])
+            if draft.pop("discard_requested", None):
                 self.drafts.put(draft)
-            if draft['state'] != 'added' and draft.get('ledger_fix',{}).get('state') == 'resolved':
-                draft.update(state='question', error=None)
+            if draft.get("receipt_reading", {}).get("state") == "reading":
+                reading = draft["receipt_reading"]
+                reading.update(state="queued", consecutive_timeouts=0)
+                if reading.get("run", {}).get("end") is None and reading.get("run"):
+                    reading["run"].update(
+                        end=now(),
+                        outcome="interrupted",
+                        error="Server restarted during receipt reading",
+                    )
+                    reading.setdefault("runs", []).append(reading["run"])
                 self.drafts.put(draft)
-            if draft['state'] == 'working':
-                draft['state'] = 'queued'
-                for run in draft['runs']:
-                    if run['end'] is None:
-                        run.update(end=now(), outcome='interrupted', error='Server restarted during agent run')
+            if (
+                draft["state"] != "added"
+                and draft.get("ledger_fix", {}).get("state") == "resolved"
+            ):
+                draft.update(state="question", error=None)
+                self.drafts.put(draft)
+            if draft["state"] == "working":
+                draft["state"] = "queued"
+                for run in draft["runs"]:
+                    if run["end"] is None:
+                        run.update(
+                            end=now(),
+                            outcome="interrupted",
+                            error="Server restarted during agent run",
+                        )
                         agent_timeouts.reset(draft)
                 self.drafts.put(draft)
         self.sqlite_ready = threading.Event() if self.active_sqlite else None
         self.sqlite_error = None
-        self.thread = threading.Thread(target=self.loop, name='expense-drafts', daemon=True)
+        self.thread = threading.Thread(
+            target=self.loop, name="expense-drafts", daemon=True
+        )
         self.thread.start()
         if self.sqlite_ready:
             self.sqlite_ready.wait()
@@ -164,43 +241,50 @@ class Worker:
 
     def close(self):
         self.stop_event.set()
-        for signal in self.receipt_cancellations.values(): signal.set()
+        for signal in self.receipt_cancellations.values():
+            signal.set()
         self.wake.set()
         with self.drafts.mutex:
             for job in self.calls:
-                job['error']=ValueError('The server stopped before this action; retry it')
-                job['done'].set()
+                job["error"] = ValueError(
+                    "The server stopped before this action; retry it"
+                )
+                job["done"].set()
             self.calls.clear()
         if self.thread:
             # Keep the worker lease until the thread exits. No detached second
             # worker may start while an agent or ledger transaction is still running.
             self.thread.join()
-        if self.pause.check_thread: self.pause.check_thread.join()
+        if self.pause.check_thread:
+            self.pause.check_thread.join()
         self.lease.close()
 
     def sweep_retention(self):
-        if not getattr(self, 'retention', None): return
+        if not getattr(self, "retention", None):
+            return
         import logging
+
         try:
-            with save_timing.operation('retention-sweep'): self.retention.sweep()
+            with save_timing.operation("retention-sweep"):
+                self.retention.sweep()
         except subprocess.CalledProcessError as exc:
             # jj could not read the ledger (for example a test fixture that is not a
             # repository): the sweep retries in 30 s, and says why in one line.
-            logging.warning('Retention sweep deferred: %s', command_failure(exc))
+            logging.warning("Retention sweep deferred: %s", command_failure(exc))
         except Exception:
-            logging.exception('Retention sweep deferred')
+            logging.exception("Retention sweep deferred")
 
     def cleanup_saved_journals(self):
-        stores = [(self.drafts, 'added')]
-        statements = getattr(self, 'statements', None)
+        stores = [(self.drafts, "added")]
+        statements = getattr(self, "statements", None)
         if statements:
-            stores.append((statements, 'applied'))
+            stores.append((statements, "applied"))
         for store, state in stores:
-            for journal in store.root.glob('*/transaction.json'):
+            for journal in store.root.glob("*/transaction.json"):
                 try:
                     with ledger_lock(self.settings.ledger, blocking=False):
                         draft = store.get(journal.parent.name)
-                        if draft['state'] == state and draft.get('committed_result'):
+                        if draft["state"] == state and draft.get("committed_result"):
                             Transaction(self.settings, store, draft).finish_saved()
                             if store is statements:
                                 statements.remove_files(draft)
@@ -209,37 +293,63 @@ class Worker:
                 except FileNotFoundError:
                     continue
                 except Exception:
-                    logging.getLogger(__name__).exception('Saved transaction journal recovery deferred')
+                    logging.getLogger(__name__).exception(
+                        "Saved transaction journal recovery deferred"
+                    )
 
     def idle_delay(self, next_maintenance):
         """Sleep until the earliest condition that has no queue producer event."""
         from datetime import datetime
+
         delays = [max(0, next_maintenance - self.clock())]
         if pause := self.pause.status():
-            remaining = (datetime.fromisoformat(pause['resumes_at']) - self.pause.clock()).total_seconds()
-            if remaining > 0: delays.append(remaining)
+            remaining = (
+                datetime.fromisoformat(pause["resumes_at"]) - self.pause.clock()
+            ).total_seconds()
+            if remaining > 0:
+                delays.append(remaining)
         with self.drafts.mutex:
             at = self.drafts.clock()
             for draft in self.drafts.all():
-                if claim := draft.get('claim'):
-                    delays.append(max(0, (datetime.fromisoformat(claim['expires_at']) - at).total_seconds()))
-                elif (draft['state'] == 'queued' and not draft.get('discard_requested') and
-                      supported(draft_kind(draft), self.active_sqlite) and
-                      (draft.get('bill_request') or draft.get('finished_by') or draft.get('proposal') or not self.pause.blocked())):
+                if claim := draft.get("claim"):
+                    delays.append(
+                        max(
+                            0,
+                            (
+                                datetime.fromisoformat(claim["expires_at"]) - at
+                            ).total_seconds(),
+                        )
+                    )
+                elif (
+                    draft["state"] == "queued"
+                    and not draft.get("discard_requested")
+                    and supported(draft_kind(draft), self.active_sqlite)
+                    and (
+                        draft.get("bill_request")
+                        or draft.get("finished_by")
+                        or draft.get("proposal")
+                        or not self.pause.blocked()
+                    )
+                ):
                     # all() can expire a claim between work inspection and this
                     # deadline calculation. Rescan that now-ready item at once.
                     delays.append(0)
-        if statements := getattr(self, 'statements', None):
+        if statements := getattr(self, "statements", None):
             with statements.mutex:
-                if supported('statement-apply', self.active_sqlite) and any(
-                        s['state'] == 'applying' and s.get('waiting') and not s.get('discarded_until') for s in statements.all()):
-                    delays.append(.5)
+                if supported("statement-apply", self.active_sqlite) and any(
+                    s["state"] == "applying"
+                    and s.get("waiting")
+                    and not s.get("discarded_until")
+                    for s in statements.all()
+                ):
+                    delays.append(0.5)
         return min(delays)
 
     def loop(self):
         if self.active_sqlite:
             try:
                 from format3_server import initialize
+
                 initialize(self.settings.ledger, self.drafts, retain_handle=True)
             except BaseException as exc:
                 self.sqlite_error = exc
@@ -251,9 +361,9 @@ class Worker:
             # Clear before inspecting work. A producer setting the event during
             # inspection is retained through wait; no poll and no lost wakeup.
             self.wake.clear()
-            weekly = None if self.active_sqlite else getattr(self, 'weekly', None)
+            weekly = None if self.active_sqlite else getattr(self, "weekly", None)
             if weekly and not weekly.recover():
-                self.wake.wait(.5)
+                self.wake.wait(0.5)
                 continue
             maintenance = self.clock() >= next_maintenance
             if maintenance:
@@ -262,102 +372,185 @@ class Worker:
                     self.cleanup_saved_journals()
                     self.sweep_retention()
                 from data_refresh import get as data_job
+
                 data = data_job(self.settings.ledger)
                 if not self.active_sqlite or data:
                     self.daily_refresh.tick()
                 if data:
-                    try: data.tick()
+                    try:
+                        data.tick()
                     except Exception:
                         import logging
-                        logging.exception('Dashboard data refresh deferred')
-            if getattr(self, 'ledger_check', None):
-                try: self.ledger_check.tick()
+
+                        logging.exception("Dashboard data refresh deferred")
+            if getattr(self, "ledger_check", None):
+                try:
+                    self.ledger_check.tick()
                 except Exception:
                     import logging
-                    logging.exception('Ledger check deferred')
-            if getattr(self, 'update_notice', None):
-                try: self.update_notice.tick()
+
+                    logging.exception("Ledger check deferred")
+            if getattr(self, "update_notice", None):
+                try:
+                    self.update_notice.tick()
                 except Exception:
                     import logging
-                    logging.exception('Update check deferred')
+
+                    logging.exception("Update check deferred")
             self.drafts.purge()
             from agent_gate import get_gate
+
             self.pause.tick(get_gate(self.settings))
             if not self.active_sqlite:
                 self.flush_audits()
             with self.drafts.mutex:
                 # Format 3 leaves items of unopened actions queued; they neither spin this loop nor block others.
-                queued = sorted((d for d in self.drafts.all() if d['state'] == 'queued' and not d.get('claim') and not d.get('discard_requested') and supported(draft_kind(d), self.active_sqlite) and (d.get('bill_request') or d.get('finished_by') or d.get('proposal') or not self.pause.blocked())),
-                                key=lambda d: (d['queued_at'], d['id']))
+                queued = sorted(
+                    (
+                        d
+                        for d in self.drafts.all()
+                        if d["state"] == "queued"
+                        and not d.get("claim")
+                        and not d.get("discard_requested")
+                        and supported(draft_kind(d), self.active_sqlite)
+                        and (
+                            d.get("bill_request")
+                            or d.get("finished_by")
+                            or d.get("proposal")
+                            or not self.pause.blocked()
+                        )
+                    ),
+                    key=lambda d: (d["queued_at"], d["id"]),
+                )
                 draft = queued[0] if queued else None
                 job = self.calls[0] if self.calls else None
-                if job and draft and draft['queued_at'] <= job['queued_at']: job=None
-                before=job['queued_at'] if job else draft['queued_at'] if draft else None
-                readings=sorted((d for d in self.drafts.all() if d.get('receipt_reading',{}).get('state') in ('queued','ready') and not self.pause.blocked() and supported('receipt-details', self.active_sqlite)),key=lambda d:(d['receipt_reading']['queued_at'],d['id']))
-                reading=readings[0] if readings and (not before or readings[0]['receipt_reading']['queued_at']<before) else None
-                if reading: before=reading['receipt_reading']['queued_at']
+                if job and draft and draft["queued_at"] <= job["queued_at"]:
+                    job = None
+                before = (
+                    job["queued_at"] if job else draft["queued_at"] if draft else None
+                )
+                readings = sorted(
+                    (
+                        d
+                        for d in self.drafts.all()
+                        if d.get("receipt_reading", {}).get("state")
+                        in ("queued", "ready")
+                        and not self.pause.blocked()
+                        and supported("receipt-details", self.active_sqlite)
+                    ),
+                    key=lambda d: (d["receipt_reading"]["queued_at"], d["id"]),
+                )
+                reading = (
+                    readings[0]
+                    if readings
+                    and (
+                        not before
+                        or readings[0]["receipt_reading"]["queued_at"] < before
+                    )
+                    else None
+                )
+                if reading:
+                    before = reading["receipt_reading"]["queued_at"]
             # Statement extraction/apply can take time. Keep draft reads and
             # cancellation available while this single worker performs it.
-            if supported('statement-apply', self.active_sqlite) and getattr(self, 'statements', None) and self.statements.work(self.stop_event, before=before):
+            if (
+                supported("statement-apply", self.active_sqlite)
+                and getattr(self, "statements", None)
+                and self.statements.work(self.stop_event, before=before)
+            ):
                 continue
             if reading:
                 try:
                     from receipts import read
-                    with save_timing.operation('receipt-details',queued_at=reading['receipt_reading'].get('queued_at')):
-                        read(self,reading)
+
+                    with save_timing.operation(
+                        "receipt-details",
+                        queued_at=reading["receipt_reading"].get("queued_at"),
+                    ):
+                        read(self, reading)
                 except LedgerBusy:
-                    try: reading=self.drafts.get(reading['id'],include_discarded=True)
-                    except FileNotFoundError: continue
-                    reading['receipt_reading']['state']='ready'
-                    reading['waiting']='Waiting for a clean ledger before saving receipt details'
+                    try:
+                        reading = self.drafts.get(reading["id"], include_discarded=True)
+                    except FileNotFoundError:
+                        continue
+                    reading["receipt_reading"]["state"] = "ready"
+                    reading["waiting"] = (
+                        "Waiting for a clean ledger before saving receipt details"
+                    )
                     self.drafts.put(reading)
                     self.stop_event.wait(self.retry_interval)
                 except Exception as exc:
-                    try: reading=self.drafts.get(reading['id'],include_discarded=True)
-                    except FileNotFoundError: continue
-                    reading['waiting']=None
-                    reading['receipt_reading'].update(state='unreadable',message='The receipt details could not be saved. Use Edit entry.',error=str(exc))
+                    try:
+                        reading = self.drafts.get(reading["id"], include_discarded=True)
+                    except FileNotFoundError:
+                        continue
+                    reading["waiting"] = None
+                    reading["receipt_reading"].update(
+                        state="unreadable",
+                        message="The receipt details could not be saved. Use Edit entry.",
+                        error=str(exc),
+                    )
                     self.drafts.put(reading)
                 continue
             if job:
                 with self.drafts.mutex:
-                    if job not in self.calls: continue
+                    if job not in self.calls:
+                        continue
                     self.calls.remove(job)
-                token = request_deadline.set(time.monotonic() + REQUEST_LOCK_WAIT if job['request'] else None)
+                token = request_deadline.set(
+                    time.monotonic() + REQUEST_LOCK_WAIT if job["request"] else None
+                )
                 try:
                     while not self.stop_event.is_set():
                         try:
-                            with save_timing.operation(job['kind'],queued_at=job['queued_at'],queue=job['timing']):
-                                job['result']=job['operation']()
+                            with save_timing.operation(
+                                job["kind"],
+                                queued_at=job["queued_at"],
+                                queue=job["timing"],
+                            ):
+                                job["result"] = job["operation"]()
                             break
                         except LedgerBusy:
                             remaining = remaining_wait()
                             if remaining == 0:
                                 raise LedgerLockTimeout from None
-                            self.stop_event.wait(self.retry_interval if remaining is None else min(self.retry_interval, remaining))
-                    if 'result' not in job: raise ValueError('The server stopped before this correction; retry it')
-                except Exception as exc: job['error']=exc
+                            self.stop_event.wait(
+                                self.retry_interval
+                                if remaining is None
+                                else min(self.retry_interval, remaining)
+                            )
+                    if "result" not in job:
+                        raise ValueError(
+                            "The server stopped before this correction; retry it"
+                        )
+                except Exception as exc:
+                    job["error"] = exc
                 finally:
                     request_deadline.reset(token)
-                    job['done'].set()
-                if 'result' in job:
-                    for project in job['after_reply']:
+                    job["done"].set()
+                if "result" in job:
+                    for project in job["after_reply"]:
                         try:
                             project()
                         except Exception:
                             import logging
-                            logging.exception('Saved draft projection failed')
+
+                            logging.exception("Saved draft projection failed")
                 continue
             if draft:
                 with self.drafts.mutex:
                     try:
-                        draft = self.drafts.get(draft['id'])
+                        draft = self.drafts.get(draft["id"])
                     except FileNotFoundError:
                         continue
-                    if draft['state'] != 'queued' or draft.get('claim') or draft.get('discard_requested'):
+                    if (
+                        draft["state"] != "queued"
+                        or draft.get("claim")
+                        or draft.get("discard_requested")
+                    ):
                         continue
-                    timing = self.drafts.save_requests.pop(draft['id'], None)
-                    draft.update(state='working', waiting=None)
+                    timing = self.drafts.save_requests.pop(draft["id"], None)
+                    draft.update(state="working", waiting=None)
                     self.drafts.put(draft)
             if not draft:
                 if weekly and weekly.tick():
@@ -366,240 +559,372 @@ class Worker:
                 self.wake.wait(min(delay, weekly.delay()) if weekly else delay)
                 continue
             try:
-                kind=draft_kind(draft)
-                with save_timing.operation(kind,queued_at=draft.get('queued_at'),queue=timing):
+                kind = draft_kind(draft)
+                with save_timing.operation(
+                    kind, queued_at=draft.get("queued_at"), queue=timing
+                ):
                     self.process(draft)
             except Exception as exc:
                 with self.drafts.mutex:
-                    if draft.get('ledger_fix'):
+                    if draft.get("ledger_fix"):
                         # The proposer merges a fresh draft while the checker can resolve it.
-                        draft = self.drafts.get(draft['id'], include_discarded=True)
-                        if draft['ledger_fix'].get('state') == 'resolved' or draft.get('discard_requested') or draft.get('trashed_at'): continue
+                        draft = self.drafts.get(draft["id"], include_discarded=True)
+                        if (
+                            draft["ledger_fix"].get("state") == "resolved"
+                            or draft.get("discard_requested")
+                            or draft.get("trashed_at")
+                        ):
+                            continue
                     if self.stop_event.is_set() and isinstance(exc, agent.AgentFailure):
                         # Cancellation during shutdown is interrupted work, not an
                         # expense failure. Resume this FIFO position after restart.
-                        draft.update(state='queued', error=None, waiting=None)
+                        draft.update(state="queued", error=None, waiting=None)
                         agent_timeouts.reset(draft)
-                        if draft['runs']:
-                            draft['runs'][-1].update(outcome='interrupted', error='Server stopped during agent run')
+                        if draft["runs"]:
+                            draft["runs"][-1].update(
+                                outcome="interrupted",
+                                error="Server stopped during agent run",
+                            )
                         self.drafts.put(draft)
                         continue
-                    if isinstance(exc, agent.AgentFailure) and exc.kind == 'timeout':
+                    if isinstance(exc, agent.AgentFailure) and exc.kind == "timeout":
                         exhausted = agent_timeouts.failed(draft, exc.kind)
                         if not exhausted:
-                            draft.update(state='queued', error=None, waiting=None)
+                            draft.update(state="queued", error=None, waiting=None)
                             self.drafts.put(draft)
                             continue
-                        exc = ValueError(agent_timeouts.reason(self.settings.timeout, fix=bool(draft.get('ledger_fix')), attachments=bool(draft.get('files'))))
-                        if draft.get('ledger_fix'):
-                            draft['ledger_fix'].update(state='failed', message=str(exc))
+                        exc = ValueError(
+                            agent_timeouts.reason(
+                                self.settings.timeout,
+                                fix=bool(draft.get("ledger_fix")),
+                                attachments=bool(draft.get("files")),
+                            )
+                        )
+                        if draft.get("ledger_fix"):
+                            draft["ledger_fix"].update(state="failed", message=str(exc))
                     elif isinstance(exc, agent.AgentFailure):
                         agent_timeouts.reset(draft)
-                    if isinstance(exc, agent.AgentFailure) and exc.kind != 'bad_answer':
+                    if isinstance(exc, agent.AgentFailure) and exc.kind != "bad_answer":
                         self.pause.fail(exc.kind, exc.reset_at)
-                        draft.update(state='queued', error=None, waiting=None)
+                        draft.update(state="queued", error=None, waiting=None)
                         self.drafts.put(draft)
                         continue
                     if isinstance(exc, BalanceRefusal):
-                        draft['refusal'] = exc.refusal
-                    draft.update(state='failed', error=str(exc), waiting=None)
-                    queue_outcome(draft, 'failed')
+                        draft["refusal"] = exc.refusal
+                    draft.update(state="failed", error=str(exc), waiting=None)
+                    queue_outcome(draft, "failed")
                     self.drafts.put(draft)
 
     def flush_audits(self):
         self.flush_store_audits(self.drafts, self.drafts.all(include_discarded=True))
-        if statements := getattr(self, 'statements', None):
+        if statements := getattr(self, "statements", None):
             self.flush_store_audits(statements, statements.all())
 
     def flush_store_audits(self, store, items):
         for draft in items:
-            if not draft.get('audit_pending'):
+            if not draft.get("audit_pending"):
                 continue
             try:
                 with ledger_lock(self.settings.ledger) as fd:
-                    for record in draft['audit_pending']:
-                        OutcomeTransaction(self.settings, store, draft, record).recover_record()
+                    for record in draft["audit_pending"]:
+                        OutcomeTransaction(
+                            self.settings, store, draft, record
+                        ).recover_record()
                     if not clean(self.settings.ledger):
                         continue
                     while True:
                         with store.mutex:
-                            current = store.get(draft['id'], include_discarded=True)
-                            if not current.get('audit_pending'):
+                            current = store.get(draft["id"], include_discarded=True)
+                            if not current.get("audit_pending"):
                                 break
-                            record = current['audit_pending'][0]
+                            record = current["audit_pending"][0]
                         # Ledger verification/commit holds the ledger lock, but
                         # must not block autosave, answers or handover requests.
-                        with save_timing.operation('audit-record'):
-                            OutcomeTransaction(self.settings, store, current, record).apply_record(fd)
+                        with save_timing.operation("audit-record"):
+                            OutcomeTransaction(
+                                self.settings, store, current, record
+                            ).apply_record(fd)
                         with store.mutex:
-                            latest = store.get(draft['id'], include_discarded=True)
-                            latest['audit_pending'] = [r for r in latest.get('audit_pending', []) if r['id'] != record['id']]
-                            latest.pop('audit_error', None)
+                            latest = store.get(draft["id"], include_discarded=True)
+                            latest["audit_pending"] = [
+                                r
+                                for r in latest.get("audit_pending", [])
+                                if r["id"] != record["id"]
+                            ]
+                            latest.pop("audit_error", None)
                             store.put(latest)
             except FileNotFoundError:
                 continue
             except Exception as exc:
                 with store.mutex:
                     try:
-                        latest = store.get(draft['id'], include_discarded=True)
+                        latest = store.get(draft["id"], include_discarded=True)
                     except FileNotFoundError:
                         continue
-                    latest['audit_error'] = str(exc)
+                    latest["audit_error"] = str(exc)
                     store.put(latest)
 
     def process(self, draft):
-        if draft.get('ledger_fix'):
+        if draft.get("ledger_fix"):
             # Ask the agent to fix the ledger check: a proposal for Edit entry, never a save.
             from ledger_check import propose
+
             return propose(self, draft)
         transaction = Transaction(self.settings, self.drafts, draft)
         with ledger_lock(self.settings.ledger):
             recovered = transaction.recover(defer_cleanup=True)
-        result = draft.get('committed_result') or recovered
+        result = draft.get("committed_result") or recovered
         if result:
             self.drafts.completed(draft, refresh(self.settings, result))
             return
-        if draft.get('bill_request'):
+        if draft.get("bill_request"):
             from rules_service import operate
+
             while not self.stop_event.is_set():
                 try:
-                    result=operate(self.settings,draft['id'],draft['bill_request']['operation'])
+                    result = operate(
+                        self.settings, draft["id"], draft["bill_request"]["operation"]
+                    )
                 except LedgerBusy:
-                    draft['waiting']='Waiting for a clean ledger before saving the bill'
-                    self.drafts.put(draft);self.stop_event.wait(self.retry_interval)
+                    draft["waiting"] = (
+                        "Waiting for a clean ledger before saving the bill"
+                    )
+                    self.drafts.put(draft)
+                    self.stop_event.wait(self.retry_interval)
                     continue
-                self.drafts.completed(draft,refresh(self.settings,result) if result.get('replayed') else result)
+                self.drafts.completed(
+                    draft,
+                    refresh(self.settings, result)
+                    if result.get("replayed")
+                    else result,
+                )
                 return
             return
-        if not draft.get('proposal'):
+        if not draft.get("proposal"):
             from statements import recognised
             from statement_pdf import extract_text
             from pypdf import PdfReader
-            for file in draft['files']:
-                if file.get('extension') != '.pdf':
+
+            for file in draft["files"]:
+                if file.get("extension") != ".pdf":
                     continue
-                path = self.drafts.folder(draft['id']) / 'files' / file['name']
+                path = self.drafts.folder(draft["id"]) / "files" / file["name"]
                 try:
                     reader = PdfReader(path)
-                    locked = reader.is_encrypted and not reader.decrypt('')
+                    locked = reader.is_encrypted and not reader.decrypt("")
                     detected = locked or recognised(extract_text(path))
                 except Exception:
                     detected = False
                 if detected:
-                    draft['statement_file'] = file['id']
-                    self.drafts.completed(draft, dict(outcome='not_expense', explanation='This is a card statement. Continue in Drafts to reconcile its rows.'))
+                    draft["statement_file"] = file["id"]
+                    self.drafts.completed(
+                        draft,
+                        dict(
+                            outcome="not_expense",
+                            explanation="This is a card statement. Continue in Drafts to reconcile its rows.",
+                        ),
+                    )
                     return
-        answer = draft.get('proposal')
+        answer = draft.get("proposal")
         # A queued proposal is the person's (a hand form or usual payment) only when they finished the draft.
-        from_agent = not draft.get('finished_by')
+        from_agent = not draft.get("finished_by")
         while not self.stop_event.is_set():
             if answer is None:
                 from_agent = True
                 for attempt in range(2):
-                    pending = dict(start=now(), end=None, model=self.settings.model, effort=self.settings.effort,
-                                   outcome=None, question=None, doubts=[], error=None, duration=None, usage={}, lookups=[])
-                    draft['runs'].append(pending)
+                    pending = dict(
+                        start=now(),
+                        end=None,
+                        model=self.settings.model,
+                        effort=self.settings.effort,
+                        outcome=None,
+                        question=None,
+                        doubts=[],
+                        error=None,
+                        duration=None,
+                        usage={},
+                        lookups=[],
+                    )
+                    draft["runs"].append(pending)
                     self.drafts.put(draft)
                     try:
-                        with save_timing.step('agent'):
-                            answer, record = agent.run(self.settings, draft, self.drafts.folder(draft['id']), cancel=self.stop_event)
+                        with save_timing.step("agent"):
+                            answer, record = agent.run(
+                                self.settings,
+                                draft,
+                                self.drafts.folder(draft["id"]),
+                                cancel=self.stop_event,
+                            )
                     except agent.AgentFailure as exc:
-                        draft['runs'][-1] = exc.record
-                        if exc.kind != 'timeout' and not self.stop_event.is_set(): agent_timeouts.reset(draft)
-                        if exc.kind=='bad_answer' and not self.stop_event.is_set(): draft['answer_failures']=draft.get('answer_failures',0)+1
+                        draft["runs"][-1] = exc.record
+                        if exc.kind != "timeout" and not self.stop_event.is_set():
+                            agent_timeouts.reset(draft)
+                        if exc.kind == "bad_answer" and not self.stop_event.is_set():
+                            draft["answer_failures"] = (
+                                draft.get("answer_failures", 0) + 1
+                            )
                         self.drafts.put(draft)
-                        if exc.kind != 'bad_answer' or self.stop_event.is_set() or draft.get('answer_failures',0)>=2 or not exc.retryable:
+                        if (
+                            exc.kind != "bad_answer"
+                            or self.stop_event.is_set()
+                            or draft.get("answer_failures", 0) >= 2
+                            or not exc.retryable
+                        ):
                             raise
                     else:
                         agent_timeouts.reset(draft)
                         self.pause.success()
-                        draft['answer_failures']=0
-                        draft['runs'][-1] = record
-                        draft['proposal'] = answer
+                        draft["answer_failures"] = 0
+                        draft["runs"][-1] = record
+                        draft["proposal"] = answer
                         self.drafts.put(draft)
                         break
             from answers import AnswerError, check as check_answer, person_amounts
+
             try:
                 # Agent output always meets the answer model; only the person's form uses the form model.
-                check_answer(answer if from_agent else person_amounts(answer), self.settings.ledger, form=not from_agent)
+                check_answer(
+                    answer if from_agent else person_amounts(answer),
+                    self.settings.ledger,
+                    form=not from_agent,
+                )
             except AnswerError as exc:
                 # The existing correction path: the agent sees this under "Server check failures to correct".
-                draft['check_errors'].append(str(exc))
-                if draft['runs']: draft['runs'][-1].update(outcome='check_failed', error=str(exc))
-                draft['last_proposal'] = answer
-                draft['proposal'] = None
+                draft["check_errors"].append(str(exc))
+                if draft["runs"]:
+                    draft["runs"][-1].update(outcome="check_failed", error=str(exc))
+                draft["last_proposal"] = answer
+                draft["proposal"] = None
                 self.drafts.put(draft)
-                if draft.get('finished_by') or draft.get('usual_payment') or len(draft['check_errors']) > 1:
+                if (
+                    draft.get("finished_by")
+                    or draft.get("usual_payment")
+                    or len(draft["check_errors"]) > 1
+                ):
                     raise ProposalError(str(exc))
                 answer = None
                 continue
-            if answer.get('entry'):
-                draft['description'] = answer['entry']['description']
-            if answer['status'] == 'question':
-                draft['questions'].append(dict(question=answer['question'], answer=None, asked_at=now()))
+            if answer.get("entry"):
+                draft["description"] = answer["entry"]["description"]
+            if answer["status"] == "question":
+                draft["questions"].append(
+                    dict(question=answer["question"], answer=None, asked_at=now())
+                )
                 from currency_drafts import currency_request
+
                 request = currency_request(answer, self.settings.ledger)
                 if request:
                     draft.update(currency_request=request, currency_proposal=answer)
-                draft.update(state='question', last_proposal=answer, proposal=None)
+                draft.update(state="question", last_proposal=answer, proposal=None)
                 self.drafts.put(draft)
                 return
-            if answer['status'] == 'not_expense':
-                if 'statement' in (answer.get('explanation') or '').casefold():
-                    pdf = next((f for f in draft['files'] if f.get('extension')=='.pdf'),None)
+            if answer["status"] == "not_expense":
+                if "statement" in (answer.get("explanation") or "").casefold():
+                    pdf = next(
+                        (f for f in draft["files"] if f.get("extension") == ".pdf"),
+                        None,
+                    )
                     if pdf:
-                        draft['statement_file']=pdf['id']
-                self.drafts.completed(draft, dict(outcome='not_expense', explanation=answer['explanation']))
+                        draft["statement_file"] = pdf["id"]
+                self.drafts.completed(
+                    draft,
+                    dict(outcome="not_expense", explanation=answer["explanation"]),
+                )
                 return
             try:
                 with ledger_lock(self.settings.ledger) as fd:
                     if transaction.clean():
-                        prepared = transaction.prepared_add(answer, person=not from_agent, consume=True)
-                        if prepared['new_roots'] and not draft.get('account_consent'):
-                            draft.update(state='question', account_proposal=answer,
-                                         account_question=dict(proposal_hash=prepared['proposal_hash'], accounts=prepared['new_roots'], postings=answer['entry']['postings']), proposal=None)
-                            draft['questions'].append(dict(question='Create these new top-level accounts and add this entry?', answer=None, asked_at=now()))
-                            self.drafts.put(draft);return
-                        if from_agent and not draft.get('usual_payment'):
+                        prepared = transaction.prepared_add(
+                            answer, person=not from_agent, consume=True
+                        )
+                        if prepared["new_roots"] and not draft.get("account_consent"):
+                            draft.update(
+                                state="question",
+                                account_proposal=answer,
+                                account_question=dict(
+                                    proposal_hash=prepared["proposal_hash"],
+                                    accounts=prepared["new_roots"],
+                                    postings=answer["entry"]["postings"],
+                                ),
+                                proposal=None,
+                            )
+                            draft["questions"].append(
+                                dict(
+                                    question="Create these new top-level accounts and add this entry?",
+                                    answer=None,
+                                    asked_at=now(),
+                                )
+                            )
+                            self.drafts.put(draft)
+                            return
+                        if from_agent and not draft.get("usual_payment"):
                             from rules_service import payment_choice
-                            prepared['update_rule'] = payment_choice(self.settings.ledger, draft, prepared)
-                            if prepared['update_rule'] is None:
-                                draft['proposal'] = answer
+
+                            prepared["update_rule"] = payment_choice(
+                                self.settings.ledger, draft, prepared
+                            )
+                            if prepared["update_rule"] is None:
+                                draft["proposal"] = answer
                                 self.drafts.put(draft)
                                 return
-                        draft['waiting'] = None
+                        draft["waiting"] = None
                         self.drafts.put(draft)
-                        result = transaction.apply(answer, fd, person=not from_agent, prepared=prepared)
+                        result = transaction.apply(
+                            answer, fd, person=not from_agent, prepared=prepared
+                        )
                     else:
                         result = None
-                        draft['waiting'] = 'Waiting for a clean ledger; checking again in 30 seconds'
+                        draft["waiting"] = (
+                            "Waiting for a clean ledger; checking again in 30 seconds"
+                        )
                         self.drafts.put(draft)
-                if draft['waiting']:
+                if draft["waiting"]:
                     self.stop_event.wait(self.retry_interval)
                     continue
             except BalanceRefusal as exc:
-                draft['refusal'] = exc.refusal
-                draft['check_errors'].append(str(exc))
-                if draft['runs']: draft['runs'][-1].update(outcome='check_failed', error=str(exc))
+                draft["refusal"] = exc.refusal
+                draft["check_errors"].append(str(exc))
+                if draft["runs"]:
+                    draft["runs"][-1].update(outcome="check_failed", error=str(exc))
                 raise
             except AccountError as exc:
-                draft.update(state='question', last_proposal=answer, proposal=None)
+                draft.update(state="question", last_proposal=answer, proposal=None)
                 from store import load
                 from proposal_consent import proposal_hash
-                roots={a.split(':')[0] for a in load(self.settings.ledger)[self.settings.ledger/'data/accounts.json']['accounts']}
-                new_roots=[a for a in answer['new-accounts'] if a.split(':')[0] not in roots]
+
+                roots = {
+                    a.split(":")[0]
+                    for a in load(self.settings.ledger)[
+                        self.settings.ledger / "data/accounts.json"
+                    ]["accounts"]
+                }
+                new_roots = [
+                    a for a in answer["new-accounts"] if a.split(":")[0] not in roots
+                ]
                 if new_roots:
-                    draft.update(account_proposal=answer,account_question=dict(proposal_hash=proposal_hash(answer),accounts=new_roots,postings=answer['entry']['postings']))
-                draft['questions'].append(dict(question=str(exc), answer=None, asked_at=now()))
-                self.drafts.put(draft);return
-            except ProposalError as exc:
-                draft['check_errors'].append(str(exc))
-                if draft['runs']: draft['runs'][-1].update(outcome='check_failed', error=str(exc))
-                if draft.get('finished_by') or draft.get('usual_payment'): raise
-                draft['last_proposal'] = answer
-                draft['proposal'] = None
+                    draft.update(
+                        account_proposal=answer,
+                        account_question=dict(
+                            proposal_hash=proposal_hash(answer),
+                            accounts=new_roots,
+                            postings=answer["entry"]["postings"],
+                        ),
+                    )
+                draft["questions"].append(
+                    dict(question=str(exc), answer=None, asked_at=now())
+                )
                 self.drafts.put(draft)
-                if len(draft['check_errors']) > 1:
+                return
+            except ProposalError as exc:
+                draft["check_errors"].append(str(exc))
+                if draft["runs"]:
+                    draft["runs"][-1].update(outcome="check_failed", error=str(exc))
+                if draft.get("finished_by") or draft.get("usual_payment"):
+                    raise
+                draft["last_proposal"] = answer
+                draft["proposal"] = None
+                self.drafts.put(draft)
+                if len(draft["check_errors"]) > 1:
                     raise
                 answer = None
                 continue

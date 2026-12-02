@@ -1,10 +1,10 @@
-import './test-isolation.mjs';
-import assert from 'node:assert/strict';
-import {execFileSync} from 'node:child_process';
-import {test} from 'node:test';
-import {createTestServer, sourceDashboard} from './test-isolation.mjs';
+import "./test-isolation.mjs";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { test } from "node:test";
+import { createTestServer, sourceDashboard } from "./test-isolation.mjs";
 
-test('local dates, browser context and rendered save times follow each viewer zone', () => {
+test("local dates, browser context and rendered save times follow each viewer zone", () => {
   const code = `
     import assert from 'node:assert/strict';
     import {createElement} from 'react';
@@ -50,30 +50,47 @@ test('local dates, browser context and rendered save times follow each viewer zo
       assert.ok(!html.includes('Asia/Kolkata'), html);
     } finally { await server.close(); }
   `;
-  for (const zone of ['America/Chicago', 'Asia/Kolkata']) {
-    execFileSync(process.execPath, ['--input-type=module', '-e', code], {
-      cwd: sourceDashboard, env: {...process.env, TZ:zone}, encoding:'utf8', stdio:'pipe',
+  for (const zone of ["America/Chicago", "Asia/Kolkata"]) {
+    execFileSync(process.execPath, ["--input-type=module", "-e", code], {
+      cwd: sourceDashboard,
+      env: { ...process.env, TZ: zone },
+      encoding: "utf8",
+      stdio: "pipe",
     });
   }
 });
 
-test('Add save JSON and statement multipart submissions carry current browser context', async () => {
-  const server = await createTestServer({optimizeDeps:{noDiscovery:true,include:[]},server:{middlewareMode:true,hmr:false,ws:false},appType:'custom'});
+test("Add save JSON and statement multipart submissions carry current browser context", async () => {
+  const server = await createTestServer({
+    optimizeDeps: { noDiscovery: true, include: [] },
+    server: { middlewareMode: true, hmr: false, ws: false },
+    appType: "custom",
+  });
   const original = globalThis.fetch;
   try {
-    const {api} = await server.ssrLoadModule('/app/live/api.ts');
-    const {statementsApi} = await server.ssrLoadModule('/app/live/statements-api.ts');
-    const requests=[];
-    globalThis.fetch=async(url,init)=>{requests.push({url,init});return new Response('{}');};
-    await api.create('lunch', null);
-    await api.edit('a', 'lunch yesterday', null);
-    await api.save('a');
-    await statementsApi.upload(new File(['pdf'], 'Statement.pdf', {type:'application/pdf'}), 'b'.repeat(32));
-    for (const {init} of requests) {
-      const body = init.body instanceof FormData ? Object.fromEntries(init.body) : JSON.parse(init.body);
+    const { api } = await server.ssrLoadModule("/app/live/api.ts");
+    const { statementsApi } = await server.ssrLoadModule("/app/live/statements-api.ts");
+    const requests = [];
+    globalThis.fetch = async (url, init) => {
+      requests.push({ url, init });
+      return new Response("{}");
+    };
+    await api.create("lunch", null);
+    await api.edit("a", "lunch yesterday", null);
+    await api.save("a");
+    await statementsApi.upload(
+      new File(["pdf"], "Statement.pdf", { type: "application/pdf" }),
+      "b".repeat(32),
+    );
+    for (const { init } of requests) {
+      const body =
+        init.body instanceof FormData ? Object.fromEntries(init.body) : JSON.parse(init.body);
       assert.match(body.client_time, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$/);
       assert.equal(body.client_zone, Intl.DateTimeFormat().resolvedOptions().timeZone);
-      assert.ok(Math.abs(Date.now()-Date.parse(body.client_time))<5000);
+      assert.ok(Math.abs(Date.now() - Date.parse(body.client_time)) < 5000);
     }
-  } finally { globalThis.fetch=original;await server.close(); }
+  } finally {
+    globalThis.fetch = original;
+    await server.close();
+  }
 });
