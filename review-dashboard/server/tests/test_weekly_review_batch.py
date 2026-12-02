@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from secrets import token_hex
 from unittest.mock import Mock, patch
 
-from support import Fixture, entry, png, posting, rule
+from support import Fixture, entry, png, posting, rule, format2_only
 
 import audit
 from adapters.base import Result
@@ -159,6 +159,7 @@ class WeeklyReviewBatchTests(Fixture):
         self.assertEqual(statement['label'], 'Cedar Current statement · row 2')
         self.assertIn('statement_row=1', statement['href'])
 
+    @format2_only('r7-review')
     def test_review_links_two_verdicts_to_one_expense_issue(self):
         from weekly_review_batch import freeze_run
 

@@ -10,7 +10,7 @@ import threading
 import time
 from unittest.mock import patch
 
-from support import Fixture, APPLICATION
+from support import FORMAT3, Fixture, APPLICATION, format2_only
 from ledger_lock import ledger_lock
 import save_timing
 
@@ -63,6 +63,7 @@ class SaveTimingTests(Fixture):
             with self.assertRaisesRegex(ProposalError, 'needs the amount charged'):
                 tx.prepared_add(form, person=True, consume=True)
 
+    @format2_only('format2-history')
     def test_live_save_after_plain_new(self):
         from store import read_json
         for count in (1, 2):
@@ -73,6 +74,7 @@ class SaveTimingTests(Fixture):
                     self.assertEqual(response.status_code, 200, response.text)
                 self.assertEqual(read_json(self.ledger / 'ledger.json')['name'], 'Routine new ' + str(count))
 
+    @format2_only('format2-history')
     def test_live_save_allows_described_or_nonempty_parent(self):
         for kind in ('described', 'nonempty'):
             with self.subTest(kind=kind):
@@ -125,24 +127,30 @@ commit.commit(Path(sys.argv[1]),'Crash before startup',actor='user')
         self.assertTrue(message.startswith('save-timing {'))
         self.assertEqual(json.loads(message.split(' ', 1)[1]), line)
         self.assertEqual((line['operation'], line['outcome']), ('settings', 'ok'))
-        self.assertLessEqual(VERIFY_STEPS | {'lock_wait'}, set(line['steps']))
         steps = line['steps']
-        # Nested steps fit inside their parents; the total covers the commit and the rebuild.
-        self.assertLessEqual(steps['verify'], steps['commit'])
+        phases = ('intake', 'before_snapshot', 'candidate_write', 'commit', 'response_tail')
+        self.assertLessEqual({'lock_wait', *phases}, set(steps))
+        if not FORMAT3:
+            self.assertLessEqual(VERIFY_STEPS, set(steps))
+            self.assertLessEqual(steps['verify'], steps['commit'])
+            self.assertLessEqual(steps['journal'] + steps['store_check'], steps['verify'] + .0002)
+            self.assertLessEqual(steps['schema'] + steps['strict_check'], steps['store_check'] + .0002)
+            phases += ('snapshot',)
         self.assertNotIn('hledger', steps, 'Saves no longer wait for hledger')
-        self.assertLessEqual(steps['journal'] + steps['store_check'], steps['verify'] + .0002)  # four-decimal rounding
-        self.assertLessEqual(steps['schema'] + steps['strict_check'], steps['store_check'] + .0002)
         self.assertLessEqual(steps['commit'], line['total'])
-        accounted = sum(steps[name] for name in ('intake', 'before_snapshot', 'snapshot',
-                                                'candidate_write', 'commit', 'response_tail'))
+        self.assertAlmostEqual(line['committed'] + steps['response_tail'], line['total'], delta=.0002)
+        accounted = sum(steps[name] for name in phases)
         self.assertAlmostEqual(accounted, line['total'], delta=.0005)
         self.assertNotIn('data', steps, 'Background builds do not delay the save')
         self.assertEqual(list(steps), [s for s in save_timing.STEPS if s in steps])
         text = json.dumps(self.ledger_bytes(), default=lambda b: b.decode('utf-8', 'replace'))
         self.assertNotIn('save-timing', text)
         self.assertNotIn('strict_check', text)
-        self.assertNotIn('save-timing', self.jj('log', '--no-graph', '-T', 'description'))
+        if not FORMAT3:
+            self.assertNotIn('save-timing', self.jj('log', '--no-graph', '-T', 'description'))
+        self.assertIn('Change ledger name', self.last_change())
 
+    @format2_only('r2-add')
     def test_agent_add_logs_pickup_agent_and_prepare(self):
         from store import dump, read_json
         manifest = read_json(self.ledger/'ledger.json'); manifest['auditStart'] = {'after': self.jj('log', '-r', '@-', '--no-graph', '-T', 'commit_id')}

@@ -86,8 +86,7 @@ def add_expense(writer, description):
         command = dict(add=dict(proposal_hash='bench', prepared_hash='bench', new_accounts=[], required_accounts=[]))
         context = dict(time=when, actor='agent', operation_id=operation, audit_id=audit['id'], saved_local=saved_local(draft))
         save = session.plan('add_edit', command, snapshot, lambda: context, key=operation)
-        with step('commit'):
-            return save()
+        return save()
 
 
 def main(argv=None):

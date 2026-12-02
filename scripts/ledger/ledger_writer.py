@@ -11,9 +11,11 @@ from functools import cached_property
 import logging
 from pathlib import Path
 from threading import local
+import time
 
 from ledger_lock import LedgerBusy, ledger_lock
 from ledger_manifest import ACTIVATION, sqlite_identity
+from step_timings import commit_observer
 from write_format2 import WriteRefusal, plan_format2
 
 # Complete user actions that save on format 3. Every other action refuses in its route
@@ -207,6 +209,8 @@ class Session:
 
         def apply(_persist_format2=None):
             from agentexpense_core import EvidenceBusy
+            observe_commit = commit_observer.get()
+            started, fresh = time.perf_counter(), False
             try:
                 # The receipt with the revision of its own change, also when this replays an earlier save.
                 saved, fresh = plan.apply_format3(self.store, key, before_apply, data_version)
@@ -221,6 +225,9 @@ class Session:
                         raise StoreBusy(str(exc)) from exc
                     raise
                 fresh = False
+            finally:
+                if observe_commit is not None:
+                    observe_commit(started, fresh)
             # A fresh save is the current revision; a replay or recovered receipt asks for the current one.
             return self.committed(saved, current=saved['commit_id'] if fresh else None)
         return apply

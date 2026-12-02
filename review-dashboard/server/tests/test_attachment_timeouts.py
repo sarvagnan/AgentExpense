@@ -3,7 +3,7 @@ from copy import deepcopy
 from unittest.mock import patch
 import threading
 
-from support import Fixture, ready, png
+from support import Fixture, png, format2_only
 import agent
 import agent_timeouts
 from audit import records
@@ -17,6 +17,7 @@ def timeout():
 
 
 class AttachmentTimeoutTests(Fixture):
+    @format2_only('r2-add')
     def test_two_timeouts_then_success_and_non_timeout_reset(self):
         original=agent.run
         attempts=[]
@@ -36,6 +37,7 @@ class AttachmentTimeoutTests(Fixture):
         self.assertFalse(agent_timeouts.failed(item,'timeout'))
         self.assertEqual(agent_timeouts.reason(600),'This took too long to read (three tries of 10 minutes). Nothing was saved. Try fewer pages or files.')
 
+    @format2_only('r3-corrections')
     def test_receipt_three_timeouts_retains_saved_payment_and_retry_resets(self):
         from receipts import read
         drafts=Drafts(self.ledger);draft=drafts.create('Fictional saved payment')
@@ -58,6 +60,7 @@ class AttachmentTimeoutTests(Fixture):
             self.assertEqual(response.json()['receipt_reading']['consecutive_timeouts'],0)
             self.assertEqual(response.json()['state'],'added')
 
+    @format2_only('r2-add')
     def test_shutdown_interrupts_without_incrementing_timeout_count(self):
         with self.client(worker=False) as client:
             worker=client.app.state.worker;drafts=client.app.state.drafts

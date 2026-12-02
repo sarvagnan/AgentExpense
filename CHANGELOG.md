@@ -22,6 +22,10 @@ that fails and keep its output.
 - Format 3 saves reuse unchanged entry models and check shared evidence once per write. Dashboard refreshes build from inputs pinned to one SQLite revision.
 - Keep dashboard pages responsive while a ledger writer holds the lock, retry busy reads, and report prolonged lock contention in `/api/health`.
 
+### Fixed
+
+- Format 3 save timing logs mark the return of a fresh SQLite receipt and measure the rest of the server response.
+
 ## [0.2.10] - 2026-12-01
 
 ### Added

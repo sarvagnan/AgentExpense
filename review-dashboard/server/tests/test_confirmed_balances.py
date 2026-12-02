@@ -6,7 +6,7 @@ from pathlib import Path
 import secrets
 from unittest.mock import patch
 
-from support import Fixture, ready, entry as store_entry, posting, meta, rule as store_rule
+from support import Fixture, entry as store_entry, posting, meta, rule as store_rule, format2_only
 from store import dump, load, entries
 from add_entry import add_entry
 from confirmed_balances import BalanceRefusal, correction_locks, failures
@@ -88,6 +88,7 @@ class ConfirmedBalanceTests(Fixture):
         Worker(self.settings,drafts).flush_audits()
         self.assertEqual(records(self.ledger)[-1]['refusal'],refused['refusal'])
 
+    @format2_only('r2-add')
     def test_agent_refusal_has_one_run_no_retry_no_pause_and_audited_reason(self):
         paid,close,proposal=self.seed();proposal['attachment-names']=[]
         self.set_answers(proposal)
@@ -105,6 +106,7 @@ class ConfirmedBalanceTests(Fixture):
         Worker(self.settings,drafts).flush_audits()
         self.assertEqual(records(self.ledger)[-1]['refusal'],failed['refusal'])
 
+    @format2_only('r2-add')
     def test_api_usual_reason_and_edit_recovery(self):
         paid,close,proposal=self.seed()
         rule=store_rule('f000000000000001','2026-10-30',paid['description'],deepcopy(paid['postings']))
@@ -136,6 +138,7 @@ class ConfirmedBalanceTests(Fixture):
         after=next(e for e in entries(load(self.ledger)) if e['id']==paid['id'])
         self.assertEqual(after['postings'][1],paid['postings'][1])
 
+    @format2_only('r3-corrections')
     def test_new_date_into_confirmed_period_and_receipt_choice_return_reason(self):
         paid,close,proposal=self.seed()
         extra=deepcopy(paid);extra.update(id='0000000000000004',date='2026-11-02')

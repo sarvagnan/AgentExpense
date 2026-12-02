@@ -3,7 +3,7 @@ from secrets import token_hex
 from unittest.mock import Mock, patch
 import json
 
-from support import Fixture, posting, rule
+from support import Fixture, posting, rule, format2_only
 import audit
 from adapters.base import Result
 from store import dump, read_json
@@ -39,6 +39,7 @@ class WeeklyReviewReportTests(Fixture):
         kept = [dict(issue=waiting, question='Which card paid?'), dict(issue=answered, question=None)]
         self.assertEqual(carry_answers(dict(carry=kept), items), kept)
 
+    @format2_only('r7-review')
     def test_carry_over_uses_same_issue_and_partial_answer(self):
         entry_id = test_review.ReviewTests.seed(self)[0]['id']
         manifest = self.ledger / 'ledger.json'
@@ -146,6 +147,7 @@ class WeeklyReviewReportTests(Fixture):
                 self.drain(weekly)
                 adapter.return_value.run.assert_called_once()
 
+    @format2_only('r7-review')
     def test_summary_checks_ids_counts_and_resumes_without_reviewing_again(self):
         recurring = rule('3' * 16, '2026-12-01', 'Fictional studio membership',
                          [posting('Expenses:Food', '12.50'), posting('Assets:Cash', '-12.50')])

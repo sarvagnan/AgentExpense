@@ -296,6 +296,7 @@ class LedgerCheckTests(Fixture):
         client.app.state.statements.put(session)
         return session['id']
 
+    @format2_only('r6-statements')
     def test_apply_is_refused_for_the_accounts_involved_while_the_item_is_open_and_allowed_after(self):
         self.commit([lunch('1' * 16)])
         failing = [True]
@@ -369,6 +370,7 @@ class LedgerCheckTests(Fixture):
             self.assertFalse(second.is_alive() or first.is_alive(), 'Apply and the other request deadlocked')
             self.assertEqual(sorted(map(str, results)), ['apply', 'other'])
 
+    @format2_only('r6-statements')
     def test_a_check_failing_after_apply_was_queued_stops_it_when_it_runs(self):
         """Item 2: Statements.work asks again under the ledger lock; a refused session goes back to review
         and nothing is applied. While a check of a newer commit runs, Apply waits for it."""

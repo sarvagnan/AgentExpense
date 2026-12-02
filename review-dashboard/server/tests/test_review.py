@@ -9,10 +9,11 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 from app import create_app
-from support import Fixture, entry as store_entry, posting, metadata
+from support import FORMAT3, Fixture, entry as store_entry, posting, metadata
 from store import dump, load, read_json, entries
 from audit import records, event, append
 from ledger_lock import ledger_lock
+from ledger_writer import NEEDS_WRITER
 from review import snapshot, apply, import_preview, link_pair, merge_order
 from transactions import clean
 
@@ -250,14 +251,15 @@ class ReviewTests(Fixture):
 
     def test_access_rules_and_dirty_ledger_refusal(self):
         rows=self.seed()
+        body=self.body('resolve',rows[0]['id'],decision=self.decide())
         with self.client(worker=False) as client:
-            body=self.body('resolve',rows[0]['id'],decision=self.decide())
             self.assertEqual(client.get('/api/review').status_code,200)
             self.assertEqual(client.post('/api/review/actions',json=body,headers={'origin':'https://foreign.invalid'}).status_code,403)
-            (self.ledger/'unfinished').write_text('Human work')
+            if not FORMAT3:
+                (self.ledger/'unfinished').write_text('Human work')
             response=client.post('/api/review/actions',json=body);self.assertEqual(response.status_code,409,response.text)
-            self.assertIn('uncommitted',response.text)
-        self.assertEqual(records(self.ledger),[])
+            self.assertIn(NEEDS_WRITER if FORMAT3 else 'uncommitted',response.json()['detail'])
+        self.assertEqual(records(self.view),[])
 
     def test_same_day_card_match_settles_only_for_a_unique_candidate(self):
         from statement_rules import plan

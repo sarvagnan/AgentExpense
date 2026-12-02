@@ -8,7 +8,7 @@ from threading import Event
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
-from support import APPLICATION, Fixture
+from support import APPLICATION, Fixture, format2_only
 
 sys.path.insert(0, str(APPLICATION / 'review-dashboard/tests/browser'))
 from fixture_seed import save_fixture_settings
@@ -150,6 +150,7 @@ class BrowserSeedTests(Fixture):
         self.assertEqual(read_json(self.ledger / 'ledger.json'), before)
         self.assertEqual(self.jj('log', '-r', 'main', '--no-graph', '-T', 'commit_id'), main)
 
+    @format2_only('format2-transaction')
     def test_failed_addition_keeps_a_file_outside_its_before_images(self):
         import commit
         from audit import records
@@ -170,6 +171,7 @@ class BrowserSeedTests(Fixture):
         self.assertEqual(records(self.ledger), [])
         self.assertEqual(self.jj('log', '-r', 'main', '--no-graph', '-T', 'commit_id'), main)
 
+    @format2_only('format2-transaction')
     def test_receipt_failure_keeps_a_file_saved_after_the_commit(self):
         from currency_settings import SettingsRecords
         path = self.ledger / 'Bills/Fictional-late-note.txt'

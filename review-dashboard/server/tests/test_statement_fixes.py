@@ -21,7 +21,7 @@ class StatementFixTests(Fixture):
         sessions.put(s)
         return sessions, s
 
-    @format2_only('unopened-action')
+    @format2_only('r6-statements')
     def test_cancel_reading_waits_for_free_fifo_and_preserves_read_on_lock_refusal(self):
         for held in (False, True):
             with self.subTest(held=held), self.client() as client, ThreadPoolExecutor(1) as pool:
@@ -48,6 +48,7 @@ class StatementFixTests(Fixture):
                     if not held: self.assertEqual(cancelling.result(timeout=5).status_code,204)
                     self.assertEqual(reading.call_count,1)
 
+    @format2_only('r4-retention')
     def test_discard_uses_shared_trash_and_restores_as_saved_with_pdf(self):
         sessions, s = self.session()
         with self.client() as client:
@@ -69,6 +70,7 @@ class StatementFixTests(Fixture):
             self.assertEqual(client.get('/api/statements').json()['sessions'], [])
             self.assertEqual(client.get('/api/statements/'+s['id']).json()['state'], 'applied')
 
+    @format2_only('r4-retention')
     def test_read_cancel_cannot_resurrect_and_restore_restarts_reader(self):
         sessions, s = self.session()
         s['state'] = 'reading'; sessions.put(s)
@@ -83,6 +85,7 @@ class StatementFixTests(Fixture):
             sessions.put(stale)
             self.assertEqual(sessions.get(s['id'])['state'], 'saved')
 
+    @format2_only('r6-statements')
     def test_queued_apply_cancel_does_not_write_and_atomic_apply_refuses_cancel(self):
         sessions, s = self.session()
         with patch('statements.Statements.work', return_value=False), self.client() as client:
@@ -93,6 +96,7 @@ class StatementFixTests(Fixture):
             self.assertEqual(client.post('/api/statements/'+s['id']+'/cancel').status_code, 409)
             self.assertEqual(client.delete('/api/statements/'+s['id']).status_code, 409)
 
+    @format2_only('r6-statements')
     def test_upload_cancel_token_covers_early_and_late_arrival(self):
         sessions, s = self.session()
         pdf = (sessions.folder(s['id'])/'read.pdf').read_bytes()

@@ -1,7 +1,7 @@
 """Review regressions at the public preview and typing boundaries."""
 from copy import deepcopy
 from unittest.mock import patch
-from support import Fixture, ready
+from support import Fixture, ready, format2_only
 
 
 class WriteReview(Fixture):
@@ -18,6 +18,7 @@ class WriteReview(Fixture):
             finally:
                 path.write_bytes(original)
 
+    @format2_only('format2-transaction')
     def test_typing_hint_survives_empty_atomic_documents_during_rollback(self):
         with self.client(worker=False) as client:
             for relative in ('data/accounts.json', 'ledger.json'):
@@ -33,11 +34,12 @@ class WriteReview(Fixture):
 
     def test_typing_interpretation_neither_loads_the_store_nor_takes_a_writer_lock(self):
         with self.client(worker=False) as client:
-            with patch('store.load', side_effect=ValueError('Temporary cross-document rule link')), patch('app.ledger_lock', side_effect=AssertionError('Typing must not acquire the exclusive lock')):
+            with patch('add_intake.load', side_effect=ValueError('Temporary cross-document rule link')), patch('app.ledger_lock', side_effect=AssertionError('Typing must not acquire the exclusive lock')):
                 response = client.post('/api/add/interpret', json={'text':'bank statement October'})
             self.assertEqual(response.status_code, 200, response.text)
             self.assertEqual(response.json()['kind'], 'statement')
 
+    @format2_only('r2-add')
     def test_public_hand_preview_translates_store_cross_field_cost_refusals(self):
         with self.client(worker=False) as client:
             identity=self.create(client);self.save(client,identity);url='/api/drafts/'+identity

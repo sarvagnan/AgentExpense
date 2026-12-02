@@ -301,6 +301,13 @@ For per-test wall timings, run
 explicit `/tmp` JSON path with `make test-server`). The runner still discovers
 the complete unittest suite and preserves its normal failure/skip reporting;
 `{persona}` is replaced with the selected ledger directory's name.
+The server runner limits each test and fixture phase to 3,600 seconds of wall time.
+Some integration cases run full ledger verification multiple times.
+Set `EXPENSES_TEST_TIMEOUT` to a positive integer in seconds to override that limit.
+A timeout reports the stalled test and its thread stacks, stops that worker's
+process group, and runs the remaining tests in a fresh worker. A fixture timeout
+counts the remaining tests in that batch under one error. Shutdown after a batch
+has at most 30 seconds, subject to the configured limit.
 
 The daily price job holds the shared lock through its update, `make verify-data`
 and partial jj commit. The running server refreshes dashboard data after the

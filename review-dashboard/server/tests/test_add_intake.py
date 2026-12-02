@@ -45,11 +45,12 @@ class AddIntake(Fixture):
     def test_word_interpretation_reads_atomic_documents_during_a_writer(self):
         from transactions import ledger_lock as real_lock
         with self.client(worker=False) as client, ThreadPoolExecutor(max_workers=1) as pool:
-            with real_lock(self.ledger), patch('store.load', side_effect=ValueError('Temporary rule link during a multi-document write')):
+            with real_lock(self.ledger), patch('add_intake.load', side_effect=ValueError('Temporary rule link during a multi-document write')):
                 response=pool.submit(client.post, '/api/add/interpret', json=dict(text='everyday October')).result(5)
                 self.assertEqual(response.status_code,200,response.text)
                 self.assertEqual(response.json()['kind'],'statement')
 
+    @format2_only('r6-statements')
     def test_csv_recognition_and_continue_are_separate_and_idempotent(self):
         with self.client(worker=False) as client:
             identity,files=self.attach(client,'everyday January',[('Export.csv',CSV,'text/csv')])
@@ -66,6 +67,7 @@ class AddIntake(Fixture):
             self.assertEqual(self.calls(),[])
             self.assertEqual(client.patch(f'/api/drafts/{identity}',json=dict(text='late edit')).status_code,409)
 
+    @format2_only('r6-statements')
     def test_workbook_extensions_use_registry_and_retain_mapping(self):
         import openpyxl, xlwt
         for extension in ('xlsx','xls'):
@@ -84,6 +86,7 @@ class AddIntake(Fixture):
                 preview=self.interpretation(client,identity)['files'][0]
                 self.assertEqual(preview['reader'],'generic-sheet');self.assertEqual(preview['account'],self.bank)
 
+    @format2_only('r6-statements')
     def test_tabular_files_cannot_be_routed_to_the_expense_agent(self):
         with self.client(worker=False) as client:
             identity,files=self.attach(client,'everyday January',[('Export.csv',CSV,'text/csv')])
@@ -94,6 +97,7 @@ class AddIntake(Fixture):
             self.assertEqual(client.get(f'/api/drafts/{identity}').json()['state'],'editing')
             self.assertEqual(self.calls(),[])
 
+    @format2_only('r6-statements')
     def test_csv_encoding_is_owned_by_the_configured_reader(self):
         data=load(self.ledger)[self.ledger/'data/accounts.json']
         data['accounts'][self.bank]['statement']['options']['encoding']='cp1252'
@@ -105,6 +109,7 @@ class AddIntake(Fixture):
             self.assertEqual(preview['account'],self.bank)
             self.assertEqual(preview['start'],'2026-01-01')
 
+    @format2_only('r6-statements')
     def test_ambiguous_pdf_has_two_explicit_choices(self):
         writer=PdfWriter();writer.add_blank_page(width=200,height=200);out=io.BytesIO();writer.write(out)
         with self.client(worker=False) as client:
@@ -114,6 +119,7 @@ class AddIntake(Fixture):
             for kind in ('statement','receipt'):
                 self.assertEqual(self.interpretation(client,identity,choices={fid:dict(kind=kind)})['files'][0]['kind'],kind)
 
+    @format2_only('r6-statements')
     def test_passwords_are_not_retained_or_echoed(self):
         writer=PdfWriter();writer.add_blank_page(width=200,height=200);writer.encrypt('fictional-secret');out=io.BytesIO();writer.write(out)
         with self.client(worker=False) as client:
@@ -129,6 +135,7 @@ class AddIntake(Fixture):
                 self.assertNotIn('fictional-secret',path.read_text());self.assertNotIn('incorrect',path.read_text())
             self.assertTrue(client.app.state.statements.folder(session['id']).joinpath('original.pdf').is_file())
 
+    @format2_only('r6-statements')
     def test_several_statements_plus_receipt_dispatch_separately_and_failure_is_local(self):
         with self.client(worker=False) as client:
             identity,_=self.attach(client,'lunch 12', [('One.csv',CSV,'text/csv'),('Bad.csv',b'Unmapped\nwrong\n','text/csv'),('Receipt.png',png(),'image/png')])
@@ -144,6 +151,7 @@ class AddIntake(Fixture):
             self.assertEqual(bad['state'],'couldnt_read');self.assertEqual(good['state'],'found')
             self.assertEqual(self.calls(),[])
 
+    @format2_only('r6-statements')
     def test_currency_mismatch_is_blocked_and_account_creation_is_only_staged(self):
         other=next(c for c in load(self.ledger)[self.ledger/'data/accounts.json']['commodities'] if c!=self.currency)
         data=load(self.ledger)[self.ledger/'data/accounts.json'];data['accounts'][self.bank]['statement']['options']['currency']=other;dump(self.ledger/'data/accounts.json',data)
@@ -156,6 +164,7 @@ class AddIntake(Fixture):
             self.assertFalse(staged['mismatch']);self.assertEqual(staged['new_account']['currency'],other)
             self.assertEqual(before,(self.ledger/'data/accounts.json').read_bytes())
 
+    @format2_only('r6-statements')
     def test_trash_and_continue_with_a_new_account_never_invert_locks(self):
         from currency_settings import create_account
         from ledger_lock import ledger_lock
@@ -201,6 +210,7 @@ class AddIntake(Fixture):
             again = client.post(f'/api/drafts/{identity}/continue', json=dict(choices=choices))
             self.assertEqual(again.json(), results['continue'].json())
 
+    @format2_only('r6-statements')
     def test_continue_revalidates_after_account_creation_and_reuses_the_stage_on_retry(self):
         from currency_settings import create_account
         self.checkpoint('Declare fictional account')
@@ -234,7 +244,7 @@ class AddIntake(Fixture):
                     for session in retried.json()['statements']:
                         client.app.state.statements.discard(session['id'])
 
-    @format2_only('unopened-action')
+    @format2_only('r2-add')
     def test_continue_names_saved_accounts_if_the_next_declaration_is_busy(self):
         from currency_settings import create_account
         from ledger_lock import LedgerLockTimeout

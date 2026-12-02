@@ -8,12 +8,13 @@ from threading import Event, Thread
 import time
 from unittest.mock import Mock, patch
 
-from support import Fixture
+from support import FORMAT3, Fixture
 import test_weekly_review_batch as batch_tests
 import audit
 from adapters.base import AdapterError, LookupTools, Result
 from drafts import Drafts
 from ledger_lock import ledger_lock
+from ledger_writer import NEEDS_WRITER
 from settings import APPLICATION
 from store import dump, read_json
 from worker import Worker
@@ -123,6 +124,10 @@ class WeeklyReviewTests(Fixture):
             status = client.get(url).json()
             self.assertEqual((status['enabled'], status['day'], status['enabled_on']), (True, 'Wednesday', '2026-11-24'))
             first = client.post(url, json=dict(action='start', request_id='2' * 32))
+            if FORMAT3:
+                self.assertEqual((first.status_code, first.json()['detail']), (409, NEEDS_WRITER))
+                self.assertIsNone(self.state(weekly))
+                return
             self.assertEqual(first.status_code, 200, first.text)
             self.assertEqual(client.post(url, json=dict(action='start', request_id='3' * 32)).json(), first.json())
             while weekly.tick():

@@ -4,7 +4,7 @@ import json
 from datetime import date, timedelta
 from unittest.mock import Mock, patch
 
-from support import Fixture, entry, png, posting
+from support import Fixture, entry, png, posting, format2_only
 import audit
 from adapters.base import Result
 from corrections import wire_entry
@@ -17,6 +17,7 @@ class WeeklyReviewFollowupTests(Fixture):
     add, clock, reviewer, run_batch, review_suggestions = (
         Decisions.add, Decisions.clock, Decisions.reviewer, Decisions.run_batch, Decisions.review_suggestions)
 
+    @format2_only('r7-review')
     def test_precedent_returns_owner_answers_and_readonly_period_checks(self):
         from audit_changes import identity
         from lookups import LookupStore
@@ -62,6 +63,7 @@ class WeeklyReviewFollowupTests(Fixture):
         self.assertIn('assertions', [r['check'] for r in report['mismatches'] if r['scope'] == 'outside_period'])
         self.assertEqual(self.bytes(), before)
 
+    @format2_only('r7-review')
     def test_review_followup_files_and_reply_are_scoped_and_durable(self):
         entry = test_review.ReviewTests.seed(self)[0]
         financial = self.ledger / 'data/expenses/2026.json'
@@ -170,6 +172,7 @@ class WeeklyReviewFollowupTests(Fixture):
                 self.assertEqual(sum(r['kind'] == 'review-message' and r['actor'] == 'reviewer'
                                      for r in audit.records(self.ledger)), 10)
 
+    @format2_only('r7-review')
     def test_review_attachment_rollback_retains_temporary_upload(self):
         from transactions import Transaction
         line = self.add()
@@ -184,6 +187,7 @@ class WeeklyReviewFollowupTests(Fixture):
             self.assertEqual(client.get(f'/api/drafts/{draft}').json()['state'], 'editing')
             self.assertEqual(client.post(url, json={'draft_id': draft}).status_code, 200)
 
+    @format2_only('r7-review')
     def test_review_answer_replay_completes_draft_left_open_by_a_hard_stop(self):
         import drafts as drafts_module
         line = self.add()
@@ -204,6 +208,7 @@ class WeeklyReviewFollowupTests(Fixture):
             self.assertTrue(replay.json()['replayed'])
             self.assertEqual(client.get(f'/api/drafts/{draft}').json()['state'], 'added')
 
+    @format2_only('r7-review')
     def test_review_followup_retry_keeps_reply_identity(self):
         line = self.add()
         issue = self.review_suggestions((line, {'kind': 'question-only'}))[line]['id']

@@ -5,7 +5,7 @@ import threading
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from support import Fixture
+from support import Fixture, format2_only
 import agent
 import ledger_check
 from ledger_check import LedgerCheck
@@ -34,6 +34,7 @@ class LedgerCheckRaces(Fixture):
                                  pause=SimpleNamespace(success=lambda: None, fail=lambda *args: None))
         return check, worker
 
+    @format2_only('r6-statements')
     def test_apply_cannot_miss_a_failure_between_blocked_and_pending(self):
         from test_ledger_check import LedgerCheckTests
         from drafts import Drafts
@@ -121,6 +122,7 @@ class LedgerCheckRaces(Fixture):
         with patch('agent.run',run):ledger_check.propose(worker,draft)
         current=self.drafts.get(draft['id']);self.assertTrue(current['discard_requested']);self.assertEqual(current['state'],'question')
 
+    @format2_only('r4-retention')
     def test_pass_after_three_timeouts_refuses_retry_and_allows_discard(self):
         check, worker = self.proposal()
         draft = check.fix(self.drafts, worker)

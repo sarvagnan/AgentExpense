@@ -119,9 +119,7 @@ def rename_format3(settings, name, trimmed):
                          setup=dict(change_id='', canonical_manifest=True)),
             lambda: dict(time=stamp(), actor='user', operation_id=operation, audit_id=secrets.token_hex(16)),
             key=operation)
-        from save_timing import step
-        with step('commit'):
-            return save()
+        return save()
 
 
 def update_weekly_review(settings, enabled, day, operation_id, today):
@@ -188,8 +186,6 @@ def update_settings_format3(settings, get_changes, result, description, operatio
     from audit import stamp
     from format3_server import after_commit
     from ledger_writer import LedgerWriter
-    from save_timing import step
-
     if operation_id and (not isinstance(operation_id, str) or not re.fullmatch(r'[0-9a-f]{32}', operation_id)):
         raise ValueError('Invalid settings record identity')
     operation = operation_id or secrets.token_hex(16)
@@ -206,8 +202,7 @@ def update_settings_format3(settings, get_changes, result, description, operatio
             'setup', dict(action='commit_settings', description=description, result=result, documents=documents),
             lambda: dict(versions=session.versions('ledger'), documents=session.documents(*documents)),
             lambda: change_context('user', stamp(), operation), key=key)
-        with step('commit'):
-            return save()
+        return save()
 
 
 def _update_settings(settings, get_changes, result, description, operation_id, request_hash, plan, check_unchanged):

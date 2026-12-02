@@ -102,6 +102,7 @@ def operation(name, *, queued_at=None, queue=None):
         except (TypeError, ValueError):
             pass
     token = _current.set(timing)
+    commit_token = step_timings.commit_observer.set(native_commit)
     outcome = 'ok'
     try:
         yield timing
@@ -109,6 +110,7 @@ def operation(name, *, queued_at=None, queue=None):
         outcome = 'error'
         raise
     finally:
+        step_timings.commit_observer.reset(commit_token)
         _current.reset(token)
         if 'commit' in timing.steps:
             payload = timing.line(outcome)
@@ -125,6 +127,16 @@ def record(step, seconds):
     timing = _current.get()
     if timing is not None:
         timing.add(step, seconds)
+
+
+def native_commit(started, fresh):
+    """Record a native receipt before publication and other response work."""
+    if timing := _current.get():
+        at = time.perf_counter()
+        timing.commit_start = started
+        timing.add('commit', at - started)
+        if fresh:
+            timing.committed = at - timing.start
 
 
 @contextmanager

@@ -70,6 +70,7 @@ class CorrectionTests(Fixture):
         self.assertFalse(tx.journal.exists())
         self.assertIn('Draft: '+operation, self.jj('log', '-r', 'main', '--no-graph', '-T', 'description'))
 
+    @format2_only('r3-corrections')
     def test_reload_can_reclaim_with_the_token_kept_before_a_lost_claim_reply(self):
         e=self.seed()
         with self.client(worker=False) as client:
@@ -82,6 +83,7 @@ class CorrectionTests(Fixture):
             self.assertEqual(second.status_code,200,second.text)
             self.assertEqual(second.json()['claim_token'],token)
 
+    @format2_only('r3-corrections')
     def test_new_editor_rotates_claim_and_obsolete_or_foreign_writes_are_refused(self):
         e=self.seed()
         with self.client(worker=False) as client:
@@ -102,6 +104,7 @@ class CorrectionTests(Fixture):
             self.assertEqual(client.post(url+'/release',json={'claim_token':'c'*64}).status_code,200)
             self.assertEqual(client.post(url+'/claim',json={'claim_token':'e'*64,'previous_token':'d'*64}).status_code,200)
 
+    @format2_only('r3-corrections')
     def test_cancel_refuses_a_save_already_accepted_by_the_fifo(self):
         import threading
         from concurrent.futures import ThreadPoolExecutor
@@ -123,6 +126,7 @@ class CorrectionTests(Fixture):
                 finally:release.set()
                 self.assertEqual(saving.result().status_code,409)
 
+    @format2_only('format2-transaction')
     def test_cancel_waits_for_an_applying_save_then_refuses_its_committed_draft(self):
         import threading
         from concurrent.futures import ThreadPoolExecutor, TimeoutError
@@ -144,6 +148,7 @@ class CorrectionTests(Fixture):
                 self.assertEqual(cancelling.result(timeout=120).status_code,409)
                 self.assertEqual(drafts.get(d['id'])['state'],'added')
 
+    @format2_only('r3-corrections')
     def test_correction_after_cancel_reports_a_plain_conflict(self):
         e=self.seed()
         with self.client(worker=False) as client:
@@ -155,6 +160,7 @@ class CorrectionTests(Fixture):
             self.assertEqual(response.status_code,409,response.text)
             self.assertIn('cancelled',response.text)
 
+    @format2_only('r4-retention')
     def test_fix_discard_restore_keeps_agent_proposal_separate_from_owner_edits(self):
         e=self.seed();drafts=Drafts(self.ledger);d=open_form(self.settings,drafts,e['id'])
         d['ledger_fix']=dict(state='ready',title='Fictional check',summary='Proposed correction')
@@ -185,6 +191,7 @@ class CorrectionTests(Fixture):
                 self.assertEqual(response.status_code,200,response.text)
                 self.assertTrue({d['id'],old['id']} <= {r['id'] for r in response.json()})
 
+    @format2_only('r3-corrections')
     def test_cancel_reclaims_an_expired_edit_and_actually_discards_its_changes(self):
         e=self.seed();drafts=Drafts(self.ledger)
         with self.client(worker=False) as client:
@@ -202,6 +209,7 @@ class CorrectionTests(Fixture):
                         kept=drafts.get(d['id']);self.assertEqual(kept['hand_form'],claim['form']);self.assertNotIn('claim',kept)
                     else:self.assertFalse(drafts.folder(d['id']).exists())
 
+    @format2_only('r3-corrections')
     def test_cancel_refuses_another_live_editor_without_touching_its_form(self):
         e=self.seed()
         with self.client(worker=False) as client:
@@ -212,6 +220,7 @@ class CorrectionTests(Fixture):
             self.assertEqual(response.status_code,409,response.text);self.assertIn('Another editor',response.text)
             self.assertEqual(Drafts(self.ledger).get(d['id'])['claim']['token'],'b'*64)
 
+    @format2_only('r3-corrections')
     def test_startup_clears_uncommitted_save_marker_and_completes_a_committed_one(self):
         e=self.seed();drafts=Drafts(self.ledger)
         pending=open_form(self.settings,drafts,e['id']);pending['correction_save']=secrets.token_hex(16);drafts.put(pending)
@@ -228,6 +237,7 @@ class CorrectionTests(Fixture):
             self.assertEqual(client.post('/api/drafts/'+pending['id']+'/cancel-edit',json={'claim_token':token}).status_code,200)
             self.assertEqual(records(self.ledger),audit);self.assertEqual(self.jj('log','-r','@-','--no-graph','-T','commit_id'),commit)
 
+    @format2_only('r3-corrections')
     def test_imported_correction_without_result_is_history_during_recovery_and_replay(self):
         from rules_service import digest
 
@@ -257,6 +267,7 @@ class CorrectionTests(Fixture):
                 self.save(entry, body, operation)
         self.assertTrue(clean(self.ledger))
 
+    @format2_only('format2-transaction')
     def test_startup_keeps_an_unsettled_correction_marker_without_blocking_other_requests(self):
         class Crash(BaseException):pass
         e=self.seed();drafts=Drafts(self.ledger);blocked=open_form(self.settings,drafts,e['id']);op=secrets.token_hex(16)
@@ -285,6 +296,7 @@ class CorrectionTests(Fixture):
                 self.assertEqual(self.jj('log','-r','@-','--no-graph','-T','commit_id'),before)
         self.assertTrue(any(op in message and 'later human changes' in message for message in logs.output),logs.output)
 
+    @format2_only('format2-transaction')
     def test_startup_leaves_an_unreadable_recovery_record_isolated(self):
         e=self.seed();drafts=Drafts(self.ledger);blocked=open_form(self.settings,drafts,e['id']);op=secrets.token_hex(16)
         blocked['correction_save']=op;drafts.put(blocked)
@@ -298,6 +310,7 @@ class CorrectionTests(Fixture):
                 self.assertNotIn('correction_save',drafts.get(healthy['id']))
         self.assertTrue(any(op in message for message in logs.output),logs.output)
 
+    @format2_only('r3-corrections')
     def test_a_timed_out_fix_can_be_checked_saved_once_and_replayed(self):
         e=self.seed();drafts=Drafts(self.ledger);draft=open_form(self.settings,drafts,e['id'])
         draft.update(state='failed',ledger_fix=dict(state='failed',entry_id=e['id'],title='Fictional fix',message='The agent timed out'))
@@ -324,6 +337,7 @@ class CorrectionTests(Fixture):
             refused=client.post('/api/entries/'+e['id']+'/corrections/'+secrets.token_hex(16),json=forbidden)
             self.assertEqual(refused.status_code,409,refused.text);self.assertIn('This correction draft cannot be used',refused.text)
 
+    @format2_only('r3-corrections')
     def test_retry_requires_confirmation_before_replacing_kept_fix_edits(self):
         e=self.seed();drafts=Drafts(self.ledger);d=open_form(self.settings,drafts,e['id'])
         d.update(state='failed',ledger_fix=dict(state='failed',title='Fictional fix'));drafts.put(d)
@@ -343,6 +357,7 @@ class CorrectionTests(Fixture):
             queued=drafts.get(d['id']);self.assertEqual(queued['state'],'queued');self.assertEqual(queued['hand_form'],claim['form'])
             self.assertEqual(queued['correction']['sources'],e['evidence']);self.assertEqual(queued['correction']['reason'],'')
 
+    @format2_only('r4-retention')
     def test_queue_discard_and_claim_refuse_a_save_in_progress(self):
         e=self.seed();drafts=Drafts(self.ledger)
         with self.client(worker=False) as client:
@@ -354,7 +369,7 @@ class CorrectionTests(Fixture):
                         refused=client.request(method,path,json=body);self.assertEqual(refused.status_code,409,refused.text);self.assertIn('Save',refused.text)
             claim=client.post(url+'/claim',json={});self.assertEqual(claim.status_code,409,claim.text);self.assertIn('Save',claim.text)
 
-    @format2_only('unopened-action')
+    @format2_only('r4-retention')
     def test_discard_keeps_queued_fix_claim_until_its_skip_marker_is_recorded(self):
         from ledger_lock import LedgerLockTimeout
         e=self.seed();drafts=Drafts(self.ledger);d=open_form(self.settings,drafts,e['id'])
@@ -378,6 +393,7 @@ class CorrectionTests(Fixture):
             saved=drafts.get(d['id'],include_discarded=True);self.assertTrue(saved['trashed_at'])
             self.assertFalse({'claim','account_consent','hand_checks'} & saved.keys())
 
+    @format2_only('r3-corrections')
     def test_cancel_removes_temporary_edit_without_commit_trash_or_audit(self):
         e=self.seed()
         with self.client(worker=False) as client:
@@ -393,6 +409,7 @@ class CorrectionTests(Fixture):
             self.assertEqual(records(self.ledger),audit)
             self.assertEqual(self.jj('log','-r','@-','--no-graph','-T','commit_id'),before)
 
+    @format2_only('r3-corrections')
     def test_cancel_fix_preserves_proposal_and_releases_claim(self):
         e=self.seed();draft=open_form(self.settings,Drafts(self.ledger),e['id'])
         draft['ledger_fix']=dict(state='ready',title='Fictional check',summary='Proposed correction')
@@ -474,6 +491,7 @@ class CorrectionTests(Fixture):
         run=subprocess.run(command,text=True,capture_output=True,env={**__import__('os').environ,'LEDGER_DIR':str(self.ledger)})
         self.assertEqual(run.returncode,0,run.stderr);self.assertEqual(records(self.ledger)[-1]['actor'],'user')
 
+    @format2_only('r3-corrections')
     def test_http_form_claim_checks_attachments_and_save(self):
         e=self.seed()
         with self.client(worker=False) as client:
@@ -491,6 +509,7 @@ class CorrectionTests(Fixture):
             result=client.post(f'/api/entries/{e["id"]}/corrections/{secrets.token_hex(16)}',json=body);self.assertEqual(result.status_code,200,result.text)
             self.assertEqual(len(entries(load(self.ledger))[0]['evidence']),2)
 
+    @format2_only('r3-corrections')
     def test_typed_date_declines_monotonic_and_no_rule_effects(self):
         e=self.seed(rule=True,evidence=False);rule=load(self.ledger)[self.ledger/'data/forecast.json'][0]
         with self.client(worker=False) as client:
@@ -694,6 +713,7 @@ class ReceiptTests(Fixture):
                 self.assertEqual(answer['date'], '2026-03-07')
                 self.assertEqual(answer['payment_datetime'], timestamp)
 
+    @format2_only('r3-corrections')
     def test_receipt_choice_asks_again_after_edit_and_corrects_the_current_entry(self):
         entry = self.seed()
         _, draft, _ = self.receipt(entry, amount='120.00')
@@ -809,6 +829,7 @@ class ReceiptTests(Fixture):
         self.assertEqual(choose(self.settings, drafts, draft, 'use')['receipt_reading']['state'], 'done')
         self.assertEqual(entries(load(self.ledger))[0]['postings'], entry['postings'])
 
+    @format2_only('r3-corrections')
     def test_active_receipt_cannot_be_discarded_and_missing_record_keeps_worker_alive(self):
         import threading
         e=self.seed()

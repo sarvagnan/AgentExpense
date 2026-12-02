@@ -4,7 +4,7 @@ from decimal import Decimal
 import json
 import secrets
 from unittest.mock import patch
-from support import Fixture, entry as store_entry, posting
+from support import Fixture, entry as store_entry, posting, format2_only
 from test_rules import payment_rule
 from store import load,dump,entries,read_json,validate
 from audit import records
@@ -48,6 +48,7 @@ class VaryingTests(Fixture):
         self.assertEqual(changed['rule']['status'],'kept');self.assertEqual(self.rule()['postings'][0]['amount'],'130.00')
         self.assertEqual(records(self.ledger)[-1]['rule_changes'][0]['after']['postings'][0]['amount'],'130.00')
 
+    @format2_only('r5-rules')
     def test_bill_save_retry_remove_and_no_expense_or_undo(self):
         r=self.seed()
         with self.client(worker=False) as client:
@@ -94,6 +95,7 @@ class VaryingTests(Fixture):
         with self.assertRaisesRegex(ValueError,'two-posting'):validate(docs,self.ledger)
         self.assertEqual(self.bytes(),before)
 
+    @format2_only('r5-rules')
     def test_bill_retry_after_completion_receipt_loss_and_after_payment(self):
         r=self.seed()
         with self.client(worker=False) as client:
@@ -104,6 +106,7 @@ class VaryingTests(Fixture):
             again=client.post(f'/api/drafts/{identity}/bill',json=body);self.assertEqual(again.status_code,200,again.text);self.assertEqual(len(records(self.ledger)),count);self.assertIsNone(self.rule()['bill'])
             changed=client.post(f'/api/drafts/{identity}/bill',json={**body,'amount':'126.00'});self.assertEqual(changed.status_code,409)
 
+    @format2_only('r5-rules')
     def test_fifo_bill_waits_for_clean_ledger_and_runs_while_agent_is_paused(self):
         r=self.seed()
         with self.client() as client:
@@ -115,6 +118,7 @@ class VaryingTests(Fixture):
             with ledger_lock(self.ledger):self.checkpoint('Finish fictional unrelated work')
             done=self.wait(client,identity,'added');self.assertEqual(done['result']['outcome'],'bill');self.assertEqual(done['queued_at'],position);self.assertEqual(self.calls(),[]);self.assertTrue(clean(self.ledger))
 
+    @format2_only('r5-rules')
     def test_bill_operation_survives_crash_after_commit_and_recovers_without_duplicate(self):
         r=self.seed()
         with self.client(worker=False) as client:

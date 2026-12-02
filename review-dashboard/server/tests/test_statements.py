@@ -15,7 +15,7 @@ import threading
 import time
 from unittest.mock import patch
 from pypdf import PdfReader, PdfWriter
-from support import Fixture, APPLICATION, ready, meta, entry as store_entry, posting
+from support import Fixture, ready, meta, entry as store_entry, posting, format2_only
 from statements import Statements, StatementTransaction
 from statement_pdf import parse_text
 from statement_fixtures import TEXT, statement_pdf, statement_answer
@@ -107,6 +107,7 @@ class StatementTests(Fixture):
                          ('foreign_currency', entry['id'], False, FOREIGN_CLEAR))
         self.assertEqual(item['conversion'], dict(old='119.00', billed='120.00'))
 
+    @format2_only('r6-statements')
     def test_pending_old_checklist_replans_on_start_or_open_with_choices_kept(self):
         from contextlib import redirect_stdout
         from statement_rules import rehearsal
@@ -162,6 +163,7 @@ class StatementTests(Fixture):
         sessions.decide(s['id'], credit['serial'], dict(action='account', account='Assets:Cash'))
         return sessions, s, documents, year, entry, statement
 
+    @format2_only('r6-statements')
     def test_pending_checklist_replans_against_a_changed_ledger_keeping_choices_that_still_fit(self):
         from store import dump
         from statements import fingerprint
@@ -184,6 +186,7 @@ class StatementTests(Fixture):
         sessions.decide(s['id'], credit['serial'], dict(action='pending'))
         self.assertNotIn('replanned', sessions.get(s['id']))
 
+    @format2_only('r6-statements')
     def test_stale_apply_failure_rebuilds_instead_of_asking_for_the_file_again(self):
         from store import dump
         sessions, s, documents, year, entry, statement = self.pending_after_choices()
@@ -200,6 +203,7 @@ class StatementTests(Fixture):
         self.assertEqual([i['decision'] for i in updated['plan']['items']],
                          [dict(action='match', entry_id='c'*16), dict(action='account', account='Assets:Cash')])
 
+    @format2_only('r6-statements')
     def test_apply_refuses_once_when_the_checklist_was_rebuilt(self):
         from store import dump
         sessions, s, documents, year, entry, statement = self.pending_after_choices()
@@ -211,6 +215,7 @@ class StatementTests(Fixture):
             self.assertIn('checklist was rebuilt', refused.json()['detail'])
             self.assertEqual(client.post(f"/api/statements/{s['id']}/apply").status_code, 202)
 
+    @format2_only('r6-statements')
     def test_a_checklist_that_cannot_be_rebuilt_is_kept_and_not_retried_on_every_poll(self):
         from store import dump
         sessions, s, documents, year, entry, statement = self.pending_after_choices()
@@ -225,6 +230,7 @@ class StatementTests(Fixture):
         self.assertEqual((kept['plan'], kept['fingerprint'], kept['state']), (before['plan'], before['fingerprint'], 'review'))
         self.assertNotIn('replanned', kept)
 
+    @format2_only('r6-statements')
     def test_replan_finds_the_statement_already_filed(self):
         from store import dump
         sessions, s, documents, year, entry, statement = self.pending_after_choices()
@@ -324,6 +330,7 @@ class StatementTests(Fixture):
         self.assertEqual(added['postings'][1]['amount'],'-900.00')
         self.assertTrue(clean(self.ledger))
 
+    @format2_only('r6-statements')
     def test_agent_statement_answer_preserves_file_for_handover(self):
         writer=PdfWriter();writer.add_blank_page(width=100,height=100);output=io.BytesIO();writer.write(output)
         answer=ready();answer.update(status='not_expense',entry=None,explanation='This is a card statement, not one expense.')
@@ -360,6 +367,7 @@ class StatementTests(Fixture):
         sessions.queue_apply(identity)
         return identity, pdf
 
+    @format2_only('format2-transaction')
     def test_card_apply_receipt_survives_journal_cleanup_failure(self):
         self.setup_card()
         before = self.jj('log', '-r', 'main', '--no-graph', '-T', 'commit_id')

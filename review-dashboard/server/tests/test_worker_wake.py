@@ -8,7 +8,7 @@ import threading
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
-from support import FORMAT3, Fixture, ready
+from support import FORMAT3, Fixture, ready, format2_only
 from drafts import Drafts
 from worker import Worker
 from statements import Statements
@@ -16,6 +16,7 @@ from app import create_app
 
 
 class WorkerWakeTests(Fixture):
+    @format2_only('r2-add')
     def test_pause_and_claim_expiry_resume_queued_work_when_the_deadline_fires(self):
         from support import ready
         for kind, expected in [('pause',5),('claim',3),('claim-at-inspection',0)]:

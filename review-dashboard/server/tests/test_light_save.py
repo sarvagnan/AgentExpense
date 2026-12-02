@@ -1,4 +1,5 @@
 """Held-work tests for the shared commit worker, indexes and background publication."""
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 import json
 import os
@@ -9,7 +10,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from support import Fixture
+from support import FORMAT3, Fixture, format2_only
 from ledger_lock import ledger_lock
 from store import load, dump, read_json
 import strict_check
@@ -19,15 +20,47 @@ class LightSaveTests(Fixture):
     def test_snapshot_failure_keeps_commit_visible_and_can_retry(self):
         with self.client(worker=False) as client:
             job = self.idle(client)
-            with patch.object(job, 'prepare', side_effect=OSError('injected snapshot failure')):
-                result = client.post('/api/settings/name', json={'name':'Saved despite build failure'})
-            self.assertEqual(result.status_code, 200)
-            self.assertTrue(result.json()['data_stale'])
-            self.assertIn('snapshot failure', result.json()['refresh_error'])
-            self.assertEqual(read_json(self.ledger/'ledger.json')['name'], 'Saved despite build failure')
-            self.assertEqual(client.post('/api/data-refresh').status_code, 200)
-            self.idle(client)
+            stages = ('snapshot', 'serve_requests') if FORMAT3 else ('snapshot',)
+            for stage in stages:
+                with self.subTest(stage=stage):
+                    self.check_refresh_failure(client, job, stage)
 
+    def check_refresh_failure(self, client, job, stage):
+        release, waiting = threading.Event(), threading.Event()
+        error = f'injected {stage} failure'
+        name = f'Saved despite {stage} failure'
+
+        def fail(**kwargs):
+            if FORMAT3:
+                self.assertTrue(release.wait(10))
+            raise OSError(error)
+
+        with patch.object(job, stage, side_effect=fail):
+            result = client.post('/api/settings/name', json={'name': name})
+            if FORMAT3:
+                wait = job.condition.wait
+
+                def observed_wait(timeout=None):
+                    waiting.set()
+                    return wait(timeout)
+
+                with patch.object(job.condition, 'wait', observed_wait), ThreadPoolExecutor(1) as pool:
+                    settled = pool.submit(job.wait_idle, 10)
+                    try:
+                        self.assertTrue(waiting.wait(5))
+                    finally:
+                        release.set()
+                    self.assertTrue(settled.result(3))
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertTrue(result.json()['data_stale'])
+        if not FORMAT3:
+            self.assertIn(error, result.json()['refresh_error'])
+        self.assertIn(error, job.status()['refresh_error'])
+        self.assertEqual(read_json(self.view/'ledger.json')['name'], name)
+        self.assertEqual(client.post('/api/data-refresh').status_code, 200)
+        self.idle(client)
+
+    @format2_only('format2-transaction')
     def test_receipt_failure_after_commit_never_publishes_the_rolled_back_data(self):
         from currency_settings import SettingsRecords
         original = SettingsRecords.put
@@ -51,6 +84,7 @@ class LightSaveTests(Fixture):
             self.assertFalse(job.status()['data_stale'])
             self.assertIs(saves.index, index)
 
+    @format2_only('format2-transaction')
     def test_running_builder_and_older_refresh_cannot_authorize_a_failed_receipt(self):
         from currency_settings import SettingsRecords
         from transactions import refresh
@@ -109,9 +143,32 @@ class LightSaveTests(Fixture):
         drafts = client.app.state.drafts
         draft = drafts.create('Fictional audit-only outcome')
         draft['saved_at'] = draft['created_at']
-        with ledger_lock(self.ledger) as fd:
-            self.assertTrue(clean(self.ledger))
-            OutcomeTransaction(self.settings, drafts, draft, draft_event(draft, 'not_expense')).apply_record(fd)
+        record = draft_event(draft, 'not_expense')
+        if FORMAT3:
+            from audit import audit_path, line_bytes
+
+            path = audit_path(self.ledger, record)
+            self.freeze(0o644)
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with path.open('ab') as stream:
+                    stream.write(line_bytes(record))
+                self.checkpoint('Seed an audit-only SQLite change')
+            finally:
+                self.freeze(0)
+        else:
+            with ledger_lock(self.ledger) as fd:
+                self.assertTrue(clean(self.ledger))
+                OutcomeTransaction(self.settings, drafts, draft, record).apply_record(fd)
+        revision = self.head()
+        job = client.app.state.data_refresh
+        if FORMAT3:
+            job.request(revision, day=job.today())
+        with job.condition:
+            self.assertTrue(job.condition.wait_for(
+                lambda: job.pending and job.pending['eligible'] and job.pending['commit'] == revision, 10),
+                f'No queued refresh for audit revision {revision}')
+        return revision
 
     def test_day_invalidation_survives_an_audit_only_save_superseding_its_build(self):
         import gzip
@@ -128,13 +185,13 @@ class LightSaveTests(Fixture):
             with patch.dict(os.environ, {'DASHBOARD_TODAY':'2026-11-02'}):
                 try:
                     with ledger_lock(self.ledger):
-                        job.prepare(force=True)
-                        job.activate(job.committed(job.ready))
+                        job.prepare_current(force=True)
                     self.assertTrue(entered.wait(10))
-                    self.audit_only_save(client)
+                    revision = self.audit_only_save(client)
                 finally:
                     release.set()
                 self.idle(client)
+                self.assertEqual(job.status()['ready'], revision)
                 value = client.get(f'/api/data/{job.generation}/dashboard.json.gz')
                 self.assertEqual(json.loads(gzip.decompress(value.content))['meta']['today'], '2026-11-02')
                 provenance = json.loads((job.folder/job.generation/'provenance.json').read_text())
@@ -163,10 +220,11 @@ class LightSaveTests(Fixture):
         with TestClient(app) as client:
             try:
                 self.assertTrue(entered.wait(10))
-                self.audit_only_save(client)
+                revision = self.audit_only_save(client)
             finally:
                 release.set()
             self.idle(client)
+            self.assertEqual(job.status()['ready'], revision)
             value = client.get(f'/api/data/{job.generation}/dashboard.json.gz')
             self.assertEqual(json.loads(gzip.decompress(value.content))['meta'].get('reviewBuilderFixture'), 'updated')
             provenance = json.loads((job.folder/job.generation/'provenance.json').read_text())
@@ -281,10 +339,12 @@ class LightSaveTests(Fixture):
                 with patch(target,replacement):
                     response = client.post('/api/settings/name',json={'name':'Committed despite refresh I/O failure'})
                     self.assertEqual(response.status_code,200,response.text)
-                    job.thread.join(10)
-                    self.assertFalse(job.thread.is_alive())
+                    self.assertTrue(job.wait_idle(10))
+                    if thread := job.thread:
+                        thread.join(10)
+                        self.assertFalse(thread.is_alive())
                     self.assertFalse(job.running,'A dead builder retained the running flag')
-                self.assertEqual(read_json(self.ledger/'ledger.json')['name'],'Committed despite refresh I/O failure')
+                self.assertEqual(read_json(self.view/'ledger.json')['name'],'Committed despite refresh I/O failure')
                 job.runner = original_runner
                 self.assertEqual(client.post('/api/data-refresh').status_code,200)
                 self.idle(client)
@@ -298,8 +358,9 @@ class LightSaveTests(Fixture):
                 return start(thread)
             with patch('threading.Thread.start',fail):
                 response = client.post('/api/settings/name',json={'name':'Receipted before thread failure'})
+                self.assertTrue(job.wait_idle(10))
             self.assertEqual(response.status_code,200,response.text)
-            self.assertEqual(read_json(self.ledger/'ledger.json')['name'],'Receipted before thread failure')
+            self.assertEqual(read_json(self.view/'ledger.json')['name'],'Receipted before thread failure')
             self.assertFalse(job.running)
             self.assertIn('thread start failure',job.status()['refresh_error'])
             self.assertEqual(client.post('/api/data-refresh').status_code,200)
@@ -324,8 +385,10 @@ class LightSaveTests(Fixture):
 
     def test_unexpected_refresh_startup_errors_keep_the_server_available_and_retryable(self):
         import shutil
+        from data_refresh import DataRefresh
         output, copy, read = subprocess.check_output, shutil.copyfile, Path.read_bytes
-        for boundary in ('jj','snapshot','builder-identity'):
+        snapshot = DataRefresh.snapshot
+        for boundary in (('snapshot', 'builder-identity') if FORMAT3 else ('jj','snapshot','builder-identity')):
             with self.subTest(boundary=boundary):
                 record = self.ledger/'drafts/data-refresh.json'
                 if record.exists():
@@ -344,9 +407,15 @@ class LightSaveTests(Fixture):
                     if active[0] and boundary == 'builder-identity' and path == self.application/'review-dashboard/scripts/build-dashboard-data.mjs':
                         raise OSError('injected startup builder-identity failure')
                     return read(path,*args,**kwargs)
-                with patch('subprocess.check_output',failed_output), patch('shutil.copyfile',failed_copy), patch('pathlib.Path.read_bytes',failed_read):
+                def failed_snapshot(job, *, active=active, boundary=boundary, **kwargs):
+                    if FORMAT3 and active[0] and boundary == 'snapshot':
+                        raise OSError('injected startup snapshot failure')
+                    return snapshot(job, **kwargs)
+                with (patch('subprocess.check_output',failed_output), patch('shutil.copyfile',failed_copy),
+                      patch('pathlib.Path.read_bytes',failed_read), patch.object(DataRefresh, 'snapshot', failed_snapshot)):
                     with self.client(worker=False) as client:
                         self.assertEqual(client.get('/api/health').status_code,200)
+                        self.assertTrue(client.app.state.data_refresh.wait_idle(10))
                         status = client.get('/api/data-status').json()
                         self.assertTrue(status['data_stale'])
                         self.assertIn('injected startup '+boundary+' failure',status['refresh_error'])
@@ -354,6 +423,7 @@ class LightSaveTests(Fixture):
                         self.assertEqual(client.post('/api/data-refresh').status_code,200)
                         self.idle(client)
 
+    @format2_only('format2-transaction')
     def test_outside_commit_is_noticed_and_failed_verification_retains_the_index(self):
         with self.client(worker=False) as client:
             self.idle(client)
@@ -414,7 +484,8 @@ class LightSaveTests(Fixture):
                     self.assertEqual(result.status_code, 200, result.text)
                 latest = result.json()['commit_id']
                 self.assertEqual(len(seen), 1)
-                self.assertEqual(job.pending['commit'], latest)
+                with job.condition:
+                    self.assertTrue(job.condition.wait_for(lambda: (job.pending or {}).get('commit') == latest, 10))
                 self.assertTrue(json.loads(job.record.read_text())['stale'])
                 old = job.generation
                 self.assertEqual(client.get('/api/data-status').json()['generation'], old)
@@ -446,6 +517,7 @@ class LightSaveTests(Fixture):
             self.idle(client)
             self.assertNotEqual(job.generation, previous)
 
+    @format2_only('format2-transaction')
     def test_refresh_refuses_large_untracked_store_input_before_snapshotting(self):
         with self.client(worker=False) as client:
             job=self.idle(client);generation=job.generation

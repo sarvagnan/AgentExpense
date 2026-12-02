@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 import zoneinfo
 
-from support import Fixture, ready
+from support import Fixture, ready, format2_only
 from agent import prompt_for
 from draft_time import client_context, saved_local, server_zone
 from transactions import message_for, to_store
@@ -20,7 +20,15 @@ from test_agent import pdf_bytes
 
 
 class ContextTests(unittest.TestCase):
+    @format2_only('r2-add')
     def test_browser_zone_alias_with_canonical_only_system_data(self):
+        self.check_browser_alias('check_draft_requests')
+
+    @format2_only('r6-statements')
+    def test_statement_zone_alias_with_canonical_only_system_data(self):
+        self.check_browser_alias('check_statement_requests')
+
+    def check_browser_alias(self, method):
         with tempfile.TemporaryDirectory() as folder:
             canonical = Path('Asia/Kolkata')
             source = next(Path(path) / canonical for path in zoneinfo.TZPATH
@@ -28,7 +36,7 @@ class ContextTests(unittest.TestCase):
             (Path(folder) / canonical.parent).mkdir()
             shutil.copyfile(source, Path(folder) / canonical)
             run = subprocess.run(
-                [sys.executable, '-m', 'unittest', 'test_draft_time.AliasRequests.check_browser_requests'],
+                [sys.executable, '-m', 'unittest', 'test_draft_time.AliasRequests.' + method],
                 cwd=Path(__file__).parent, env={**os.environ, 'PYTHONTZPATH': folder, 'TZ': str(canonical)},
                 capture_output=True, text=True,
             )
@@ -64,6 +72,7 @@ class ContextTests(unittest.TestCase):
 
 
 class DraftTimeTests(Fixture):
+    @format2_only('r2-add')
     def test_editing_draft_create_and_autosave_record_valid_browser_context(self):
         original = dict(client_time='2000-01-01T23:30:00+01:00', client_zone='Europe/Paris')
         updated = dict(client_time='2000-01-02T00:30:00-05:00', client_zone='America/Chicago')
@@ -81,6 +90,7 @@ class DraftTimeTests(Fixture):
             self.assertEqual(client.post('/api/drafts', json={**original, 'client_zone':'Invalid/Zone'}).status_code, 422)
             self.assertEqual(len(client.app.state.drafts.all()), 1)
 
+    @format2_only('r2-add')
     def test_saved_lines_prompt_dates_and_audit_preserve_all_three_offsets(self):
         cases = [('2000-01-01T23:45:09-05:00', 'America/Chicago'),
                  ('2000-01-02T00:15:09+05:30', 'Asia/Kolkata'),
@@ -111,6 +121,7 @@ class DraftTimeTests(Fixture):
                     retried = client.post(f'/api/drafts/{identity}/retry').json()
                     self.assertEqual({k: retried[k] for k in context}, context)
 
+    @format2_only('r2-add')
     def test_invalid_api_context_does_not_queue_or_change_draft(self):
         with self.client(worker=False) as client:
             identity = self.create(client, upload=False)
@@ -124,6 +135,7 @@ class DraftTimeTests(Fixture):
                     self.assertEqual(response.status_code, 422, response.text)
                     self.assertEqual(client.get(f'/api/drafts/{identity}').json(), before)
 
+    @format2_only('r2-add')
     def test_nonbrowser_save_records_server_local_context(self):
         with patch.dict(os.environ, TZ='Europe/Paris'), self.client(worker=False) as client:
             identity = self.create(client, upload=False)
@@ -133,6 +145,7 @@ class DraftTimeTests(Fixture):
             self.assertLess(abs((datetime.fromisoformat(draft['client_time']) -
                                  datetime.fromisoformat(draft['saved_at'])).total_seconds()), 1)
 
+    @format2_only('r2-add')
     def test_legacy_failed_draft_loads_and_retries_using_original_instant(self):
         proposal = ready(); proposal['attachment-names'] = []
         self.set_answers(proposal)
@@ -157,6 +170,7 @@ class DraftTimeTests(Fixture):
             from audit import records
             self.assertEqual(records(self.ledger)[0]['client_time'], loaded['client_time'])
 
+    @format2_only('r6-statements')
     def test_statement_upload_validation_fallback_and_handover_context(self):
         context = dict(client_time='2000-01-01T23:45:00-05:00', client_zone='America/Chicago')
         with self.client(worker=False) as client:
@@ -187,15 +201,16 @@ class DraftTimeTests(Fixture):
 
 class AliasRequests(Fixture):
     # The parent test runs this in a fresh interpreter with a restricted TZPATH.
-    def check_browser_requests(self):
+    def alias_context(self):
         self.assertEqual(zoneinfo.TZPATH, (os.environ['PYTHONTZPATH'],))
         with self.assertRaises(zoneinfo.ZoneInfoNotFoundError):
             zoneinfo.ZoneInfo('Asia/Calcutta')
-        context = dict(client_time='2000-01-01T12:00:00+05:30', client_zone='Asia/Calcutta')
-        canonical = 'Asia/Kolkata'
+        return dict(client_time='2000-01-01T12:00:00+05:30', client_zone='Asia/Calcutta'), 'Asia/Kolkata'
+
+    def check_draft_requests(self):
+        context, canonical = self.alias_context()
         with self.client(worker=False) as client:
             drafts = client.app.state.drafts
-            statements = client.app.state.statements
             created = client.post('/api/drafts', json={**context, 'text': 'Lunch'})
             self.assertEqual(created.status_code, 201, created.text)
             self.assertEqual(created.json()['client_zone'], canonical)
@@ -207,6 +222,25 @@ class AliasRequests(Fixture):
             self.assertEqual(saved.json()['text'], 'Lunch yesterday')
             self.assertEqual(drafts.get(identity)['client_zone'], canonical)
 
+            for zone in ('Invalid/Zone', '../etc'):
+                with self.subTest(zone=zone):
+                    invalid = {**context, 'client_zone': zone}
+                    self.assertEqual(client.post('/api/drafts', json=invalid).status_code, 422)
+                    self.assertEqual(client.patch(path, json={**invalid, 'text': 'Changed'}).status_code, 422)
+                    self.assertEqual(client.get(path).json(), saved.json())
+                    self.assertEqual(len(drafts.all()), 1)
+            queued = client.post(path + '/save', json=context)
+            self.assertEqual(queued.status_code, 200, queued.text)
+            self.assertEqual(draft_event(drafts.get(identity), 'added')['client_zone'], canonical)
+
+        with patch.dict(os.environ, TZ=':Asia/Calcutta'):
+            self.assertEqual(server_zone().key, canonical)
+
+    def check_statement_requests(self):
+        context, canonical = self.alias_context()
+        with self.client(worker=False) as client:
+            statements = client.app.state.statements
+
             def upload(data):
                 return client.post('/api/statements', data=data,
                                    files={'file': ('Statement.pdf', pdf_bytes(), 'application/pdf')})
@@ -216,16 +250,5 @@ class AliasRequests(Fixture):
             self.assertEqual(statements.get(statement.json()['id'])['client_zone'], canonical)
             for zone in ('Invalid/Zone', '../etc'):
                 with self.subTest(zone=zone):
-                    invalid = {**context, 'client_zone': zone}
-                    self.assertEqual(client.post('/api/drafts', json=invalid).status_code, 422)
-                    self.assertEqual(client.patch(path, json={**invalid, 'text': 'Changed'}).status_code, 422)
-                    self.assertEqual(upload(invalid).status_code, 422)
-                    self.assertEqual(client.get(path).json(), saved.json())
-                    self.assertEqual(len(drafts.all()), 1)
+                    self.assertEqual(upload({**context, 'client_zone': zone}).status_code, 422)
                     self.assertEqual(len(statements.all()), 1)
-            queued = client.post(path + '/save', json=context)
-            self.assertEqual(queued.status_code, 200, queued.text)
-            self.assertEqual(draft_event(drafts.get(identity), 'added')['client_zone'], canonical)
-
-        with patch.dict(os.environ, TZ=':Asia/Calcutta'):
-            self.assertEqual(server_zone().key, canonical)

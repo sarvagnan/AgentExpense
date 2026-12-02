@@ -7,6 +7,7 @@ adds them to the save's timing line. Without the variable nothing is recorded.
 As a wrapper: `python3 step_timings.py STEP -- COMMAND [ARG ...]` runs COMMAND and
 records its wall time as STEP, exiting with its status.
 """
+from collections.abc import Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
 import json
@@ -16,6 +17,7 @@ import time
 
 ENV = 'EXPENSES_STEP_TIMINGS'
 observer = ContextVar('ledger_step_observer', default=None)
+commit_observer: ContextVar[Callable[[float, bool], None] | None] = ContextVar('ledger_commit_observer', default=None)
 
 
 def record(step: str, seconds: float) -> None:

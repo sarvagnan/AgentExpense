@@ -14,7 +14,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 from app import create_app
 from persona_guard import persona_sensitive
-from support import Fixture, ready, entry as store_entry, posting, rule as store_rule, meta
+from support import Fixture, ready, entry as store_entry, posting, rule as store_rule, format2_only
 from store import dump, entries, load, read_json
 from audit import append, event, records
 from drafts import Drafts
@@ -202,6 +202,7 @@ class RuleTests(Fixture):
         self.assertNotEqual(draft['state'], 'failed', draft.get('error'))
         return identity, draft
 
+    @format2_only('r2-add')
     def test_agent_link_waits_for_the_rule_choice(self):
         for choice, expected_amount, expected_due in (
             ('This payment only', '100.00', '2026-12-15'),
@@ -247,6 +248,7 @@ class RuleTests(Fixture):
                     self.assertEqual(lines[0]['rule_changes'][0]['after']['postings'][0]['amount'], expected_amount)
                     self.assertEqual(result['result']['next_due'], expected_due)
 
+    @format2_only('r2-add')
     def test_agent_rule_question_excludes_grace_dates_and_varying_amounts(self):
         for varies, date, amount in ((False, '2026-11-10', '100.00'),
                                      (False, '2026-11-18', '100.00'),
@@ -267,6 +269,7 @@ class RuleTests(Fixture):
                         self.assertEqual(draft['state'], 'added')
                         self.assertEqual(draft['questions'], [])
 
+    @format2_only('r5-rules')
     def test_stale_agent_rule_answer_prompts_again_before_saving(self):
         rule = payment_rule(day='2026-11-15')
         self.seed(rule, [])
@@ -320,6 +323,7 @@ class RuleTests(Fixture):
         self.assertEqual(removed['removal']['entry-ids'],[entry['id']]);self.assertEqual(removed['lifecycle'],'removed')
         self.assertEqual(self.op('backfill')['changed'],0)
 
+    @format2_only('r2-add')
     def test_printed_billing_period_drives_the_saved_rule(self):
         answer = ready(new=False)
         answer['entry'].update(date='2026-10-15', description='Willow subscription')
@@ -364,6 +368,7 @@ class RuleTests(Fixture):
         self.assertTrue(clean(self.ledger))
         self.assertEqual(len(records(self.ledger)),4)
 
+    @format2_only('r5-rules')
     def test_agent_and_hand_additions_link_and_advance_and_paused_offer(self):
         r=payment_rule(day='2026-10-01');r['description']='Cafe';self.seed(r)
         with self.client() as client:
@@ -424,6 +429,7 @@ class RuleTests(Fixture):
             with self.assertRaisesRegex(ValueError,'rule changed'):Transaction(self.settings,drafts,draft).apply(draft['proposal'],fd)
         self.assertEqual(self.bytes(),before);self.assertTrue(clean(self.ledger))
 
+    @format2_only('r2-add')
     def test_api_reads_usual_fifo_place_and_access(self):
         self.seed()
         with self.client(worker=False) as client:
@@ -505,6 +511,7 @@ class RuleTests(Fixture):
             self.assertEqual(first.result().json(), later.result().json())
             self.assertEqual(build.call_count, 1)
 
+    @format2_only('format2-transaction')
     def test_a_failed_commit_answers_409_with_its_reason_and_keeps_the_rule(self):
         # CI, 2026-11-06: a rule save answered a bare 500. Whatever fails after the checks
         # (strict verification, a jj command), the transaction rolls back and the request
@@ -568,6 +575,7 @@ class RuleTests(Fixture):
             self.assertEqual(response.status_code,200,response.text)
             self.assertNotIn('can_undo',response.json()['result'])
 
+    @format2_only('r2-add')
     def test_usual_evidence_retry_preserves_fifo(self):
         self.seed()
         with self.client(worker=False) as client:
@@ -645,6 +653,7 @@ class RuleTests(Fixture):
         for invalid in ([1],{'origin':[]},{'origin':{'entry-ids':'invalid'}}):
             with self.assertRaisesRegex(ValueError,'suggestion'):operate(self.settings,secrets.token_hex(16),dict(action='removed',rule=invalid),clock=clock)
 
+    @format2_only('r2-add')
     def test_declined_guess_is_only_an_editing_draft_choice(self):
         self.seed()
         with self.client() as client:
@@ -668,6 +677,7 @@ class RuleTests(Fixture):
         with self.assertRaisesRegex(ValueError,'already exists'):operate(self.settings,secrets.token_hex(16),dict(action='made',rule=saved))
         self.assertEqual(len(records(self.ledger)),1)
 
+    @format2_only('r5-rules')
     def test_schedule_notes_are_refused_on_rule_writes(self):
         rule = payment_rule()
         note = 'Next payment 17 Dec'

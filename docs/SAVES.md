@@ -206,11 +206,15 @@ Expiry maintenance does not traverse addition history. Deletion eligibility and
 limit previews refresh the read-only history cache under the ledger lock before
 using it, so outside commits are current at the decision that needs them.
 
-Save timing lines report the actual commit boundary separately from the response.
+Save timing lines report the commit timestamp separately from the response.
 The non-overlapping phases are intake, queue wait, work before snapshot,
 snapshot, candidate writes, commit and response tail. Evidence and size-classed
 compression are detail timings inside those phases. Queued saves end at the
 durable result, before the browser's next result request.
+Format 3 settings record `committed` when the native writer returns a fresh
+receipt, after SQLite commits and before the server's publication hooks. If the server recovers an
+already-durable receipt after a native error, the save still answers
+successfully and the timing line omits `committed`.
 The benchmark waits for the background build outside its response measurement and
 reports build duration and commit-to-fresh-data time. Its Add pickup measurement
 and the held-worker event test check the 200 ms target.

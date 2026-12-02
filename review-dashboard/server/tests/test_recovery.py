@@ -1,9 +1,10 @@
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
-from support import Fixture, png
+from support import Fixture, png, format2_only
 
 
 class RecoveryTests(Fixture):
+    @format2_only('r4-retention')
     def test_discard_restore_words_answers_files_and_purge(self):
         with self.client(worker=False) as client:
             identity = self.create(client, 'Words to keep')
@@ -34,6 +35,7 @@ class RecoveryTests(Fixture):
             self.assertFalse(records.folder(identity).exists())
             self.assertEqual(client.post(f'/api/drafts/{identity}/restore').status_code,409)
 
+    @format2_only('r4-retention')
     def test_discard_working_rejected_added_never_changes_ledger_and_restart_hides(self):
         with self.client(worker=False) as client:
             identity = self.create(client)
@@ -56,6 +58,7 @@ class RecoveryTests(Fixture):
             self.assertEqual(client.app.state.drafts.all(), [])
             self.assertEqual(client.post(f'/api/drafts/{identity}/restore').json()['state'], 'editing')
 
+    @format2_only('r2-add')
     def test_unsent_answer_identity_and_send_cleanup(self):
         with self.client(worker=False) as client:
             identity = self.create(client, upload=False)
@@ -73,6 +76,7 @@ class RecoveryTests(Fixture):
             self.assertNotIn('unsent_answer', response.json())
             self.assertEqual(response.json()['questions'][0]['answer'], 'Savings Account')
 
+    @format2_only('r2-add')
     def test_cancel_upload_before_and_after_arrival_and_duplicate_request(self):
         with self.client(worker=False) as client:
             identity = self.create(client, upload=False)
@@ -90,6 +94,7 @@ class RecoveryTests(Fixture):
             self.assertEqual(list((client.app.state.drafts.folder(identity)/'files').iterdir()), [])
             self.assertEqual(client.delete(path+'/uploads/not-a-token').status_code, 422)
 
+    @format2_only('r2-add')
     def test_text_only_autosave_retains_revision_for_storage_denial_recovery(self):
         with self.client(worker=False) as client:
             response = client.post('/api/drafts', json={'text': 'petrol 300', 'pieces': None, 'client_updated_at': 100})
@@ -102,6 +107,7 @@ class RecoveryTests(Fixture):
             recovered = client.get('/api/drafts?include_added=true').json()[0]
             self.assertEqual((recovered['text'], recovered['client_updated_at']), ('petrol 350', 200))
 
+    @format2_only('r2-add')
     def test_record_only_commit_keeps_autosave_responsive(self):
         from concurrent.futures import ThreadPoolExecutor
         import threading

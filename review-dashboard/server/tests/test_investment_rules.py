@@ -5,7 +5,7 @@ import secrets
 import threading
 import subprocess
 from unittest.mock import patch
-from support import Fixture, ready, meta, posting, entry as store_entry
+from support import Fixture, ready, meta, posting, entry as store_entry, format2_only
 from test_rules import payment_rule
 from store import load, dump, entries, read_json
 from rules_service import queue_usual, operate, snapshot
@@ -177,6 +177,7 @@ class InvestmentRules(Fixture):
         self.assertEqual(d['proposal']['entry']['postings'][0]['cost']['amount'],'5000.00')
         self.assertEqual(d['proposal']['entry']['postings'][1]['amount'],'-5000.00')
 
+    @format2_only('r2-add')
     def test_typed_contribution_fake_agent_add_links_and_advances(self):
         r=self.seed();self.set_answers(self.proposal())
         with self.client() as client:
@@ -186,6 +187,7 @@ class InvestmentRules(Fixture):
         self.assertEqual(result['rule'],dict(id=r['id'],occurrence='2026-10-15'))
         self.assertEqual(result['next_due'],'2026-11-15')
 
+    @format2_only('r2-add')
     def test_hand_finish_links_and_advances_without_agent(self):
         r=self.seed()
         with self.client() as client:

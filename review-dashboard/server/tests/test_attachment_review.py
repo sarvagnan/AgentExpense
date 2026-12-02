@@ -12,7 +12,7 @@ import unittest
 import agent
 import agent_timeouts
 from adapters.base import AdapterError
-from support import Fixture, png
+from support import Fixture, png, format2_only
 import test_adapters as protocols
 from test_agent import pdf_bytes
 
@@ -77,6 +77,7 @@ class PreparationReview(Fixture):
                 else:agent.prepare(source,work,1,check=stopped)
             self.assertEqual(len(list(work.glob('*.png'))),1)
 
+    @format2_only('r2-add')
     def test_server_stop_during_pdf_preparation_is_interrupted(self):
         with self.client(worker=False, ledger_check=False, timeout=20) as client:
             worker=client.app.state.worker;drafts=client.app.state.drafts
@@ -109,6 +110,7 @@ class PreparationReview(Fixture):
 
 
 class LifecycleReview(Fixture):
+    @format2_only('r3-corrections')
     def test_receipt_dismiss_retry_audits_and_history_bound(self):
         from receipts import read
         from test_attachment_timeouts import timeout
@@ -146,9 +148,20 @@ class LifecycleReview(Fixture):
             drafts.put(draft)
             completed=drafts.create('Fictional completed fix');completed.update(state='added',completed_at=agent.now(),ledger_fix=dict(state='resolved'));drafts.put(completed)
             fix=drafts.create('Fictional resolved fix');fix.update(state='working',ledger_fix=dict(state='resolved'));drafts.put(fix)
-            with patch.object(worker,'loop',return_value=None):worker.start();worker.thread.join(2)
+            worker.stop_event.set()  # Run startup and readiness without processing queued work.
+            worker.start()
+            self.addCleanup(worker.close)
             current=drafts.get(draft['id'])['receipt_reading'];self.assertEqual(current['consecutive_timeouts'],0);self.assertEqual(current['run']['outcome'],'interrupted')
             self.assertEqual(drafts.get(fix['id'])['state'],'question')
             self.assertEqual(drafts.get(completed['id'])['state'],'added')
-            response=client.post('/api/drafts/'+fix['id']+'/retry');self.assertEqual(response.status_code,409);self.assertIn('now passes',response.text)
-            worker.close()
+
+    @format2_only('r3-corrections')
+    def test_resolved_ledger_fix_refuses_retry(self):
+        with self.client(worker=False) as client:
+            drafts = client.app.state.drafts
+            fix = drafts.create('Fictional resolved fix')
+            fix.update(state='question', ledger_fix=dict(state='resolved'))
+            drafts.put(fix)
+            response = client.post('/api/drafts/' + fix['id'] + '/retry')
+            self.assertEqual(response.status_code, 409, response.text)
+            self.assertIn('now passes', response.text)

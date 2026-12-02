@@ -3,10 +3,11 @@ import json
 import time
 
 from run_events import MAX_ARGUMENTS, MAX_EVENTS, MAX_SNIPPET, RunEvents, read_events
-from support import Fixture
+from support import Fixture, format2_only
 
 
 class RunEventTests(Fixture):
+    @format2_only('r2-add')
     def test_cursor_reads_in_order_before_the_fake_run_finishes(self):
         answer = dict(status='question', question='Which category fits?', entry=None,
                       doubts=[], explanation=None, **{'new-accounts': [], 'attachment-names': []})
@@ -74,6 +75,7 @@ class RunEventTests(Fixture):
         RunEvents(self.base, 'pi', 'fixture')
         self.assertEqual([e['type'] for e in read_events(self.base, tail['after'])['events']], ['start'])
 
+    @format2_only('r2-add')
     def test_provider_errors_and_exits_keep_diagnostics_out_of_events(self):
         self.set_answers(dict(kind='provider_error', error={'message': 'Fictional provider diagnostic'}))
         with self.client(timeout=10) as client:
@@ -89,8 +91,8 @@ class RunEventTests(Fixture):
 
     def test_events_expire_with_folders_and_their_api_does_not_modify_claims(self):
         with self.client(worker=False) as client:
-            draft = self.create(client, 'Fictional book', upload=False)
             drafts, statements = client.app.state.drafts, client.app.state.statements
+            draft = drafts.create('Fictional book')['id']
             statement = statements.create(b'date,amount\n2026-10-29,1\n', 'Fictional.csv')['id']
             for collection, identity, state_file in [(drafts, draft, 'draft.json'),
                                                      (statements, statement, 'session.json')]:

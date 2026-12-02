@@ -3,7 +3,7 @@ from copy import deepcopy
 import json
 from secrets import token_hex
 
-from support import Fixture, posting, rule
+from support import Fixture, posting, rule, format2_only
 
 import audit
 from adapters.base import Result
@@ -69,6 +69,7 @@ class WeeklyReviewDecisionTests(Fixture):
         self.assertEqual(findings[entry_id]['form'], entry_form)
         self.assertRegex(findings[entry_id]['id'], '^[0-9a-f]{32}$')
 
+    @format2_only('r7-review')
     def test_review_suggestion_stale_at_open_or_save(self):
         entry = test_review.ReviewTests.seed(self)[0]
         original = wire_entry(self.settings, entry)
@@ -108,6 +109,7 @@ class WeeklyReviewDecisionTests(Fixture):
             self.assertEqual(client.get(draft_url).json()['hand_form'], edited)
             self.assertFalse(any(row.get('review_issue_id') == issue['id'] for row in audit.records(self.ledger)))
 
+    @format2_only('r7-review')
     def test_queue_suggestion_direct_correction_is_exact_and_version_checked(self):
         from replacements import entry_hash
         from store import entries, load
@@ -165,6 +167,7 @@ class WeeklyReviewDecisionTests(Fixture):
         self.assertIn('Changed: notes:', message)
         self.assertIn('Added-by: user (correction)', message)
 
+    @format2_only('r7-review')
     def test_review_owner_actions_close_only_on_verified_commit(self):
         from unittest.mock import patch
         from transactions import Transaction
@@ -357,6 +360,7 @@ class WeeklyReviewDecisionTests(Fixture):
         self.assertFalse(owner_transaction(self.settings).journal.exists())
         self.assertTrue(path.read_bytes().startswith(original))
 
+    @format2_only('r7-review')
     def test_review_attributes_a_missing_actor_once(self):
         from audit_changes import identity
         from store import read_json

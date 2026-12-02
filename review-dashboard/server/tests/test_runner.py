@@ -1,12 +1,15 @@
 """Worker scheduling preserves discovery, fixtures and unittest failure outcomes."""
 from collections import Counter
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 import importlib
 import io
 import os
 from pathlib import Path
+import signal
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import uuid
 
@@ -101,3 +104,119 @@ class Outcomes(unittest.TestCase):
         self.assertEqual(len(result['timings']), 6)
         for message in ('Fictional failure', 'Fictional error', 'value=1', 'Fictional skip', 'expected failure'):
             self.assertIn(message, output.getvalue())
+
+    def test_stalled_worker_fails_one_test_and_runs_the_remaining_inventory(self):
+        from unittest.mock import patch
+
+        child_pid = self.root / 'child.pid'
+        completed = self.root / 'completed'
+        module = self.module(f'''import subprocess, sys, threading, unittest
+from pathlib import Path
+class Stalled(unittest.TestCase):
+    def test_first(self):
+        with Path({str(completed)!r}).open('a') as stream:
+            stream.write('first\\n')
+    def test_second(self):
+        child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], start_new_session=True)
+        Path({str(child_pid)!r}).write_text(str(child.pid))
+        threading.Event().wait(30)
+    def test_third(self): pass
+''')
+        sibling = self.module('''import time, unittest
+class Sibling(unittest.TestCase):
+    def test_first(self): time.sleep(2)
+    def test_second(self): time.sleep(2)
+''')
+        suite = unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromModule(item) for item in (module, sibling))
+        groups = batches(suite)
+        errors = io.StringIO()
+        with patch.dict(os.environ, EXPENSES_TEST_TIMEOUT='3'), redirect_stderr(errors), redirect_stdout(io.StringIO()):
+            result = run_batches(groups, 2)
+        self.assertFalse(result['successful'])
+        self.assertEqual(result['errors'], 1)
+        self.assertEqual(result['tests'], 5)
+        self.assertEqual(completed.read_text(), 'first\n')
+        self.assertEqual(Counter(item['test'] for item in result['timings']), Counter(identity for group in groups for identity in group))
+        self.assertIn(f'Server test stalled: {module.__name__}.Stalled.test_second', errors.getvalue())
+        self.assert_child_stopped(child_pid)
+
+    def assert_child_stopped(self, child_pid):
+        pid = child_pid.read_text()
+        for _ in range(20):
+            status = subprocess.run(['ps', '-o', 'stat=', '-p', pid], capture_output=True, text=True).stdout.strip()
+            if not status or status.startswith('Z'):
+                break
+            time.sleep(.05)
+        else:
+            os.kill(int(pid), signal.SIGKILL)
+            self.fail('The worker left its child running')
+
+    def test_stalled_class_fixture_is_reported_once_and_other_batches_run(self):
+        from unittest.mock import patch
+
+        stalled = self.module('''import threading, unittest
+def setUpModule(): pass
+class Earlier(unittest.TestCase):
+    def test_runs(self): print('Earlier class completed')
+class Stalled(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls): threading.Event().wait(30)
+    def test_first(self): pass
+    def test_second(self): pass
+    def test_third(self): pass
+''')
+        sibling = self.module('''import unittest
+class Sibling(unittest.TestCase):
+    def test_runs(self): print('Sibling completed')
+''')
+        suite = unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromModule(item) for item in (stalled, sibling))
+        groups = batches(suite)
+        errors, output = io.StringIO(), io.StringIO()
+        with patch.dict(os.environ, EXPENSES_TEST_TIMEOUT='3'), redirect_stderr(errors), redirect_stdout(output):
+            result = run_batches(groups, 1)
+        self.assertFalse(result['successful'])
+        self.assertEqual(result['errors'], 1)
+        self.assertEqual(result['tests'], 5)
+        self.assertEqual(errors.getvalue().count('Server test stalled:'), 1)
+        self.assertIn('setUpClass', errors.getvalue())
+        self.assertIn('Earlier class completed', output.getvalue())
+        self.assertIn('Sibling completed', output.getvalue())
+
+    def test_detached_child_is_cleaned_up_on_normal_and_abrupt_worker_exit(self):
+        for abrupt in (False, True):
+            with self.subTest(abrupt=abrupt):
+                child_pid = self.root / f'child-{abrupt}.pid'
+                module = self.module(f'''import os, subprocess, sys, unittest
+from pathlib import Path
+class Exiting(unittest.TestCase):
+    def test_first(self):
+        child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], start_new_session=True)
+        Path({str(child_pid)!r}).write_text(str(child.pid))
+        if {abrupt!r}: os._exit(70)
+    def test_second(self): print('Later test completed')
+''')
+                groups = batches(unittest.defaultTestLoader.loadTestsFromModule(module))
+                output = io.StringIO()
+                with redirect_stderr(io.StringIO()), redirect_stdout(output):
+                    result = run_batches(groups, 1)
+                self.assert_child_stopped(child_pid)
+                self.assertEqual(result['successful'], not abrupt)
+                self.assertEqual(result['errors'], int(abrupt))
+                self.assertEqual(result['tests'], 2)
+                self.assertIn('Later test completed', output.getvalue())
+
+    def test_worker_shutdown_is_bounded_after_the_last_test(self):
+        from unittest.mock import patch
+
+        module = self.module('''import threading, unittest
+class Stalled(unittest.TestCase):
+    def test_leaks_thread(self): threading.Thread(target=threading.Event().wait, args=(30,)).start()
+''')
+        groups = batches(unittest.defaultTestLoader.loadTestsFromModule(module))
+        errors = io.StringIO()
+        with patch.dict(os.environ, EXPENSES_TEST_TIMEOUT='3'), redirect_stderr(errors), redirect_stdout(io.StringIO()):
+            result = run_batches(groups, 2)
+        self.assertFalse(result['successful'])
+        self.assertEqual(result['errors'], 1)
+        self.assertEqual(result['tests'], 1)
+        self.assertIn(f'worker shutdown after {module.__name__}.Stalled.test_leaks_thread', errors.getvalue())

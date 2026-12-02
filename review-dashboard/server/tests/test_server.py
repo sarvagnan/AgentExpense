@@ -18,6 +18,7 @@ from agent import command_for, prompt_for, prepare
 from transactions import ledger_lock, Transaction, clean, jj
 
 
+@format2_only('r2-add')
 class LifecycleTests(Fixture):
     def test_add_compress_commit_refresh_and_purge(self):
         optimized = io.BytesIO()
@@ -280,6 +281,7 @@ class SafetyTests(Fixture):
         out, err = process.communicate(timeout=20)
         self.assertEqual(process.returncode, 0, out + err)
 
+    @format2_only('r2-add')
     def test_refresh_failure_keeps_commit(self):
         with self.client() as client:
             job = client.app.state.data_refresh
@@ -312,6 +314,7 @@ class SafetyTests(Fixture):
         self.assertTrue(clean(self.ledger))
         self.assertEqual(self.jj('log', '-r', '@-', '--no-graph', '-T', 'commit_id'), parent)
 
+    @format2_only('r2-add')
     def test_restart_resumes_queued_and_working(self):
         with self.client(worker=False) as client:
             first, second = self.create(client), self.create(client)
@@ -413,6 +416,7 @@ class SafetyTests(Fixture):
                     transaction.recover()
                 self.assertIn('Human change', self.jj('log', '-r', '@-', '--no-graph', '-T', 'description'))
 
+    @format2_only('r2-add')
     def test_committed_result_restart_does_not_duplicate(self):
         with self.client() as client:
             identity = self.create(client)
@@ -622,6 +626,7 @@ class ApiTests(Fixture):
                 release.set()
             self.assertEqual(first.result(timeout=5).status_code, 200)
 
+    @format2_only('r2-add')
     def test_upload_types_names_remove_and_limits(self):
         with self.client(worker=False) as client:
             identity = self.create(client)
@@ -656,19 +661,21 @@ class ApiTests(Fixture):
             self.assertEqual(response.json()['detail'],'At most 50 files per item')
 
     def test_access_identity_origin_and_host(self):
+        accepted = 409 if FORMAT3 else 201
         with self.client(worker=False, dev=False, allowed_logins=('allowed@example.com',), allowed_hosts=('tail.test',)) as client:
             self.assertEqual(client.post('/api/drafts').status_code, 403)
             headers = {'Tailscale-User-Login': 'allowed@example.com'}
-            self.assertEqual(client.post('/api/drafts', headers=headers).status_code, 201)
+            self.assertEqual(client.post('/api/drafts', headers=headers).status_code, accepted)
             self.assertEqual(client.post('/api/drafts', headers={**headers, 'Origin': 'https://evil.test'}).status_code, 403)
-            self.assertEqual(client.post('/api/drafts', headers={**headers, 'Origin': 'https://tail.test'}).status_code, 201)
+            self.assertEqual(client.post('/api/drafts', headers={**headers, 'Origin': 'https://tail.test'}).status_code, accepted)
             self.assertEqual(client.post('/api/drafts', headers={**headers, 'Origin': 'https://tail.test@evil.test'}).status_code, 403)
             self.assertEqual(client.get('/api/drafts').status_code, 200)
             self.assertEqual(client.get('/api/health', headers={'Host': 'evil.test'}).status_code, 400)
         with self.client(worker=False) as client:
-            self.assertEqual(client.post('/api/drafts').status_code, 201)
+            self.assertEqual(client.post('/api/drafts').status_code, accepted)
             self.assertEqual(client.post('/api/drafts', headers={'Origin': 'null'}).status_code, 403)
 
+    @format2_only('r4-retention')
     def test_states_edit_discard_and_startup_purge(self):
         with self.client(worker=False) as client:
             identity = self.create(client)

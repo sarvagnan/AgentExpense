@@ -12,7 +12,7 @@ from adapters.base import AdapterError
 from adapters.codex import Codex
 from agent_pause import AgentPause
 from drafts import Drafts
-from support import Fixture, ready, meta
+from support import Fixture, ready, meta, format2_only
 from proposal_consent import proposal_hash
 from audit import records
 
@@ -96,6 +96,7 @@ class FinishTests(Fixture):
         self.assertTrue(pause.blocked(gate));clock[0]+=timedelta(seconds=30);gate.require_ready.side_effect=None
         self.assertFalse(pause.blocked(gate));self.assertIsNone(pause.status())
 
+    @format2_only('r2-add')
     def test_claim_conflicts_renewal_restart_release_expiry_and_contents(self):
         clock=[datetime(2026,11,2,tzinfo=timezone.utc)]
         with self.client(worker=False) as client:
@@ -119,6 +120,7 @@ class FinishTests(Fixture):
             draft=drafts.get(identity);draft['state']='working';drafts.put(draft)
             self.assertEqual(client.post(url+'/claim',json={}).status_code,409)
 
+    @format2_only('r2-add')
     def test_hand_finish_during_pause_commits_evidence_trailer_audit_and_consent(self):
         with self.client() as client:
             worker=client.app.state.worker;worker.pause.fail('usage_limit')
@@ -139,6 +141,7 @@ class FinishTests(Fixture):
             tampered=deepcopy(line);tampered['proposal']['entry']['description']='Changed'
             with self.assertRaises(ValueError):validate_consent(tampered)
 
+    @format2_only('r2-add')
     def test_new_root_question_exact_approval_no_second_agent_and_free_text_clears(self):
         form=ready();form['entry']['postings'][0]['account']='Income:Refunds';form['new-accounts']=['Income:Refunds']
         self.set_answers(form)
@@ -155,6 +158,7 @@ class FinishTests(Fixture):
             self.assertEqual(client.post('/api/drafts/'+identity+'/answer',json={'answer':'Use the existing account'}).status_code,200)
             draft=client.app.state.drafts.get(identity);self.assertNotIn('account_consent',draft);self.assertNotIn('account_question',draft)
 
+    @format2_only('r2-add')
     def test_usage_outage_preserves_queue_order_and_repair_allowance(self):
         error={'kind':'provider_error','error':{'message':'Usage limit reached'}}
         self.set_answers(error)
@@ -175,6 +179,7 @@ class FinishTests(Fixture):
             self.assertIsNone(worker.pause.status())
             self.assertEqual(len(records(self.ledger)),3)
 
+    @format2_only('r2-add')
     def test_redundant_original_amount_normalises_and_account_errors_ask(self):
         form=ready();form['entry']['original-amount']={'amount':'100.00','commodity':'INR'};self.set_answers(form)
         with self.client() as client:
@@ -182,6 +187,7 @@ class FinishTests(Fixture):
             self.assertTrue(draft['runs'][0]['normalisations'])
             self.assertIsNone(json.loads((self.ledger/'data/expenses/2026.json').read_text())[0]['original-amount'])
 
+    @format2_only('r2-add')
     def test_three_fake_timeouts_fail_keep_files_and_advance_then_retry_resets(self):
         self.set_answers({'kind':'timeout'}, {'kind':'timeout'}, {'kind':'timeout'}, ready())
         with self.client(timeout=1) as client:
@@ -211,6 +217,7 @@ class FinishTests(Fixture):
                 self.assertEqual(retried['state'],'queued');self.assertEqual(retried['consecutive_timeouts'],1)
             worker.wake.set();self.wait(client,identity,'added')
 
+    @format2_only('r2-add')
     def test_account_failure_becomes_question_without_repair(self):
         form=ready();form['entry']['postings'][0]['account']='Unknown:Merchant';form['new-accounts']=['Unknown:Merchant'];self.set_answers(form)
         with self.client() as client:
@@ -240,6 +247,7 @@ class FinishTests(Fixture):
         sessions.work(threading.Event());self.assertEqual(sessions.get(session['id'])['state'],'found')
         self.assertEqual(len(self.calls()),1)
 
+    @format2_only('r2-add')
     def test_invalid_hand_forms_persist_and_return_checks(self):
         with self.client(worker=False) as client:
             identity=self.create(client);self.save(client,identity);url='/api/drafts/'+identity
@@ -257,6 +265,7 @@ class FinishTests(Fixture):
             self.assertEqual(submitted.status_code,422)
             self.assertEqual(records(self.ledger),[])
 
+    @format2_only('r7-review')
     def test_review_uses_the_same_fifo_during_pause(self):
         with self.client() as client:
             worker=client.app.state.worker;worker.pause.fail('usage_limit')
@@ -267,6 +276,7 @@ class FinishTests(Fixture):
             self.assertEqual(result.status_code,200,result.text)
             self.assertEqual(result.json(),dict(thread='expense-drafts',action='merge'))
 
+    @format2_only('r2-add')
     def test_a_self_check_failure_can_pass_again_without_a_version_change(self):
         self.config.write_text(json.dumps({'extra_tool':'forbidden','steps':[{'answer':ready()}]}))
         with self.client(worker=False) as client:

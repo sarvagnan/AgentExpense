@@ -399,9 +399,7 @@ class Retention:
                     lambda: dict(time=when, **local, actor='user', operation_id=op_id, audit_id=secrets.token_hex(16),
                                  saved_local=saved_local(dict(created_at=when, **local))),
                     key=hashed, checks=(unchanged_expiry,))
-                from save_timing import step
-                with step('commit'):
-                    return save()
+                return save()
 
     def operate(self, op_id, body, *, claim_token=''):
         if not re.fullmatch('[a-f0-9]{32}',op_id): raise ValueError('Use a unique operation id')

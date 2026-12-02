@@ -3,7 +3,7 @@ from copy import deepcopy
 import re
 import shutil
 
-from support import Fixture, metadata, ready
+from support import Fixture, metadata, ready, format2_only
 from drafts import Drafts
 from hand_finish import preview
 from transactions import ProposalError, Transaction, payment
@@ -34,6 +34,7 @@ class AnswerTests(Fixture):
             with self.subTest(field=field):
                 self.assertFalse(preview(self.settings, drafts, draft, {**form, 'entry': {**form['entry'], field: value}})['ok'])
 
+    @format2_only('r2-add')
     def test_fake_agent_saves_paragraphs_without_extra_commit_metadata(self):
         answer = ready(new=False)
         answer['attachment-names'] = []
@@ -63,6 +64,7 @@ class AnswerTests(Fixture):
         self.assertEqual([(p['amount'], p['commodity']) for p in payment_rows({'postings': [points, cash]}, accounts)],
                          [('-125.00', 'INR'), ('-10.00', 'INR')])
 
+    @format2_only('r2-add')
     def test_fake_agent_points_answer_saves(self):
         account = 'Assets:Points:Fern Rewards'
         path = self.ledger / 'data/accounts.json'
@@ -110,6 +112,7 @@ class AnswerTests(Fixture):
         value['entry']['extensions'] = {'fuel': None, 'learning': deepcopy(LEARNING)}
         return value
 
+    @format2_only('r2-add')
     def test_an_answer_with_an_asked_extension_saves_its_agent_fields(self):
         self.use_learning()
         self.set_answers(self.answer())
@@ -157,6 +160,7 @@ class AnswerTests(Fixture):
         answer['entry']['extensions'].pop('learning')
         check(answer, self.ledger, form=False)
 
+    @format2_only('r2-add')
     def test_a_malformed_answer_goes_back_to_the_agent(self):
         self.use_learning()
         bad = self.answer()
@@ -172,6 +176,7 @@ class AnswerTests(Fixture):
         self.assertIn('postings.0.amount', calls[1]['stdin'])
         self.assertEqual(read_json(self.ledger / 'data/expenses/2026.json')[0]['postings'][0]['amount'], '100.00')
 
+    @format2_only('r2-add')
     def test_a_second_malformed_answer_fails_visibly_after_one_retry(self):
         self.use_learning()
         bad = self.answer()
@@ -241,6 +246,7 @@ class PersonAmountTests(Fixture):
         with self.assertRaises(ValueError):
             Transaction(self.settings, drafts, draft).prepare(agent)
 
+    @format2_only('r2-add')
     def test_the_worker_checks_the_agents_answer_with_the_answer_model(self):
         # A draft whose hand form was opened but not finished goes back to the agent; its answer stays strict.
         bad = ready(new=False); bad['entry']['postings'][0]['amount'] = '100'; bad['entry']['postings'][1]['amount'] = '-100'
@@ -276,6 +282,7 @@ class PlainRefusalTests(Fixture):
                 self.assertEqual(result['checks'], [self.COST])
                 self.assertEqual(drafts.get(draft['id'])['hand_form'], form)
 
+    @format2_only('r2-add')
     def test_fake_agents_retry_gets_plain_cost_refusal_and_never_commits_bad_cost(self):
         self.set_answers(self.bad_cost('0.00'), ready(new=False))
         with self.client() as client:
