@@ -784,7 +784,7 @@ def scenario(body: dict):
                     ],
                 )
             )
-            changes[path] = rows
+            changes[path] = sorted(rows, key=lambda row: row["date"])
         update_settings(
             settings,
             lambda: changes,
@@ -1752,7 +1752,12 @@ def varying_rules(body: dict):
 
     manifest = read_manifest(settings.ledger)
     currency = manifest["defaultCurrency"]
-    declarations = deepcopy(original[settings.ledger / "data/accounts.json"])
+
+    def starting(relative):
+        path = settings.ledger / relative
+        return read_json(path) if body.get("preserve") else deepcopy(original[path])
+
+    declarations = starting("data/accounts.json")
     if os.environ["BROWSER_PERSONA"] == "sam":
         currency = next(
             m["currency"]
@@ -1776,7 +1781,7 @@ def varying_rules(body: dict):
         amount="varies",
         notes=["Keep original rule notes."],
     )
-    rows = deepcopy(original[settings.ledger / "data/expenses/2026.json"])
+    rows = starting("data/expenses/2026.json")
     for i, (day, value) in enumerate(
         [
             ("2026-07-15", "90.00"),
@@ -1801,7 +1806,14 @@ def varying_rules(body: dict):
     rows.sort(key=lambda e: e["date"])
     documents = {
         settings.ledger / "data/accounts.json": declarations,
-        settings.ledger / "data/forecast.json": [rule],
+        settings.ledger / "data/forecast.json": [
+            *(
+                starting("data/forecast.json")
+                if body.get("preserve") or os.environ.get("BROWSER_LARGE") == "1"
+                else []
+            ),
+            rule,
+        ],
         settings.ledger / "data/expenses/2026.json": rows,
     }
     update_settings(
@@ -2866,6 +2878,13 @@ class FixtureControl:
 
 
 app.add_middleware(FixtureControl)
+if os.environ.get("BROWSER_TIMING") == "1":
+    import logging
+
+    publication_log = logging.getLogger("data_refresh")
+    publication_log.setLevel(logging.INFO)
+    publication_log.addHandler(logging.StreamHandler())
+
 uvicorn.run(
     app,
     host="127.0.0.1",

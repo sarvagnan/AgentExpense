@@ -19,6 +19,7 @@ import subprocess
 import sys
 import time
 
+import route_timing
 from settings import APPLICATION
 
 sys.path.insert(0, str(APPLICATION / "scripts/ledger"))
@@ -134,6 +135,7 @@ def configure_log():
 
 def _lock_wait(seconds):
     record("lock_wait", seconds)
+    route_timing.lock_wait(seconds)
 
 
 _ledger_lock.wait_observer = _lock_wait

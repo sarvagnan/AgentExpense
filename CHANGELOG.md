@@ -12,6 +12,10 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+### Added
+
+- Opt-in timings for dashboard browser actions and API requests, with per-route p50, p95 and maximum. Existing installations need no setup changes.
+
 ## [0.2.11] - 2026-12-02
 
 ### Added

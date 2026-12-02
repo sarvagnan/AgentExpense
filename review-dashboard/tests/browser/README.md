@@ -289,6 +289,35 @@ WebKit trace screenshots are always disabled.
 `upgrade_ledger.py --to 3 --disposable` before its server starts; it needs `make core`. The
 "Browsers and update" workflow takes the same choice as its `ledger_format` input (default 2).
 
+### Responsiveness measurement
+
+Run the headless assertion case on a disposable fictional ledger:
+
+```sh
+ENGINES=chromium PERSONA=asha THEMES=light BROWSER_FOCUS=responsiveness \
+  CAPTURE=0 TRACE_SCREENSHOTS=0 BROWSER_TIMING=1 EXPENSES_ROUTE_TIMING=1 \
+  KEEP_ARTIFACTS=1 make browser-tests > /tmp/responsiveness.log 2>&1
+```
+
+Use `BROWSER_CASE=light-412` or `light-1440` to run one viewport, and
+`BROWSER_LARGE=1` for the 4,500-entry fixture. Use `BROWSER_LEDGER_FORMAT=3`
+to repeat on SQLite with its supported actions. The server timing log is
+`asha/server.log` under the retained browser results directory. Analyse it
+with `python3 scripts/bench/summarize_routes.py <server.log>`.
+This case allows up to 120 seconds for fixture server startup on loaded hosts.
+Startup is outside the measured interactions.
+
+The case runs the same assertions with either value of `BROWSER_TIMING`. A
+timed run emits one `ACTION_TIMING` JSON line per action and separate ranked
+lists for visible response and completion. Input-to-visible time uses a
+matching Event Timing interaction when its frame contains an observed change
+to the target or watched UI. Other paths use animation-frame snapshots of
+those DOM changes. Full-document navigation uses first contentful paint when
+available. Completion ends when the success assertion returns, including
+Playwright observation overhead. An unobserved paint or unsuccessful action
+has a null timing for the missing measurement. No artificial response holds
+or throttling are used.
+
 `BROWSER_FOCUS=account-create` isolates inline account creation. It holds the
 subsequent statement-assignment request until the account’s visible `Saved.`
 acknowledgement is checked, then releases the real assignment and checks its

@@ -3,6 +3,7 @@
 from threading import Lock
 
 import ledger_lock
+from route_timing import cache_lookup
 from store import activated, file_signature, store_signature
 
 
@@ -54,16 +55,25 @@ class ReadCache:
 
     def snapshot(self, build, *, key=None, usable=lambda value: True, blocking=True):
         if latest := self.hit(key, usable):
+            cache_lookup(True)
             return latest
-        if not blocking and not self.rebuild.acquire(blocking=False):
-            raise BlockingIOError("A ledger read is already rebuilding")
-        if blocking:
-            remaining = ledger_lock.remaining_wait()
-            if not self.rebuild.acquire(timeout=-1 if remaining is None else remaining):
-                raise ledger_lock.LedgerLockTimeout
+        try:
+            if not blocking and not self.rebuild.acquire(blocking=False):
+                raise BlockingIOError("A ledger read is already rebuilding")
+            if blocking:
+                remaining = ledger_lock.remaining_wait()
+                if not self.rebuild.acquire(
+                    timeout=-1 if remaining is None else remaining
+                ):
+                    raise ledger_lock.LedgerLockTimeout
+        except (BlockingIOError, ledger_lock.LedgerLockTimeout):
+            cache_lookup(False)
+            raise
         try:
             if latest := self.hit(key, usable):
+                cache_lookup(True)
                 return latest
+            cache_lookup(False)
             with ledger_lock.ledger_lock(self.root, blocking=blocking):
                 stamp = self.signature(self.root)
                 result = build()

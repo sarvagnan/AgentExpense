@@ -35,6 +35,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 import pypdfium2 as pdfium
+import route_timing
 
 from agent import now
 from draft_time import client_context
@@ -2872,6 +2873,7 @@ def create_app(
             )
         return FileResponse(target)
 
+    route_timing.install(app, settings.base_path)
     return app
 
 

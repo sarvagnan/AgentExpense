@@ -281,7 +281,8 @@ async function staging(persona) {
   });
   await log.close();
   const base = `http://127.0.0.1:${env.EXPENSES_PORT}/expenses/`;
-  const deadline = Date.now() + 20000;
+  const startupTimeout = process.env.BROWSER_FOCUS === "responsiveness" ? 120_000 : 20_000;
+  const deadline = Date.now() + startupTimeout;
   let started = false;
   while (Date.now() < deadline) {
     try {
@@ -293,7 +294,11 @@ async function staging(persona) {
     if (activeServer.exitCode !== null) break;
     await new Promise((done) => setTimeout(done, 100));
   }
-  assert.ok(started, await readFile(join(root, "server.log"), "utf8"));
+  assert.ok(
+    started,
+    `Fixture server did not become healthy within ${startupTimeout} ms:\n` +
+      (await readFile(join(root, "server.log"), "utf8")),
+  );
   return { root, app, dash, ledger, env, base, persona, activated, format3: ledgerFormat === "3" };
 }
 async function launch(engine, root) {

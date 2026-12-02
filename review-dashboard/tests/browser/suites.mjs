@@ -1,4 +1,5 @@
 import { runWeeklyReview, runWeeklyReviewIssue } from "./weekly-review.mjs";
+import { runResponsiveness } from "./responsiveness.mjs";
 import { runChartSizing } from "./chart-sizing.mjs";
 import { runCaptureInterference } from "./capture-interference.mjs";
 import { runIdentityPublication } from "./identity-publication.mjs";
@@ -297,6 +298,28 @@ export async function runSuite({
         await expect(page.getByRole("dialog")).toHaveCount(0);
       };
       try {
+        if (process.env.BROWSER_FOCUS === "responsiveness") {
+          await directObserver.close();
+          try {
+            await runResponsiveness({
+              page,
+              stage,
+              engine,
+              theme,
+              width,
+              expect,
+              control,
+              quiesce,
+              record,
+            });
+            assert.deepEqual(errors, [], "No browser console errors or uncaught page errors");
+          } finally {
+            await checkpoint();
+          }
+          await context.tracing.stop();
+          await context.close();
+          continue;
+        }
         if (process.env.BROWSER_FOCUS === "review-layout") {
           await runReviewLayout({ page, width, expect, go, overflow, snap, record });
           await directObserver.close();

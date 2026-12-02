@@ -55,15 +55,21 @@ def ledger_contended(root, *, external_only=False):
 def acquire_flock(fd, mode, *, blocking=True):
     if not blocking:
         return fcntl.flock(fd, mode | fcntl.LOCK_NB)
-    if request_deadline.get() is None:
-        return fcntl.flock(fd, mode)
-    while True:
-        try:
-            return fcntl.flock(fd, mode | fcntl.LOCK_NB)
-        except BlockingIOError:
-            if not (remaining := remaining_wait()):
-                raise LedgerLockTimeout from None
-            time.sleep(min(0.05, remaining))
+    observer = wait_observer
+    started = time.perf_counter() if observer is not None else 0
+    try:
+        if request_deadline.get() is None:
+            return fcntl.flock(fd, mode)
+        while True:
+            try:
+                return fcntl.flock(fd, mode | fcntl.LOCK_NB)
+            except BlockingIOError:
+                if not (remaining := remaining_wait()):
+                    raise LedgerLockTimeout from None
+                time.sleep(min(0.05, remaining))
+    finally:
+        if observer is not None:
+            observer(time.perf_counter() - started)
 
 
 # An optional callable that receives each blocking acquisition's wait in seconds.
@@ -105,13 +111,10 @@ def ledger_lock(root: Path, *, blocking=True):
     with path.open("a+b") as handle:
         stat = os.fstat(handle.fileno())
         key = stat.st_dev, stat.st_ino
-        start = time.perf_counter()
         acquire_flock(handle.fileno(), fcntl.LOCK_EX, blocking=blocking)
         with _holders_mutex:
             _local_holders[key] += 1
         try:
-            if blocking and wait_observer is not None:
-                wait_observer(time.perf_counter() - start)
             yield handle.fileno()
         finally:
             with _holders_mutex:

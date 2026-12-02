@@ -930,6 +930,21 @@ write steps to `EXPENSES_STEP_TIMINGS`. Save lines include the actual commit
 boundary; the bench reports the separate background build and commit-to-fresh time. `EXPENSES_TIMING_LOG=0`
 keeps the lines out of stderr; the offline tests set it.
 
+Set `EXPENSES_ROUTE_TIMING=1` before starting the server to log a
+`route-timing` JSON record for each API request. It includes method, API route
+template, status and elapsed wall time in milliseconds. Unknown requests share
+`<unmatched>`. The lock wait sums blocking file-lock acquisitions, including
+format 3 export leases and timed-out waits. A synchronous FIFO call carries its
+request's measurement to the worker. Background work continues to use the
+existing save and data timing logs.
+
+`cache_hit` is `true` when every measured server projection lookup hit, `false`
+if any missed and `null` when no measured cache was consulted. HTTP 304 is
+recorded independently. The logs omit raw URLs, query parameters and payloads.
+Pass log files or pipe the service log through
+`python3 scripts/bench/summarize_routes.py` for nearest-rank percentiles,
+lock waits, cache hits and status counts grouped by method and route.
+
 `make bench-save` (application root) generates a large fictional ledger with
 `scripts/fixtures/generate_large.py` under the test run's `/tmp` root and runs Add
 (fake agent), hand form, Edit, Delete, Restore, a rule bill, statement Apply, a Review

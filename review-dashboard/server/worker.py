@@ -33,6 +33,7 @@ from ledger_lock import (
     request_deadline,
 )
 from ledger_writer import supported
+import route_timing
 import save_timing
 
 
@@ -133,6 +134,7 @@ class Worker:
             kind=kind,
             after_reply=after_reply,
             timing=save_timing.queued(),
+            route_timing=route_timing.current.get(),
             request=request_deadline.get() is not None,
         )
         with self.drafts.mutex:
@@ -500,6 +502,7 @@ class Worker:
                 token = request_deadline.set(
                     time.monotonic() + REQUEST_LOCK_WAIT if job["request"] else None
                 )
+                route_token = route_timing.current.set(job["route_timing"])
                 try:
                     while not self.stop_event.is_set():
                         try:
@@ -526,6 +529,7 @@ class Worker:
                 except Exception as exc:
                     job["error"] = exc
                 finally:
+                    route_timing.current.reset(route_token)
                     request_deadline.reset(token)
                     job["done"].set()
                 if "result" in job:

@@ -8,6 +8,7 @@ import os
 import sys
 from threading import Lock
 
+from route_timing import cache_lookup
 
 _FAILED = object()
 
@@ -94,7 +95,9 @@ class SqliteReads:
         with self.lock:
             if address in self.values:
                 self.values.move_to_end(address)
+                cache_lookup(True)
                 return self.values[address]
+        cache_lookup(False)
         value = fetch()
         with self.lock:
             self.values[address] = value
@@ -217,6 +220,7 @@ def read_live(cache, project, fallback, *, locked=False):
     if latest is not None and latest is not _FAILED:
         result = attempt(lambda: project(latest[2]))
         if result is not _FAILED and result is not None:
+            cache_lookup(True)
             return result
     with nullcontext() if locked else ledger_lock(cache.root):
         if loader and latest is None:
@@ -224,6 +228,7 @@ def read_live(cache, project, fallback, *, locked=False):
             def query():
                 # Account details reaches this code under the lock already.
                 hit = None if locked else cache.hit(None, lambda _: True)
+                cache_lookup(hit is not None)
                 if hit is None:
                     value = loader(cache.root)
                     hit = cache.latest = None, value.signature, value
