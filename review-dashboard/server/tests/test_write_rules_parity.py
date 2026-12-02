@@ -278,7 +278,12 @@ class RuleCases:
             "Fictional bill upload\n"
         )
         draft["files"] = [
-            dict(name="willow.txt", original_name="Willow.txt", extension=".txt")
+            dict(
+                id="1" * 32,
+                name="willow.txt",
+                original_name="Willow.txt",
+                extension=".txt",
+            )
         ]
         drafts.put(draft)
         queue_bill(

@@ -27,7 +27,7 @@ import {
   evidenceHref,
 } from "../ui";
 import { formatCalendarDate, formatTimestamp } from "../date-time";
-import { api, type Draft } from "./api";
+import { api, ApiError, type Draft } from "./api";
 import { AgentNotice, agentBlocked } from "./agent-status";
 import { AgentProgress } from "./agent-progress";
 import { BalanceNotice } from "./balance-refusal";
@@ -196,7 +196,13 @@ export function DraftDetail({
   const [retryPrepared, setRetryPrepared] = useState<Awaited<
       ReturnType<typeof prepareFixRetry>
     > | null>(null),
-    [, refreshWrites] = useState(0);
+    [, refreshWrites] = useState(0),
+    [passwords, setPasswords] = useState<Record<string, string>>({}),
+    [retryPasswordsNeeded, setRetryPasswordsNeeded] = useState<string[]>();
+  const lockedReceipts = d.files.filter(
+    (file) =>
+      !d.finished_by && (retryPasswordsNeeded ?? d.receipt_passwords_needed)?.includes(file.id),
+  );
   useEffect(() => subscribeWrites(() => refreshWrites((n) => n + 1)), []);
   const saveReason = editSaveReason(d),
     saveNotice = saveReason ? (
@@ -269,8 +275,11 @@ export function DraftDetail({
       !(key === "currency" && fields.amount?.value) &&
       !(key === "pay" && !piece.value && paymentQuestion),
   );
-  const payerOptions = Object.entries(dashboard?.meta?.accounts || {}).filter(([, m]) =>
-    ["bank", "card", "cash", "wallet", "loan", "person"].includes(m.kind || ""),
+  const existingAccounts = (proposed || d.last_proposal?.entry)?.postings || [];
+  const payerOptions = Object.entries(dashboard?.meta?.accounts || {}).filter(([account, meta]) =>
+    meta.kind === "person"
+      ? fields.pay?.value === account || existingAccounts.some((p) => p.account === account)
+      : ["bank", "card", "cash", "wallet", "loan"].includes(meta.kind || ""),
   );
   async function act(fn: () => Promise<unknown>, message: string) {
     setBusy(true);
@@ -805,6 +814,21 @@ export function DraftDetail({
               <strong>The agent couldn’t finish this item.</strong>
               <p>Your words and files are kept.</p>
               {d.error && <p>{d.error}</p>}
+              {lockedReceipts.map((file) => (
+                <label key={file.id}>
+                  <span className="field-label">Password for {file.original_name}</span>
+                  <input
+                    type="password"
+                    className="field"
+                    autoComplete="off"
+                    value={passwords[file.id] || ""}
+                    onChange={(event) => {
+                      const value = event.target.value;
+                      setPasswords((current) => ({ ...current, [file.id]: value }));
+                    }}
+                  />
+                </label>
+              ))}
               <div className="detail-footer">
                 {discard}
                 <span className="footer-actions">
@@ -813,8 +837,27 @@ export function DraftDetail({
                   </button>
                   <button
                     className="button primary"
-                    disabled={busy || blocked}
-                    onClick={() => void act(() => api.retry(d.id), "Item queued again.")}
+                    disabled={busy || blocked || lockedReceipts.some((file) => !passwords[file.id])}
+                    onClick={() =>
+                      void act(async () => {
+                        const supplied = Object.fromEntries(
+                          lockedReceipts.map((file) => [file.id, passwords[file.id]]),
+                        );
+                        try {
+                          await api.retry(
+                            d.id,
+                            undefined,
+                            lockedReceipts.length ? supplied : undefined,
+                          );
+                          setPasswords({});
+                          setRetryPasswordsNeeded(undefined);
+                        } catch (e) {
+                          if (e instanceof ApiError && e.receiptPasswordsNeeded)
+                            setRetryPasswordsNeeded(e.receiptPasswordsNeeded);
+                          throw e;
+                        }
+                      }, "Item queued again.")
+                    }
                   >
                     Retry
                   </button>

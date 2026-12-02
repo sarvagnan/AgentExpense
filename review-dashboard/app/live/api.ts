@@ -53,6 +53,9 @@ export type HandChecks = {
   proposal_hash: string;
 };
 export type Draft = {
+  receipt_passwords_needed?: string[];
+  last_proposal?: Proposal | null;
+  file_choices?: Record<string, import("./add-intake").FileChoice>;
   correction_save?: string;
   hand_form?: Proposal | null;
   proposal?: Proposal | null;
@@ -180,12 +183,20 @@ export class ApiError extends Error {
   readonly status: number;
   readonly refusal?: BalanceRefusal;
   readonly retryable?: boolean;
+  readonly receiptPasswordsNeeded?: string[];
   constructor(status: number, message: string, body?: unknown) {
     super(message);
-    const detail = (body as { detail?: BalanceRefusal | { kind: "receipt_edit_required" } } | null)
-      ?.detail;
+    const detail = (
+      body as {
+        detail?:
+          | BalanceRefusal
+          | { kind: "receipt_edit_required" }
+          | { kind: "receipt_passwords_needed"; file_ids: string[] };
+      } | null
+    )?.detail;
     this.refusal = detail?.kind === "confirmed_balance" ? detail : undefined;
     if (detail?.kind === "receipt_edit_required") this.retryable = false;
+    if (detail?.kind === "receipt_passwords_needed") this.receiptPasswordsNeeded = detail.file_ids;
     this.status = status;
     this.name = "ApiError";
   }
@@ -213,7 +224,7 @@ export function errorMessage(status: number, body: unknown) {
     typeof detail === "object" &&
     detail !== null &&
     "kind" in detail &&
-    detail.kind === "receipt_edit_required" &&
+    (detail.kind === "receipt_edit_required" || detail.kind === "receipt_passwords_needed") &&
     "message" in detail &&
     typeof detail.message === "string"
   )
@@ -636,10 +647,18 @@ export const api = {
     pieces: unknown,
     client_updated_at = 0,
     declined_rules: string[] = [],
+    file_choices?: Draft["file_choices"],
   ) =>
     request<Draft>(
       `drafts/${id}`,
-      json("PATCH", { text, pieces, client_updated_at, declined_rules, ...clientTime() }),
+      json("PATCH", {
+        text,
+        pieces,
+        client_updated_at,
+        declined_rules,
+        file_choices,
+        ...clientTime(),
+      }),
     ),
   save: (id: string) => request<Draft>(`drafts/${id}/save`, json("POST", clientTime())),
   answer: (id: string, answer: string, rule_choice?: string) =>
@@ -695,10 +714,10 @@ export const api = {
     request<Draft>(`drafts/${id}/resolve-refusal`, json("POST", { action })),
   retryCheck: (id: string) =>
     request<{ replace_edits: boolean; version: string }>(`drafts/${id}/retry-check`),
-  retry: (id: string, replace_edits?: string) =>
+  retry: (id: string, replace_edits?: string, passwords?: Record<string, string>) =>
     request<Draft>(
       `drafts/${id}/retry`,
-      json("POST", replace_edits ? { replace_edits } : undefined),
+      json("POST", passwords ? { passwords } : replace_edits ? { replace_edits } : undefined),
     ),
   keepAnswer: (id: string, question_index: number, answer: string, updated_at = 0) =>
     request<Draft>(

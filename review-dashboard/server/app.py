@@ -105,12 +105,28 @@ class SaveTime(BaseModel):
     client_zone: str | None = None
 
 
+class IntakeAccount(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(max_length=100)
+    kind: Literal["bank", "card"]
+
+
+class IntakeChoice(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["statement", "receipt"] | None = None
+    account: str | None = Field(default=None, max_length=500)
+    new_account: IntakeAccount | None = None
+
+
 class Edit(SaveTime):
     model_config = ConfigDict(extra="forbid")
     text: str = Field(default="", max_length=100_000)
     pieces: dict | None = None
     client_updated_at: int = Field(default=0, ge=0)
     declined_rules: list[str] = Field(default_factory=list, max_length=1000)
+    file_choices: dict[str, IntakeChoice] = Field(
+        default_factory=dict, max_length=MAX_FILES
+    )
 
     @field_validator("declined_rules")
     @classmethod
@@ -600,7 +616,12 @@ def create_app(
 
     def public(draft, receipt_lines=None):
         result = dict(draft)
-        result.pop("cancel_snapshot", None)
+        for key in ("cancel_snapshot", "intake_receipts", "payment_attachments"):
+            result.pop(key, None)
+        if draft["state"] == "failed" and not draft.get("finished_by"):
+            result["receipt_passwords_needed"] = [
+                f["id"] for f in drafts.locked_receipts(draft)
+            ]
         if isinstance(result.get("result"), dict) and result["result"].get("commit_id"):
             result["result"] = data_refresh.result(result["result"])
         if result.get("claim"):
@@ -741,19 +762,17 @@ def create_app(
     def save_bill(identity: str, body: dict):
         from rules_service import queue_bill, AmountCheck
         from ledger_lock import ledger_lock
+        from add_intake import validate_payment_files
 
         with ledger_lock(settings.ledger), drafts.mutex:
             draft = get(identity)
-            if draft["state"] == "editing":
-                from add_intake import interpret
-
-                if any(
-                    f["kind"] == "statement"
-                    for f in interpret(settings, drafts, draft)["files"]
-                ):
-                    raise HTTPException(409, "Read this statement through Continue")
             try:
-                queue_bill(settings, drafts, draft, body)
+                attachments = (
+                    None
+                    if draft.get("bill_request")
+                    else validate_payment_files(settings, drafts, draft, body)
+                )
+                queue_bill(settings, drafts, draft, body, attachments=attachments)
             except AmountCheck as exc:
                 raise HTTPException(
                     409, dict(kind="amount_check", **exc.check)
@@ -767,20 +786,17 @@ def create_app(
     def usual_payment(identity: str, body: dict):
         from rules_service import queue_usual, AmountCheck
         from ledger_lock import ledger_lock
+        from add_intake import validate_payment_files
 
         with ledger_lock(settings.ledger), drafts.mutex:
             draft = get(identity)
-            from add_intake import interpret
-
-            if draft["files"] and any(
-                f["kind"] == "statement"
-                for f in interpret(settings, drafts, draft)["files"]
-            ):
-                raise HTTPException(
-                    409, "Use Continue to read this statement before applying its rows"
-                )
             try:
-                queue_usual(settings, drafts, draft, body)
+                attachments = (
+                    None
+                    if draft.get("usual_payment")
+                    else validate_payment_files(settings, drafts, draft, body)
+                )
+                queue_usual(settings, drafts, draft, body, attachments=attachments)
             except AmountCheck as exc:
                 raise HTTPException(
                     409, dict(kind="amount_check", **exc.check)
@@ -1461,6 +1477,12 @@ def create_app(
                 values["declined_rules"] = sorted(
                     set(draft.get("declined_rules", [])) | set(values["declined_rules"])
                 )
+            if "file_choices" in values:
+                values["file_choices"] = {
+                    f["id"]: body.file_choices[f["id"]].model_dump(exclude_none=True)
+                    for f in draft["files"]
+                    if f["id"] in body.file_choices
+                }
             draft.update(values, updated_at=drafts.clock().isoformat())
             drafts.put(draft)
             return public(draft)
@@ -1553,6 +1575,8 @@ def create_app(
             if not file:
                 raise HTTPException(404, "Unknown file")
             draft["files"].remove(file)
+            draft.get("file_choices", {}).pop(file_id, None)
+            (drafts.unlocked_folder(draft) / file["name"]).unlink(missing_ok=True)
             drafts.put(draft)
             # A fix's opening attachments survive Cancel even when removed in the form.
             if not any(
@@ -1578,8 +1602,10 @@ def create_app(
                 cancelled.append(upload_id)
             removed = [f for f in draft["files"] if f["id"] == upload_id]
             draft["files"] = [f for f in draft["files"] if f["id"] != upload_id]
+            draft.get("file_choices", {}).pop(upload_id, None)
             drafts.put(draft)
             for file in removed:
+                (drafts.unlocked_folder(draft) / file["name"]).unlink(missing_ok=True)
                 (drafts.folder(identity) / "files" / file["name"]).unlink(
                     missing_ok=True
                 )
@@ -1604,9 +1630,8 @@ def create_app(
         from add_intake import word_statement
         from store import read_json
 
-        # These independent documents are atomically replaced. Interpretation is
-        # a hint: a concurrent commit may pair old aliases with the new locale;
-        # the save path validates the current linked store under its own lock.
+        # These independently replaced documents are enough for a hint.
+        # Saves validate the linked store under the ledger lock.
         try:
             with (
                 committed_reader() as reader
@@ -1651,7 +1676,7 @@ def create_app(
 
     @app.post("/api/drafts/{identity}/continue")
     async def continue_add(identity: str, request: Request):
-        from add_intake import interpret
+        from add_intake import interpret, unlock_receipts
         from currency_settings import create_account
 
         body = await intake_body(request)
@@ -1801,16 +1826,20 @@ def create_app(
                 draft["files"] = [
                     f for f in draft["files"] if f["id"] not in statement_ids
                 ]
-                expense = bool(draft["files"]) or (
-                    bool(draft["text"].strip())
-                    and previews["words"]["kind"] != "statement"
-                )
+                expense = bool(draft["files"]) or previews["expense_words"]
                 draft_out = []
                 if expense:
-                    drafts.save_time(
-                        draft, body.get("client_time"), body.get("client_zone")
-                    )
-                    draft_out = [queue(draft)]
+                    draft["intake_receipts"] = {
+                        f["id"]: f.get("password_required", False)
+                        for f in previews["files"]
+                        if f["kind"] == "receipt"
+                    }
+                    # The agent reads a private copy; filing uses the original.
+                    with unlock_receipts(drafts, draft, body.get("passwords", {})):
+                        drafts.save_time(
+                            draft, body.get("client_time"), body.get("client_zone")
+                        )
+                        draft_out = [queue(draft)]
                 else:
                     draft["intake_complete"] = True
                     drafts.put(draft)
@@ -2248,15 +2277,32 @@ def create_app(
                     )
                 restore_baseline(settings, drafts, draft)
                 draft["ledger_fix"].update(state="queued", message=None, question=None)
-            draft["check_errors"] = []
-            return queue(
-                draft,
-                draft.get("hand_form")
-                if draft.get("finished_by")
-                else draft.get("proposal")
-                if draft.get("usual_payment") or draft.get("rule_question")
-                else None,
-            )
+            from add_intake import unlock_receipts
+
+            try:
+                drafts.check_payment_files(draft)
+                draft["check_errors"] = []
+                if draft.get("finished_by"):
+                    return queue(draft, draft.get("hand_form"))
+                drafts.expire_unlocks(draft, drafts.clock())
+                with unlock_receipts(drafts, draft, (body or {}).get("passwords", {})):
+                    return queue(
+                        draft,
+                        draft.get("proposal")
+                        if draft.get("usual_payment") or draft.get("rule_question")
+                        else None,
+                    )
+            except (ValueError, OSError) as exc:
+                detail = error_detail(exc)
+                if not draft.get("finished_by") and (
+                    locked := drafts.locked_receipts(draft)
+                ):
+                    detail = dict(
+                        kind="receipt_passwords_needed",
+                        message=str(exc),
+                        file_ids=[f["id"] for f in locked],
+                    )
+                raise HTTPException(409, detail) from exc
 
     @app.post("/api/drafts/{identity}/receipt-dismiss")
     def dismiss_receipt(identity: str):

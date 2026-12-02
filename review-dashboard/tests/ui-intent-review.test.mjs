@@ -107,7 +107,7 @@ test("Queue Discard keeps its own draft form and never imports another kept edit
   assert.equal(stored.get("ledger-form-fixture-hand-B-reason"), JSON.stringify("B reason"));
 });
 
-function detailHarness(items = []) {
+function detailHarness(items = [], options = {}) {
   const deps = stubImports("../app/live/drafts.tsx"),
     calls = [],
     checks = [],
@@ -123,7 +123,7 @@ function detailHarness(items = []) {
     },
     retry: (...args) => {
       calls.push(args);
-      return Promise.resolve({ state: "queued" });
+      return options.retry?.(...args) ?? Promise.resolve({ state: "queued" });
     },
   };
   Object.assign(deps, {
@@ -134,7 +134,7 @@ function detailHarness(items = []) {
     "../data": { dashboard: { meta: { ledger: { id: "fixture" }, accounts: {} } } },
     "../ui": { Dialog: "dialog", Icon: "icon", formatTimestamp: (x) => x },
     "../date-time": { formatTimestamp: (x) => x },
-    "./api": { api },
+    "./api": { api, ApiError: options.ApiError || Error },
     "./answers": { useAnswer: () => ({ flush: async () => {}, clear() {} }) },
     "./write-completion": { useCommittedError: () => ["", () => {}] },
     "./direct-writes": {
@@ -175,6 +175,7 @@ function detailHarness(items = []) {
     },
     ledger_fix: { state: "failed", title: "Fictional fix" },
     hand_form: { entry: { description: "Kept owner edits" } },
+    ...options.draft,
   };
   const h = hookHarness("../app/live/drafts.tsx", deps);
   h.render((m) => m.DraftDetail({ draft, onAction: async () => {}, onDiscard: async () => {} }));
@@ -191,6 +192,86 @@ function detailHarness(items = []) {
     },
   };
 }
+test("Retry shows password fields as soon as a stale Queue detail is refused", async () => {
+  class Refusal extends Error {
+    receiptPasswordsNeeded = ["file"];
+  }
+  const g = detailHarness([], {
+    draft: {
+      correction: undefined,
+      ledger_fix: undefined,
+      hand_form: undefined,
+      files: [{ id: "file", original_name: "Locked receipt.pdf" }],
+    },
+    ApiError: Refusal,
+    retry: async () => {
+      throw new Refusal("Enter the password again for Locked receipt.pdf.");
+    },
+  });
+  const password = () => nodes(g.h.current).find((node) => node.props?.type === "password");
+  try {
+    assert.equal(password(), undefined);
+    g.button("Retry").props.onClick();
+    await g.h.settle();
+    assert.ok(password());
+    assert.equal(g.button("Retry").props.disabled, true);
+  } finally {
+    g.h.close();
+  }
+});
+
+test("Queue only offers a person payer already used by the entry", () => {
+  const path = "../app/live/drafts.tsx";
+  const person = "Liabilities:Payables:Rowan";
+  const deps = stubImports(path);
+  Object.assign(deps, {
+    "react/jsx-runtime": {
+      jsx: (type, props) => ({ type, props }),
+      jsxs: (type, props) => ({ type, props }),
+    },
+    "../data": {
+      dashboard: {
+        meta: {
+          accounts: {
+            "Assets:Cash": { kind: "cash", currency: "USD", label: "Cash" },
+            [person]: { kind: "person", currency: "USD", label: "Rowan" },
+            "Liabilities:Payables:Robin": { kind: "person", currency: "USD", label: "Robin" },
+          },
+        },
+      },
+    },
+    "../ui": { Icon: "icon" },
+    "../date-time": { formatTimestamp: (value) => value },
+    "./answers": { useAnswer: () => ({ text: "" }) },
+    "./write-completion": { useCommittedError: () => ["", () => {}] },
+    "./direct-writes": { subscribeWrites: () => () => {} },
+    "./edit-recovery": { editSaveReason: () => "" },
+  });
+  const draft = {
+    id: "d".repeat(32),
+    state: "question",
+    text: "Lunch 12",
+    created_at: "2026-11-10T12:00:00Z",
+    files: [],
+    runs: [],
+    questions: [{ question: "Which account did you pay from?", answer: null }],
+  };
+  const h = hookHarness(path, deps);
+  const options = () => {
+    h.render((m) => m.DraftDetail({ draft, onAction: async () => {} }));
+    return nodes(h.current)
+      .filter((n) => n.type === "option")
+      .map((n) => n.props.value);
+  };
+  try {
+    assert.deepEqual(options(), ["", "Assets:Cash"]);
+    draft.last_proposal = { entry: { postings: [{ account: person }] } };
+    assert.deepEqual(options(), ["", "Assets:Cash", person]);
+  } finally {
+    h.close();
+  }
+});
+
 test("Fix Retry asks before replacing kept changes and Keep my changes never queues it", async () => {
   const g = detailHarness();
   try {

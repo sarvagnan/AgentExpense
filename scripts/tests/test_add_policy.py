@@ -20,7 +20,7 @@ MAPPING = {
     "Duplicates": (("Duplicates",), "d3bb0233bec070c7"),
     "Evidence and dates": (
         ("Evidence and receipts",),
-        "d1e37866833024e2",
+        "c573ed91560d246e",
     ),  # pragma: allowlist secret
     "Double entry": (("Double entry",), "1f422c5bb2310ea6"),  # pragma: allowlist secret
     "Accounts": (("Accounts", "Before adding or changing entries"), "dc6129197723367d"),

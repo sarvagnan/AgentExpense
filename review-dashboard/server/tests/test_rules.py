@@ -1115,7 +1115,13 @@ class RuleTests(Fixture):
             drafts = client.app.state.drafts
             response = client.post(
                 "/api/drafts/" + identity + "/usual",
-                json=dict(rule_id="f000000000000001", date="2026-11-15"),
+                json=dict(
+                    rule_id="f000000000000001",
+                    date="2026-11-15",
+                    file_kinds={
+                        f["id"]: "receipt" for f in drafts.get(identity)["files"]
+                    },
+                ),
             )
             self.assertEqual(response.status_code, 200, response.text)
             position = response.json()["queued_at"]

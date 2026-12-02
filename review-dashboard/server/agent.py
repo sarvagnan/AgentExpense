@@ -359,6 +359,9 @@ def prompt_for(settings, draft, folder, work, *, check=lambda: None):
             src = safe_evidence(settings.ledger, file["source"])
         else:
             src = folder / "files" / file["name"]
+            unlocked = src.parent / "unlocked" / src.name
+            if draft.get("intake_receipts", {}).get(file.get("id")):
+                src = unlocked
         imgs, text = prepare(src, work, index, check=check)
         first = len(images) + 1
         images.extend(imgs)

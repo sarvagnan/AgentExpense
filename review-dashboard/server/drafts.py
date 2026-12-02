@@ -2,6 +2,7 @@
 
 from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
+from hashlib import file_digest
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,8 @@ from draft_time import client_context, ensure_context
 
 
 MAX_RUNS = 50
+UNLOCKED_LIFETIME = timedelta(hours=1)
+PAYMENT_FILES_CHANGED = "The attachments changed since this payment was accepted. Restore the accepted files before Retry. For a usual payment, you can also choose Finish it yourself."
 
 
 class Drafts:
@@ -128,11 +131,66 @@ class Drafts:
                 ]
             )
 
+    def payment_paths(self, draft):
+        uploads = self.folder(draft["id"]) / "files"
+        return {file["id"]: uploads / file["name"] for file in draft["files"]}
+
+    def payment_files(self, draft):
+        result = {}
+        for file_id, path in self.payment_paths(draft).items():
+            if path.is_symlink():
+                raise ValueError(PAYMENT_FILES_CHANGED)
+            try:
+                with path.open("rb") as handle:
+                    result[file_id] = file_digest(handle, "sha256").hexdigest()
+            except OSError as exc:
+                raise ValueError(PAYMENT_FILES_CHANGED) from exc
+        return result
+
+    def check_payment_files(self, draft):
+        if (
+            "payment_attachments" in draft
+            and draft["state"] != "added"
+            and (draft.get("usual_payment") or draft.get("bill_request"))
+            and self.payment_files(draft) != draft["payment_attachments"]
+        ):
+            raise ValueError(PAYMENT_FILES_CHANGED)
+
+    def unlocked_folder(self, draft):
+        return self.folder(draft["id"]) / "files" / "unlocked"
+
+    def remove_unlocks(self, draft):
+        shutil.rmtree(self.unlocked_folder(draft), ignore_errors=True)
+
+    def locked_receipts(self, draft):
+        unlocked = self.unlocked_folder(draft)
+        requires_password = draft.get("intake_receipts", {})
+        return [
+            file
+            for file in draft["files"]
+            if requires_password.get(file["id"])
+            and not (unlocked / file["name"]).is_file()
+        ]
+
+    def expire_unlocks(self, draft, at):
+        deadline = (at - UNLOCKED_LIFETIME).timestamp()
+        unlocked = self.unlocked_folder(draft)
+        if unlocked.is_dir():
+            for path in unlocked.iterdir():
+                if path.stat().st_mtime <= deadline:
+                    path.unlink()
+
     def purge(self, at=None):
         at = at or datetime.now(timezone.utc)
         uploads = []
         with self.mutex:
             for draft in self.all(include_discarded=True):
+                if draft["state"] in ("editing", "added") or draft.get(
+                    "discarded_until"
+                ):
+                    self.remove_unlocks(draft)
+                elif draft["state"] == "failed":
+                    self.expire_unlocks(draft, at)
                 if draft.get("intake_complete"):
                     if datetime.fromisoformat(
                         draft["updated_at"]
@@ -181,6 +239,7 @@ class Drafts:
 
     def completed(self, draft, result):
         with self.mutex:
+            self.remove_unlocks(draft)
             draft.pop("correction_save", None)
             draft.update(
                 state="added",

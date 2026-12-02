@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import { dashboard } from "../data";
 import { request } from "./api";
 export type FileChoice = {
   kind?: "statement" | "receipt";
@@ -20,6 +19,9 @@ export type InterpretedFile = {
   reader_name?: string;
   builtin?: boolean;
   locked: boolean;
+  recognised_statement?: boolean;
+  explicit_choice_required?: boolean;
+  password_required?: boolean;
   can_choose_kind?: boolean;
   mismatch?: boolean;
   checks: string[];
@@ -28,40 +30,35 @@ export type InterpretedFile = {
   password_error?: boolean;
   new_account?: { name: string; kind: string; currency: string };
 };
+export function canUseForPayment(file: InterpretedFile) {
+  return (
+    !file.locked &&
+    !file.password_required &&
+    !file.recognised_statement &&
+    !file.explicit_choice_required &&
+    file.kind !== "statement"
+  );
+}
 export type Interpretation = {
-  words: { kind: "statement" | "expense"; account?: string };
+  words: { kind: "statement" | "expense" | "ambiguous"; account?: string };
   files: InterpretedFile[];
+  expense_words?: boolean;
 };
-const monthNames = new Map<string, string[]>();
-export function statementWords(text: string) {
-  const locale = dashboard.meta.ledger.locale || navigator.language;
-  let months = monthNames.get(locale);
-  if (!months) {
-    months = (["long", "short"] as const).flatMap((month) => {
-      const formatter = new Intl.DateTimeFormat(locale, { month });
-      return Array.from({ length: 12 }, (_, i) =>
-        formatter.format(new Date(2000, i, 1)).toLocaleLowerCase(locale),
-      );
-    });
-    monthNames.set(locale, months);
-  }
-  const lower = text.toLocaleLowerCase(locale),
-    month = months.some((name) => lower.includes(name)) || /\b\d{4}-\d{2}\b/.test(text);
-  const accounts = Object.entries(dashboard.meta.accounts).filter(([, m]) =>
-    ["bank", "card"].includes(m.kind || ""),
-  );
-  const account = accounts.filter(([a, m]) =>
-    [m.label || a.split(":").at(-1) || "", ...(m.aliases || [])]
-      .filter((n) => !["bank", "card"].includes(n.toLowerCase()))
-      .some((n) => lower.includes(n.toLocaleLowerCase(locale))),
-  );
-  return {
-    kind: (/\b(?:bank|card)\s+statement\b|\bstatement\s+(?:for|of)\b/i.test(text) ||
-    (month && account.length)
-      ? "statement"
-      : "expense") as "statement" | "expense",
-    account: account.length === 1 ? account[0][0] : undefined,
-  };
+export function intakeView(
+  interpretation: ReturnType<typeof useAddInterpretation>,
+  attachments: { id: string }[],
+  pending: number,
+) {
+  const words = interpretation.value?.words;
+  const ids = new Set(attachments.map((attachment) => attachment.id));
+  const files = (interpretation.preview?.files || []).filter((f) => ids.has(f.id));
+  const wordsOnlyStatement = words?.kind === "statement" && !attachments.length && !pending;
+  const statement = files.some((f) => f.kind === "statement") || wordsOnlyStatement;
+  const checking =
+    !!attachments.length &&
+    (interpretation.busy || (!interpretation.value && !interpretation.error));
+  const expenseWords = (interpretation.value ?? interpretation.preview)?.expense_words;
+  return { words, files, statement, wordsOnlyStatement, checking, expenseWords };
 }
 export function useAddInterpretation(
   id: string | null,
@@ -72,8 +69,11 @@ export function useAddInterpretation(
   active: boolean,
   paused = false,
 ) {
-  const [value, setValue] = useState<Interpretation | null>(null),
-    [valueContext, setValueContext] = useState(""),
+  const [result, setResult] = useState<{
+      value: Interpretation;
+      sourceId: string | null;
+      signature: string;
+    } | null>(null),
     [busy, setBusy] = useState(false),
     [error, setError] = useState("");
   const generation = useRef(0),
@@ -81,8 +81,26 @@ export function useAddInterpretation(
   // Autosave assigning an ID does not change words-only recognition. Keeping
   // that reading stable also keeps Continue enabled during a pointer click.
   const sourceId = files ? id : null;
-  const context = JSON.stringify([sourceId, text, files]),
-    signature = JSON.stringify([sourceId, text, files, choices, passwords]);
+  const input = [sourceId, text, files];
+  const signature = JSON.stringify([...input, choices, passwords]);
+  function chooseReceiptFile(fileId: string) {
+    if (!result || result.signature !== signature || checked.current !== signature) return;
+    const file = result.value.files.find((f) => f.id === fileId);
+    if (file?.kind !== "ambiguous" || !canUseForPayment(file) || choices[fileId]?.kind) return;
+    const nextChoices = { ...choices, [fileId]: { ...choices[fileId], kind: "receipt" as const } };
+    // The save checks this specific choice. Keep the preview settled until its
+    // response, including when a refused payment returns the draft to Add.
+    checked.current = JSON.stringify([...input, nextChoices, passwords]);
+    setResult({
+      ...result,
+      signature: checked.current,
+      value: {
+        ...result.value,
+        files: result.value.files.map((f) => (f === file ? { ...f, kind: "receipt" } : f)),
+      },
+    });
+    return nextChoices;
+  }
   useEffect(() => {
     const run = ++generation.current;
     if (!active) {
@@ -99,31 +117,42 @@ export function useAddInterpretation(
     setBusy(true);
     const controller = new AbortController(),
       timer = setTimeout(() => {
-        const operation =
-          id && files
-            ? request<Interpretation>(
-                `drafts/${id}/interpret`,
-                {
-                  method: "POST",
-                  headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({ text, choices, passwords }),
-                  signal: controller.signal,
-                },
-                120000,
-              )
-            : request<Interpretation["words"]>("add/interpret", {
+        // Read the debounced request from its stable signature so equivalent
+        // choice and password objects do not restart a pending interpretation.
+        const [draftId, typedText, , fileChoices, filePasswords]: [
+          string | null,
+          string,
+          string,
+          Record<string, FileChoice>,
+          Record<string, string>,
+        ] = JSON.parse(signature);
+        const operation = draftId
+          ? request<Interpretation>(
+              `drafts/${draftId}/interpret`,
+              {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ text }),
+                body: JSON.stringify({
+                  text: typedText,
+                  choices: fileChoices,
+                  passwords: filePasswords,
+                }),
                 signal: controller.signal,
-              }).then((words) => ({ words, files: [] }));
+              },
+              120000,
+            )
+          : request<Interpretation["words"]>("add/interpret", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ text: typedText }),
+              signal: controller.signal,
+            }).then((words) => ({ words, files: [] }));
         void operation
           .then(
             (next) => {
               if (run === generation.current) {
                 checked.current = signature;
-                setValue(next);
-                setValueContext(context);
+                setResult({ value: next, sourceId: draftId, signature });
                 setError("");
               }
             },
@@ -141,5 +170,11 @@ export function useAddInterpretation(
       controller.abort();
     };
   }, [signature, active, paused]);
-  return { value: valueContext === context ? value : null, busy, error };
+  return {
+    value: result?.signature === signature ? result.value : null,
+    preview: sourceId && result?.sourceId === sourceId ? result.value : null,
+    busy,
+    error,
+    chooseReceiptFile,
+  };
 }

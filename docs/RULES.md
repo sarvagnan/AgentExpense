@@ -87,7 +87,10 @@ conversion changes require editing the balanced rule postings first.
 Costs are retained as planned conversions. Foreign usual payments do not ask for
 a rate; the entry note, saved result and audit mark the estimate and explain that
 statement reconciliation will correct it. Attachments use the ordinary upload,
-filing and compression path. No agent runs for Add as usual.
+filing and compression path. With uploads, both Usual and Bill require
+`file_kinds`, a map from every attachment ID to `"receipt"`. Both routes
+refuse recognized statements. Pickup and Retry check the accepted attachment
+IDs and contents before saving. No agent runs for Add as usual.
 
 The added result includes `rule`, `next_due`, `made_rules`, `rule_changes`,
 `resume_rules`, `weekly_review_note`, `audit_id`, optional `usual_payment`.. An automatically made rule may be edited with `edited`

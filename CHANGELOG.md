@@ -16,6 +16,14 @@ that fails and keep its output.
 
 - Opt-in timings for dashboard browser actions and API requests, with per-route p50, p95 and maximum. Existing installations need no setup changes.
 
+### Changed
+
+- Add treats unfamiliar PDFs as receipts with ordinary expense wording. It reads clear statement requests as statements and asks when the wording is uncertain or conflicts with a companion image. You can choose how to use each PDF.
+- Add reserves space for the interpreted expense while its hints update, keeping the surrounding layout steady.
+- Add can read locked PDF receipts after you enter the password. Evidence keeps the encrypted original. Usual payments and bills refuse recognized statements and stop if an accepted attachment changes.
+- Failed Add drafts ask for the PDF password on Retry when the private receipt copy has expired after one hour.
+- Net worth and each currency total in Accounts include only your own accounts. Amounts you owe people or people owe you are excluded throughout Accounts. Existing entries still show person postings.
+
 ## [0.2.11] - 2026-12-02
 
 ### Added
@@ -34,7 +42,6 @@ that fails and keep its output.
 
 - On Add, a tall image's preview stays inside its thumbnail instead of covering the upload controls.
 - Format 3 save timing logs mark the return of a fresh SQLite receipt and measure the rest of the server response.
-
 ### Upgrade notes
 
 1. Update with `make update ARGS="--yes"`.

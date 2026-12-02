@@ -206,6 +206,7 @@ function ruleGuessHarness(instant) {
     { id: "lessons", description: "Clover lessons", postings: [] },
   ];
   const h = hookHarness("../app/live/rule-guess.tsx", {
+    "./add-intake": {},
     "../data": { dashboard: { meta: { ledger: { locale: "en-US" }, accounts: {} } } },
     "../date-time": { localDate: () => "2026-11-02" },
     "../ui": { money: () => "" },

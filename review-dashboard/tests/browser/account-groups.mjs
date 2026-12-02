@@ -13,11 +13,81 @@ const GROUPS = {
   Banks: "banks",
   "Credit cards": "cards",
   Prepaid: "prepaid",
-  People: "people",
   Cash: "cash",
   Loans: "loans",
   Investments: "investments",
 };
+
+export async function runAccountTotals({ page, go, expect, money, record }) {
+  const dataUrl = "**/dashboard.json.gz";
+  const failures = [];
+  const totals = forward(
+    page,
+    async (response, route) => {
+      const data = JSON.parse(gunzipSync(await response.body()));
+      const balances = [
+        ["Assets:Bank:North current", "bank", "USD", 100],
+        ["Assets:Bank:South current", "bank", "EUR", 200],
+        ["Assets:Reimbursements:Finch", "person", "USD", 30],
+        ["Liabilities:Payables:Wren", "person", "EUR", -70],
+        ["Assets:Reimbursements:Robin", "person", "GBP", 90],
+      ];
+      data.meta.ledger.defaultCurrency = "USD";
+      data.meta.accounts = Object.fromEntries(
+        balances.map(([account, kind, currency]) => [
+          account,
+          { kind, currency, label: account.split(":").at(-1) },
+        ]),
+      );
+      data.prices = [];
+      data.transactions = [
+        {
+          ...data.transactions[0],
+          id: "1111111111111111",
+          date: "2026-10-01",
+          sequence: 1,
+          description: "Own and person balances",
+          postings: balances.map(([account, , currency, amount]) => ({
+            account,
+            currency,
+            amount,
+          })),
+        },
+      ];
+      await route.fulfill({
+        response,
+        headers: withoutValidator(response.headers()),
+        body: gzipSync(JSON.stringify(data)),
+      });
+    },
+    { failures },
+  );
+  await page.route(dataUrl, totals);
+  try {
+    await go("account-summary/");
+    await expect(
+      page
+        .locator(".panel-header")
+        .filter({ has: page.getByRole("heading", { name: "Net worth", exact: true }) })
+        .locator(".summary-total"),
+    ).toHaveText(`${money(100, "USD")} + ${money(200, "EUR")}`);
+    const summary = page.locator(".currency-summary");
+    for (const [code, amount] of [
+      ["USD", 100],
+      ["EUR", 200],
+    ])
+      await expect(
+        summary.getByRole("region", { name: `${code} accounts` }).locator(".panel-header strong"),
+      ).toHaveText(money(amount, code));
+    await expect(summary.getByRole("region", { name: "GBP accounts" })).toHaveCount(0);
+    assert.deepEqual(failures, []);
+    record(
+      "Net worth and currency totals exclude receivables, payables and person-only currencies",
+    );
+  } finally {
+    await page.unroute(dataUrl, totals);
+  }
+}
 
 export async function runAccountGroups({
   page,
@@ -163,9 +233,11 @@ export async function runAccountGroups({
     // 2. Every heading opens its group; arrows move through headings and rows alike.
     const present = await list.locator(".account-group-open strong").allTextContents();
     assert.ok(
-      ["Banks", "Credit cards", "Prepaid", "People"].every((group) => present.includes(group)),
-      "The fixture fills four groups",
+      ["Banks", "Credit cards", "Prepaid"].every((group) => present.includes(group)),
+      "The fixture fills the visible account groups",
     );
+    assert.ok(!present.includes("People"));
+    await expect(list).not.toContainText("Robin Vale");
     if (persona === "jordan") {
       await expect(groupHeading("Points")).toBeVisible();
       await expect(groupHeading("Points").locator(".account-group-total")).toHaveCount(0);
@@ -254,19 +326,15 @@ export async function runAccountGroups({
     await expect(cell("Rowan Wallet", "Spent")).toHaveText(m(15));
     await expect(cell("Rowan Wallet", "Last used")).toContainText("16");
     await go("account-summary/?account=People");
-    await expect(cell("Robin Vale", "Balance")).toHaveText("Settled");
-    await expect(cell("Robin Vale", "Lent or paid for them")).toHaveText(m(30));
-    await expect(cell("Robin Vale", "Paid back")).toHaveText(m(30));
-    await expect(cell("Robin Vale", "Last settled")).toContainText("20");
-    // An account name opens that account.
-    await view
-      .locator(".group-accounts-table")
-      .getByRole("link", { name: "Robin Vale", exact: true })
-      .click();
-    await expect(page).toHaveURL(/Reimbursements/);
-    await expect(page.locator(".group-view")).toHaveCount(0);
-    await expect(page.getByRole("heading", { name: "Robin Vale", level: 2 })).toBeFocused();
-    record("6g group views: every heading opens its kind with the right columns and figures");
+    await expect(view).toHaveCount(0);
+    await go("account-summary/?account=" + encodeURIComponent("Assets:Reimbursements:Robin Vale"));
+    await expect(page.getByRole("heading", { name: "Robin Vale", exact: true })).toHaveCount(0);
+    await go("account-summary/?account=Banks&period=all");
+    await view.getByRole("link", { name: /Lent to Robin Vale/ }).click();
+    await expect(page.getByRole("region", { name: "Double-entry postings" })).toContainText(
+      "Assets:Reimbursements:Robin Vale",
+    );
+    record("Accounts hides people, and an existing entry still shows its person posting");
 
     await go("account-summary/?account=Banks");
     await openList();

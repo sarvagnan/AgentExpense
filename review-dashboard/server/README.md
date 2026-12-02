@@ -737,6 +737,10 @@ registry and returns file choices, account, period, currency and checks to come.
 Interpretation never starts an agent or writes financial data. PDF passwords are
 accepted in an unvalidated JSON body to avoid echoing secrets in validation errors;
 they remain in memory and are never part of a draft or response.
+Add keeps a private decrypted copy of a locked receipt while it is queued,
+running, or waiting on a question. Failed items expire the copy one hour after
+unlocking and ask for the password on Retry, and completion, discard or attachment
+removal delete the copy.
 
 `POST /api/drafts/{id}/continue` rechecks the interpretation on the ledger's FIFO
 worker. Each statement file gets its own existing statement session. Receipts and

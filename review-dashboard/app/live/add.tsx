@@ -1,6 +1,6 @@
 import { useActionGuard } from "./interaction";
 import { ActionFeedback } from "./pending-actions";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Icon, PageHeader, PanelHeader, Dialog, copyAndAnnounce, money } from "../ui";
 import { api, fileUrl, type Attachment } from "./api";
 import { dashboard } from "../data";
@@ -12,7 +12,7 @@ import { AddResults, useAddResults, draftStatus, statementStatus } from "./add-r
 import { BalanceNotice } from "./balance-refusal";
 import type { Draft } from "./api";
 import type { StatementSession } from "./statements-api";
-import { statementWords } from "./add-intake";
+import { intakeView } from "./add-intake";
 import { firstRunDone } from "../first-run";
 import { AgentNotice, type AgentStatus } from "./agent-status";
 /** The save bar never reads as ready while the agent or the connection keeps Continue disabled. */
@@ -112,23 +112,18 @@ function AddPage({ live, composer: c }: { live: LiveDrafts; composer: Composer }
   const capturedWords = useRef<string | null>(null);
   const rows = useAddResults(live),
     current = { current: form };
-  const busyFiles = pending.some((p) => p.busy),
-    files = c.interpretation.value?.files || [];
-  const fallback = useMemo(
-    () => statementWords(form.text),
-    [form.text, dashboard.meta.accounts, dashboard.meta.ledger.locale],
-  );
-  const words = c.interpretation.value?.words || fallback;
-  const statement = words.kind === "statement";
+  const busyFiles = pending.some((p) => p.busy);
+  const intake = intakeView(c.interpretation, draft?.files || [], pending.length);
+  const { files, statement: statementIntake, wordsOnlyStatement } = intake;
   const builtin =
     files.length > 0 &&
+    !intake.checking &&
     files.every((f) => f.kind === "statement" && !!f.reader) &&
-    !(!statement && form.text.trim());
+    c.interpretation.value?.expense_words !== true;
   const blockedAgent =
     live.agent.state === "signed out" || live.agent.state === "paused" || !!live.agent.agent_pause;
   const blockedFiles =
-    files.some((f) => f.kind === "ambiguous" || f.locked || f.mismatch) ||
-    (statement && !draft?.files.length);
+    files.some((f) => f.kind === "ambiguous" || f.locked || f.mismatch) || wordsOnlyStatement;
   const previewPending = c.previewText !== form.text;
   const refused = live.drafts.find((d) => d.state === "failed" && d.refusal);
   const [refusalError, setRefusalError] = useState(""),
@@ -184,23 +179,23 @@ function AddPage({ live, composer: c }: { live: LiveDrafts; composer: Composer }
     ? null
     : pending.some((p) => !!p.error)
       ? ["An upload didn’t finish", "Retry or remove it above to continue."]
-      : files.some((f) => f.kind === "ambiguous")
-        ? ["Choose statement or receipt", "Pick one above to continue."]
-        : mismatch && !resolvingMismatch
-          ? [
-              `Choose an account in ${mismatch.currency}`,
-              "The file and the account must use the same currency.",
-            ]
-          : files.some((f) => f.locked)
-            ? ["Type the file’s password", "It stays in memory only and opens the file."]
-            : statement && !draft?.files.length
+      : files.some((f) => f.locked)
+        ? ["Type the file’s password", "It stays in memory only and opens the file."]
+        : files.some((f) => f.kind === "ambiguous")
+          ? ["Choose statement or receipt", "Pick one above to continue."]
+          : mismatch && !resolvingMismatch
+            ? [
+                `Choose an account in ${mismatch.currency}`,
+                "The file and the account must use the same currency.",
+              ]
+            : wordsOnlyStatement
               ? [
                   "Attach the statement file",
                   "Its printed figures are checked before anything is applied.",
                 ]
               : c.ruleDecisionNeeded
                 ? ["Choose an action above", "Or choose Not this to send your words to the agent."]
-                : c.interpretation.busy && !!draft?.files.length
+                : intake.checking
                   ? ["Checking the file…", "Continue opens when the check finishes."]
                   : c.usualCard === "fixed"
                     ? [
@@ -519,7 +514,7 @@ function AddPage({ live, composer: c }: { live: LiveDrafts; composer: Composer }
           </div>
         </section>
         <div className="add-interpretation">
-          <AddUnderstood composer={{ ...c, save }} online={live.online} words={words} />
+          <AddUnderstood composer={{ ...c, save }} online={live.online} intake={intake} />
         </div>
       </div>
       <section className="add-savebar" aria-label="Save entry">
@@ -537,7 +532,7 @@ function AddPage({ live, composer: c }: { live: LiveDrafts; composer: Composer }
                       ? "Ready when you are"
                       : waitingSave
                         ? waitingSave[0]
-                        : statement || files.some((f) => f.kind === "statement")
+                        : statementIntake
                           ? "Continue to read the statement"
                           : "Ready to continue"}
           </strong>
@@ -548,7 +543,7 @@ function AddPage({ live, composer: c }: { live: LiveDrafts; composer: Composer }
                 ? "The input is ready for your next entry."
                 : waitingSave && !saving && !busyFiles
                   ? waitingSave[1]
-                  : statement || files.some((f) => f.kind === "statement")
+                  : statementIntake
                     ? "Checks come before applying any rows."
                     : "Words or a file are enough to start."}
           </p>
@@ -570,6 +565,8 @@ function AddPage({ live, composer: c }: { live: LiveDrafts; composer: Composer }
             recovering ||
             busyFiles ||
             c.interpretation.busy ||
+            intake.checking ||
+            (!!draft?.files.length && !!c.interpretation.error) ||
             blockedFiles ||
             pending.some((p) => !!p.error) ||
             (!form.text.trim() && !draft?.files.length)

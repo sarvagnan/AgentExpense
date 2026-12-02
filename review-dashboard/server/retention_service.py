@@ -461,6 +461,7 @@ class Retention:
                     shutil.rmtree(self.drafts.folder(draft["id"]))
                 else:
                     if change["values"].get("trashed_at"):
+                        self.drafts.remove_unlocks(draft)
                         self.drafts.release_claim(draft)
                     for key in change.get("remove_keys", []):
                         draft.pop(key, None)
@@ -1271,6 +1272,8 @@ class Retention:
                             "finished_by",
                             "account_consent",
                             "intake_result",
+                            "intake_receipts",
+                            "payment_attachments",
                             "hand_reason",
                             "correction",
                             "refusal",

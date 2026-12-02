@@ -1,4 +1,4 @@
-import { useAddInterpretation, type FileChoice } from "./add-intake";
+import { canUseForPayment, useAddInterpretation, type FileChoice } from "./add-intake";
 import { rememberResults } from "./add-visit";
 import type { StatementSession } from "./statements-api";
 import { clientTime } from "../date-time";
@@ -68,7 +68,12 @@ function recover(): Recovery {
     ? x
     : blank();
 }
-const fingerprint = (f: Recovery) => JSON.stringify([f.text, f.edits, f.declined_rules || []]);
+const fingerprint = (f: Recovery) =>
+  JSON.stringify([f.text, f.edits, f.declined_rules || [], f.fileChoices || {}]);
+type UsualPayload = UsualRequest &
+  ReturnType<typeof clientTime> & {
+    file_kinds: Record<string, "receipt">;
+  };
 const EMPTY: PatternData = { patterns: {}, people: [], accounts: [] };
 /** Mounted across routes so requests, File objects and recovery outlive Add's page. */
 export function useComposer(active: boolean) {
@@ -177,7 +182,8 @@ export function useComposer(active: boolean) {
     if (
       next.text !== previous.text ||
       JSON.stringify(next.edits) !== JSON.stringify(previous.edits) ||
-      JSON.stringify(next.declined_rules) !== JSON.stringify(previous.declined_rules)
+      JSON.stringify(next.declined_rules) !== JSON.stringify(previous.declined_rules) ||
+      next.fileChoices !== previous.fileChoices
     ) {
       next = { ...next, updatedAt: Math.max(Date.now(), (previous.updatedAt || 0) + 1) };
     }
@@ -269,6 +275,7 @@ export function useComposer(active: boolean) {
             pieces(copy, !!d.files.length),
             copy.updatedAt || 0,
             copy.declined_rules,
+            copy.fileChoices,
           );
           if (isRemoved(d.id) || current.current.id !== d.id) return;
           if (saved.declined_rules?.some((id) => !current.current.declined_rules?.includes(id)))
@@ -290,7 +297,16 @@ export function useComposer(active: boolean) {
     if (recovering || saving) return;
     const timer = setTimeout(() => void sync(), 350);
     return () => clearTimeout(timer);
-  }, [form.text, form.edits, form.id, form.declined_rules, patterns, recovering, saving]);
+  }, [
+    form.text,
+    form.edits,
+    form.id,
+    form.declined_rules,
+    form.fileChoices,
+    patterns,
+    recovering,
+    saving,
+  ]);
   function restore(requested?: string | null): Promise<void> {
     if (restoration.current)
       return restoration.current.then(() =>
@@ -320,7 +336,11 @@ export function useComposer(active: boolean) {
       const edited = current.current !== started;
       if (d.state === "editing" && !d.intake_complete && !d.trashed_at) {
         if (edited && !current.current.id && (!started.id || started.id === id))
-          update({ ...current.current, id });
+          update({
+            ...current.current,
+            id,
+            fileChoices: current.current.fileChoices ?? d.file_choices,
+          });
         if (
           (ticket === fileRequest.current && current.current.id === id) ||
           (!edited && ticket === fileRequest.current)
@@ -337,7 +357,7 @@ export function useComposer(active: boolean) {
             updatedAt: d.client_updated_at || 0,
             text: d.text,
             edits: restorePieceEdits(d.pieces),
-            fileChoices: current.current.id === id ? current.current.fileChoices : undefined,
+            fileChoices: d.file_choices ?? (started.id === id ? started.fileChoices : undefined),
             declined_rules: d.declined_rules || [],
           };
           current.current = next;
@@ -506,6 +526,11 @@ export function useComposer(active: boolean) {
   async function remove(file: Attachment) {
     const id = current.current.id!;
     await api.remove(id, file.id);
+    if (current.current.id === id && current.current.fileChoices?.[file.id]) {
+      const fileChoices = { ...current.current.fileChoices };
+      delete fileChoices[file.id];
+      update({ ...current.current, fileChoices }, true);
+    }
     await refreshFiles(id);
   }
   // The usual-payment card on show: a fixed card offers Add as usual first; a varying card needs a choice before anything is sent.
@@ -515,7 +540,7 @@ export function useComposer(active: boolean) {
   const usualRetry = useRef<{
     id: string;
     signature: string;
-    body: { bill_only?: boolean };
+    body: UsualPayload;
     submitted: Recovery;
   } | null>(null);
   const completedUsual = useRef(new Set<string>());
@@ -558,7 +583,7 @@ export function useComposer(active: boolean) {
     window.addEventListener("direct-write-saved", saved);
     return () => window.removeEventListener("direct-write-saved", saved);
   }, []);
-  async function saveUsual(id: string, body: { bill_only?: boolean }) {
+  async function saveUsual(id: string, body: UsualPayload) {
     const { bill_only, ...payload } = body;
     const path = `drafts/${id}/${bill_only ? "bill" : "usual"}`;
     setDirectPath(path);
@@ -578,6 +603,26 @@ export function useComposer(active: boolean) {
   const lastSave = useRef<UsualRequest | undefined>(undefined);
   async function save(usual?: UsualRequest) {
     if (savingRef.current || uploads.current.some((p) => p.busy)) return;
+    const fileKinds: UsualPayload["file_kinds"] = {};
+    if (usual && draft?.files.length) {
+      const preview = interpretation.value?.files;
+      if (
+        interpretation.busy ||
+        interpretation.error ||
+        !preview ||
+        preview.length !== draft.files.length ||
+        !preview.every(canUseForPayment)
+      )
+        return false;
+      const questions = preview.filter((f) => f.kind === "ambiguous");
+      if (questions.length > 1) return false;
+      if (questions.length === 1) {
+        const fileChoices = interpretation.chooseReceiptFile(questions[0].id);
+        if (!fileChoices) return false;
+        update({ ...current.current, fileChoices }, true);
+      }
+      for (const file of preview) fileKinds[file.id] = "receipt";
+    }
     lastSave.current = usual;
     savingRef.current = true;
     setSaving(true);
@@ -593,6 +638,7 @@ export function useComposer(active: boolean) {
           pieces(submitted, !!d.files.length),
           submitted.updatedAt || 0,
           submitted.declined_rules,
+          submitted.fileChoices,
         );
         if (usual) {
           const signature = JSON.stringify(usual);
@@ -600,7 +646,7 @@ export function useComposer(active: boolean) {
             usualRetry.current = {
               id: d.id,
               signature,
-              body: { ...usual, ...clientTime() },
+              body: { ...usual, ...clientTime(), file_kinds: fileKinds },
               submitted,
             };
           await saveUsual(d.id, usualRetry.current.body);
@@ -615,7 +661,7 @@ export function useComposer(active: boolean) {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
-                choices: current.current.fileChoices || {},
+                choices: submitted.fileChoices || {},
                 passwords,
                 ...clientTime(),
               }),
@@ -644,8 +690,7 @@ export function useComposer(active: boolean) {
       }
       if (current.current.id === d.id)
         update(
-          current.current.text === submitted.text &&
-            JSON.stringify(current.current.edits) === JSON.stringify(submitted.edits)
+          fingerprint(current.current) === fingerprint(submitted)
             ? blank()
             : { ...current.current, id: null },
         );

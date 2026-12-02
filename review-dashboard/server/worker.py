@@ -681,6 +681,23 @@ class Worker:
         if result:
             self.drafts.completed(draft, refresh(self.settings, result))
             return
+        if (
+            draft.get("usual_payment") or draft.get("bill_request")
+        ) and "payment_attachments" not in draft:
+            from add_intake import validate_payment_files
+
+            draft["payment_attachments"] = validate_payment_files(
+                self.settings, self.drafts, draft
+            )
+            self.drafts.put(draft)
+        else:
+            self.drafts.check_payment_files(draft)
+        if not (draft.get("finished_by") or draft.get("proposal")) and (
+            locked := self.drafts.locked_receipts(draft)
+        ):
+            raise ValueError(
+                f"Enter the password again for {locked[0]['original_name']}."
+            )
         if draft.get("bill_request"):
             from rules_service import operate
 
@@ -710,7 +727,9 @@ class Worker:
             from pypdf import PdfReader
 
             for file in draft["files"]:
-                if file.get("extension") != ".pdf":
+                if file.get("extension") != ".pdf" or file["id"] in draft.get(
+                    "intake_receipts", {}
+                ):
                     continue
                 path = self.drafts.folder(draft["id"]) / "files" / file["name"]
                 try:

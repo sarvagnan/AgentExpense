@@ -64,10 +64,20 @@ test("Autosave identity keeps a ready words-only interpretation ready; files sti
       if (name === "./api")
         return {
           request: async (path, options) => {
-            requests.push({ path, body: JSON.parse(options.body) });
+            const body = JSON.parse(options.body);
+            requests.push({ path, body });
             return path === "add/interpret"
               ? { kind: "expense" }
-              : { words: { kind: "expense" }, files: [{ id: "receipt", kind: "receipt" }] };
+              : {
+                  words: { kind: "expense" },
+                  files: [
+                    {
+                      id: "receipt",
+                      kind: body.text.includes("statement") ? "ambiguous" : "receipt",
+                      explicit_choice_required: body.text === "Read my card statement",
+                    },
+                  ],
+                };
           },
         };
       return {};
@@ -136,6 +146,32 @@ test("Autosave identity keeps a ready words-only interpretation ready; files sti
     await settle();
     await fire();
     assert.equal(requests[3].body.passwords.receipt, "temporary password");
+    args[1] = "Read my card statement";
+    render();
+    await settle();
+    await fire();
+    assert.equal(current.chooseReceiptFile("receipt"), undefined);
+    args[1] = "October statement";
+    render();
+    await settle();
+    await fire();
+    assert.equal(current.value.files[0].kind, "ambiguous");
+    assert.equal(current.chooseReceiptFile("another"), undefined);
+    args[3] = current.chooseReceiptFile("receipt");
+    args[6] = true;
+    render();
+    await settle();
+    assert.equal(args[3].receipt.kind, "receipt");
+    assert.equal(current.value.files[0].kind, "receipt");
+    args[6] = false;
+    render();
+    await settle();
+    assert.equal(
+      timers.size,
+      0,
+      "Resuming after a usual payment must not reread its claimed draft",
+    );
+    assert.equal(current.busy, false);
   } finally {
     for (const slot of slots) slot?.cleanup?.();
     assert.equal(timers.size, 0);
@@ -171,7 +207,17 @@ test("Usual payment waits for file interpretation before enabling its moving act
   };
   const element = (type, props) => ({ type, props });
   composer.previewText = composer.form.text;
-  const exports = {};
+  const exports = {},
+    intake = {};
+  vm.runInNewContext(
+    ts.transpileModule(
+      readFileSync(new URL("../app/live/add-intake.ts", import.meta.url), "utf8"),
+      {
+        compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+      },
+    ).outputText,
+    { exports: intake, require: () => ({}) },
+  );
   vm.runInNewContext(source, {
     exports,
     navigator: { language: "en" },
@@ -190,6 +236,7 @@ test("Usual payment waits for file interpretation before enabling its moving act
       if (name === "../data") return { dashboard: { meta: { accounts: {}, ledger: {} } } };
       if (name === "../date-time") return { localDate: () => "" };
       if (name === "./builder") return { mentionsPoints: () => false };
+      if (name === "./add-intake") return intake;
       if (name === "../../scripts/recurring-ui.mjs") return { matchRules: () => result };
       if (name === "./rules-api")
         return { useRules: () => ({ data: { rules: [rule] }, ready: true }) };
@@ -224,12 +271,30 @@ test("Usual payment waits for file interpretation before enabling its moving act
       words: { kind: "expense" },
       files: [{ id: "receipt", kind }],
     };
-    assert.equal(disabled(), true, kind + " is not a confirmed receipt");
+    assert.equal(disabled(), kind === "statement");
   }
+  composer.interpretation.value.files[0].kind = "ambiguous";
+  composer.interpretation.value.files[0].explicit_choice_required = true;
+  assert.equal(disabled(), true, "Explicit statement wording plus an image requires a choice");
+  composer.interpretation.value.files[0].explicit_choice_required = false;
+  composer.form.fileChoices = { receipt: { kind: "statement" } };
+  assert.equal(
+    disabled(),
+    true,
+    "An explicit statement choice takes effect before recognition finishes",
+  );
+  composer.form.fileChoices = {};
   composer.interpretation.value = {
     words: { kind: "expense" },
     files: [{ id: "receipt", kind: "receipt" }],
   };
+  composer.interpretation.value.files.push({ id: "other", kind: "ambiguous" });
+  composer.interpretation.value.files[0].kind = "ambiguous";
+  composer.draft.files.push({ id: "other" });
+  assert.equal(disabled(), true, "Two unresolved PDFs require separate decisions");
+  composer.draft.files.pop();
+  composer.interpretation.value.files.pop();
+  composer.interpretation.value.files[0].kind = "receipt";
   assert.equal(disabled(), false);
   composer.draft.files = [];
   composer.interpretation.value = null;

@@ -11,6 +11,7 @@ import logging
 import os
 from pathlib import Path
 import re
+from hashlib import file_digest
 import shutil
 import subprocess
 import sys
@@ -355,10 +356,16 @@ def evidence_paths(answer, draft, root):
     return paths
 
 
-def file_evidence(source, target):
+def file_evidence(source, target, *, expected_hash=None):
     with save_timing.step("evidence"):
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, target)
+        if expected_hash is not None:
+            from drafts import PAYMENT_FILES_CHANGED
+
+            with target.open("rb") as handle:
+                if file_digest(handle, "sha256").hexdigest() != expected_hash:
+                    raise ValueError(PAYMENT_FILES_CHANGED)
         if target.suffix.lower() in (".jpg", ".jpeg", ".png"):
             size = target.stat().st_size
             size_class = (
@@ -473,6 +480,7 @@ class Transaction:
         self.baseline = None
         self.inputs = None
         self.upload_inputs = None
+        self.payment_uploads = {}
 
     def clean(self, *, on_main=False):
         from write_commands import pin_ledger
@@ -482,6 +490,7 @@ class Transaction:
             not on_main or self.baseline["parents"] == [self.baseline["main"]]
         )
         self.upload_inputs = None
+        self.payment_uploads = {}
         self.inputs = pin_ledger(self.root, self.baseline) if ready else None
         return check_baseline(self.root, ready)
 
@@ -490,6 +499,29 @@ class Transaction:
 
         if paths and self.upload_inputs is None:
             self.upload_inputs = WriteInputs(lambda: file_versions(paths))
+
+    def pin_payment_uploads(self, drafts, draft):
+        from add_intake import validate_payment_files
+        from drafts import PAYMENT_FILES_CHANGED
+
+        paths = drafts.payment_paths(draft)
+        self.pin_uploads(list(paths.values()))
+        hashes = draft.get("payment_attachments")
+        if hashes is None:
+            hashes = validate_payment_files(self.settings, drafts, draft)
+        else:
+            drafts.check_payment_files(draft)
+        if self.upload_inputs:
+            self.upload_inputs.check(PAYMENT_FILES_CHANGED)
+        self.payment_uploads = {
+            path: hashes[file_id] for file_id, path in paths.items()
+        }
+
+    def file_upload(self, source, target):
+        if source in self.payment_uploads:
+            file_evidence(source, target, expected_hash=self.payment_uploads[source])
+        else:
+            file_evidence(source, target)
 
     def check_inputs(self):
         if self.inputs:
@@ -852,6 +884,9 @@ class Transaction:
         return prepared
 
     def pin_add_uploads(self):
+        if self.draft.get("usual_payment"):
+            self.pin_payment_uploads(self.drafts, self.draft)
+            return
         self.pin_uploads(
             [
                 self.drafts.folder(self.draft["id"]) / "files" / file["name"]
@@ -1251,7 +1286,7 @@ class Transaction:
         )
         try:
             for source, target in copies:
-                file_evidence(source, target)
+                self.file_upload(source, target)
             for path, value in changes.items():
                 dump(path, value)
             for row in planned_rows:

@@ -1,63 +1,149 @@
 import os
 
 """Read-only Add interpretation. Recognition never books or starts an agent."""
+from contextlib import contextmanager
 from copy import deepcopy
+from functools import cache
+from hashlib import sha256
 import json
 from pathlib import Path
 import re
 import tempfile
-from pypdf import PdfReader, PdfWriter
+from pypdf import PdfReader
+from statements import write_unlocked_pdf
 from statement_readers import Registry
 from store import load
 from ledger_manifest import read_manifest
 from settings import APPLICATION
 
 
-def word_statement(text, metadata, locale="en"):
+@cache
+def statement_periods(locale):
     vocabulary = json.loads((APPLICATION / "schema/recurring-locales.json").read_text())
     language = (locale or "en").split("-")[0]
-    months = vocabulary.get(language, vocabulary.get("en", {}))
-    # The vocabulary is shared with recurring date recognition; include calendar
-    # month names rather than treating any number as a statement period.
-    names = months.get("months", [])
-    low = text.casefold()
-    has_month = bool(re.search(r"\b\d{4}-\d{2}\b", low)) or any(
-        re.search(r"(?<!\w)" + re.escape(n.casefold()) + r"(?!\w)", low)
-        for n in names
-        if len(n) > 2
-    )
+    return {
+        *vocabulary["en"]["months"],
+        *vocabulary.get(language, {}).get("months", []),
+        "this month",
+        "last month",
+    }
+
+
+def is_statement_period(text, locale):
+    return bool(re.fullmatch(r"\d{4}-\d{2}", text)) or re.sub(
+        r" \d{4}$", "", text
+    ) in statement_periods(locale)
+
+
+def word_statement(text, metadata, locale="en"):
+    low = " ".join(text.casefold().split()).strip(" .!?")
     candidates = []
+    names = {"bank", "card", "account", "bank card", "credit card"}
+    matched_names = set()
     for account, meta in metadata.items():
         if meta.get("kind") not in ("bank", "card"):
             continue
-        if any(
-            re.search(r"(?<!\w)" + re.escape(n.casefold()) + r"(?!\w)", low)
+        aliases = {
+            n.casefold()
             for n in [
                 meta.get("label") or account.split(":")[-1],
                 *(meta.get("aliases") or []),
             ]
-            if n and n.casefold() not in ("bank", "card")
-        ):
+            if n and n.casefold() not in names
+        }
+        matched = {
+            n for n in aliases if re.search(r"(?<!\w)" + re.escape(n) + r"(?!\w)", low)
+        }
+        if matched:
             candidates.append(account)
-    statement = (
-        bool(
-            re.search(r"\b(?:bank|card)\s+statement\b|\bstatement\s+(?:for|of)\b", low)
+            matched_names.update(matched)
+    # An explicit request can name a period. A month or account mention
+    # elsewhere is never enough to turn ordinary words into a statement.
+    cue = re.search(r"\bstatements?\b", low)
+    kind = "expense"
+    if cue:
+        before = low[: cue.start()].strip()
+        after = low[cue.end() :].strip()
+        subject = re.sub(
+            r"^(?:(?:please )?(?:read|import|upload|reconcile)(?: |$))?"
+            r"(?:(?:my|the|a)(?: |$))?",
+            "",
+            before,
         )
-        or has_month
-        and bool(candidates)
-    )
-    return dict(
-        kind="statement" if statement else "expense",
-        account=candidates[0] if len(candidates) == 1 else None,
-    )
+        explicit = not subject or subject in names or subject in matched_names
+        if explicit and (
+            not after or is_statement_period(after.removeprefix("for "), locale)
+        ):
+            kind = "statement"
+        else:
+            kind = "ambiguous"
+    return dict(kind=kind, account=candidates[0] if len(candidates) == 1 else None)
 
 
-def interpret(settings, drafts, draft, choices=None, passwords=None):
-    choices, passwords = choices or {}, passwords or {}
+def validate_payment_files(settings, drafts, draft, body=None):
+    hashes = {}
+    files = (
+        interpret(settings, drafts, draft, payment_hashes=hashes)["files"]
+        if draft["files"]
+        else []
+    )
+    if any(f["locked"] for f in files):
+        raise ValueError(
+            "A locked PDF cannot use the usual payment shortcut. Choose Continue and enter its password."
+        )
+    if any(f["recognised_statement"] for f in files):
+        raise ValueError(
+            "Open the attachment in Add and check whether it is a statement before saving this payment"
+        )
+    # Legacy payments already have a settled choice. Recheck their files for
+    # statements without using today's wording to choose a different route.
+    if body is not None and (files or "file_kinds" in body):
+        settled = {f["id"]: f["kind"] for f in files}
+        if any(kind != "receipt" for kind in settled.values()):
+            raise ValueError("Check the attachment choices before saving this payment")
+        if body.get("file_kinds") != settled:
+            raise ValueError(
+                "The attachments changed. Check them before saving this payment"
+            )
+    return hashes
+
+
+@contextmanager
+def unlock_receipts(drafts, draft, passwords):
+    if not isinstance(passwords, dict):
+        raise ValueError("Enter the attachment passwords")
+    unlocked = drafts.unlocked_folder(draft)
+    created = []
+    try:
+        for file in drafts.locked_receipts(draft):
+            password = passwords.get(file["id"], "")
+            if not isinstance(password, str) or not password or len(password) > 1000:
+                raise ValueError(
+                    f"Enter the password again for {file['original_name']}."
+                )
+            reader = PdfReader(unlocked.parent / file["name"])
+            if not reader.decrypt(password):
+                raise ValueError("That password didn't open the file. Try again.")
+            unlocked.mkdir(mode=0o700, exist_ok=True)
+            target = unlocked / file["name"]
+            write_unlocked_pdf(reader, target)
+            created.append(target)
+        yield
+    except BaseException:
+        for target in created:
+            target.unlink(missing_ok=True)
+        raise
+
+
+def interpret(
+    settings, drafts, draft, choices=None, passwords=None, *, payment_hashes=None
+):
+    choices = draft.get("file_choices", {}) if choices is None else choices
+    passwords = passwords or {}
     metadata = load(settings.ledger)[settings.ledger / "data/accounts.json"]["accounts"]
-    words = word_statement(
-        draft["text"], metadata, read_manifest(settings.ledger).get("locale", "en")
-    )
+    locale = read_manifest(settings.ledger).get("locale", "en")
+    words = word_statement(draft["text"], metadata, locale)
+    has_image = any(f["media_type"].startswith("image/") for f in draft["files"])
     registry = Registry(settings.ledger)
     results = []
     for file in draft["files"]:
@@ -82,9 +168,23 @@ def interpret(settings, drafts, draft, choices=None, passwords=None):
             prefix="expense-add-recognise-",
         ) as temporary:
             source = path
+            if payment_hashes is not None:
+                # Reader recognition and the accepted hash must see the same bytes.
+                contents = path.read_bytes()
+                payment_hashes[file["id"]] = sha256(contents).hexdigest()
+                if (
+                    any(
+                        suffix in reader.extensions
+                        for reader in registry.readers.values()
+                    )
+                    or suffix == ".pdf"
+                ):
+                    source = Path(temporary) / path.name
+                    source.write_bytes(contents)
             if suffix == ".pdf":
-                reader = PdfReader(path)
+                reader = PdfReader(source)
                 if reader.is_encrypted and not reader.decrypt(""):
+                    result["password_required"] = True
                     result["locked"] = True
                     password = passwords.get(file["id"], "")
                     if password:
@@ -97,12 +197,8 @@ def interpret(settings, drafts, draft, choices=None, passwords=None):
                             )
                         else:
                             result["locked"] = False
-                            writer = PdfWriter()
-                            for page in reader.pages:
-                                writer.add_page(page)
                             source = Path(temporary) / "unlocked.pdf"
-                            with source.open("wb") as handle:
-                                writer.write(handle)
+                            write_unlocked_pdf(reader, source)
             hits = (
                 [
                     (r, r.recognise(source))
@@ -144,9 +240,12 @@ def interpret(settings, drafts, draft, choices=None, passwords=None):
                 )
             ]
             recognised = hits[0][0] if hits else None
+            result["recognised_statement"] = recognised is not None
             kind = choice.get("kind")
             if kind not in (None, "statement", "receipt"):
                 raise ValueError("Choose Statement or Receipt")
+            if kind == "statement" and suffix not in (".pdf", ".csv", ".xlsx", ".xls"):
+                raise ValueError("Choose a PDF or table file for a statement")
             if kind == "receipt" and suffix in (".csv", ".xlsx", ".xls"):
                 raise ValueError(
                     "CSV and spreadsheet files are statements. Choose their statement account."
@@ -155,14 +254,16 @@ def interpret(settings, drafts, draft, choices=None, passwords=None):
                 "statement"
                 if recognised
                 or suffix in (".csv", ".xlsx", ".xls")
-                or result["locked"]
-                or words["kind"] == "statement"
-                and suffix == ".pdf"
+                or (suffix == ".pdf" and not has_image and words["kind"] == "statement")
                 else "ambiguous"
-                if suffix == ".pdf"
+                if suffix == ".pdf" and words["kind"] != "expense"
                 else "receipt"
             )
-            if result["kind"] != "statement":
+            if result["kind"] == "ambiguous":
+                result["explicit_choice_required"] = (
+                    has_image and words["kind"] == "statement"
+                )
+            if payment_hashes is not None or result["kind"] != "statement":
                 results.append(result)
                 continue
             if recognised:
@@ -299,4 +400,25 @@ def interpret(settings, drafts, draft, choices=None, passwords=None):
                 and not staged
             )
             results.append(result)
-    return dict(words=words, files=results)
+    account = words["account"]
+    text = " ".join(draft["text"].casefold().split()).strip(" .!?")
+    statement_context = False
+    if account and any(f["kind"] == "statement" for f in results):
+        # An account and period can describe a reader-confirmed file without
+        # turning an unfamiliar PDF into a statement or creating an expense.
+        meta = metadata[account]
+        statement_context = any(
+            text.startswith(name.casefold() + " ")
+            and is_statement_period(text[len(name.casefold()) + 1 :], locale)
+            for name in [
+                meta.get("label") or account.split(":")[-1],
+                *(meta.get("aliases") or []),
+            ]
+        )
+    return dict(
+        words=words,
+        files=results,
+        expense_words=bool(text)
+        and words["kind"] == "expense"
+        and not statement_context,
+    )

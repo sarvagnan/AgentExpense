@@ -15,6 +15,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 from pypdf import PdfReader, PdfWriter
 import agent_timeouts
@@ -171,6 +172,20 @@ class StaleChecklist(ValueError):
 
 
 RECOVERY_HOURS = 24
+
+
+def write_unlocked_pdf(reader, destination):
+    writer = PdfWriter()
+    for page in reader.pages:
+        writer.add_page(page)
+    with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as handle:
+        pending = Path(handle.name)
+        try:
+            writer.write(handle)
+            handle.close()
+            pending.replace(destination)
+        finally:
+            pending.unlink(missing_ok=True)
 
 
 class Statements:
@@ -533,11 +548,7 @@ class Statements:
 
     def open_pdf(self, session, reader):
         # A password never enters metadata, logs, responses, a subprocess or disk.
-        writer = PdfWriter()
-        for page in reader.pages:
-            writer.add_page(page)
-        with (self.folder(session["id"]) / "read.pdf").open("wb") as handle:
-            writer.write(handle)
+        write_unlocked_pdf(reader, self.folder(session["id"]) / "read.pdf")
         session.update(state="reading", queued_at=now(), error=None)
         self.put(session)
 

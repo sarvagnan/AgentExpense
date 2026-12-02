@@ -4,13 +4,13 @@ import { join } from "node:path";
 import { hold, settleTasks } from "./held.mjs";
 
 export const holdAddResponse = (page, pattern, method = "GET") => hold(page, pattern, { method });
-async function stable(locator, before, expect) {
+export async function stable(locator, before, expect) {
   await expect(locator).toBeEnabled();
   const after = await locator.boundingBox();
   for (const key of ["x", "y", "width", "height"])
     assert.ok(
       Math.abs(before[key] - after[key]) < 1,
-      `${key}: Add's control moved during held background work`,
+      `${key}: Add's control moved from ${before[key]} to ${after[key]} during held background work`,
     );
 }
 

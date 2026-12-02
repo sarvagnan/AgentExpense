@@ -660,6 +660,7 @@ test("Rule guesses wait 180ms, cancel obsolete matches, and retain authoritative
   };
   const element = (type, props) => ({ type, props });
   const h = hookHarness("../app/live/rule-guess.tsx", {
+    "./add-intake": {},
     "../data": { dashboard: { meta: { ledger: { locale: "en-US" }, accounts: {} } } },
     "../date-time": { localDate: () => "2026-11-02" },
     "../ui": {},
@@ -733,6 +734,7 @@ test("A rule match answered after its request was aborted cannot replace the new
   };
   const element = (type, props) => ({ type, props });
   const h = hookHarness("../app/live/rule-guess.tsx", {
+    "./add-intake": {},
     "../data": { dashboard: { meta: { ledger: { locale: "en-US" }, accounts: {} } } },
     "../date-time": { localDate: () => "2026-11-02" },
     "../ui": {},
@@ -824,6 +826,7 @@ test("Usual payment keeps the native payer and amount choice through a rule refr
   };
   const element = (type, props) => ({ type, props });
   const h = hookHarness("../app/live/rule-guess.tsx", {
+    "./add-intake": {},
     "../data": { dashboard },
     "../date-time": { localDate: () => "2026-11-02" },
     "../ui": { dayLabel: (day) => day, money: (n, c) => `${n} ${c}` },
@@ -1251,7 +1254,7 @@ test("Failed usual payment keeps the receipt layout settled through Retry", asyn
     retryReply = deferred(),
     posts = [],
     reads = [];
-  const interpretation = { words: { kind: "expense" }, files: [file] };
+  const interpretation = { words: { kind: "expense" }, files: [{ ...file, kind: "receipt" }] };
   const intake = hookHarness("../app/live/add-intake.ts", {
     "../data": {},
     "./api": {
@@ -1269,6 +1272,7 @@ test("Failed usual payment keeps the receipt layout settled through Retry", asyn
   const f = composerFixture({
       dependencies: {
         "./add-intake": {
+          canUseForPayment: intake.exports.canUseForPayment,
           useAddInterpretation: (...args) => intake.render((m) => m.useAddInterpretation(...args)),
         },
       },
@@ -1288,6 +1292,7 @@ test("Failed usual payment keeps the receipt layout settled through Retry", asyn
     await intake.advance(250);
     assert.deepEqual(reads, [`drafts/${id}/interpret`]);
     assert.equal(intake.current.busy, false);
+    h.render();
     const saving = h.current.save({ rule_id: "rent", date: "2026-11-02" });
     await h.settle();
     assert.equal(h.current.saving, true);
@@ -1316,6 +1321,7 @@ test("Failed usual payment keeps the receipt layout settled through Retry", asyn
     );
     const retry = writes.retryWrite(failed.id);
     await h.settle();
+    assert.deepEqual(JSON.parse(posts[0].body).file_kinds, { [file.id]: "receipt" });
     assert.deepEqual(posts, [posts[0], posts[0]]);
     retryReply.resolve({ ...f.record, state: "added", result: { outcome: "added" } });
     await retry;
@@ -1342,6 +1348,7 @@ for (const state of ["editing", "added"])
         ...f.record,
         state,
         files: [file],
+        file_choices: { [file.id]: { kind: "receipt" } },
         result: state === "added" ? { entry_id: "saved" } : null,
       });
       await restoring;
@@ -1351,6 +1358,7 @@ for (const state of ["editing", "added"])
         assert.equal(h.current.form.id, id);
         assert.equal(h.current.draft.id, id);
         assert.equal(h.current.draft.files[0].id, file.id);
+        assert.equal(h.current.form.fileChoices[file.id].kind, "receipt");
         await h.advance(350);
         assert.equal(f.calls.at(-1), "Newer words");
       } else {

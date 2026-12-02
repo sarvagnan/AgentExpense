@@ -2083,8 +2083,11 @@ html {
 .interpretation-sentence {
   display: flex;
   flex-wrap: wrap;
+  align-content: start;
   gap: 5px;
   line-height: 1.8;
+  max-block-size: 10rem;
+  overflow: auto;
 }
 .interpretation-sentence .sentence-piece {
   font-size: 15px;
@@ -2104,6 +2107,10 @@ html {
 .file-interpretation h3 {
   margin: 8px 0;
   font-size: 17px;
+}
+.file-check-status {
+  block-size: 2.5rem;
+  overflow: auto;
 }
 .interpretation-details {
   display: grid;
@@ -2291,6 +2298,10 @@ html {
   }
   .add-page .understood-body {
     padding: 10px 12px;
+  }
+  /* Keep the preview the same height as the sentence takes shape. */
+  .add-page .interpretation-sentence {
+    block-size: 7.5rem;
   }
   .add-page .expense-interpretation > .live-hint {
     display: none;

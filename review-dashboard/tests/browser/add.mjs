@@ -297,6 +297,12 @@ export async function runAdd({
     await shots("receipt-question");
     await words.fill("Lunch 14 cash");
     await expect(understood).toBeVisible();
+    // The phone now reserves three rows for the next entry's pieces. Reveal
+    // the earlier receipt with normal page scrolling before using its actions.
+    if (width < 760)
+      await receiptRow.evaluate((node) =>
+        node.scrollIntoView({ block: "center", behavior: "instant" }),
+      );
     await visibleAboveBar(receiptRow.getByRole("button", { name: "Use the receipt" }));
     await visibleAboveBar(receiptRow.getByRole("button", { name: "Keep the entry" }));
     await receiptRow.getByRole("button", { name: "More" }).click();
@@ -372,7 +378,6 @@ export async function runAdd({
   await words.fill("bank statement for October");
   await expect(understood).toContainText("Attach the statement file");
   await expect(button).toBeDisabled();
-  await words.fill("");
   const metadata = JSON.parse(await readFile(join(stage.ledger, "data/accounts.json"))).accounts,
     identifier = metadata[config.account].statement.identifier;
   const pdf = async (query) =>
@@ -392,6 +397,11 @@ export async function runAdd({
   });
   await expect(page.getByLabel("File password")).toBeVisible();
   await shots("encrypted");
+  await understood.getByRole("button", { name: "Use as receipt" }).click();
+  await expect(understood).toContainText("Receipt ·");
+  await expect(page.getByLabel("File password")).toBeVisible();
+  await understood.getByRole("button", { name: "Use as statement" }).click();
+  await expect(understood).toContainText("Will be read by the agent");
   await page.getByLabel("File password").fill("wrong");
   await expect(understood).toContainText("That password didn't open the file. Try again.");
   await expect(page.getByLabel("File password")).toHaveValue("wrong");
@@ -439,13 +449,17 @@ export async function runAdd({
     "6e words-only detection, shared PDF intake, wrong/right password retention, checked failure and retry with file retained",
   );
 
-  // A PDF with no recognised layout offers both choices in this same composer.
+  // An unfamiliar PDF starts as a receipt and can still be explicitly routed.
   const blank = Buffer.from(
     await (await fetch(base + "__test/blank-pdf", { method: "POST" })).arrayBuffer(),
   );
   await page
     .getByLabel("Upload files", { exact: true })
     .setInputFiles({ name: "Unfamiliar.pdf", mimeType: "application/pdf", buffer: blank });
+  await expect(understood).toContainText("Receipt ·");
+  await expect(understood.getByRole("button", { name: "Use as statement" })).toBeVisible();
+  await expect(button).toBeEnabled();
+  await words.fill("October statement");
   await expect(understood).toContainText("Is this a statement or a receipt?");
   await expect(button).toBeDisabled();
   await expect(bar.locator("strong")).toHaveText("Choose statement or receipt");
@@ -458,6 +472,7 @@ export async function runAdd({
   await expect(understood).toContainText("Receipt ·");
   await shots("ambiguous-receipt");
   await page.getByRole("button", { name: "Remove Unfamiliar.pdf" }).click();
+  await words.fill("");
   await control("gate", { state: "signed out" });
   await refresh();
   await expect(page.locator(".add-blocking-notice")).toContainText(
@@ -568,7 +583,18 @@ export async function runAdd({
     quiesce,
     resetDrafts,
   });
-  await runAddPolish({ page, persona, expect, control, go, snap, record, quiesce, resetDrafts });
+  await runAddPolish({
+    page,
+    base,
+    persona,
+    expect,
+    control,
+    go,
+    snap,
+    record,
+    quiesce,
+    resetDrafts,
+  });
   await overflow("6e Add");
   await quiesce();
   await control("reset-workflows", {});

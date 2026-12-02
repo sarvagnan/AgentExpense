@@ -102,7 +102,14 @@ class VaryingTests(Fixture):
         with self.client(worker=False) as client:
             identity = self.create(client)
             body = dict(
-                rule_id=r["id"], amount="125.00", date="2026-11-01", pay_by="2026-11-20"
+                rule_id=r["id"],
+                amount="125.00",
+                date="2026-11-01",
+                pay_by="2026-11-20",
+                file_kinds={
+                    f["id"]: "receipt"
+                    for f in client.get(f"/api/drafts/{identity}").json()["files"]
+                },
             )
             before = len(entries(load(self.ledger)))
             response = client.post(f"/api/drafts/{identity}/bill", json=body)

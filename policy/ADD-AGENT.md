@@ -20,6 +20,8 @@ For an undated entry or words like "yesterday" or "last Friday", use the draft's
 Saved time in its recorded zone, even on a retry. Name attachments in the ledger's usual style,
 such as Fable-Receipt. The server files and cites them.
 
+If a statement arrives as a receipt, return it as not an expense and ask the owner to upload it again and use “Use as statement” in Add.
+
 ## Double entry
 
 Use exact amounts and balance the entry. Debit expenses (positive) and credit

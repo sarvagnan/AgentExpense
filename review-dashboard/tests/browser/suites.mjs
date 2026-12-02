@@ -16,7 +16,7 @@ import { runImmediateActions, runAccountCurrencyAction } from "./immediate-actio
 import { benignConsole } from "./console-filter.mjs";
 import { runRetention } from "./retention.mjs";
 import { runViewCaptures } from "./capture.mjs";
-import { runAccountGroups } from "./account-groups.mjs";
+import { runAccountGroups, runAccountTotals } from "./account-groups.mjs";
 import { runFirstRun } from "./first-run.mjs";
 import { runRetentionTiming } from "./retention-timing.mjs";
 import { runViewTiming } from "./view-timing.mjs";
@@ -918,6 +918,15 @@ export async function runSuite({
           "All currency codes use the app minor-unit table in this engine",
         );
         record("all currency minor units are explicit in the page formatter");
+        if (process.env.BROWSER_FOCUS === "account-totals") {
+          await runAccountTotals({ page, go, expect, money, record });
+          await directObserver.close();
+          assert.deepEqual(errors, []);
+          await context.tracing.stop();
+          await context.close();
+          await checkpoint();
+          continue;
+        }
         if (stage.format3) {
           const api = async (path) => {
             const response = await fetch(base + "api/" + path);
@@ -1124,6 +1133,7 @@ export async function runSuite({
         if (process.env.BROWSER_FOCUS === "add-polish") {
           await runAddPolish({
             page,
+            base,
             persona,
             expect,
             control,

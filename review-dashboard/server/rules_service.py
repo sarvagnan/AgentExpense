@@ -7,7 +7,6 @@ from hashlib import sha256
 import json
 import re
 import secrets
-import shutil
 
 from transactions import BalanceRefusal, LedgerBusy, Transaction, jj, refresh
 from currency_settings import SettingsRecords
@@ -772,7 +771,7 @@ def wire_proposal(rule, day, filenames, root, body):
     }, estimated
 
 
-def queue_usual(settings, drafts, draft, body):
+def queue_usual(settings, drafts, draft, body, *, attachments=None):
     if draft.get("correction"):
         raise ValueError("A correction form cannot add another usual payment")
     if draft.get("bill_request"):
@@ -789,6 +788,7 @@ def queue_usual(settings, drafts, draft, body):
         "amount_anyway",
         "client_time",
         "client_zone",
+        "file_kinds",
     }
     if not isinstance(body, dict) or set(body) - allowed:
         raise ValueError("Unknown usual payment field")
@@ -801,6 +801,7 @@ def queue_usual(settings, drafts, draft, body):
             "Change the account or date before resubmitting this refused payment"
         )
     if draft.get("usual_payment"):
+        drafts.check_payment_files(draft)
         if draft["usual_payment"]["request_hash"] != request_hash:
             raise ValueError("This draft already has a different usual payment")
         if draft["state"] == "failed" and draft.get("proposal"):
@@ -905,6 +906,9 @@ def queue_usual(settings, drafts, draft, body):
             another_anyway=body.get("another_anyway", False),
             remember_account=body.get("remember_account", False),
         ),
+        payment_attachments=drafts.payment_files(draft)
+        if attachments is None
+        else attachments,
         usual_rule_hash=version,
         state="queued",
         queued_at=draft.get("queued_at") or now(),
@@ -916,7 +920,7 @@ def queue_usual(settings, drafts, draft, body):
     return draft
 
 
-def queue_bill(settings, drafts, draft, body):
+def queue_bill(settings, drafts, draft, body, *, attachments=None):
     """Freeze an unpaid bill in the existing durable FIFO, without an agent."""
     allowed = {
         "rule_id",
@@ -926,11 +930,13 @@ def queue_bill(settings, drafts, draft, body):
         "amount_anyway",
         "client_time",
         "client_zone",
+        "file_kinds",
     }
     if not isinstance(body, dict) or set(body) - allowed:
         raise ValueError("Unknown bill field")
     prior = draft.get("bill_request")
     if prior:
+        drafts.check_payment_files(draft)
         if prior["body"] != body:
             raise ValueError("This bill item already has a different request")
         if draft["state"] == "failed":
@@ -993,6 +999,9 @@ def queue_bill(settings, drafts, draft, body):
 
     draft.update(
         bill_request=dict(body=deepcopy(body), operation=operation),
+        payment_attachments=drafts.payment_files(draft)
+        if attachments is None
+        else attachments,
         state="queued",
         queued_at=draft.get("queued_at") or now(),
         error=None,
@@ -1246,7 +1255,14 @@ def checked_amount(root, documents, rule, amount, actual, *, facts=None):
 
 
 def prepare_bill(
-    settings, documents, rule, actual, body, *, facts=None, pin_uploads=lambda _: None
+    settings,
+    documents,
+    rule,
+    actual,
+    body,
+    *,
+    facts=None,
+    pin_payment_uploads=lambda *_: None,
 ):
     bill = deepcopy(body.get("bill"))
     if not isinstance(bill, dict):
@@ -1293,7 +1309,7 @@ def prepare_bill(
                 (drafts.folder(bill_draft["id"]) / "files" / f["name"], target)
                 for f, target in zip(bill_draft["files"], targets)
             ]
-            pin_uploads([source for source, _ in copies])
+            pin_payment_uploads(drafts, bill_draft)
             bill["evidence"] = [str(path.relative_to(root)) for path in targets]
     return bill, bill_draft, copies, check
 
@@ -1310,12 +1326,8 @@ def publish_operation(tx, documents, record, result, message, copies, lock_fd):
         ]
     )
     try:
-        from transactions import compress
-
         for source, target in copies:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(source, target)
-            compress(target)
+            tx.file_upload(source, target)
         for path, value in documents.items():
             dump(path, value)
         append(root, record)
@@ -1598,7 +1610,7 @@ def operate(settings, op_id, body, *, clock=None):
                             rule,
                             actual,
                             body,
-                            pin_uploads=tx.pin_uploads,
+                            pin_payment_uploads=tx.pin_payment_uploads,
                         )
                         rule["bill"] = bill
                         bill_record = bill

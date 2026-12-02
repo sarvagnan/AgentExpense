@@ -297,7 +297,7 @@ def operate(
                 actual,
                 body,
                 facts=facts,
-                pin_uploads=tx.pin_uploads,
+                pin_payment_uploads=tx.pin_payment_uploads,
             )
         bill = dict(
             value=value,

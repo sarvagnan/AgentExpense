@@ -4,22 +4,23 @@ import { Dialog, dayLabel } from "../ui";
 import { RuleGuess } from "./rule-guess";
 import { validatePiece } from "./persistence";
 import { LABELS, SOURCES } from "./builder";
-import { type FileChoice, type Interpretation, type InterpretedFile } from "./add-intake";
+import { type FileChoice, type intakeView, type InterpretedFile } from "./add-intake";
 import type { Composer } from "./composer";
 export function AddUnderstood({
   composer: c,
   online,
-  words,
+  intake,
 }: {
   composer: Composer;
   online: boolean | null;
-  words: Interpretation["words"];
+  intake: ReturnType<typeof intakeView>;
 }) {
   const [edit, setEdit] = useState<string | null>(null),
     [value, setValue] = useState("");
   const editError = edit ? validatePiece(edit, value) : "";
-  const files = c.interpretation.value?.files || [];
-  const hasPieces = !!c.form.text.trim() || !!c.draft?.files.length || !!c.pending.length;
+  const { files, words, statement, wordsOnlyStatement, checking, expenseWords } = intake;
+  const hasUploads = !!c.draft?.files.length || !!c.pending.length;
+  const hasPieces = !!c.form.text.trim() || hasUploads;
   function choice(id: string, next: FileChoice) {
     c.update({ ...c.form, fileChoices: { ...c.form.fileChoices, [id]: next } });
   }
@@ -29,7 +30,7 @@ export function AddUnderstood({
         <h2>Understood as</h2>
         {hasPieces && (
           <span className="tag">
-            {files.some((f) => f.kind === "statement") || words.kind === "statement"
+            {statement
               ? "Statement"
               : files.some((f) => f.kind === "ambiguous")
                 ? "Statement or receipt?"
@@ -54,11 +55,11 @@ export function AddUnderstood({
                 onPassword={(password) => c.setPasswords((xs) => ({ ...xs, [file.id]: password }))}
               />
             ))}
-            {words.kind === "statement" && !files.length ? (
+            {wordsOnlyStatement ? (
               <>
                 <h3>Statement</h3>
                 <p>
-                  {words.account
+                  {words?.account
                     ? dashboard.meta.accounts[words.account]?.label
                     : "Bank or card statement"}
                 </p>
@@ -69,9 +70,13 @@ export function AddUnderstood({
               </>
             ) : (
               !c.usualCard &&
-              (!files.length || files.some((f) => f.kind === "receipt")) && (
+              (!files.length || files.some((f) => f.kind === "receipt") || expenseWords) && (
                 <div className="expense-interpretation">
-                  <p className="interpretation-sentence">
+                  <div
+                    className="interpretation-sentence"
+                    role="group"
+                    aria-label="Expense details"
+                  >
                     {["what", "place", "service", "person", "purpose", "amount", "pay", "date"]
                       .filter((k) => c.built.fields[k])
                       .map((key) => (
@@ -89,20 +94,33 @@ export function AddUnderstood({
                           {c.built.fields[key].shown}
                         </button>
                       ))}
-                  </p>
+                  </div>
                   <p className="live-hint">
                     Tap a piece to change it. The agent checks the details.
                   </p>
                 </div>
               )
             )}
-            {!files.some((f) => f.kind === "statement") && words.kind !== "statement" && (
-              <RuleGuess composer={c} online={online} />
+            {!statement && (!hasUploads || files.length > 0) && (
+              <RuleGuess
+                composer={c}
+                online={online}
+                checkingFiles={hasUploads && !c.interpretation.value}
+              />
             )}
-            {c.interpretation.busy && files.length > 0 && (
-              <p className="live-hint">Checking the file…</p>
+            {hasUploads ? (
+              <div className="file-check-status" role="status">
+                {c.interpretation.error ? (
+                  <p className="live-error" tabIndex={0}>
+                    {c.interpretation.error}
+                  </p>
+                ) : checking ? (
+                  <p className="live-hint">Checking the file…</p>
+                ) : null}
+              </div>
+            ) : (
+              c.interpretation.error && <p className="live-error">{c.interpretation.error}</p>
             )}
-            {c.interpretation.error && <p className="live-error">{c.interpretation.error}</p>}
           </>
         )}
       </div>
@@ -128,7 +146,10 @@ export function AddUnderstood({
                 <select className="field" value={value} onChange={(e) => setValue(e.target.value)}>
                   <option value="">Choose an account</option>
                   {Object.entries(dashboard.meta.accounts)
-                    .filter(([, m]) => m.kind)
+                    .filter(
+                      ([a, m]) =>
+                        m.kind && (m.kind !== "person" || a === c.built.fields.pay?.value),
+                    )
                     .map(([a, m]) => (
                       <option key={a} value={a}>
                         {m.label || a} · {m.currency}
@@ -342,28 +363,32 @@ function FileInterpretation({
               )}
             </section>
           )}
-          {(f.locked || password) && (
-            <label className="statement-password">
-              File password
-              <input
-                type="password"
-                className="field"
-                autoComplete="off"
-                value={password}
-                onChange={(e) => onPassword(e.target.value)}
-                aria-describedby={`password-hint-${f.id}`}
-              />
-              <small id={`password-hint-${f.id}`}>Kept in memory only.</small>
-            </label>
-          )}
-          {f.error && (
-            <p className="live-error" role="alert">
-              {f.error}
-            </p>
-          )}
         </>
       )}
       {f.kind === "receipt" && useAs && <div className="quiet-actions">{useAs}</div>}
+      {(f.locked || password || f.password_required) && (
+        <label className="statement-password">
+          File password
+          <input
+            type="password"
+            className="field"
+            autoComplete="off"
+            value={password}
+            onChange={(e) => onPassword(e.target.value)}
+            aria-describedby={`password-hint-${f.id}`}
+          />
+          <small id={`password-hint-${f.id}`}>Kept in memory only.</small>
+        </label>
+      )}
+      {(f.locked || password || f.password_required) && (
+        <div className="file-check-status" role="status">
+          {f.error && (
+            <p className="live-error" tabIndex={0}>
+              {f.error}
+            </p>
+          )}
+        </div>
+      )}
     </article>
   );
 }

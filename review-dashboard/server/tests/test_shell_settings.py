@@ -2,8 +2,8 @@
 
 from unittest.mock import patch
 import subprocess
-from support import FORMAT3, Fixture, format2_only
-from store import read_json
+from support import FORMAT3, Fixture, entry, format2_only, metadata, posting
+from store import dump, read_json
 from transactions import clean
 
 
@@ -128,3 +128,28 @@ class ShellSettingsTests(Fixture):
                 ).status_code,
                 409,
             )
+
+    def test_person_posting_remains_available_to_ledger_reads(self):
+        person = "Assets:Reimbursements:Finch"
+        accounts_path = self.ledger / "data/accounts.json"
+        accounts = read_json(accounts_path)
+        accounts["accounts"][person] = metadata(person, kind="person", currency="INR")
+        dump(accounts_path, accounts)
+        dump(
+            self.ledger / "data/expenses/2026.json",
+            [
+                entry(
+                    "00000000000000f1",
+                    "2026-10-01",
+                    "Shared lunch",
+                    [posting(person, "12.00"), posting("Assets:Cash", "-12.00")],
+                )
+            ],
+        )
+        self.checkpoint("Seed reimbursement")
+        with self.client(worker=False) as client:
+            response = client.get("/api/accounts/details", params={"account": person})
+            self.assertEqual(response.status_code, 200, response.text)
+            details = response.json()
+            self.assertEqual(details["kind"], "person")
+            self.assertFalse(details["currencyEditable"])

@@ -432,12 +432,6 @@ const GROUP_COLUMNS: Record<string, GroupColumns> = {
     owed: true,
   },
   Prepaid: { balance: "Balance", inflow: "Added", outflow: "Spent", last: "Last used" },
-  People: {
-    balance: "Balance",
-    inflow: "Lent or paid for them",
-    outflow: "Paid back",
-    last: "Last settled",
-  },
   Loans: {
     balance: "Owed",
     inflow: "Repaid",
@@ -453,12 +447,6 @@ function groupBalance(group: string, row: GroupRow) {
     return row.balance < 0
       ? `${money(-row.balance, row.currency)} in credit`
       : money(row.balance, row.currency);
-  if (group === "People")
-    return row.balance > 0
-      ? `${money(row.balance, row.currency)} owed to you`
-      : row.balance < 0
-        ? `You owe ${money(-row.balance, row.currency)}`
-        : "Settled";
   return money(row.balance, row.currency);
 }
 function groupLast(group: string, row: GroupRow) {
@@ -544,6 +532,10 @@ const openingOnly = () =>
   data.transactions.every((entry) =>
     entry.postings.some((posting) => posting.account === "Equity:Opening Balances"),
   );
+const visibleAccountGroup = (group: string, investmentsEnabled: boolean) =>
+  group !== "People" &&
+  group !== "Other accounts" &&
+  (investmentsEnabled || group !== "Investments");
 export default function AccountSummary() {
   const unitHoldings =
     moduleSettings(data.meta.ledger).investments !== false &&
@@ -688,10 +680,9 @@ function OpeningAccounts() {
   const date =
     data.transactions.reduce((last, entry) => (entry.date > last ? entry.date : last), "") ||
     data.meta.ledger.startDate;
-  const accounts = balanceAccounts(data.transactions, date || "9999-12-31").filter(
-    (account) =>
-      account.group !== "Other accounts" &&
-      (moduleSettings(data.meta.ledger).investments !== false || account.group !== "Investments"),
+  const investmentsEnabled = moduleSettings(data.meta.ledger).investments !== false;
+  const accounts = balanceAccounts(data.transactions, date || "9999-12-31").filter((account) =>
+    visibleAccountGroup(account.group, investmentsEnabled),
   );
   const points = accounts.filter((account) => account.group === "Points");
   const monetary = accounts.filter((account) => account.group !== "Points");
@@ -776,11 +767,11 @@ function DetailedAccounts() {
   const investmentsEnabled = moduleSettings(data.meta.ledger).investments !== false;
   const selectableAccounts = Object.fromEntries(
     Object.entries(data.meta.accounts).filter(
-      ([, meta]) => investmentsEnabled || meta.kind !== "investment",
+      ([, meta]) => meta.kind !== "person" && (investmentsEnabled || meta.kind !== "investment"),
     ),
   );
   const priced = investmentsEnabled && data.prices.length > 0;
-  const visibleGroups = groups.filter((group) => investmentsEnabled || group !== "Investments");
+  const visibleGroups = groups.filter((group) => visibleAccountGroup(group, investmentsEnabled));
   const recorded = data.transactions.reduce(
     (last, entry) => (entry.date > last ? entry.date : last),
     "",
@@ -806,7 +797,8 @@ function DetailedAccounts() {
   );
   const [query, setQuery] = useQueryState("find", "");
   // A group view starts with the last 30 days; an account keeps this month to date.
-  const groupNamed = accountParam !== PORTFOLIO && (groups as string[]).includes(accountParam);
+  const groupNamed =
+    accountParam !== PORTFOLIO && (visibleGroups as string[]).includes(accountParam);
   const [period, setPeriod] = useQueryState(
     "period",
     groupNamed ? "30" : "month",
@@ -818,19 +810,14 @@ function DetailedAccounts() {
     (value) => value === "shown",
   );
   const [selectedId, setSelectedId] = useQueryState("entry", "");
-  const accounts = balanceAccounts(data.transactions, asOf).filter(
-    (account) =>
-      account.group !== "Other accounts" && (investmentsEnabled || account.group !== "Investments"),
+  const accounts = balanceAccounts(data.transactions, asOf).filter((account) =>
+    visibleAccountGroup(account.group, investmentsEnabled),
   );
   const monetary = accounts.filter((account) => account.group !== "Points");
   const currencyAccounts = monetary.filter((account) => !isFund(account.currency));
   const portfolio = investmentsEnabled && accountParam === PORTFOLIO;
   const openGroup =
-    groupNamed &&
-    visibleGroups.includes(accountParam) &&
-    accounts.some((account) => account.group === accountParam)
-      ? accountParam
-      : "";
+    groupNamed && accounts.some((account) => account.group === accountParam) ? accountParam : "";
   const showTransfers = transfersParam === "shown";
   const [paramAccount, paramCurrency] = accountParam.split("|");
   const matches = accounts.filter(
@@ -955,7 +942,7 @@ function DetailedAccounts() {
     )
     .join(" ");
   const needle = query.trim().toLowerCase();
-  const listed = groups.flatMap((group) =>
+  const listed = visibleGroups.flatMap((group) =>
     accounts.filter(
       (account) => account.group === group && account.account.toLowerCase().includes(needle),
     ),

@@ -1,3 +1,4 @@
+import { canUseForPayment } from "./add-intake";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { dashboard } from "../data";
 import { localDate } from "../date-time";
@@ -18,7 +19,15 @@ import type { Composer } from "./composer";
 import { mentionsPoints } from "./builder";
 import { type MatchResult, type Rule, rulesApi, useRules } from "./rules-api";
 /** Self-contained so the guess can move with the composer into a future layout. */
-export function RuleGuess({ composer: c, online }: { composer: Composer; online: boolean | null }) {
+export function RuleGuess({
+  composer: c,
+  online,
+  checkingFiles = false,
+}: {
+  composer: Composer;
+  online: boolean | null;
+  checkingFiles?: boolean;
+}) {
   const source = useRules(online),
     rules = source.data.rules,
     metadata = dashboard.meta.accounts,
@@ -33,7 +42,8 @@ export function RuleGuess({ composer: c, online }: { composer: Composer; online:
   const [selected, setSelected] = useState("");
   useEffect(() => setSelected(""), [c.form.text]);
   useEffect(() => {
-    if (!c.form.text.trim() || online !== true) {
+    if (checkingFiles) return;
+    if (!rules.length || !c.form.text.trim() || online !== true) {
       setLive(null);
       return;
     }
@@ -55,17 +65,20 @@ export function RuleGuess({ composer: c, online }: { composer: Composer; online:
       clearTimeout(timer);
       controller.abort();
     };
-  }, [c.form.text, online, rules]);
+  }, [c.form.text, online, rules, checkingFiles]);
   const authoritative = live?.text === c.form.text;
   const attached = c.draft?.files.length || 0,
     interpreted = c.interpretation.value?.files;
   // Recognition can insert file details above this action. Wait for the
-  // settled receipt layout, including the upload-to-recognition handoff.
+  // settled preview before letting a payment claim any unresolved PDFs.
   const filesReady =
     attached === 0 ||
     (!!interpreted &&
       interpreted.length === attached &&
-      interpreted.every((file) => file.kind === "receipt"));
+      interpreted.filter((file) => file.kind === "ambiguous").length <= 1 &&
+      interpreted.every(
+        (file) => canUseForPayment(file) && c.form.fileChoices?.[file.id]?.kind !== "statement",
+      ));
   const result = authoritative ? live!.result : instant;
   const matches = result.matches.filter((m) => !c.form.declined_rules?.includes(m.id));
   // One shared word is only a suggestion: it opens the card when chosen, never on its own.
@@ -177,6 +190,7 @@ export function RuleGuess({ composer: c, online }: { composer: Composer; online:
             c.saving ||
             c.recovering ||
             c.interpretation.busy ||
+            !!c.interpretation.error ||
             !filesReady ||
             c.pending.some((p) => p.busy || !!p.error)
           }
