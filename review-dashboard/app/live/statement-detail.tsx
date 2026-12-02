@@ -677,7 +677,7 @@ export default function StatementDetail({
     ),
     [connectionError, setConnectionError] = useState<Error | null>(null),
     [busyFor, setBusyFor] = useState<Record<string, number>>({}),
-    [confirm, setConfirm] = useState(false),
+    [confirm, setConfirm] = useState<string | false>(false),
     [password, setPassword] = useState("");
   const busy = (busyFor[id] || 0) > 0;
   function setBusy(value: boolean, target = id) {
@@ -978,9 +978,18 @@ export default function StatementDetail({
   const reviewButton = (
     <button
       className="button primary"
-      disabled={!!left || busy || frozen || pending || stale || covered || !!waitReason}
+      disabled={
+        !!left ||
+        busy ||
+        frozen ||
+        pending ||
+        stale ||
+        covered ||
+        !!waitReason ||
+        !selected?.checklist_revision
+      }
       aria-describedby={waitReason && !frozen ? "statement-wait-reason" : undefined}
-      onClick={() => setConfirm(true)}
+      onClick={() => setConfirm(selected?.checklist_revision || false)}
     >
       Review apply
     </button>
@@ -1471,6 +1480,43 @@ export default function StatementDetail({
                   )}{" "}
                   Saved with its audit record.
                 </p>
+                {(
+                  [
+                    ["Confirmed pending entries", selected.result.confirmed],
+                    ["Matched entries still pending", selected.result.pending_matches],
+                  ] as const
+                ).map(
+                  ([heading, matchedEntries]) =>
+                    !!matchedEntries?.length && (
+                      <div key={heading}>
+                        <p>{heading}</p>
+                        <ul>
+                          {matchedEntries.map((entry) => (
+                            <li key={entry.id}>
+                              {"reason" in entry ? (
+                                entry.description
+                              ) : (
+                                <a
+                                  href={`${import.meta.env.BASE_URL}explorer/?${new URLSearchParams(
+                                    {
+                                      entry: entry.id,
+                                      ...(entry.date ? { month: entry.date.slice(0, 7) } : {}),
+                                    },
+                                  )}`}
+                                >
+                                  {entry.description}
+                                </a>
+                              )}
+                              {entry.date &&
+                                entry.amount &&
+                                ` · ${when(entry.date)} · ${money(Number(entry.amount), entry.currency)}`}
+                              {"reason" in entry && ` · ${entry.reason}`}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    ),
+                )}
                 <a
                   className="button"
                   href={filedHref(selected.result.end, selected.statement?.account)}
@@ -1599,7 +1645,7 @@ export default function StatementDetail({
                   cancelledNotices.current.delete(selected.id);
                   confirmedCancellations.current.delete(selected.id);
                   void act(async () => {
-                    const result = await apiS.apply(selected.id);
+                    const result = await apiS.apply(selected.id, confirm);
                     saved(result);
                     if (active.current && selectedId.current === selected.id) {
                       setConfirm(false);

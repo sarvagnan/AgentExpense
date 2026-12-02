@@ -2,12 +2,14 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReviewEvent } from "./weekly-api";
 import { readSnapshot, request, type ApiError, type SnapshotRead } from "../live/api";
 import { dashboard, subscribeData } from "../data";
+export type NoteEdit = { index: number; before: string; after: string };
 export type Decision = {
   status: "resolved" | "followup" | "unreviewed";
   account: string;
   label: string;
   notes: string;
   updatedAt: string;
+  noteEdits?: NoteEdit[];
 };
 export type Entry = {
   id: string;
@@ -37,6 +39,9 @@ export type Item = {
   kind: "duplicate" | "doubt" | "pending" | "overlap";
   important: boolean;
   reason: string;
+  pendingReason?: string;
+  canConfirm?: boolean;
+  reviewAccount?: string;
   machineReason?: string;
   doubts?: string[];
   added_at?: string;

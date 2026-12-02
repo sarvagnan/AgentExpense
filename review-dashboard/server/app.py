@@ -2722,15 +2722,12 @@ def create_app(
             raise HTTPException(409, str(exc))
 
     @app.post("/api/statements/{identity}/apply", status_code=202)
-    def apply_statement(identity: str):
-        before = statement_get(identity).get("plan")
-        if statement_get(identity, replan=True).get("plan") != before:
-            raise HTTPException(
-                409,
-                "The ledger changed, so this checklist was rebuilt. Check it, then apply again.",
-            )
+    def apply_statement(identity: str, body: dict | None = None):
+        statement_get(identity, replan=True)
         try:
-            session = statements.queue_apply(identity)
+            session = statements.queue_apply(
+                identity, revision=(body or {}).get("checklist_revision") or ""
+            )
         except ValueError as exc:
             raise HTTPException(409, str(exc))
         worker.wake.set()

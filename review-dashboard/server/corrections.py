@@ -25,6 +25,34 @@ from store import load, entries
 from audit import event, records
 
 
+def correction_message(
+    before, after, operation, *, reason="", rule="none", evidence=(), trailer=None
+):
+    def one(value):
+        return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+    changed = sorted(
+        key for key in before.keys() | after.keys() if before.get(key) != after.get(key)
+    )
+    return "\n".join(
+        [
+            f"Edit {after['description']} via dashboard",
+            "",
+            f"Entry: {after['id']}",
+            "Changed: "
+            + "; ".join(
+                f"{key}: {one(before.get(key))} → {one(after.get(key))}"
+                for key in changed
+            ),
+            "Reason: " + one(reason),
+            "Rule: " + rule,
+            "Evidence: " + (", ".join(evidence) or "none"),
+            f"Draft: {operation}",
+            trailer or "Added-by: user (correction)",
+        ]
+    )
+
+
 class CorrectionRecords(SettingsRecords):
     def __init__(self, root):
         super().__init__(root)
@@ -601,9 +629,6 @@ def apply(
                 )
             result["audit_id"] = record["id"]
 
-            def one(value):
-                return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
-
             rule_text = (
                 "none"
                 if rule_result["status"] == "none"
@@ -612,22 +637,14 @@ def apply(
             evidence = [str(t.relative_to(root)) for t in targets] + [
                 str(b.relative_to(root)) for a, b in moves
             ]
-            message = "\n".join(
-                [
-                    f"Edit {after['description']} via dashboard",
-                    "",
-                    f"Entry: {entry_id}",
-                    "Changed: "
-                    + "; ".join(
-                        f"{key}: {one(before.get(key))} → {one(after.get(key))}"
-                        for key in changed
-                    ),
-                    "Reason: " + one(body.get("reason", "")),
-                    "Rule: " + rule_text,
-                    "Evidence: " + (", ".join(evidence) or "none"),
-                    f"Draft: {op_id}",
-                    trailer or "Added-by: user (correction)",
-                ]
+            message = correction_message(
+                before,
+                after,
+                op_id,
+                reason=body.get("reason", ""),
+                rule=rule_text,
+                evidence=evidence,
+                trailer=trailer,
             )
             tx.check_inputs()
             store.put(draft)

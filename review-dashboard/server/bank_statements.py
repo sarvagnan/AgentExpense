@@ -14,7 +14,14 @@ from store import (
 )
 from statement_readers import check_statement, signed, money_text, card_debt
 from reconcile_statement import reconciliation_path, card_amount
-from statement_commands import apply_plan, matched_id
+from statement_commands import (
+    apply_plan,
+    confirmation_summary,
+    confirm_match,
+    confirms_pending,
+    matched_id,
+    prior_bank_members,
+)
 
 
 def apply_bank(transaction, documents, lock_fd, *, upload):
@@ -79,7 +86,20 @@ def apply_bank(transaction, documents, lock_fd, *, upload):
         for e in rows
         if "id" in e
     }
-    members, added, matched, used, uncertain = [], [], [], set(), []
+    members, added, matched, confirmed, pending, used, uncertain = (
+        [],
+        [],
+        [],
+        [],
+        [],
+        set(),
+        [],
+    )
+    accounts = documents[root / "data/accounts.json"]["accounts"]
+    allow_confirmation = confirms_pending(session)
+    prior_members = (
+        prior_bank_members(documents, root, account) if allow_confirmation else ()
+    )
 
     def add(entry):
         entry["id"] = new_id(used_ids)
@@ -140,6 +160,17 @@ def apply_bank(transaction, documents, lock_fd, *, upload):
                 convert(entry, row, account)
             if card_amount(entry, account) != signed(row):
                 raise ValueError("Matched account amount changed since review")
+            if allow_confirmation:
+                confirm_match(
+                    entry,
+                    item,
+                    accounts,
+                    currency,
+                    confirmed,
+                    pending,
+                    prior_members=prior_members,
+                    entry_date=entry["date"],
+                )
             used.add(identity)
             matched.append(identity)
             member.update(
@@ -329,7 +360,8 @@ def apply_bank(transaction, documents, lock_fd, *, upload):
             for m in members
         ),
     )
-    message = f"Reconcile {label} statement ending {end}\n\nMatched {len(matched)} entries; added {len(added)}; skipped {result['skipped']}.\nSource: {source}\n{t.marker}\nAdded-by: dashboard statements ({statement['reader']})"
+    confirmed_ids = confirmation_summary(record, result, confirmed, pending)
+    message = f"Reconcile {label} statement ending {end}\n\nMatched {len(matched)} entries; added {len(added)}; skipped {result['skipped']}.\nConfirmed: {confirmed_ids}\nSource: {source}\n{t.marker}\nAdded-by: dashboard statements ({statement['reader']})"
     documents[reconciliation] = {**statement, "source": source}
     return t.publish_statement(
         lock_fd,

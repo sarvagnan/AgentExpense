@@ -348,6 +348,11 @@
       },
       "uniqueItems": true
     },
+    "confirmed_entry_ids": {
+      "type": "array",
+      "items": {"type": "string", "pattern": "^[0-9a-f]{16}$"},
+      "uniqueItems": true
+    },
     "extraction": {
       "enum": [
         "parser",
@@ -392,8 +397,15 @@
         "separate",
         "undo-separate",
         "merge",
-        "import"
+        "import",
+        "keep-pending",
+        "confirm-pending"
       ]
+    },
+    "refused_entries": {
+      "type": "object",
+      "propertyNames": {"pattern": "^[0-9a-f]{16}$"},
+      "additionalProperties": {"type": "string"}
     },
     "request_id": {
       "type": "string",
@@ -451,6 +463,33 @@
               },
               "updatedAt": {
                 "type": "string"
+              },
+              "postingTarget": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["account", "indexes"],
+                "properties": {
+                  "account": {"type": "string", "minLength": 1},
+                  "indexes": {
+                    "type": "array",
+                    "minItems": 1,
+                    "uniqueItems": true,
+                    "items": {"type": "integer", "minimum": 0}
+                  }
+                }
+              },
+              "noteEdits": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["index", "before", "after"],
+                  "properties": {
+                    "index": {"type": "integer", "minimum": 0},
+                    "before": {"type": "string"},
+                    "after": {"type": "string", "minLength": 1}
+                  }
+                }
               },
               "status": {
                 "enum": [
@@ -1626,6 +1665,7 @@
             "counts",
             "decisions",
             "entry_ids",
+            "confirmed_entry_ids",
             "extraction",
             "line_id",
             "verdict",
@@ -1637,6 +1677,7 @@
             "request_id",
             "request_hash",
             "changes",
+            "refused_entries",
             "finished_by",
             "account_consent",
             "usual_payment",

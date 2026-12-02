@@ -1308,7 +1308,7 @@ export async function runDirectStates({
   if (!(await reviewRow.count())) await page.getByRole("button", { name: /Show .* more/ }).click();
   await reviewRow.first().getByRole("button", { name: "Review", exact: true }).click();
   dialog = page.getByRole("dialog");
-  await dialog.getByLabel("Ledger account", { exact: true }).fill("Expenses:Uncategorized");
+  await dialog.getByLabel("Ledger account", { exact: true }).fill("Expenses:Groceries");
   await dialog
     .getByLabel("Notes (optional)", { exact: true })
     .fill("Fictional review note retained on failure");

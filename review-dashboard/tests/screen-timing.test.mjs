@@ -880,6 +880,7 @@ function statementHarness(onChange) {
   const session = (state, updated) => ({
     id: "s".repeat(32),
     state,
+    checklist_revision: updated,
     created_at: "2026-11-05T10:00:00.000000+00:00",
     updated_at: updated,
     original_name: "fictional.pdf",

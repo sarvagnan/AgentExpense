@@ -25,13 +25,15 @@ export async function runReaderWorkflows({
     assert.ok(response.ok, await response.clone().text());
     return response.json();
   };
-  for (const extension of ["csv", "xlsx", "xls"]) {
+  const applyOnly = process.env.BROWSER_READER_APPLY_ONLY === "1";
+  for (const extension of applyOnly ? ["csv"] : ["csv", "xlsx", "xls"]) {
     await quiesce();
     await control("reset-workflows", {});
     const config = await control("reader-scenario", {
       extension,
       tag: `${engine}-${theme}-${width}`,
       matching: true,
+      pending_match: applyOnly,
     });
     const name = `Fictional-${persona}-${engine}-${theme}-${width}.${extension}`;
     const response = await fetch(base + "__test/reader-file?extension=" + extension, {
@@ -98,7 +100,13 @@ export async function runReaderWorkflows({
     await snap("draft-statement-" + extension);
     await page.getByRole("button", { name: "Review apply", exact: true }).click();
     await expect(page.getByRole("dialog")).toContainText("Closing balance");
+    const preview = await get("statements/" + session.id);
+    const applying = page.waitForRequest(
+      (request) =>
+        request.method() === "POST" && request.url().endsWith(`/statements/${session.id}/apply`),
+    );
     await page.getByRole("button", { name: "Apply statement", exact: true }).click();
+    assert.equal((await applying).postDataJSON()?.checklist_revision, preview.checklist_revision);
     await expect
       .poll(async () => (await get("statements/" + session.id)).state, { timeout: 180000 })
       .toBe("applied");
@@ -106,6 +114,14 @@ export async function runReaderWorkflows({
     assert.equal(session.result.added, 1);
     assert.equal(session.result.changed, 2);
     assert.ok(session.result.commit_id);
+    if (applyOnly) {
+      const [confirmed] = session.result.confirmed;
+      assert.equal(confirmed.id, automatic.entry_id);
+      const link = page.getByRole("link", { name: confirmed.description, exact: true });
+      await expect(link).toHaveAttribute("href", new RegExp(`[?&]entry=${confirmed.id}(?:&|$)`));
+      await link.click();
+      await expect(page.locator("#transaction-inspector")).toContainText(confirmed.description);
+    }
     const summary = JSON.parse(
       await readFile(join(stage.ledger, "data/card-statements.json")),
     ).find((s) => s.account === config.account);
@@ -131,6 +147,7 @@ export async function runReaderWorkflows({
   }
   await quiesce();
   await control("reset-workflows", {});
+  if (applyOnly) return;
   await control("gate", { state: "ready" });
   const config = await control("agent-statement-scenario", { tag: `${engine}-${theme}-${width}` });
   const response = await fetch(base + "__test/agent-statement-file", { method: "POST" });

@@ -11,6 +11,7 @@ import {
   postReview,
   requestId,
   type Decision,
+  type NoteEdit,
   type Entry,
   type Item,
   type History,
@@ -27,19 +28,31 @@ import { hasExtension } from "../../scripts/ledger-modules.mjs";
 import FuelLog from "./fuel-log";
 import { reviewExportRows } from "../../scripts/review-export.mjs";
 
-type Draft = { account: string; label: string; notes: string; version?: string };
+type Draft = {
+  account: string;
+  label: string;
+  notes: string;
+  version?: string;
+  noteEdits?: NoteEdit[];
+};
 type Action = {
   statement_id?: string;
   row_serial?: string;
   request_id: string;
   action: string;
   entry_id?: string;
+  entry_ids?: string[];
   other_id?: string;
   versions?: Record<string, string>;
   decision?: Decision;
   undoes?: string;
   payload?: unknown;
   preview_token?: string;
+};
+type PendingAction = "keep-pending" | "confirm-pending";
+type ActionResult = {
+  changes?: ReviewChange[];
+  refused_entries?: Record<string, string>;
 };
 type Export = {
   reviewVersion: number;
@@ -218,7 +231,11 @@ function ReviewChanges({ data }: { data: Snapshot }) {
                       ? "Imported decisions"
                       : h.action === "followup"
                         ? "Follow-up recorded"
-                        : "Review saved"}
+                        : h.action === "keep-pending"
+                          ? "Kept as is"
+                          : h.action === "confirm-pending"
+                            ? "Confirmed"
+                            : "Review saved"}
             </strong>
             <span className="live-hint"> · {formatTimestamp(h.time)}</span>
             {h.changes.map((c, i) => (
@@ -248,10 +265,19 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
   const [outbox, setOutbox] = useState<Action | null>(() => read(outboxKey, null));
   const [recoveredRequest] = useState(() => read<Action | null>(outboxKey, null)?.request_id);
   const [storageError, setStorageError] = useState("");
-  const [selected, setSelected] = useState<Entry | null>(null),
+  const [selected, setSelected] = useState<
+      (Entry & Pick<Item, "pendingReason" | "canConfirm" | "reviewAccount">) | null
+    >(null),
     [busy, setBusy] = useState(false),
     [notice, setNotice] = useState(""),
     [noticeFor, setNoticeFor] = useState<string | null>(null);
+  const [selection, setSelection] = useState<Record<string, string>>({});
+  const [reviewed, setReviewed] = useState<Record<string, string>>({});
+  const [refused, setRefused] = useState<Record<string, string>>({});
+  const focusAnchor = useRef<HTMLDivElement>(null);
+  const opener = useRef<Element | null>(null);
+  const focusAfterConfirm = useRef(false);
+  const pendingFocus = useRef<{ from: Snapshot | null; unchanged: () => boolean } | null>(null);
   const [showAll, setShowAll] = useState(false),
     [merge, setMerge] = useState<Item | null>(null),
     [settled, setSettled] = useState<{
@@ -377,9 +403,8 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
     for (const [id, value] of Object.entries(imported))
       if (
         drafts[id] &&
-        ["account", "label", "notes"].some(
-          (key) => drafts[id][key as keyof Draft] !== value[key as keyof Draft],
-        )
+        ((["account", "label", "notes"] as const).some((key) => drafts[id][key] !== value[key]) ||
+          JSON.stringify(drafts[id].noteEdits ?? []) !== JSON.stringify(value.noteEdits ?? []))
       )
         skipped++;
     for (const [id, value] of Object.entries(next)) {
@@ -404,16 +429,59 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
   latestSelected.current = selected;
   const latestOutbox = useRef(outbox);
   latestOutbox.current = outbox;
+  const running = useRef(false);
+  const showPendingResult = (action: Action, result: ActionResult) => {
+    const changes = result.changes || [];
+    const refusals = result.refused_entries || {};
+    setRefused(refusals);
+    setReviewed((old) => {
+      const next = { ...old };
+      for (const { entry_id } of changes) {
+        const version = action.versions?.[entry_id];
+        if (version) next[entry_id] = version;
+      }
+      return next;
+    });
+    setSelection((old) =>
+      Object.fromEntries(
+        Object.entries(old).filter(([id, version]) => version !== action.versions?.[id]),
+      ),
+    );
+    setNoticeFor(action.entry_id || null);
+    setNotice(
+      changes.length
+        ? `Review saved to the ledger. ${changes.length} ${changes.length === 1 ? "entry" : "entries"} ${action.action === "keep-pending" ? "kept as is" : "confirmed"}.`
+        : "No entries were saved.",
+    );
+  };
+  useEffect(() => {
+    if (selected || !focusAfterConfirm.current) return;
+    focusAfterConfirm.current = false;
+    if (document.activeElement === opener.current || document.activeElement === document.body)
+      focusAnchor.current?.focus({ preventScroll: true });
+  }, [selected]);
+  useEffect(() => {
+    const focus = pendingFocus.current;
+    if (!focus || focus.from === data) return;
+    pendingFocus.current = null;
+    if (focus.unchanged() && document.activeElement === document.body)
+      focusAnchor.current?.focus({ preventScroll: true });
+  }, [data]);
   useEffect(() => {
     const complete = (event: Event) => {
-      const detail = (event as CustomEvent<{ path: string; body: string }>).detail,
+      const detail = (event as CustomEvent<{ path: string; body: string; result: ActionResult }>)
+          .detail,
         action = latestOutbox.current;
       if (detail?.path !== "review/actions" || !action || JSON.stringify(action) !== detail.body)
         return;
+      if (action.entry_ids && running.current) return;
       setOutbox(null);
       persist(outboxKey, null);
-      setNoticeFor(action.entry_id || null);
-      setNotice("Review saved to the ledger.");
+      if (action.entry_ids) showPendingResult(action, detail.result);
+      else {
+        setNoticeFor(action.entry_id || null);
+        setNotice("Review saved to the ledger.");
+      }
       void refresh();
     };
     window.addEventListener("direct-write-saved", complete);
@@ -428,27 +496,35 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
       submitted =
         action.entry_id &&
         (!action.decision ||
-          ["account", "label", "notes"].every(
+          ((["account", "label", "notes"] as const).every(
             (key) =>
-              (latestDrafts.current[action.entry_id!]?.[key as keyof Draft] || "") ===
-              (action.decision?.[key as keyof typeof action.decision] || ""),
-          ))
+              (latestDrafts.current[action.entry_id!]?.[key] || "") ===
+              (action.decision?.[key] || ""),
+          ) &&
+            (action.action !== "confirm-pending" ||
+              JSON.stringify(latestDrafts.current[action.entry_id!]?.noteEdits ?? []) ===
+                JSON.stringify(action.decision.noteEdits ?? []))))
           ? latestDrafts.current[action.entry_id]
           : undefined;
+    running.current = true;
     setBusy(true);
+    setRefused({});
     actionNotice("");
     setOutbox(action);
     persist(outboxKey, action);
     try {
-      const result = (retry ? await retryWrite(retry.id) : await postReview("actions", action)) as {
-        audit_id: string;
-        changes?: ReviewChange[];
-      };
+      const result = (
+        retry ? await retryWrite(retry.id) : await postReview("actions", action)
+      ) as ActionResult;
       if (retry && writeSnapshot().find((value) => value.id === retry.id)?.state !== "saved")
         return;
       setOutbox(null);
       persist(outboxKey, null);
-      if (action.entry_id && ["resolve", "followup"].includes(action.action)) {
+      if (
+        action.entry_id &&
+        action.decision &&
+        ["resolve", "followup", "confirm-pending"].includes(action.action)
+      ) {
         if (JSON.stringify(latestDrafts.current[action.entry_id]) === JSON.stringify(submitted)) {
           if (submitted && latestSelected.current?.id === action.entry_id)
             setAcknowledgedDraft({
@@ -464,8 +540,10 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
           delete next[action.entry_id];
           setDrafts(next);
           persist(keys.drafts, next);
-          if (guard.unchanged(ticket) && latestSelected.current?.id === action.entry_id)
+          if (guard.unchanged(ticket) && latestSelected.current?.id === action.entry_id) {
+            focusAfterConfirm.current = action.action === "confirm-pending";
             setSelected(null);
+          }
         }
       }
       if (action.action === "import") {
@@ -477,6 +555,13 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
         const removed = merge.entries.find((e) => e.id !== kept.id)!;
         setSettled({ entry: kept, removed, sources: removed.sources, notes: removed.notes });
         setMerge(null);
+      }
+      if (action.entry_ids) {
+        showPendingResult(action, result);
+        if (result.changes?.length)
+          pendingFocus.current = { from: data, unchanged: () => guard.unchanged(ticket) };
+        void refresh();
+        return;
       }
       const state = await refresh();
       if (action.action === "import" && preview?.local && state) {
@@ -506,6 +591,7 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
     } catch (e) {
       actionNotice((e as Error).message);
     } finally {
+      running.current = false;
       setBusy(false);
     }
   };
@@ -518,15 +604,24 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
       versions: Object.fromEntries(item.entries.map((e) => [e.id, e.version])),
     });
 
+  const savedDecision = selected ? data?.decisions[selected.id] : undefined;
+  const draft = selected
+    ? drafts[selected.id] ||
+      (acknowledgedDraft?.id === selected.id ? acknowledgedDraft.value : null) ||
+      (selected.pendingReason
+        ? {
+            account: selected.reviewAccount ?? selected.currentAccount,
+            label: selected.description,
+            notes: "",
+          }
+        : savedDecision || blank)
+    : blank;
   const edit = (patch: Partial<Draft>) => {
     if (!selected) return;
     const next = {
       ...drafts,
       [selected.id]: {
-        ...blank,
-        ...(data?.decisions[selected.id] || {}),
-        ...(acknowledgedDraft?.id === selected.id ? acknowledgedDraft.value : {}),
-        ...drafts[selected.id],
+        ...draft,
         version:
           drafts[selected.id]?.version ||
           (acknowledgedDraft?.id === selected.id ? acknowledgedDraft.value.version : undefined) ||
@@ -538,17 +633,13 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
     setDrafts(next);
     persist(keys.drafts, next);
   };
-  const draft = selected
-    ? drafts[selected.id] ||
-      (acknowledgedDraft?.id === selected.id ? acknowledgedDraft.value : null) ||
-      data?.decisions[selected.id] ||
-      blank
-    : blank;
   const saveDecision = (action: "resolve" | "followup") => {
     if (!selected) return;
     void run({
       request_id: requestId(),
-      action,
+      ...(action === "resolve" && selected.pendingReason
+        ? { action: "confirm-pending", entry_ids: [selected.id] }
+        : { action }),
       entry_id: selected.id,
       versions: {
         [selected.id]:
@@ -562,12 +653,35 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
         label: draft.label,
         notes: draft.notes,
         updatedAt: new Date().toISOString(),
+        ...(action === "resolve" && selected.pendingReason && noteEdits.length
+          ? { noteEdits }
+          : {}),
       },
     });
   };
-  const open = (entry: Entry) => {
+  const noteEdits = Array.isArray(draft.noteEdits) ? draft.noteEdits : [];
+  const noteOccurrences = new Map<string, number>();
+  const existingNotes = selected?.pendingReason
+    ? selected.notes.map((note, index) => {
+        const occurrence = (noteOccurrences.get(note) ?? 0) + 1;
+        noteOccurrences.set(note, occurrence);
+        return {
+          note,
+          index,
+          key: JSON.stringify([note, occurrence]),
+          label: selected.notes.length === 1 ? "Existing note" : `Existing note ${index + 1}`,
+        };
+      })
+    : [];
+  const open = (entry: Entry, item = data?.items.find((value) => value.id === entry.id)) => {
     setAcknowledgedDraft(null);
-    setSelected(entry);
+    opener.current = document.activeElement;
+    setSelected({
+      ...entry,
+      pendingReason: item?.pendingReason,
+      canConfirm: item?.canConfirm,
+      reviewAccount: item?.reviewAccount,
+    });
     setNoticeFor(entry.id);
     setNotice("");
   };
@@ -584,6 +698,101 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
     );
   const important = data.items.filter((i) => i.important),
     ordinary = data.items.filter((i) => !i.important);
+  const hasSavedVersion = (item: Item) => reviewed[item.id] === item.entries[0].version;
+  const pendingItems = ordinary.filter((item) => item.kind === "pending" && !hasSavedVersion(item));
+  const selectedPending = pendingItems.filter((item) => Object.hasOwn(selection, item.id));
+  const allSelected = pendingItems.length > 0 && selectedPending.length === pendingItems.length;
+  const savePending = (action: PendingAction, items: Item[], id?: string) =>
+    void run({
+      request_id: requestId(),
+      action,
+      entry_id: id,
+      entry_ids: items.map((item) => item.id),
+      versions: Object.fromEntries(
+        items.map((item) => [item.id, id ? item.entries[0].version : selection[item.id]]),
+      ),
+    });
+  const isSaving = (action: PendingAction, id?: string) =>
+    busy && outbox?.action === action && !outbox.decision && outbox.entry_id === id;
+  const selectEntry = (item: Item) => (
+    <label className="review-select-entry">
+      <input
+        type="checkbox"
+        aria-label={`Select ${item.entries[0].description}`}
+        disabled={hasSavedVersion(item)}
+        checked={Object.hasOwn(selection, item.id)}
+        onChange={(e) => {
+          const checked = e.target.checked;
+          setSelection((old) => {
+            const next = { ...old };
+            if (checked) next[item.id] = item.entries[0].version;
+            else delete next[item.id];
+            return next;
+          });
+        }}
+      />
+    </label>
+  );
+  const pendingButtons = (item: Item) =>
+    (item.canConfirm
+      ? (["keep-pending", "confirm-pending"] as const)
+      : (["keep-pending"] as const)
+    ).map((action) => (
+      <button
+        key={action}
+        className="button"
+        disabled={busy || hasSavedVersion(item)}
+        onClick={() => savePending(action, [item], item.id)}
+      >
+        <PendingLabel pending={isSaving(action, item.id)}>
+          {action === "keep-pending" ? "Keep as is" : "Confirm"}
+        </PendingLabel>
+      </button>
+    ));
+  const bulkTools = ordinary.some((item) => item.kind === "pending") && (
+    <div
+      className="review-action-row review-bulk"
+      role="group"
+      aria-label="Selected pending entries"
+    >
+      <label>
+        <input
+          type="checkbox"
+          checked={allSelected}
+          disabled={!pendingItems.length}
+          onChange={() =>
+            setSelection(
+              allSelected
+                ? {}
+                : Object.fromEntries(
+                    pendingItems.map((item) => [item.id, item.entries[0].version]),
+                  ),
+            )
+          }
+        />{" "}
+        Select all pending
+      </label>
+      <span className="live-hint" role="status">
+        {selectedPending.length} selected
+      </span>
+      <button
+        className="button"
+        disabled={busy || !selectedPending.length}
+        onClick={() => savePending("keep-pending", selectedPending)}
+      >
+        <PendingLabel pending={isSaving("keep-pending")}>Keep selected as is</PendingLabel>
+      </button>
+      <button
+        className="button"
+        disabled={
+          busy || !selectedPending.length || selectedPending.some((item) => !item.canConfirm)
+        }
+        onClick={() => savePending("confirm-pending", selectedPending)}
+      >
+        <PendingLabel pending={isSaving("confirm-pending")}>Confirm selected</PendingLabel>
+      </button>
+    </div>
+  );
   const fresh =
     data.count === 0 &&
     data.history.length === 0 &&
@@ -595,6 +804,8 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
   const fuel = hasExtension(dashboard.meta.ledger, "fuel");
   return (
     <div
+      ref={focusAnchor}
+      tabIndex={-1}
       {...guard.interaction}
       onDragOver={(e) => {
         if (e.dataTransfer.types.includes("Files")) e.preventDefault();
@@ -886,15 +1097,16 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
                           <strong>Agent’s doubt:</strong> “{d}”
                         </p>
                       ))}
+                      {item.pendingReason && <p>{item.pendingReason}</p>}
+                      {item.pendingReason && !!item.entries[0].notes.length && (
+                        <p className="review-entry-notes">{item.entries[0].notes.join("\n")}</p>
+                      )}
                     </div>
                     <div className="review-action-row">
-                      <button
-                        className="button"
-                        disabled={busy}
-                        onClick={() => open(item.entries[0])}
-                      >
-                        Choose a category
+                      <button className="button" onClick={() => open(item.entries[0], item)}>
+                        {item.canConfirm ? "Review" : "Choose a category"}
                       </button>
+                      {item.pendingReason && pendingButtons(item)}
                       {item.entries[0].status !== "pending" && (
                         <button
                           className="button plain"
@@ -925,29 +1137,36 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
               <span className="count">{ordinary.length}</span>
             </div>
             <section className="panel review-backlog">
+              {bulkTools}
               {(showAll ? ordinary : ordinary.slice(0, 3)).map((item) => {
                 const entry = item.entries[0];
                 return (
                   <div className="review-rest-row" key={item.id}>
                     <span className="review-date">{dayLabel(entry.date)}</span>
-                    <div>
+                    <div className="review-rest-details">
                       <strong>{entry.description}</strong>
-                      <small>
-                        {data.decisions[entry.id]?.status === "followup"
-                          ? "Follow-up · " + data.decisions[entry.id].notes
-                          : item.reason}
-                      </small>
+                      <small>{item.reason}</small>
+                      {!!entry.notes.length && (
+                        <small className="review-entry-notes">{entry.notes.join("\n")}</small>
+                      )}
+                      {data.decisions[entry.id]?.status === "followup" && (
+                        <small>Follow-up · {data.decisions[entry.id].notes}</small>
+                      )}
                     </div>
                     <span className="money">{entryMoney(entry)}</span>
-                    <button className="button" onClick={() => open(entry)}>
-                      Review
-                    </button>
+                    <div className="review-rest-actions">
+                      {item.pendingReason && selectEntry(item)}
+                      <button className="button" onClick={() => open(entry, item)}>
+                        Review
+                      </button>
+                      {item.pendingReason && pendingButtons(item)}
+                    </div>
                   </div>
                 );
               })}
               {ordinary.length > 3 && !showAll && (
                 <div className="panel-body">
-                  <p className="live-hint">Showing 3 of {ordinary.length} imported entries.</p>
+                  <p className="live-hint">Showing 3 of {ordinary.length} entries.</p>
                   <button className="button plain" onClick={() => setShowAll(true)}>
                     Show {ordinary.length - 3} more
                   </button>
@@ -980,7 +1199,18 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
                 role="status"
               >
                 <Icon name={reviewDone(notice) ? "check" : "alert"} />
-                <p>{notice}</p>
+                <div>
+                  <p>{notice}</p>
+                  {!!Object.keys(refused).length && (
+                    <ul>
+                      {Object.entries(refused).map(([id, reason]) => (
+                        <li key={id}>
+                          {entryForId(id)?.description || `Entry ${id}`}. {reason}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
               </div>
             )}
         </div>
@@ -993,17 +1223,24 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
       {selected && (
         <Dialog
           title={`Review ${selected.description}`}
+          subtitle={selected.pendingReason}
           labelId="review-entry-title"
+          initialFocus='input[aria-label="Ledger account"]'
           onClose={() => setSelected(null)}
         >
           <form
             className="review-server-form"
             onSubmit={(e) => {
               e.preventDefault();
-              saveDecision("resolve");
+              if (!busy && draft.account.trim()) saveDecision("resolve");
             }}
           >
             <EntryIdentity entry={selected} />
+            {selected.pendingReason &&
+              savedDecision?.status === "followup" &&
+              savedDecision.notes && (
+                <p className="review-entry-notes">Follow-up · {savedDecision.notes}</p>
+              )}
             <div className="review-evidence">
               {selected.sources.map((s) => (
                 <p key={s}>
@@ -1021,7 +1258,6 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
               Ledger account
               <input
                 aria-label="Ledger account"
-                autoFocus
                 className="field"
                 list="review-account-options"
                 value={draft.account}
@@ -1042,6 +1278,25 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
                 onChange={(e) => edit({ label: e.target.value })}
               />
             </label>
+            {existingNotes.map(({ note, index, key, label }) => (
+              <label key={key}>
+                {label}
+                <textarea
+                  aria-label={label}
+                  className="field"
+                  rows={2}
+                  value={noteEdits.find((item) => item.index === index)?.after ?? note}
+                  onChange={(e) =>
+                    edit({
+                      noteEdits: [
+                        ...noteEdits.filter((item) => item.index !== index),
+                        { index, before: note, after: e.target.value },
+                      ],
+                    })
+                  }
+                />
+              </label>
+            ))}
             <label>
               Notes (optional)
               <textarea
@@ -1055,7 +1310,9 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
             <p className="live-hint">
               {drafts[selected.id]
                 ? "Unsent work is kept in this browser."
-                : "Resolve saves the chosen account, label and notes to the ledger."}
+                : selected.canConfirm
+                  ? "Confirm marks the entry as checked and saves any edits."
+                  : "Resolve saves the chosen account, label and notes to the ledger."}
             </p>
             <div className="action-error-slot">
               {notice && noticeFor === selected.id && <p role="status">{notice}</p>}
@@ -1108,7 +1365,15 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
                 disabled={busy || !draft.account.trim()}
                 type="submit"
               >
-                {busy ? "Saving…" : "Resolve"}
+                <PendingLabel
+                  pending={
+                    busy &&
+                    outbox?.entry_id === selected.id &&
+                    outbox.decision?.status === "resolved"
+                  }
+                >
+                  {selected.canConfirm ? "Confirm" : "Resolve"}
+                </PendingLabel>
               </button>
             </div>
           </form>

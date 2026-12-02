@@ -186,24 +186,43 @@ export async function runReviewPoll({ page, base, width, expect, control, quiesc
     await page.clock.runFor(5000);
     await settleTasks(page);
     assert.equal(forUrl(pollUrl).length, 2, "A held poll schedules no overlapping poll");
-    await row.getByRole("button", { name: "Review", exact: true }).click();
+    const opener = row.getByRole("button", { name: "Review", exact: true });
+    await opener.focus();
+    await opener.press("Enter");
     const dialog = page.getByRole("dialog", { name: "Review Willow review decision" });
     const notes = dialog.getByLabel("Notes (optional)", { exact: true });
-    await notes.fill("Checked the fictional entry");
-    const before = await notes.boundingBox();
+    await expect(dialog.getByLabel("Ledger account")).toHaveValue("Expenses:Review Coverage");
+    await expect(dialog.getByText("Waiting for a statement", { exact: true })).toBeVisible();
+    const existing = dialog.getByLabel("Existing note", { exact: true });
+    await expect(existing).toHaveValue("Waiting for the statement to show the charge.");
+    await expect(notes).toHaveValue("");
+    await expect(dialog.getByRole("button", { name: "Confirm", exact: true })).toBeEnabled();
+    await existing.fill("The fictional entry has been checked.");
+    const before = await existing.boundingBox();
     await heldPoll.release();
     await settleTasks(page);
     assert.equal(forUrl(detailsUrl).length, 1, "A 304 does not reload Review entries");
-    await expect(notes).toHaveValue("Checked the fictional entry");
-    await expect(notes).toBeFocused();
-    const after = await notes.boundingBox();
+    await expect(existing).toHaveValue("The fictional entry has been checked.");
+    await expect(existing).toBeFocused();
+    const after = await existing.boundingBox();
     for (const key of ["x", "y"]) assert.ok(Math.abs(before[key] - after[key]) <= 2);
+    await existing.press("Escape");
+    await expect(opener).toBeFocused();
+    await row.getByRole("checkbox", { name: "Select Willow review decision" }).check();
+    await expect(page.getByRole("button", { name: "Confirm selected" })).toBeEnabled();
+    await opener.focus();
+    await opener.press("Enter");
+    await expect(existing).toHaveValue("The fictional entry has been checked.");
+    await dialog.getByRole("button", { name: "Confirm", exact: true }).press("Enter");
+    await expect(dialog).toHaveCount(0, { timeout: 180000 });
+    await expect(opener).toHaveCount(0);
+    await expect(page.locator('div[tabindex="-1"]:has(> .server-review-content)')).toBeFocused();
+    const { entries } = await (await fetch(detailsUrl)).json();
+    assert.deepEqual(entries[pending.id].notes, ["The fictional entry has been checked."]);
   } finally {
     await heldPoll.release();
   }
-  record(
-    "Review renders entries, polls at two seconds, and keeps the open form still on an unchanged response",
-  );
+  record("Review keeps pending prefill, keyboard focus and selection usable during a held poll");
   await quiesce();
   await control("reset-review", {});
   assert.equal((await (await fetch(pollUrl)).json()).count, initial.count);
@@ -355,6 +374,8 @@ export async function runReview({
   const item = state.items.find((i) => i.kind === "pending"),
     entry = item.entries[0],
     initialCount = state.count;
+  const account = "Expenses:Fictional Workshops";
+  assert.ok(!state.accounts.includes(account));
   const open = async () => {
     await page
       .locator(".review-rest-row")
@@ -367,7 +388,7 @@ export async function runReview({
     await page.getByRole("button", { name: /Show .* more/ }).click();
   await open();
   let dialog = page.getByRole("dialog");
-  await dialog.getByLabel("Ledger account", { exact: true }).fill("Expenses:Education");
+  await dialog.getByLabel("Ledger account", { exact: true }).fill(account);
   await dialog.getByLabel("Label (optional)", { exact: true }).fill("Willow learning");
   await dialog.getByLabel("Notes (optional)", { exact: true }).fill("Checked invented receipt");
   await dialog.getByRole("button", { name: "Mark for Follow-up", exact: true }).click();
@@ -375,12 +396,26 @@ export async function runReview({
   await waitCount(initialCount);
   state = await get();
   assert.equal(state.decisions[entry.id].status, "followup");
+  assert.equal(state.decisions[entry.id].notes, "Checked invented receipt");
   assert.equal(state.entries[entry.id].description, entry.description);
   await open();
   dialog = page.getByRole("dialog");
-  await expect(dialog.getByLabel("Notes (optional)", { exact: true })).toHaveValue(
-    "Checked invented receipt",
+  await expect(dialog.getByLabel("Ledger account", { exact: true })).toHaveValue(
+    item.reviewAccount ?? entry.currentAccount,
   );
+  await expect(dialog.getByLabel("Label (optional)", { exact: true })).toHaveValue(
+    entry.description,
+  );
+  const ledgerNotes = dialog.getByLabel(/^Existing note(?: \d+)?$/);
+  for (const [index, note] of entry.notes.entries())
+    await expect(ledgerNotes.nth(index)).toHaveValue(note);
+  await expect(dialog.getByLabel("Notes (optional)", { exact: true })).toHaveValue("");
+  await expect(
+    dialog.getByText("Follow-up · Checked invented receipt", { exact: true }),
+  ).toBeVisible();
+  await dialog.getByLabel("Ledger account", { exact: true }).fill(account);
+  await dialog.getByLabel("Label (optional)", { exact: true }).fill("Willow learning");
+  await dialog.getByLabel("Notes (optional)", { exact: true }).fill("Checked invented receipt");
   // Deliver the successful commit with an unreadable response: the app must keep
   // its recovery request, then safely retry the same ID after document reload.
   const forwarded = [];
@@ -390,7 +425,7 @@ export async function runReview({
     forward(
       page,
       async (response, route) => {
-        assert.ok(response.ok(), "The resolve commit succeeded");
+        if (!response.ok()) throw Error("Resolve failed: " + (await response.text()));
         submittedRequest = route.request().postDataJSON();
         await route.fulfill({ status: 200, contentType: "application/json", body: "{" });
       },
@@ -431,9 +466,11 @@ export async function runReview({
   state = await get();
   assert.equal(state.entries[entry.id].status, "confirmed");
   assert.equal(state.entries[entry.id].description, "Willow learning");
+  assert.ok(state.accounts.includes(account));
+  assert.deepEqual(state.entries[entry.id].notes, [...entry.notes, "Checked invented receipt"]);
   assert.equal(
     state.history.filter(
-      (h) => h.action === "resolve" && h.changes.some((c) => c.entry_id === entry.id),
+      (h) => h.action === "confirm-pending" && h.changes.some((c) => c.entry_id === entry.id),
     ).length,
     1,
   );
@@ -459,6 +496,7 @@ export async function runReview({
   state = await get();
   assert.ok(state.history.some((h) => h.action === "import"));
   assert.equal(state.decisions[entry.id].status, "resolved");
+  assert.deepEqual(state.entries[entry.id].notes, [...entry.notes, "Checked invented receipt"]);
   record("5 version 2 Export/Import previews and applies valid decisions in a server commit");
   await reset();
   state = await get();

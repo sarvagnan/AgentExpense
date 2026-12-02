@@ -98,6 +98,7 @@ export type StatementSession = {
   duplicate_of?: string;
   apply_started?: boolean;
   failure_reason?: string;
+  checklist_revision?: string;
   replanned?: { time: string; reset: number };
   error: string | null;
   waiting: string | null;
@@ -131,12 +132,21 @@ export type StatementSession = {
     changed: number;
     added: number;
     converted: number;
+    confirmed?: AppliedMatch[];
+    pending_matches?: (AppliedMatch & { reason: string })[];
     end: string;
     source: string;
     data_stale?: boolean;
     data_pending?: boolean;
     refresh_error?: string;
   } | null;
+};
+type AppliedMatch = {
+  id: string;
+  description: string;
+  date?: string;
+  amount?: string;
+  currency?: string;
 };
 export type StatementList = {
   sessions: StatementSession[];
@@ -192,7 +202,8 @@ export const statementsApi = {
   review: (id: string) => request<StatementSession>(`statements/${id}/review`, json("POST")),
   decide: (id: string, serial: string, body: Decision) =>
     request<StatementSession>(`statements/${id}/rows/${serial}`, json("PATCH", body)),
-  apply: (id: string) => request<StatementSession>(`statements/${id}/apply`, json("POST")),
+  apply: (id: string, checklist_revision: string) =>
+    request<StatementSession>(`statements/${id}/apply`, json("POST", { checklist_revision })),
   discard: (id: string) => request<void>(`statements/${id}`, json("DELETE")),
   restore: (id: string) => request<StatementSession>(`statements/${id}/restore`, json("POST")),
   filed: (end: string, signal?: AbortSignal, account?: string) =>

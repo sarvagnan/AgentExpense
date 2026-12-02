@@ -29,6 +29,14 @@ REASONS = {
     "imported-after-start": "Later imported history may repeat this expense.",
 }
 DOUBT_WINDOW = timedelta(days=7)
+PENDING_ACTIONS = ("keep-pending", "confirm-pending")
+PLACEHOLDER_CATEGORIES = {
+    "uncategorized",
+    "uncategorised",
+    "unclassified",
+    "unknown",
+    "suspense",
+}
 
 
 def digest(value):
@@ -84,6 +92,86 @@ def review_postings(entry, points):
         if p["account"].split(":")[0] in ("Expenses", "Income")
     ]
     return [p for p in rows if p["commodity"] not in points] or rows
+
+
+def has_category(account):
+    return account.startswith(("Expenses:", "Income:")) and not any(
+        part.strip().lower() in PLACEHOLDER_CATEGORIES for part in account.split(":")
+    )
+
+
+def unresolved_category(account, accounts):
+    return account.partition(":")[0] in ("Expenses", "Income") and (
+        account not in accounts or not has_category(account)
+    )
+
+
+def require_resolved_categories(entry, accounts):
+    if any(unresolved_category(p["account"], accounts) for p in entry["postings"]):
+        raise ValueError(
+            "Choose a category for every posting before confirming this entry"
+        )
+
+
+def added_notes(text, entry):
+    existing = "\n".join(entry["notes"]).strip()
+    if text == existing:
+        return ""
+    if existing and text.startswith(existing + "\n"):
+        return text[len(existing) + 1 :]
+    return text
+
+
+def wait_target(notes):
+    for note in notes:
+        for clause in re.split(r"[.!?;,\n]", note.casefold()):
+            wait = re.search(
+                r"\b(?:await(?:ing)?|wait(?:ing)?\s+(?:for|until)|hold\s+until|pending|needs?)\s+"
+                r"(?:(?:for|a|an|the|card|bank|missing)\s+)*(statement|receipt)\b",
+                clause,
+            )
+            if wait and not re.search(
+                r"\b(?:no|not|never|\w+n['’]t)\b", clause[: wait.start()]
+            ):
+                return wait[1]
+    return None
+
+
+def pending_account(entry, accounts, payment):
+    return next(
+        (
+            p["account"]
+            for p in entry["postings"]
+            if unresolved_category(p["account"], accounts)
+        ),
+        entry["currentAccount"]
+        or next(
+            (p["account"] for p in entry["postings"] if p["account"] != payment),
+            payment,
+        ),
+    )
+
+
+def pending_details(entry, public, accounts):
+    categorized = not any(
+        unresolved_category(p["account"], accounts) for p in entry["postings"]
+    )
+    source = entry["statement"] or {}
+    imported = not source.get("end") and any(
+        source.get(key) is not None for key in ("source-page", "source-row")
+    )
+    waiting = wait_target(entry["notes"])
+    if not categorized:
+        reason = "Imported · category not chosen" if imported else "Category not chosen"
+    elif waiting:
+        reason = f"Waiting for a {waiting}"
+    else:
+        reason = "Imported as pending" if imported else "Still pending"
+    return dict(
+        pendingReason=reason,
+        canConfirm=categorized,
+        reviewAccount=pending_account(public, accounts, public["account"]),
+    )
 
 
 def summary(entry, accounts, touched):
@@ -210,6 +298,12 @@ def snapshot(root, *, clock=None, documents=None, lines=None, base=None):
     actual = entries(documents)
     lines = records(root) if lines is None else lines
     decisions, touched = decision_state(lines)
+    kept_pending = {
+        change["entry_id"]: change["after_version"]
+        for line in lines
+        if line["kind"] == "review-action" and line["action"] == "keep-pending"
+        for change in line["changes"]
+    }
     accounts = documents[root / "data/accounts.json"]["accounts"]
     public = {e["id"]: summary(e, accounts, touched) for e in actual}
     bank_members = statement_members(documents, root)
@@ -274,8 +368,16 @@ def snapshot(root, *, clock=None, documents=None, lines=None, base=None):
             paired.update((entry["id"], other["id"]))
     for entry in actual:
         identity = entry["id"]
-        if identity in paired:
+        if identity in paired or (
+            entry["status"] == "pending"
+            and kept_pending.get(identity) == public[identity]["version"]
+        ):
             continue
+        pending = (
+            pending_details(entry, public[identity], accounts)
+            if entry["status"] == "pending"
+            else {}
+        )
         if identity in doubts:
             items.append(
                 dict(
@@ -286,6 +388,7 @@ def snapshot(root, *, clock=None, documents=None, lines=None, base=None):
                     doubts=doubts[identity]["doubts"],
                     added_at=doubts[identity]["time"],
                     entries=[public[identity]],
+                    **pending,
                 )
             )
         elif entry["status"] == "pending":
@@ -294,10 +397,9 @@ def snapshot(root, *, clock=None, documents=None, lines=None, base=None):
                     id=identity,
                     kind="pending",
                     important=False,
-                    reason="Imported · category not chosen"
-                    if entry["evidence"]
-                    else "Category not chosen",
+                    reason=pending["pendingReason"],
                     entries=[public[identity]],
+                    **pending,
                 )
             )
     for statement in documents[root / "data/card-statements.json"]:
@@ -380,6 +482,30 @@ def same_export_field(row, entry, key):
     return left == right
 
 
+def same_decision(first, second):
+    return all(
+        first.get(key) == second.get(key)
+        for key in ("status", "account", "label", "notes", "postingTarget", "noteEdits")
+    )
+
+
+def valid_note_edits(edits):
+    return (
+        isinstance(edits, list)
+        and all(
+            isinstance(edit, dict)
+            and type(edit.get("index")) is int
+            and edit["index"] >= 0
+            and all(
+                isinstance(edit.get(key), str) and len(edit[key]) <= 100000
+                for key in ("before", "after")
+            )
+            for edit in edits
+        )
+        and len(edits) == len({edit["index"] for edit in edits})
+    )
+
+
 def import_preview(root, payload, *, clock=None):
     if (
         not isinstance(payload, dict)
@@ -396,6 +522,7 @@ def import_preview(root, payload, *, clock=None):
         or not all(
             isinstance(value.get(field), str) for field in ("account", "label", "notes")
         )
+        or ("noteEdits" in value and not valid_note_edits(value["noteEdits"]))
         for key, value in drafts.items()
     ):
         raise ValueError(
@@ -448,9 +575,7 @@ def import_preview(root, payload, *, clock=None):
             continue
         entry = export_projection(entry, row)
         old = state["decisions"].get(entry["id"])
-        if old and all(
-            old[k] == decision[k] for k in ("status", "account", "label", "notes")
-        ):
+        if old and same_decision(old, decision):
             already += 1
             continue
         if (
@@ -487,10 +612,7 @@ def import_preview(root, payload, *, clock=None):
     unique = {}
     for candidate in candidates:
         prior = unique.get(candidate["entry_id"])
-        if prior and any(
-            prior["decision"][key] != candidate["decision"][key]
-            for key in ("status", "account", "label", "notes")
-        ):
+        if prior and not same_decision(prior["decision"], candidate["decision"]):
             raise ValueError(
                 "Conflicting decisions refer to the same entry; choose one classification before importing"
             )
@@ -519,17 +641,42 @@ def checked_decision(value, allow_unreviewed=False):
         else ("resolved", "followup")
     ):
         raise ValueError("Choose Resolve or Follow-up")
-    value = {
+    decision = {
         k: value[k].strip()
         for k in ("status", "account", "label", "notes", "updatedAt")
     }
     for key in ("account", "label"):
-        reject_invisible(value[key], key)
-    if value["status"] == "resolved" and not value["account"]:
+        reject_invisible(decision[key], key)
+    if decision["status"] == "resolved" and not decision["account"]:
         raise ValueError("Choose an account to resolve this entry")
-    if any(len(v) > 100000 for v in value.values()):
+    if any(len(v) > 100000 for v in decision.values()):
         raise ValueError("Decision is too long")
-    return value
+    if "postingTarget" in value:
+        target = value["postingTarget"]
+        indexes = target.get("indexes") if isinstance(target, dict) else None
+        if (
+            not isinstance(indexes, list)
+            or not indexes
+            or any(type(i) is not int or i < 0 for i in indexes)
+            or len(indexes) != len(set(indexes))
+            or not isinstance(target.get("account"), str)
+            or not target["account"]
+            or decision["status"] != "resolved"
+        ):
+            raise ValueError("Invalid posting in Review decision")
+        decision["postingTarget"] = dict(account=target["account"], indexes=indexes)
+    if "noteEdits" in value:
+        edits = value["noteEdits"]
+        if decision["status"] != "resolved" or not valid_note_edits(edits):
+            raise ValueError("Invalid note edit in Review decision")
+        decision["noteEdits"] = [
+            dict(
+                index=edit["index"], before=edit["before"], after=edit["after"].strip()
+            )
+            for edit in edits
+            if edit["after"].strip() and edit["after"].strip() != edit["before"]
+        ]
+    return decision
 
 
 class ReviewRecords(SettingsRecords):
@@ -614,7 +761,26 @@ def plan_action(
 
     action = body["action"]
     request = dict(kind=action)
+
+    def needs_checked_edit(decision, entry_id):
+        return (
+            "postingTarget" in decision
+            or "noteEdits" in decision
+            or (
+                entry_id in actual
+                and actual[entry_id]["status"] == "pending"
+                and decision.get("status") == "followup"
+                and added_notes(decision["notes"], actual[entry_id])
+                != decision["notes"]
+            )
+        )
+
     if action == "import":
+        if any(
+            needs_checked_edit(item["decision"], item["entry_id"])
+            for item in preview["decisions"]
+        ):
+            return None  # Replay explicit posting and note targets through decide().
         request.update(
             preview_token=body.get("preview_token"), decisions=preview["decisions"]
         )
@@ -629,6 +795,18 @@ def plan_action(
             identities.append(request["other_id"])
         if any(i is not None and not isinstance(i, str) for i in identities):
             return None  # Preserve legacy errors for malformed IDs.
+        if action in ("resolve", "followup"):
+            decision = request["decision"]
+            if "postingTarget" in decision or "noteEdits" in decision:
+                return None
+            entry = actual.get(request["entry_id"])
+            if (
+                action == "followup"
+                and entry
+                and entry["status"] == "pending"
+                and isinstance(decision.get("notes"), str)
+            ):
+                decision["notes"] = added_notes(decision["notes"].strip(), entry)
 
     waiting = {item["id"] for item in state["items"] if item["kind"] == "doubt"}
     selected = {i: actual[i] for i in identities if i in actual}
@@ -695,7 +873,9 @@ def check_merge(root, documents, candidate, change, actual):
 
 def apply(settings, body, *, clock=None):
     result = _apply(settings, body, clock)
-    return result if result.get("replayed") else refresh(settings, result)
+    if result.get("replayed") or not result.get("audit_id"):
+        return result
+    return refresh(settings, result)
 
 
 def _apply(settings, body, clock):
@@ -718,6 +898,15 @@ def _apply(settings, body, clock):
                 transaction.marker = "Review: " + draft["id"]
                 transaction.recover()
         draft = dict(id=identity)
+        receipt = store.folder(identity) / "record.json"
+        if receipt.is_file():
+            saved = json.loads(receipt.read_text())
+            if "refusal_result" in saved:
+                if saved["request_hash"] != request_hash:
+                    raise ValueError(
+                        "This request id was already used for a different action"
+                    )
+                return dict(saved["refusal_result"], replayed=True)
         transaction = Transaction(settings, store, draft)
         transaction.marker = "Review: " + identity
         ready = transaction.clean()
@@ -727,6 +916,14 @@ def _apply(settings, body, clock):
             if prior["request_hash"] != request_hash:
                 raise ValueError(
                     "This request id was already used for a different action"
+                )
+            if prior.get("action") in PENDING_ACTIONS:
+                return dict(
+                    audit_id=prior["id"],
+                    action=prior["action"],
+                    changes=prior["changes"],
+                    refused_entries=prior.get("refused_entries", {}),
+                    replayed=True,
                 )
             return dict(audit_id=prior["id"], replayed=True)
         if not ready:
@@ -739,6 +936,8 @@ def _apply(settings, body, clock):
         actual = {e["id"]: e for e in entries(documents)}
         action = body.get("action")
         changes = []
+        refused = {}
+        correction = None
         evidence_moves = []
         expected = deepcopy(body.get("versions", {}))
         if not isinstance(expected, dict):
@@ -760,6 +959,7 @@ def _apply(settings, body, clock):
                 message,
                 moves=moves,
                 audit_lines=lines,
+                checked_changes={} if action == "keep-pending" else None,
             )
 
         key = None
@@ -805,14 +1005,24 @@ def _apply(settings, body, clock):
             if planned:
 
                 def persist(plan):
-                    candidate = {
-                        **documents,
-                        **{
-                            root / path: value
-                            for path, value in plan["documents"].items()
-                        },
+                    replacements = {
+                        root / path: value for path, value in plan["documents"].items()
                     }
+                    candidate = {**documents, **replacements}
                     result = plan["receipt"]["result"]
+                    if action in ("resolve", "import"):
+                        pending_ids = {
+                            change["entry_id"]
+                            for change in result["changes"]
+                            if actual[change["entry_id"]]["status"] == "pending"
+                        }
+                        accounts = candidate[root / "data/accounts.json"]["accounts"]
+                        for entry in entries(replacements):
+                            if (
+                                entry["id"] in pending_ids
+                                and entry["status"] == "confirmed"
+                            ):
+                                require_resolved_categories(entry, accounts)
                     if action == "merge":
                         check_merge(
                             root, documents, candidate, result["changes"][0], actual
@@ -833,18 +1043,26 @@ def _apply(settings, body, clock):
                 )
             return actual[entry_id]
 
-        def decide(entry_id, raw):
+        def decide(entry_id, raw, *, pending_item=None):
             entry = require(entry_id)
             decision = checked_decision(raw)
-            if entry["status"] != "pending" and not any(
+            original = state["entries"][entry_id]
+            if pending_item or "postingTarget" in decision or "noteEdits" in decision:
+                original = deepcopy(original)
+            pending = entry["status"] == "pending"
+            if not pending and not any(
                 i["kind"] == "doubt" and i["id"] == entry_id for i in state["items"]
             ):
                 raise ValueError("This entry is no longer waiting for review")
+            if pending and (pending_item or decision["status"] == "followup"):
+                decision["notes"] = added_notes(decision["notes"], entry)
             if decision["status"] == "resolved":
                 declarations = documents[root / "data/accounts.json"]["accounts"]
                 postings = review_postings(entry, points_codes(declarations))
-                if not postings:
+                target = decision.get("postingTarget")
+                if not postings and not (pending_item or target):
                     raise ValueError("This entry has no review posting")
+                before = deepcopy(entry) if pending_item or target else None
                 account = decision["account"]
                 if not all(
                     part and part.strip() == part for part in account.split(":")
@@ -865,26 +1083,141 @@ def _apply(settings, body, clock):
                             account, kind, read_manifest(root)["defaultCurrency"]
                         )
                     declarations[account] = metadata
-                old_account = postings[0]["account"]
-                for posting in postings:
-                    if posting["account"] == old_account:
-                        posting["account"] = account
+                if target:
+                    indexes = target["indexes"]
+                    if any(
+                        i >= len(entry["postings"])
+                        or entry["postings"][i]["account"] != target["account"]
+                        for i in indexes
+                    ):
+                        raise ValueError(
+                            "The posting changed since this Review decision"
+                        )
+                else:
+                    old_account = (
+                        pending_item["reviewAccount"]
+                        if pending_item
+                        else postings[0]["account"]
+                    )
+                    indexes = [
+                        i
+                        for i, posting in enumerate(entry["postings"])
+                        if posting["account"] == old_account
+                        and (pending_item or posting in postings)
+                    ]
+                    if pending_item and indexes:
+                        decision["postingTarget"] = dict(
+                            account=old_account, indexes=indexes
+                        )
+                for i in indexes:
+                    entry["postings"][i]["account"] = account
+                if pending:
+                    require_resolved_categories(entry, declarations)
                 entry["status"] = "confirmed"
                 if decision["label"]:
                     entry["description"] = decision["label"]
+                if pending_item and decision["label"] == original["description"]:
+                    decision["label"] = ""
+                for edit in decision.get("noteEdits", []):
+                    i = edit["index"]
+                    if i >= len(entry["notes"]) or entry["notes"][i] != edit["before"]:
+                        raise ValueError("The note changed since this Review decision")
+                    entry["notes"][i] = edit["after"]
                 if decision["notes"]:
                     entry["notes"].extend(decision["notes"].splitlines())
+                if before:
+                    from confirmed_balances import enforce_locks, enforce_order
+                    from replacements import enforce_statement
+
+                    locks = enforce_locks(before, entry, documents, root)
+                    enforce_statement(before, entry, documents, root)
+                    enforce_order(before, entry, documents, root, locks)
             changes.append(
                 dict(
                     entry_id=entry_id,
                     before_version=state["entries"][entry_id]["version"],
                     after_version=digest(entry),
                     decision=decision,
-                    original=state["entries"][entry_id],
+                    original=original,
                 )
             )
 
-        if action in ("resolve", "followup"):
+        if action in PENDING_ACTIONS:
+            selected = body.get("entry_ids")
+            if (
+                not isinstance(selected, list)
+                or not selected
+                or any(
+                    not isinstance(i, str) or not re.fullmatch("[0-9a-f]{16}", i)
+                    for i in selected
+                )
+            ):
+                raise ValueError("Select entries to review")
+            raw = body.get("decision")
+            if raw is not None and (action != "confirm-pending" or len(selected) != 1):
+                raise ValueError("Edit one entry at a time")
+            waiting = {i["id"]: i for i in state["items"] if "pendingReason" in i}
+            for entry_id in dict.fromkeys(selected):
+                try:
+                    entry = require(entry_id)
+                    if entry_id not in waiting:
+                        raise ValueError("This entry is no longer waiting for review")
+                    item = waiting[entry_id]
+                    if item["kind"] != "pending" and selected != [body.get("entry_id")]:
+                        raise ValueError("Review important entries individually")
+                    original = state["entries"][entry_id]
+                    if action == "keep-pending":
+                        changes.append(
+                            dict(entry_id=entry_id, before_version=original["version"])
+                        )
+                    elif raw is not None:
+                        before = deepcopy(entry)
+                        decide(
+                            entry_id, {**raw, "status": "resolved"}, pending_item=item
+                        )
+                        correction = before, entry
+                    else:
+                        if not waiting[entry_id]["canConfirm"]:
+                            raise ValueError(
+                                "Choose a category before confirming this entry"
+                            )
+                        if len(selected) == 1:
+                            correction = {**entry}, entry
+                        entry["status"] = "confirmed"
+                        changes.append(
+                            dict(
+                                entry_id=entry_id,
+                                before_version=original["version"],
+                                original=original,
+                                decision=dict(
+                                    status="resolved",
+                                    account=item["reviewAccount"],
+                                    label="",
+                                    notes="",
+                                    updatedAt=datetime.now(timezone.utc).isoformat(),
+                                    postingTarget=dict(
+                                        account=item["reviewAccount"],
+                                        indexes=[
+                                            i
+                                            for i, posting in enumerate(
+                                                entry["postings"]
+                                            )
+                                            if posting["account"]
+                                            == item["reviewAccount"]
+                                        ],
+                                    ),
+                                ),
+                            )
+                        )
+                except ValueError as exc:
+                    if raw is not None:
+                        raise
+                    refused[entry_id] = str(exc)
+            if not changes:
+                result = dict(action=action, changes=[], refused_entries=refused)
+                store.put(dict(draft, request_hash=request_hash, refusal_result=result))
+                return result
+        elif action in ("resolve", "followup"):
             decision = {
                 **body.get("decision", {}),
                 "status": "resolved" if action == "resolve" else "followup",
@@ -1101,6 +1434,8 @@ def _apply(settings, body, clock):
             request_hash=request_hash,
             changes=changes,
         )
+        if refused:
+            fields["refused_entries"] = refused
         record = (
             dict(
                 version=1,
@@ -1137,11 +1472,21 @@ def _apply(settings, body, clock):
             else:
                 change["after_version"] = version(one, touched)
         result = dict(audit_id=record["id"], action=action, changes=changes)
+        if action in PENDING_ACTIONS:
+            result["refused_entries"] = refused
+        message = f"Review: {action}\n\nReview: {identity}\nAudit: {record['id']}\nDecisions: {len(changes)}"
+        if correction:
+            from corrections import correction_message
+
+            before, after = correction
+            message = correction_message(before, after, identity).replace(
+                f"Draft: {identity}\n", f"Draft: {identity}\nReview: {identity}\n"
+            )
         publish(
             documents,
             record,
             result,
-            f"Review: {action}\n\nReview: {identity}\nAudit: {record['id']}\nDecisions: {len(changes)}",
+            message,
             moves=evidence_moves,
         )
         return result

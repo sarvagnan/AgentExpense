@@ -567,7 +567,15 @@ class Bench:
                 )
                 decided += 1
         started = time.perf_counter()
-        self.ok(self.client.post(f"/api/statements/{session['id']}/apply"), 202)
+        current = self.ok(self.client.get(f"/api/statements/{session['id']}"))
+        revision = current["checklist_revision"]
+        self.ok(
+            self.client.post(
+                f"/api/statements/{session['id']}/apply",
+                json={"checklist_revision": revision},
+            ),
+            202,
+        )
         session = self.wait_session(session["id"], ("applied", "failed"))
         if session["state"] != "applied":
             raise RuntimeError(

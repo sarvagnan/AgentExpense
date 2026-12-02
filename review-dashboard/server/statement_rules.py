@@ -19,7 +19,7 @@ from reconcile_statement import (
 )
 from store import entries, posting
 
-MATCH_RULE_VERSION = 3
+MATCH_RULE_VERSION = 4
 
 
 def normal(value):
@@ -155,8 +155,9 @@ def plan(documents, statement, root, *, fixed=None):
         if bucket.get("warnings"):
             candidates = row_candidates(row, available, account, currency)
         candidates_by_row[serial] = [c for c in candidates if c["entryId"] not in used]
+    tied = set()
     clear = date_matches(
-        candidates_by_row, {row["serial"]: row["date"] for row in rows}
+        candidates_by_row, {row["serial"]: row["date"] for row in rows}, tied=tied
     )
     for row in rows:
         serial = row["serial"]
@@ -206,6 +207,8 @@ def plan(documents, statement, root, *, fixed=None):
                 decision=None,
                 candidates=[],
             )
+    for serial in tied:
+        decisions[serial]["tiebreak"] = True
     history = [
         e
         for e in actual

@@ -1,5 +1,6 @@
 """Project checked reader facts and persist one statement plan under the lock."""
 
+from decimal import Decimal
 from functools import cache
 import secrets
 
@@ -33,6 +34,87 @@ def matched_id(item):
     if choice and choice["action"] == "conversion" and choice.get("entry_id"):
         return choice["entry_id"]
     return item["entry_id"] if not choice or choice["action"] == "conversion" else None
+
+
+def foreign_mismatch(entry, row, currency):
+    from reconcile_statement import foreign
+
+    original = foreign(entry, currency) if row.get("foreignAmount") else None
+    return bool(original) and (
+        original["commodity"] != row["foreignCurrency"]
+        or abs(Decimal(original["amount"])) != abs(Decimal(row["foreignAmount"]))
+    )
+
+
+def confirms_pending(session):
+    from statement_rules import MATCH_RULE_VERSION
+
+    return session["plan"].get("match_rule_version") == MATCH_RULE_VERSION
+
+
+def prior_bank_members(documents, root, account):
+    return {
+        member["entry-id"]
+        for statement in documents[root / "data/card-statements.json"]
+        if statement["account"] == account
+        for member in (statement.get("members") or [])
+        if member["entry-id"]
+    }
+
+
+def confirmation_refusal(entry, item, accounts, currency, prior_members):
+    from review import unresolved_category, wait_target
+
+    if foreign_mismatch(entry, item["row"], currency):
+        return "The foreign amount differs from the entry."
+    if item.get("tiebreak") and (item.get("decision") or {}).get("action") != "match":
+        return "Other entries matched equally well."
+    if any(unresolved_category(p["account"], accounts) for p in entry["postings"]):
+        return "A category still needs to be chosen."
+    if wait_target(entry["notes"]) == "receipt":
+        return "Waiting for a receipt."
+    if entry["id"] in prior_members:
+        return "This entry was matched on an earlier statement."
+    return None
+
+
+def confirm_match(
+    entry,
+    item,
+    accounts,
+    currency,
+    confirmed,
+    pending,
+    *,
+    prior_members=(),
+    entry_date=None,
+):
+
+    if entry["status"] != "pending":
+        return
+    row = item["row"]
+    detail = dict(
+        id=entry["id"],
+        description=entry["description"],
+        date=entry_date or row["date"],
+        amount=row["amount"],
+        currency=currency,
+    )
+    reason = confirmation_refusal(entry, item, accounts, currency, prior_members)
+    if reason:
+        pending.append(dict(detail, reason=reason))
+    else:
+        entry["status"] = "confirmed"
+        confirmed.append(detail)
+
+
+def confirmation_summary(record, result, confirmed, pending):
+    if confirmed:
+        result["confirmed"] = confirmed
+        record["confirmed_entry_ids"] = [entry["id"] for entry in confirmed]
+    if pending:
+        result["pending_matches"] = pending
+    return ", ".join(record.get("confirmed_entry_ids", [])) or "none"
 
 
 def conversion_facts(item, entry, account, bank):
@@ -127,10 +209,21 @@ def apply_plan(
     def snapshot():
         actual = entries(documents)
         by_id = {e["id"]: e for e in actual}
-        prepared = [
-            conversion_facts(i, by_id.get(matched_id(i)), account, bank)
-            for i in checklist
-        ]
+        prepared = []
+        allow_confirmation = confirms_pending(session)
+        accounts = documents[root / "data/accounts.json"]["accounts"]
+        prior_members = prior_bank_members(documents, root, account) if bank else ()
+        for item in checklist:
+            entry = by_id.get(matched_id(item))
+            facts = conversion_facts(item, entry, account, bank)
+            if allow_confirmation and entry and entry["status"] == "pending":
+                facts = dict(
+                    facts,
+                    confirmation_refusal=confirmation_refusal(
+                        entry, item, accounts, currency, prior_members
+                    ),
+                )
+            prepared.append(facts)
         # W2 provides Python's Unicode tokenization for rule matching.
         forms = [
             dict(
@@ -146,6 +239,7 @@ def apply_plan(
         state = dict(
             statement=statement,
             checklist=prepared,
+            allow_confirmation=allow_confirmation,
             counts=session["plan"]["counts"],
             decisions=session["decisions"],
             extraction=session["extraction"],

@@ -62,6 +62,8 @@ Draft: <operation id>
 Added-by: user (correction)
 ```
 
+Single-entry Review confirmations put `Review: <request id>` after `Draft:` for recovery.
+
 Receipt readings use the same correction transaction and an `Added-by: <adapter/model> (receipt details for <entry id>)` trailer. Pending receipt readings and questions retain their draft beyond 24 hours.
 
 Each Add agent run reads `policy/ADD-AGENT.md` and the ledger's `## Rules for entries` section (`bookkeeping_policy.py`); test application copies include `policy/`. Commands remain disabled for the agent; only its read-only MCP lookup server reads the store and optional older ledger. Offline tests use fake agents and never models. After agent isolation changes run `make agent-check`; see `review-dashboard/server/README.md` for the automatic gate, allow-lists and maintainer-only Codex upgrades. The operator signs in once with `make agent-login`; the server never copies or links authentication into its dedicated home.
@@ -71,6 +73,8 @@ Each Add agent run reads `policy/ADD-AGENT.md` and the ledger's `## Rules for en
 `LEDGER_DIR/data/additions/<year>.jsonl` is append-only. Drafts record added, failed, not-expense and discarded outcomes; statements record reconciliation; reviews record verdicts; hand commits record `change` diffs and actors. `schema/additions.schema.json` defines format and `make verify-data` checks it. Covered data commits share their audit line; server and audit.py declare their own. `audit.py record --commit C --actor user|agent` backfills hand commits; `list --unreviewed` warns about missing lines since `ledger.json.auditStart`. Read it with `uv run --locked --project review-dashboard/server python scripts/ledger/audit.py list --since 7d` or `--unreviewed`.
 
 Statements reconciles card statement PDFs using the example layout in `scripts/statements/README.md`: passwords stay in memory, PDFium extracts text and printed totals must agree before rules run. `statement_rules.py` settles safe matches; users decide the remainder. Apply files the PDF, membership, summary and rows, appends an audit line and commits through `make commit`, including membership checks. Manual reconciliation follows the selected ledger's policy.
+
+Statement Apply puts `Confirmed: <comma-separated entry ids or none>` after the counts in the commit message. The statement audit line includes `confirmed_entry_ids` when Apply confirms entries.
 
 The server runs weekly reviews. See [owner help](review-dashboard/server/WEEKLY-REVIEW.md) for the schedule, reports and Queue actions, and [reviewer policy](policy/WEEKLY-REVIEW-AGENT.md) for the review checks. Keep `audit.py list --unreviewed`, `record` and `review` for diagnostics, backfill and recovery. The owner saves corrections through the usual checked operation.
 

@@ -155,7 +155,15 @@ class StatementFixTests(Fixture):
             self.client() as client,
         ):
             self.assertEqual(
-                client.post("/api/statements/" + s["id"] + "/apply").status_code, 202
+                client.post(
+                    "/api/statements/" + s["id"] + "/apply",
+                    json={
+                        "checklist_revision": sessions.get(s["id"])[
+                            "checklist_revision"
+                        ]
+                    },
+                ).status_code,
+                202,
             )
             self.assertEqual(
                 client.post("/api/statements/" + s["id"] + "/cancel").status_code, 200

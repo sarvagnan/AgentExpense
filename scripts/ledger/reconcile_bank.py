@@ -212,12 +212,16 @@ def bank_plan(documents, statement, root, start_date=None, *, fixed=None, reserv
     for item in unresolved:
         item["candidates"] = [c for c in item["candidates"] if c["entryId"] not in used]
     competing = [i for i in undecided if i["needs_user"]]
+    tied = set()
     clear = date_matches(
         {i["row"]["serial"]: i["candidates"] for i in competing},
         {i["row"]["serial"]: i["row"]["date"] for i in competing},
+        tied=tied,
     )
     for item in unresolved:
         row, candidates = item["row"], item["candidates"]
+        if row["serial"] in tied:
+            item["tiebreak"] = True
         if item["row"]["serial"] in clear and clear[item["row"]["serial"]].get(
             "conversion"
         ):

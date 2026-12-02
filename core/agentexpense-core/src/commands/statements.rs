@@ -50,6 +50,8 @@ pub struct BatchFile {
 pub struct State {
     statement: Value,
     checklist: Vec<Item>,
+    #[serde(default)]
+    allow_confirmation: bool,
     counts: Value,
     decisions: Value,
     extraction: String,
@@ -83,6 +85,7 @@ struct Item {
     candidates: Vec<Candidate>,
     duplicate_reason: Option<String>,
     conversion: Option<Conversion>,
+    confirmation_refusal: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -215,6 +218,21 @@ impl Row {
 }
 
 impl Item {
+    fn confirmation(&self, allowed: bool, entry: &mut Value, currency: &str) -> Option<Value> {
+        if !allowed || entry["status"] != "pending" {
+            return None;
+        }
+        let row = &self.row;
+        let mut detail = json!({"id": entry["id"], "description": entry["description"],
+            "date": entry["date"], "amount": row.amount, "currency": currency});
+        if let Some(reason) = &self.confirmation_refusal {
+            detail["reason"] = json!(reason);
+        } else {
+            entry["status"] = json!("confirmed");
+        }
+        Some(detail)
+    }
+
     fn action(&self) -> &str {
         self.decision.as_ref().map_or("", |d| &d.action)
     }
@@ -243,6 +261,38 @@ impl Item {
         } else {
             "dissimilar-name"
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pending_confirmation_respects_version_gate_and_prepared_refusal() {
+        let mut item: Item = serde_json::from_value(json!({
+            "row": {"date": "2026-01-02", "serial": "EX-1", "description": "Groceries",
+                    "direction": "Debit", "amount": "20.00"},
+            "rule": "exact", "needs_user": false
+        }))
+        .unwrap();
+        let mut entry = json!({"id": "123", "description": "Groceries", "status": "pending",
+                              "date": "2026-01-01"});
+        assert!(item.confirmation(false, &mut entry, "INR").is_none());
+        for reason in [
+            "Waiting for a receipt.",
+            "This entry was matched on an earlier statement.",
+        ] {
+            item.confirmation_refusal = Some(reason.to_owned());
+            let summary = item.confirmation(true, &mut entry, "INR").unwrap();
+            assert_eq!(summary["reason"], reason);
+            assert_eq!(entry["status"], "pending");
+        }
+        item.confirmation_refusal = None;
+        let summary = item.confirmation(true, &mut entry, "INR").unwrap();
+        assert_eq!(summary["id"], "123");
+        assert_eq!(summary["date"], "2026-01-01");
+        assert_eq!(entry["status"], "confirmed");
     }
 }
 
@@ -759,6 +809,8 @@ fn apply(mut snapshot: Snapshot, context: Context) -> Result<Plan, Refusal> {
     let card_id = if bank { None } else { Some(allocate()?) };
     let mut members = vec![];
     let mut matched = vec![];
+    let mut confirmed = vec![];
+    let mut pending_matches = vec![];
     let mut added = vec![];
     let mut uncertain = vec![];
     let mut used = BTreeSet::new();
@@ -792,7 +844,17 @@ fn apply(mut snapshot: Snapshot, context: Context) -> Result<Plan, Refusal> {
                 ));
             }
             let position = *index.get(id).ok_or_else(missing_facts)?;
-            state.update_entry(item, &mut actual[position])?;
+            let entry = &mut actual[position];
+            state.update_entry(item, entry)?;
+            if let Some(detail) =
+                item.confirmation(state.allow_confirmation, entry, &state.currency)
+            {
+                if item.confirmation_refusal.is_some() {
+                    pending_matches.push(detail);
+                } else {
+                    confirmed.push(detail);
+                }
+            }
             matched.push(id.to_owned());
             converted += usize::from(item.convert(bank));
             let existing = bank && matches!(item.rule.as_str(), "already_in_ledger" | "overlap");
@@ -897,9 +959,24 @@ fn apply(mut snapshot: Snapshot, context: Context) -> Result<Plan, Refusal> {
     if !changes.is_empty() {
         record.insert("rule_changes".into(), json!(changes));
     }
+    let confirmed_ids: Vec<_> = confirmed.iter().map(|entry| string(&entry["id"])).collect();
+    if !confirmed_ids.is_empty() {
+        record.insert("confirmed_entry_ids".into(), json!(confirmed_ids));
+    }
+    let confirmed_line = if confirmed_ids.is_empty() {
+        "none".to_owned()
+    } else {
+        confirmed_ids.join(", ")
+    };
     audit.push(Value::Object(record));
     let mut result = json!({"entry_ids": entry_ids, "changed": matched.len(), "added": added.len(),
                             "converted": converted, "source": state.source, "end": state.end(), "audit_id": context.audit_id});
+    if !confirmed.is_empty() {
+        result["confirmed"] = json!(confirmed);
+    }
+    if !pending_matches.is_empty() {
+        result["pending_matches"] = json!(pending_matches);
+    }
     let counts = if bank {
         result["skipped"] = json!(skipped);
         format!(
@@ -920,7 +997,7 @@ fn apply(mut snapshot: Snapshot, context: Context) -> Result<Plan, Refusal> {
         &state.extraction
     };
     let message = format!(
-        "Reconcile {} statement ending {}\n\n{counts}\nSource: {}\nStatement: {}\nAdded-by: dashboard statements ({attribution})",
+        "Reconcile {} statement ending {}\n\n{counts}\nConfirmed: {confirmed_line}\nSource: {}\nStatement: {}\nAdded-by: dashboard statements ({attribution})",
         state.label,
         state.end(),
         state.source,

@@ -422,6 +422,12 @@ class BankApply(Fixture):
     def test_overlapping_reference_and_balance_skips_without_double_entries(self):
         sessions = self.setup_bank()
         first = self.apply_bank(sessions, self.read_bank(sessions))
+        pending_ids = {
+            e["id"]
+            for e in entries(load(self.ledger))
+            if e["id"] in first["result"]["entry_ids"] and e["status"] == "pending"
+        }
+        self.assertEqual(len(pending_ids), 2)
         options = load(self.ledger)[self.ledger / "data/accounts.json"]
         options["accounts"][BANK]["statement"]["options"]["period"]["end"] = (
             "2026-02-28"
@@ -440,7 +446,107 @@ class BankApply(Fixture):
         applied = self.apply_bank(sessions, second)
         self.assertEqual(applied["result"]["added"], 1)
         self.assertEqual(applied["result"]["skipped"], 2)
-        check_card_statements(load(self.ledger), self.ledger)
+        documents = load(self.ledger)
+        self.assertTrue(
+            all(
+                e["status"] == "pending"
+                for e in entries(documents)
+                if e["id"] in pending_ids
+            )
+        )
+        self.assertEqual(
+            {i["id"]: i["reason"] for i in applied["result"]["pending_matches"]},
+            dict.fromkeys(pending_ids, "A category still needs to be chosen."),
+        )
+        check_card_statements(documents, self.ledger)
+
+    def test_bank_tie_stays_pending_when_an_overlapping_statement_matches_its_members(
+        self,
+    ):
+        sessions = self.setup_bank()
+        path = self.ledger / "data/expenses/2026.json"
+        rows = load(self.ledger)[path]
+        pending_ids = {"b" * 16, "c" * 16}
+        rows.extend(
+            store_entry(
+                entry_id,
+                "2026-01-02",
+                "Fictional print order",
+                [posting("Expenses:Food", "8.00"), posting(BANK, "-8.00")],
+                status="pending",
+            )
+            for entry_id in sorted(pending_ids)
+        )
+        dump(path, rows)
+        self.checkpoint("Fictional tied bank entries")
+        csv_data = (
+            b"Date,Description,Amount,Balance,Reference\n"
+            b"2026-01-02,Fictional print order,-8.00,92.00,REF-001\n"
+            b"2026-01-02,Fictional print order,-8.00,84.00,REF-002\n"
+        )
+        first = self.read_bank(sessions, csv_data)
+        self.assertTrue(all(i["tiebreak"] for i in first["plan"]["items"]))
+        applied = self.apply_bank(sessions, first)
+        self.assertEqual(
+            {i["id"]: i["reason"] for i in applied["result"]["pending_matches"]},
+            dict.fromkeys(pending_ids, "Other entries matched equally well."),
+        )
+        declarations_path = self.ledger / "data/accounts.json"
+        declarations = load(self.ledger)[declarations_path]
+        declarations["accounts"][BANK]["statement"]["options"]["period"]["end"] = (
+            "2026-02-28"
+        )
+        dump(declarations_path, declarations)
+        self.checkpoint("Next fictional bank period")
+        second = self.read_bank(
+            sessions,
+            csv_data + b"2026-02-02,Fictional booklet,-5.00,79.00,REF-003\n",
+            "Overlap.csv",
+        )
+        self.assertEqual(
+            [i["rule"] for i in second["plan"]["items"]],
+            ["already_in_ledger", "already_in_ledger", "needs_you"],
+        )
+        applied = self.apply_bank(sessions, second)
+        self.assertNotIn("confirmed", applied["result"])
+        self.assertEqual(
+            {i["id"]: i["reason"] for i in applied["result"]["pending_matches"]},
+            dict.fromkeys(
+                pending_ids, "This entry was matched on an earlier statement."
+            ),
+        )
+        self.assertEqual(
+            {
+                e["id"]: e["status"]
+                for e in entries(load(self.ledger))
+                if e["id"] in pending_ids
+            },
+            dict.fromkeys(pending_ids, "pending"),
+        )
+
+    def test_bank_confirmation_reports_the_entry_date_for_its_explorer_link(self):
+        options = deepcopy(OPTIONS)
+        options["period"]["end"] = "2026-02-28"
+        sessions = self.setup_bank(options=options)
+        path = self.ledger / "data/expenses/2026.json"
+        rows = load(self.ledger)[path]
+        row = store_entry(
+            "b" * 16,
+            "2026-01-31",
+            "Fictional booklet",
+            [posting("Expenses:Food", "8.00"), posting(BANK, "-8.00")],
+            status="pending",
+        )
+        dump(path, [*rows, row])
+        self.checkpoint("Fictional entry near a month boundary")
+        session = self.read_bank(
+            sessions,
+            b"Date,Description,Amount,Balance,Reference\n"
+            b"2026-02-01,Fictional booklet,-8.00,92.00,REF-001\n",
+        )
+        applied = self.apply_bank(sessions, session)
+        (confirmed,) = applied["result"]["confirmed"]
+        self.assertEqual((confirmed["id"], confirmed["date"]), (row["id"], row["date"]))
 
     def test_ambiguous_overlap_stays_in_review_without_a_second_movement(self):
         from review import snapshot, apply

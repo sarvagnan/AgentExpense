@@ -28,6 +28,7 @@ try {
       const s = {
         id: "a".repeat(32),
         state: "review",
+        checklist_revision: "fictional-checklist",
         original_name: "fixture.pdf",
         created_at: new Date().toISOString(),
         statement: {
@@ -116,6 +117,7 @@ try {
   const s = {
     id: "a".repeat(32),
     state: "review",
+    checklist_revision: "fictional-checklist",
     original_name: "fixture.pdf",
     created_at: new Date().toISOString(),
     statement: {

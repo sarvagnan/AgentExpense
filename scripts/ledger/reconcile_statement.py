@@ -356,7 +356,7 @@ DATE_MARGIN = 3
 GROUP_LIMIT = 6
 
 
-def date_matches(groups, row_dates, *, conversions=True):
+def date_matches(groups, row_dates, *, conversions=True, tied=None):
     """Rows whose entry the dates make clear, keyed like ``groups`` (row key → candidates;
     ``row_dates`` gives each row key's printed date).
 
@@ -366,7 +366,8 @@ def date_matches(groups, row_dates, *, conversions=True):
     group linked only by candidates within two days, with as many rows as entries,
     pairs up when nothing outside the group is as close (the pairing with the smallest total day difference,
     date order breaking a tie). A foreign-amount candidate takes part only with
-    ``conversions``. Everything else stays a question.
+    ``conversions``. Everything else stays a question. When supplied, ``tied`` records
+    rows whose selected entry differed across equally cheap pairings.
     """
     edges = {
         key: [c for c in candidates if conversions or "conversion" not in c]
@@ -491,6 +492,11 @@ def date_matches(groups, row_dates, *, conversions=True):
             ):
                 continue
             for key, match in pairs:
+                if tied is not None and any(
+                    dict(alternative)[key]["entryId"] != match["entryId"]
+                    for alternative in cheapest
+                ):
+                    tied.add(key)
                 chosen[key] = match
                 taken.add(match["entryId"])
             changed = True

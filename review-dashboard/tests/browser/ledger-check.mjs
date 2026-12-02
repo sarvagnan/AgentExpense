@@ -163,7 +163,13 @@ export async function runLedgerCheck({
       "This account waits until the ledger check passes.",
     );
     await expect(review).toHaveAttribute("aria-describedby", "statement-wait-reason");
-    const refused = await fetch(base + `api/statements/${session.id}/apply`, { method: "POST" });
+    const endpoint = base + `api/statements/${session.id}`;
+    const { checklist_revision } = await (await fetch(endpoint)).json();
+    const refused = await fetch(endpoint + "/apply", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ checklist_revision }),
+    });
     assert.equal(refused.status, 409, "The server refuses Apply too");
     await overflow("Apply waiting for the ledger check");
     await page.mouse.move(1, 1);

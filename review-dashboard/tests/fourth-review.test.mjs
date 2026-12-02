@@ -317,6 +317,7 @@ function statementView() {
   const session = (id = selected, state = "review") => ({
     id,
     state,
+    checklist_revision: "shown-checklist",
     created_at: "2026-11-05",
     updated_at: "2026-11-05T10:00:00",
     original_name: id + ".pdf",

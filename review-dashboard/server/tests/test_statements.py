@@ -352,14 +352,27 @@ class StatementTests(Fixture):
         from store import dump
 
         sessions, s, documents, year, entry, statement = self.pending_after_choices()
+        endpoint = f"/api/statements/{s['id']}"
+        revision = sessions.get(s["id"]).get("checklist_revision")
         documents[year] = [e for e in documents[year] if e["id"] != "c" * 16]
         dump(year, documents[year])
         with self.client(worker=False) as client:
-            refused = client.post(f"/api/statements/{s['id']}/apply")
+            fresh = client.get(endpoint).json()
+            refused = client.post(
+                endpoint + "/apply", json={"checklist_revision": revision}
+            )
             self.assertEqual(refused.status_code, 409)
-            self.assertIn("checklist was rebuilt", refused.json()["detail"])
+            self.assertNotEqual(revision, fresh.get("checklist_revision"))
+            self.assertIn(
+                "The checklist changed. Review it again", refused.json()["detail"]
+            )
+            self.assertNotEqual(sessions.get(s["id"])["state"], "applying")
             self.assertEqual(
-                client.post(f"/api/statements/{s['id']}/apply").status_code, 202
+                client.post(
+                    endpoint + "/apply",
+                    json={"checklist_revision": fresh["checklist_revision"]},
+                ).status_code,
+                202,
             )
 
     @format2_only("r6-statements")
@@ -715,6 +728,171 @@ class StatementTests(Fixture):
         )
         sessions.queue_apply(identity)
         return identity, pdf
+
+    def apply_pending_card(self, documents, year, text, *, older=False):
+        from store import dump
+
+        dump(year, documents[year])
+        declarations_path = self.ledger / "data/accounts.json"
+        declarations = documents[declarations_path]
+        declarations["accounts"]["Assets:Bank:Savings Account"] = meta(
+            kind="bank", currency="INR"
+        )
+        dump(declarations_path, declarations)
+        self.checkpoint("Fictional pending card entries")
+        sessions = Statements(self.settings)
+        session = sessions.create(statement_pdf(text), "Example.pdf")
+        identity = session["id"]
+        sessions.read(session)
+        checklist = sessions.get(identity)["plan"]["items"]
+        sessions.decide(
+            identity,
+            "EX-002",
+            dict(
+                action="account",
+                account="Assets:Bank:Savings Account",
+            ),
+        )
+        queued = sessions.queue_apply(identity)
+        if older:
+            from statement_rules import MATCH_RULE_VERSION
+
+            queued["plan"]["match_rule_version"] = MATCH_RULE_VERSION - 1
+            for item in queued["plan"]["items"]:
+                item.pop("tiebreak", None)
+            sessions.put(queued)
+            sessions.recover_work()
+        with patch("transactions._refresh", side_effect=lambda _, result: result):
+            sessions.work(threading.Event())
+        saved = sessions.get(identity)
+        self.assertEqual(saved["state"], "applied", saved.get("error"))
+        return saved["result"], {i["row"]["serial"]: i for i in checklist}
+
+    @format2_only("r6-statements")
+    def test_card_apply_confirms_only_pending_entries_matched_by_checklist(self):
+        documents, year, matched, _, text = self.matching_statement()
+        matched["status"] = "pending"
+        matched["notes"] = ["No need for a receipt."]
+        unmatched = deepcopy(matched)
+        unmatched.update(id="c" * 16, description="Other groceries", date="2026-02-02")
+        receipt = store_entry(
+            "d" * 16,
+            "2026-01-06",
+            matched["description"],
+            [posting("Expenses:Food", "50.00"), posting(CARD, "-50.00")],
+            status="pending",
+            notes=["Waiting for a receipt, statement already filed."],
+        )
+        documents[year].extend([receipt, unmatched])
+        text = (
+            text.replace("Purchases: 120.00", "Purchases: 170.00").replace(
+                "Total due: 90.00", "Total due: 140.00"
+            )
+            + "2026-01-06 | EX-003 | ZX-9987 | 50.00 | Debit | |\n"
+        )
+        result, items = self.apply_pending_card(documents, year, text)
+        self.assertEqual(items["EX-001"]["entry_id"], matched["id"])
+        self.assertEqual(
+            result["confirmed"],
+            [
+                dict(
+                    id=matched["id"],
+                    description=matched["description"],
+                    date="2026-01-02",
+                    amount="120.00",
+                    currency="INR",
+                )
+            ],
+        )
+        self.assertEqual(
+            [(e["id"], e["reason"]) for e in result["pending_matches"]],
+            [(receipt["id"], "Waiting for a receipt.")],
+        )
+        self.assertEqual(
+            records(self.ledger)[-1]["confirmed_entry_ids"], [matched["id"]]
+        )
+        self.assertIn(
+            f"Confirmed: {matched['id']}",
+            self.jj("log", "-r", "main", "--no-graph", "-T", "description"),
+        )
+        by_id = {e["id"]: e for e in entries(load(self.ledger))}
+        self.assertEqual(by_id[matched["id"]]["status"], "confirmed")
+        self.assertEqual(by_id[receipt["id"]]["status"], "pending")
+        self.assertEqual(by_id[unmatched["id"]], unmatched)
+
+    @format2_only("r6-statements")
+    def test_older_queued_card_checklist_files_without_confirming(self):
+        documents, year, matched, _, text = self.matching_statement()
+        matched["status"] = "pending"
+        second = {**deepcopy(matched), "id": "c" * 16}
+        documents[year].append(second)
+        text = (
+            text.replace("Purchases: 120.00", "Purchases: 240.00").replace(
+                "Total due: 90.00", "Total due: 210.00"
+            )
+            + "2026-01-02 | EX-003 | ZX-9987 | 120.00 | Debit | |\n"
+        )
+        result, items = self.apply_pending_card(documents, year, text, older=True)
+        self.assertTrue(items["EX-001"]["tiebreak"])
+        self.assertEqual(result["changed"], 2)
+        self.assertNotIn("confirmed", result)
+        actual = {e["id"]: e for e in entries(load(self.ledger))}
+        for entry in (matched, second):
+            saved = actual[entry["id"]]
+            self.assertEqual(saved["status"], "pending")
+            self.assertEqual(saved["statement"]["end"], "2026-01-28")
+
+    @format2_only("r6-statements")
+    def test_card_apply_leaves_tiebreak_and_foreign_mismatch_pending(self):
+        documents, year, first, _, text = self.matching_statement()
+        first["status"] = "pending"
+        second = deepcopy(first)
+        second["id"] = "c" * 16
+        foreign = store_entry(
+            "d" * 16,
+            "2026-01-06",
+            first["description"],
+            [posting("Expenses:Food", "50.00"), posting(CARD, "-50.00")],
+            status="pending",
+        )
+        foreign["original-amount"] = dict(amount="3.00", commodity="USD")
+        documents[year].extend([second, foreign])
+        text = (
+            text.replace("Purchases: 120.00", "Purchases: 290.00").replace(
+                "Total due: 90.00", "Total due: 260.00"
+            )
+            + "2026-01-02 | EX-003 | ZX-9987 | 120.00 | Debit | |\n"
+            + "2026-01-06 | EX-004 | ZX-9987 | 50.00 | Debit | 2.00 | USD\n"
+        )
+        result, items = self.apply_pending_card(documents, year, text)
+        for serial, entry in (
+            ("EX-001", first),
+            ("EX-003", second),
+            ("EX-004", foreign),
+        ):
+            self.assertEqual(items[serial]["entry_id"], entry["id"])
+        kept = {e["id"]: e for e in result["pending_matches"]}
+        self.assertEqual(set(kept), {first["id"], second["id"], foreign["id"]})
+        for entry in (first, second):
+            self.assertEqual(
+                kept[entry["id"]]["reason"], "Other entries matched equally well."
+            )
+        self.assertEqual(
+            kept[foreign["id"]]["reason"], "The foreign amount differs from the entry."
+        )
+        self.assertEqual(
+            (kept[foreign["id"]]["date"], kept[foreign["id"]]["amount"]),
+            ("2026-01-06", "50.00"),
+        )
+        actual = {e["id"]: e for e in entries(load(self.ledger))}
+        self.assertTrue(
+            all(actual[entry_id]["status"] == "pending" for entry_id in kept)
+        )
+        self.assertNotIn("confirmed_entry_ids", records(self.ledger)[-1])
+        self.assertIn(
+            "Confirmed: none",
+            self.jj("log", "-r", "main", "--no-graph", "-T", "description"),
+        )
 
     @format2_only("format2-transaction")
     def test_card_apply_receipt_survives_journal_cleanup_failure(self):

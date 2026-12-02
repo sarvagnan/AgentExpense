@@ -24,6 +24,11 @@ that fails and keep its output.
 - Failed Add drafts ask for the PDF password on Retry when the private receipt copy has expired after one hour.
 - Net worth and each currency total in Accounts include only your own accounts. Amounts you owe people or people owe you are excluded throughout Accounts. Existing entries still show person postings.
 
+### Fixed
+
+- Review shows why an entry is pending, prefills its saved details, and supports individual decisions and bulk decisions for ordinary pending entries.
+- Statement Apply confirms fully categorized pending matches with a clear pairing and consistent foreign amounts. Receipt waits and entries matched on an earlier bank statement stay pending. The result links to confirmed entries and explains which matches stayed pending.
+
 ## [0.2.11] - 2026-12-02
 
 ### Added

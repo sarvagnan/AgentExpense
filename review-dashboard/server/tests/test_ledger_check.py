@@ -565,6 +565,16 @@ class LedgerCheckTests(Fixture):
         )
         with self.client(worker=False, ledger_check=False) as client:
             client.app.state.statements.ledger_check = check
+
+            def apply_statement(identity):
+                revision = client.app.state.statements.get(identity)[
+                    "checklist_revision"
+                ]
+                return client.post(
+                    f"/api/statements/{identity}/apply",
+                    json={"checklist_revision": revision},
+                )
+
             self.run_now(check)
             item = check.item()
             self.assertEqual(item["accounts"], ["Assets:Cash", "Expenses:Food"])
@@ -572,13 +582,13 @@ class LedgerCheckTests(Fixture):
                 self.session(client, "Assets:Cash"),
                 self.session(client, "Assets:Bank"),
             )
-            refused = client.post(f"/api/statements/{involved}/apply")
+            refused = apply_statement(involved)
             self.assertEqual(refused.status_code, 409)
             self.assertEqual(refused.json()["detail"], item["block"]["reason"])
             with self.assertRaisesRegex(ValueError, "second ledger check"):
                 client.app.state.statements.first_run_import([involved])
             self.assertEqual(
-                client.post(f"/api/statements/{other}/apply").status_code,
+                apply_statement(other).status_code,
                 202,
                 "Another account is not involved",
             )
@@ -591,14 +601,12 @@ class LedgerCheckTests(Fixture):
             check.write(record)
             self.assertIsNone(check.item()["accounts"])
             again = self.session(client, "Assets:Bank")
-            self.assertEqual(
-                client.post(f"/api/statements/{again}/apply").status_code, 409
-            )
+            self.assertEqual(apply_statement(again).status_code, 409)
             self.assertIn("every statement waits", check.blocked("Assets:Bank"))
             failing[0] = False
             self.run_now(check)
             self.assertEqual(
-                client.post(f"/api/statements/{involved}/apply").status_code,
+                apply_statement(involved).status_code,
                 202,
                 "Allowed again once a check passes",
             )

@@ -10,7 +10,14 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 from app import create_app
-from support import FORMAT3, Fixture, entry as store_entry, posting, metadata
+from support import (
+    FORMAT3,
+    Fixture,
+    entry as store_entry,
+    posting,
+    metadata,
+    format2_only,
+)
 from store import dump, load, read_json, entries
 from audit import records, event, append
 from ledger_lock import ledger_lock
@@ -183,6 +190,326 @@ class ReviewTests(Fixture):
         self.check_commit(before, "resolve")
         self.assertEqual(snapshot(self.ledger)["count"], 2)
 
+    def test_pending_reasons_follow_category_notes_and_import_source(self):
+        rows = self.seed()
+        declarations_path = self.ledger / "data/accounts.json"
+        declarations = read_json(declarations_path)
+        declarations["accounts"]["Expenses:Uncategorized"] = {"category": None}
+        dump(declarations_path, declarations)
+        rows[0]["notes"] = ["Hold until the statement shows the charge."]
+        rows[1]["postings"][0]["account"] = "Expenses:Uncategorized"
+        rows[1]["notes"] = ["Waiting for a receipt."]
+        rows[2]["statement"] = {
+            "end": None,
+            "serial": None,
+            "page": None,
+            "source-page": None,
+            "source-row": 5,
+        }
+        path = self.ledger / "data/expenses/2026.json"
+        dump(path, rows)
+        items = snapshot(self.ledger, clock=lambda: AT)["items"]
+        self.assertEqual(
+            [(i["reason"], i["canConfirm"]) for i in items],
+            [
+                ("Waiting for a statement", True),
+                ("Category not chosen", False),
+                ("Imported as pending", True),
+            ],
+        )
+        self.assertEqual(items[0]["entries"][0]["notes"], rows[0]["notes"])
+        rows[0]["notes"] = ["Waiting for a receipt, statement already filed."]
+        dump(path, rows)
+        self.assertEqual(
+            snapshot(self.ledger)["items"][0]["reason"], "Waiting for a receipt"
+        )
+        for note in ("No need for a receipt.", "We are not waiting for a statement."):
+            rows[0]["notes"] = [note]
+            dump(path, rows)
+            self.assertEqual(
+                snapshot(self.ledger)["items"][0]["reason"], "Still pending"
+            )
+        rows[0]["notes"] = ["Paid until the statement date."]
+        dump(path, rows)
+        with self.client(worker=False) as client:
+            response = client.get("/api/review")
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()["items"][0]["reason"], "Still pending")
+
+    @format2_only("r7-review")
+    def test_single_pending_confirm_and_keep_use_checked_review(self):
+        first, second, third = self.seed()
+        body = self.body(
+            "confirm-pending",
+            first["id"],
+            entry_ids=[first["id"]],
+            decision={
+                **self.decide(account="Expenses:Food"),
+                "label": "",
+                "notes": first["notes"][0],
+            },
+        )
+        with self.client(worker=False) as client:
+            saved = client.post("/api/review/actions", json=body)
+            self.assertEqual(saved.status_code, 200, saved.text)
+            self.assertEqual(saved.json()["changes"][0]["entry_id"], first["id"])
+            self.assertTrue(
+                client.post("/api/review/actions", json=body).json()["replayed"]
+            )
+            keep = self.body("keep-pending", second["id"], entry_ids=[second["id"]])
+            kept = client.post("/api/review/actions", json=keep)
+            self.assertEqual(kept.status_code, 200, kept.text)
+        actual = entries(load(self.ledger))
+        self.assertEqual(actual, [{**first, "status": "confirmed"}, second, third])
+        self.assertEqual(
+            [i["id"] for i in snapshot(self.ledger)["items"]], [third["id"]]
+        )
+        audit = records(self.ledger)
+        self.assertEqual(
+            [r["action"] for r in audit], ["confirm-pending", "keep-pending"]
+        )
+        message = self.jj("log", "-r", "@--", "--no-graph", "-T", "description")
+        self.assertIn(f"Edit {first['description']} via dashboard", message)
+        self.assertIn('Changed: status: "pending" → "confirmed"', message)
+        self.assertIn(f"Review: {body['request_id']}", message)
+        self.assertIn("Added-by: user (correction)", message)
+
+    @format2_only("r7-review")
+    def test_confirmation_checks_split_and_accepts_a_wallet_counter_account(self):
+        row = self.seed()[0]
+        entry_id = row["id"]
+        path = self.ledger / "data/expenses/2026.json"
+        row["postings"] = [
+            posting("Expenses:Food", "5.00"),
+            posting("Expenses:Uncategorized", "7.50"),
+            posting("Assets:Cash", "-12.50"),
+        ]
+        dump(path, [row])
+        self.checkpoint("Pending fictional split")
+        item = snapshot(self.ledger)["items"][0]
+        self.assertFalse(item["canConfirm"])
+        body = self.body("confirm-pending", entry_id, entry_ids=[entry_id])
+        self.assertIn(entry_id, apply(self.settings, body)["refused_entries"])
+        declarations_path = self.ledger / "data/accounts.json"
+        declarations = read_json(declarations_path)
+        declarations["accounts"]["Expenses:Suspense"] = {"category": None}
+        declarations["accounts"]["Assets:Wallet"] = metadata(
+            "Assets:Wallet", kind="wallet", currency="INR"
+        )
+        dump(declarations_path, declarations)
+        row["postings"][0]["account"] = "Expenses:Suspense"
+        dump(path, [row])
+        self.checkpoint("Two fictional unresolved categories")
+        body = self.body(
+            "confirm-pending",
+            entry_id,
+            entry_ids=[entry_id],
+            decision=self.decide(account="Expenses:Food"),
+        )
+        with self.assertRaisesRegex(ValueError, "every posting"):
+            apply(self.settings, body)
+        row["postings"] = [
+            posting("Expenses:Uncategorized", "12.50"),
+            posting("Assets:Cash", "-12.50"),
+        ]
+        dump(path, [row])
+        self.checkpoint("Pending fictional wallet transfer")
+        with patch("review.refresh", side_effect=lambda _, result: result):
+            body = self.body(
+                "confirm-pending",
+                entry_id,
+                entry_ids=[entry_id],
+                decision=self.decide(account="Income:Unknown"),
+            )
+            with self.assertRaisesRegex(ValueError, "category"):
+                apply(self.settings, body)
+            body = self.body(
+                "confirm-pending",
+                entry_id,
+                entry_ids=[entry_id],
+                decision=self.decide(account="Assets:Wallet"),
+            )
+            apply(self.settings, body)
+        updated = entries(load(self.ledger))[0]
+        self.assertEqual(updated["status"], "confirmed")
+        self.assertEqual(updated["postings"][0]["account"], "Assets:Wallet")
+
+    @format2_only("r7-review")
+    def test_confirm_preserves_ledger_notes_and_exports_only_additions(self):
+        rows = self.seed()
+        first, second, _ = rows
+        entry_id = first["id"]
+        declarations_path = self.ledger / "data/accounts.json"
+        declarations = read_json(declarations_path)
+        declarations["accounts"]["Expenses:Uncategorized"] = {"category": None}
+        dump(declarations_path, declarations)
+        first["postings"] = [
+            posting("Expenses:Food", "5.00"),
+            posting("Expenses:Uncategorized", "7.50"),
+            posting("Assets:Cash", "-12.50"),
+        ]
+        dump(self.ledger / "data/expenses/2026.json", rows)
+        self.checkpoint("Fictional pending split for export")
+        decision = self.decide(account="Expenses:Food")
+        with self.assertRaisesRegex(ValueError, "every posting"):
+            apply(self.settings, self.body("resolve", entry_id, decision=decision))
+        legacy = dict(
+            reviewVersion=2,
+            transactions=[
+                dict(**snapshot(self.ledger)["entries"][entry_id], decision=decision)
+            ],
+        )
+        preview = import_preview(self.ledger, legacy)
+        with self.assertRaisesRegex(ValueError, "every posting"):
+            apply(
+                self.settings,
+                self.body("import", payload=legacy, preview_token=preview["token"]),
+            )
+        self.assertEqual(entries(load(self.ledger)), rows)
+
+        corrected = first["notes"][0] + " (corrected)"
+        expected_notes = [corrected, "Checked receipt", "Confirmed category"]
+        with patch("review.refresh", side_effect=lambda _, result: result):
+            apply(
+                self.settings,
+                self.body(
+                    "followup",
+                    entry_id,
+                    decision={
+                        **self.decide("followup"),
+                        "notes": first["notes"][0] + "\nRequest receipt",
+                    },
+                ),
+            )
+            self.assertEqual(
+                snapshot(self.ledger)["decisions"][entry_id]["notes"], "Request receipt"
+            )
+            for row, account, text, replacement in (
+                (
+                    first,
+                    "Expenses:Made Up",
+                    "Checked receipt\nConfirmed category",
+                    corrected,
+                ),
+                (second, "Expenses:Food", "", ""),
+            ):
+                apply(
+                    self.settings,
+                    self.body(
+                        "confirm-pending",
+                        row["id"],
+                        entry_ids=[row["id"]],
+                        decision={
+                            **self.decide(account=account),
+                            "notes": text,
+                            "noteEdits": [
+                                dict(index=0, before=row["notes"][0], after=replacement)
+                            ],
+                        },
+                    ),
+                )
+        updated = entries(load(self.ledger))
+        self.assertEqual(updated[0]["notes"], expected_notes)
+        self.assertEqual(updated[1]["notes"], second["notes"])
+        self.assertEqual(
+            [p["account"] for p in updated[0]["postings"]],
+            ["Expenses:Food", "Expenses:Made Up", "Assets:Cash"],
+        )
+        self.assertIn("Expenses:Made Up", read_json(declarations_path)["accounts"])
+        state = snapshot(self.ledger)
+        self.assertEqual(
+            state["decisions"][entry_id]["notes"],
+            "Checked receipt\nConfirmed category",
+        )
+        self.assertEqual(
+            state["decisions"][entry_id]["postingTarget"],
+            dict(account="Expenses:Uncategorized", indexes=[1]),
+        )
+        payload = dict(
+            reviewVersion=2,
+            transactions=[
+                dict(
+                    **state["export_entries"][entry_id],
+                    decision=state["decisions"][entry_id],
+                )
+            ],
+        )
+        for path in (self.ledger / "data/additions").glob("*.jsonl"):
+            path.unlink()
+        dump(self.ledger / "data/expenses/2026.json", rows)
+        self.checkpoint("Fictional original ledger for importing the notes")
+        preview = import_preview(self.ledger, payload)
+        self.assertEqual(preview["valid"], 1)
+        with patch("review.refresh", side_effect=lambda _, result: result):
+            apply(
+                self.settings,
+                self.body("import", payload=payload, preview_token=preview["token"]),
+            )
+        self.assertEqual(entries(load(self.ledger))[0], updated[0])
+
+    @format2_only("r7-review")
+    def test_fully_refused_bulk_replay_does_not_act_after_entry_recovers(self):
+        rows = self.seed()
+        entry_id = rows[0]["id"]
+        body = self.body("confirm-pending", entry_id, entry_ids=[entry_id])
+        body.pop("entry_id")
+        path = self.ledger / "data/expenses/2026.json"
+        changed = deepcopy(rows)
+        changed[0]["notes"].append("Temporary fictional detail")
+        dump(path, changed)
+        self.checkpoint("Fictional entry changed")
+        refused = apply(self.settings, body)
+        self.assertIn(entry_id, refused["refused_entries"])
+        dump(path, rows)
+        self.checkpoint("Fictional entry restored")
+        replay = apply(self.settings, body)
+        self.assertEqual(replay, {**refused, "replayed": True})
+        self.assertEqual(entries(load(self.ledger)), rows)
+        self.assertEqual(records(self.ledger), [])
+        with self.assertRaises(ValueError):
+            apply(self.settings, {**body, "action": "keep-pending"})
+
+    @format2_only("r7-review")
+    def test_bulk_pending_verdicts_partial_refusal_and_replay(self):
+        rows = self.seed()
+        ids = [row["id"] for row in rows]
+        for action in ("keep-pending", "confirm-pending"):
+            with (
+                self.subTest(action=action),
+                patch("review.refresh", side_effect=lambda _, result: result),
+            ):
+                before = self.jj("log", "-r", "@-", "--no-graph", "-T", "commit_id")
+                body = self.body(action, *ids, entry_ids=ids)
+                body["versions"][ids[1]] = "stale"
+                result = apply(self.settings, body)
+                self.assertEqual([c["entry_id"] for c in result["changes"]], ids[::2])
+                self.assertIn("changed since", result["refused_entries"][ids[1]])
+                self.assertEqual(
+                    [i["id"] for i in snapshot(self.ledger)["items"]], ids[1:2]
+                )
+                self.assertEqual(
+                    self.jj("log", "-r", "@--", "--no-graph", "-T", "commit_id"), before
+                )
+                replay = apply(self.settings, body)
+                self.assertEqual(replay["refused_entries"], result["refused_entries"])
+                self.assertTrue(replay["replayed"])
+                self.assertEqual(
+                    self.jj("log", "-r", "@-", "--no-graph", "-T", "commit_id"),
+                    result["commit_id"],
+                )
+                if action == "keep-pending":
+                    actual = entries(load(self.ledger))
+                    self.assertEqual(actual, rows)
+                    for i in actual:
+                        i["notes"].append("New fictional information")
+                    dump(self.ledger / "data/expenses/2026.json", actual)
+                    self.checkpoint("Update fictional pending entries")
+                    self.assertEqual(snapshot(self.ledger)["count"], 3)
+        self.assertEqual(
+            [entry["status"] for entry in entries(load(self.ledger))],
+            ["confirmed", "pending", "confirmed"],
+        )
+
     def test_separate_history_and_removed_reverse_action(self):
         rows = self.seed(pair=True)
         one, two = rows[0]["id"], rows[1]["id"]
@@ -297,6 +624,14 @@ class ReviewTests(Fixture):
         self.assertEqual(
             [i["kind"] for i in state["items"]], ["doubt", "doubt", "pending"]
         )
+        if not FORMAT3:
+            important = rows[2]["id"]
+            for action in ("keep-pending", "confirm-pending"):
+                bulk = self.body(action, important, entry_ids=[important])
+                bulk.pop("entry_id")
+                result = apply(self.settings, bulk, clock=lambda: AT)
+                self.assertIn(important, result["refused_entries"])
+                self.assertEqual(result["changes"], [])
         audit_file = self.ledger / "data/additions/2026.jsonl"
         before_audit = audit_file.read_bytes()
         apply(self.settings, self.body("acknowledge", rows[0]["id"]), clock=lambda: AT)
@@ -345,6 +680,20 @@ class ReviewTests(Fixture):
         )
         self.assertEqual(snapshot(self.ledger, clock=lambda: AT)["important"], 1)
         self.assertEqual(entries(load(self.ledger))[0]["postings"], rows[0]["postings"])
+        if not FORMAT3:
+            important, ordinary = rows[2]["id"], rows[1]["id"]
+            body = self.body(
+                "confirm-pending", important, ordinary, entry_ids=[important, ordinary]
+            )
+            result = apply(self.settings, body, clock=lambda: AT)
+            self.assertEqual(
+                result["refused_entries"],
+                {important: "Review important entries individually"},
+            )
+            self.assertEqual(
+                [change["entry_id"] for change in result["changes"]], [ordinary]
+            )
+            self.assertEqual(entries(load(self.ledger))[2]["status"], "pending")
 
     def test_review_cache_ages_out_doubts_and_reads_a_committed_decision(self):
         row = self.seed()[0]

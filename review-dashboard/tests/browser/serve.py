@@ -1034,6 +1034,8 @@ def reader_scenario(body: dict):
                 ("2026-11-06", "Invitations", "-15.00", category),
             ]
         ]
+        if body.get("pending_match"):
+            seed[1]["status"] = "pending"
         changes[year] = sorted(read_json(year) + seed, key=lambda e: e["date"])
     update_settings(
         settings,
@@ -2694,6 +2696,9 @@ def review_action_scenario():
             date="2026-10-0" + str(index + 1),
             description=name,
             status="pending" if index == 2 else "confirmed",
+            notes=["Waiting for the statement to show the charge."]
+            if index == 2
+            else [],
             postings=[posting(category, "12.00", code), posting(pay, "-12.00", code)],
         )
         for index, (identity, name) in enumerate(

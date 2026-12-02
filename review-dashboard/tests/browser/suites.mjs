@@ -331,7 +331,7 @@ export async function runSuite({
         }
         if (process.env.BROWSER_FOCUS === "review-poll") {
           await directObserver.close();
-          await runReviewPoll({ page, base, width, expect, control, quiesce, record });
+          await runReviewPoll({ page, base, width, expect, control, quiesce, record, snap });
           assert.deepEqual(errors, []);
           await context.tracing.stop();
           await context.close();
@@ -3171,7 +3171,7 @@ export async function runSuite({
         }
         await directObserver.close();
         if (!process.env.BROWSER_FOCUS)
-          await runReviewPoll({ page, base, width, expect, control, quiesce, record });
+          await runReviewPoll({ page, base, width, expect, control, quiesce, record, snap });
         assert.deepEqual(errors, [], "No browser console errors or uncaught page errors");
         record("console and page errors");
         await context.tracing.stop({ path: join(stage.root, `${engine}-${theme}-${width}.zip`) });

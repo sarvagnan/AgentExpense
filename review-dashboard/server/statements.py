@@ -48,7 +48,12 @@ from statement_pdf import (
     account_currency,
 )
 from statement_rules import MATCH_RULE_VERSION, plan, convert, saved_choices
-from statement_commands import matched_id
+from statement_commands import (
+    confirmation_summary,
+    confirm_match,
+    confirms_pending,
+    matched_id,
+)
 from first_run import is_fresh
 from reconcile_statement import select_account, reconciliation_path
 from statement_readers import (
@@ -73,6 +78,16 @@ def fingerprint(root):
             str(p.relative_to(root)).encode() + b"\0" + read_bytes(p)
             for p in [root / "ledger.json", *store_paths(root)]
         )
+    ).hexdigest()
+
+
+def checklist_revision(session):
+    if "plan" not in session:
+        return None
+    return sha256(
+        json.dumps(
+            [session.get("fingerprint"), session["plan"]], sort_keys=True
+        ).encode()
     ).hexdigest()
 
 
@@ -230,6 +245,10 @@ class Statements:
                     session["handover_until"] = prior["handover_until"]
                     session["handover_draft"] = prior["handover_draft"]
             session["updated_at"] = now()
+            if "plan" in session:
+                session["checklist_revision"] = checklist_revision(session)
+            else:
+                session.pop("checklist_revision", None)
             temporary = folder / "session.tmp"
             with temporary.open("w") as handle:
                 json.dump(
@@ -246,6 +265,8 @@ class Statements:
             session = json.loads((self.folder(identity) / "session.json").read_text())
             if session.get("discarded_until") and not include_discarded:
                 raise FileNotFoundError("Discarded statement session")
+            if "plan" in session and "checklist_revision" not in session:
+                session["checklist_revision"] = checklist_revision(session)
             if (session.get("result") or {}).get("commit_id"):
                 from data_refresh import get
 
@@ -1517,9 +1538,13 @@ class Statements:
         if reason:
             raise ValueError(reason)
 
-    def queue_apply(self, identity):
+    def queue_apply(self, identity, *, revision=None):
         with self.mutex:
             s = self.get(identity)
+            if revision is not None and revision != s.get("checklist_revision"):
+                raise ValueError(
+                    "The checklist changed. Review it again before applying."
+                )
             if s["state"] not in ("found", "review", "failed") or "plan" not in s:
                 raise ValueError("This statement is not ready to apply.")
             if s.get("failure_reason") == "stale_checklist":
@@ -2056,9 +2081,11 @@ class StatementTransaction(Transaction):
             runs=s["runs"],
         )
         actuals = {e["id"]: e for e in entries(documents)}
-        changed, added, used = [], [], set()
+        changed, added, confirmed, pending, used = [], [], [], [], set()
+        accounts = documents[self.root / "data/accounts.json"]["accounts"]
         new_entries = []
         uncertain = []
+        allow_confirmation = confirms_pending(s)
         for item in checklist:
             row, decision = item["row"], item["decision"]
             identity = matched_id(item)
@@ -2067,6 +2094,8 @@ class StatementTransaction(Transaction):
                     raise ValueError("An entry was assigned more than once")
                 used.add(identity)
                 entry = actuals[identity]
+                if allow_confirmation:
+                    confirm_match(entry, item, accounts, currency, confirmed, pending)
                 if item["rule"] == "foreign_currency" and (
                     not decision or decision["action"] == "conversion"
                 ):
@@ -2262,7 +2291,8 @@ class StatementTransaction(Transaction):
             end=statement["periodEnd"],
             audit_id=record["id"],
         )
-        message = f"Reconcile {label} statement ending {statement['periodEnd']}\n\nMatched {len(changed)} entries; converted {result['converted']}; added {len(added)}.\nSource: {source}\n{self.marker}\nAdded-by: dashboard statements ({s['extraction']})"
+        confirmed_ids = confirmation_summary(record, result, confirmed, pending)
+        message = f"Reconcile {label} statement ending {statement['periodEnd']}\n\nMatched {len(changed)} entries; converted {result['converted']}; added {len(added)}.\nConfirmed: {confirmed_ids}\nSource: {source}\n{self.marker}\nAdded-by: dashboard statements ({s['extraction']})"
         documents[reconciliation] = {
             key: statement[key]
             for key in (
