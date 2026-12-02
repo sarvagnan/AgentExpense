@@ -1,1 +1,3 @@
-# Add the formatting commit's hash here after it lands.
+# Mechanical formatting commits; enable with: git config blame.ignoreRevsFile .git-blame-ignore-revs
+# ae-1cu phase 2: default Ruff and Oxfmt styles
+12acc66c8213eb34a2f6541ea306552914054cda
