@@ -1,40 +1,70 @@
 use std::collections::BTreeMap;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
+use std::sync::Arc;
 
 use agentexpense_core::canonical_text;
 use agentexpense_core::ledger::MANIFEST;
+use agentexpense_core::save::RawDocuments;
 use rusqlite::Connection;
 use serde_json::{Map, Value};
 
-use super::super::PRICE_BOOK;
-use super::Result;
+use super::super::{BUILTIN, FUEL_LOG, PRICE_BOOK};
+use super::{Compatibility, Result, evidence};
 
 pub(super) fn documents(db: &Connection) -> Result<Map<String, Value>> {
     selected(db, None)
 }
 
+pub(super) fn shared_documents(db: &Connection) -> Result<RawDocuments> {
+    Ok(documents(db)?
+        .into_iter()
+        .map(|(path, body)| (path, Arc::new(body)))
+        .collect())
+}
+
 pub(super) fn selected(db: &Connection, paths: Option<&[String]>) -> Result<Map<String, Value>> {
-    let paths = paths.map(serde_json::to_string).transpose()?;
-    let mut statement = db.prepare_cached(include_str!("../format3_projection.sql"))?;
-    let mut rows = statement.query([paths])?;
     let mut result = Map::new();
-    while let Some(row) = rows.next()? {
-        result.insert(
-            row.get(0)?,
-            serde_json::from_str(row.get_ref(1)?.as_str()?)?,
-        );
-    }
+    visit_documents(db, paths, |path, json| {
+        result.insert(path.into(), serde_json::from_str(json)?);
+        Ok(())
+    })?;
     Ok(result)
 }
 
+fn visit_documents(
+    db: &Connection,
+    paths: Option<&[String]>,
+    mut visit: impl FnMut(&str, &str) -> Result<()>,
+) -> Result<()> {
+    let paths = paths.map(serde_json::to_string).transpose()?;
+    let mut statement = db.prepare_cached(include_str!("../format3_projection.sql"))?;
+    let mut rows = statement.query([paths])?;
+    while let Some(row) = rows.next()? {
+        visit(row.get_ref(0)?.as_str()?, row.get_ref(1)?.as_str()?)?;
+    }
+    Ok(())
+}
+
 pub(super) fn other_files(db: &Connection, audit: bool) -> Result<BTreeMap<String, Vec<u8>>> {
+    collect_other_files(db, audit, false)
+}
+
+fn collect_other_files(
+    db: &Connection,
+    audit: bool,
+    dashboard: bool,
+) -> Result<BTreeMap<String, Vec<u8>>> {
     let mut result: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let mut query = db.prepare_cached(
         "SELECT path, raw FROM extension_documents
-         UNION ALL SELECT path,raw FROM auxiliary
-         UNION ALL SELECT path,raw FROM price_source_options
+         UNION ALL SELECT path,raw FROM auxiliary WHERE NOT ?1 OR path=?2
+         UNION ALL SELECT path,raw FROM price_source_options WHERE NOT ?1
          UNION ALL SELECT path,x'' FROM price_book",
     )?;
-    let mut rows = query.query([])?;
+    let mut rows = query.query(rusqlite::params![dashboard, FUEL_LOG])?;
     while let Some(row) = rows.next()? {
         result.insert(row.get(0)?, row.get(1)?);
     }
@@ -63,6 +93,34 @@ pub(super) fn other_files(db: &Connection, audit: bool) -> Result<BTreeMap<Strin
         }
     }
     Ok(result)
+}
+
+/// The Node builders read format 2 documents. Write only those inputs into the
+/// private candidate folder, which is discarded if the build cannot publish.
+pub(super) fn dashboard_files(
+    db: &Connection,
+    output: &Path,
+    host: &impl Compatibility,
+) -> Result<()> {
+    let write = |path: &str, bytes: &[u8]| -> Result<()> {
+        let target = evidence::checked_path(output, path)?;
+        fs::create_dir_all(target.parent().expect("dashboard input has a parent"))?;
+        OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(target)?
+            .write_all(bytes)?;
+        Ok(())
+    };
+    visit_documents(db, None, |path, json| write(path, json.as_bytes()))?;
+    host.fault("dashboard_documents")?;
+    for (path, bytes) in collect_other_files(db, true, true)? {
+        if path == BUILTIN || !path.starts_with('@') {
+            write(&path, &bytes)?;
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn files(db: &Connection) -> Result<BTreeMap<String, Vec<u8>>> {

@@ -7,7 +7,6 @@ an unfinished build on its next start.
 """
 from __future__ import annotations
 
-from contextlib import nullcontext
 import json
 import hashlib
 import logging
@@ -193,7 +192,7 @@ class DataRefresh:
         return candidate.pop('revision')
 
     def snapshot(self, *, force=False, day=None):
-        """A candidate built from the committed inputs (format 3: a leased export of the current revision)."""
+        """A candidate from committed inputs, pinned to one SQLite revision on format 3."""
         check_source(self.settings.dashboard_data, self.root)
         if self.builder is None: self.builder = self.builder_identity()
         with self.condition:
@@ -207,12 +206,21 @@ class DataRefresh:
         # Raw financial documents belong to the ledger, even when the generated
         # dashboard output root uses its application-directory default.
         source = self.snapshot_folder / identity
-        from format3_store import pinned_export
+        from format3_store import connect
         from ledger_manifest import sqlite_identity
         active_sqlite = bool(sqlite_identity(self.root))
-        with (pinned_export(self.root) if active_sqlite else nullcontext(self.root)) as base:
-            work.mkdir(parents=True)
-            source.mkdir(parents=True)
+        work.mkdir(parents=True)
+        source.mkdir(parents=True, mode=0o700)
+        revision = None
+        if active_sqlite:
+            try:
+                revision = connect(self.root).dashboard_inputs(source)
+            except Exception:
+                shutil.rmtree(source, ignore_errors=True)
+                shutil.rmtree(work, ignore_errors=True)
+                raise
+        else:
+            base = self.root
             shutil.copyfile(base / 'ledger.json', source / 'ledger.json')
             (source / 'data').mkdir()
             for path in (base / 'data').glob('*.json'):
@@ -229,7 +237,7 @@ class DataRefresh:
         if previous_generation and previous_inputs and not full:
             previous = self.folder / previous_generation / 'app/data'
             shutil.copytree(previous, work / 'app/data', ignore=shutil.ignore_patterns('.*'))
-            common = any(name == 'ledger.json' or name.startswith('extensions/') or name == 'data/accounts.json' or name.startswith('data/expenses/') for name in changed)
+            common = any(name == 'ledger.json' or name.startswith(('extensions/', '@extensions/', 'data/expenses/')) or name == 'data/accounts.json' for name in changed)
             builders = []
             if common or 'data/fuel-log.json' in changed: builders.append('copy-fuel-log')
             if common or any(name in ('data/forecast.json', 'data/card-statements.json') or name.startswith('data/prices/') for name in changed): builders.append('build-dashboard-data')
@@ -237,7 +245,7 @@ class DataRefresh:
             if common or any(name in ('data/forecast.json', 'data/recurring-settings.json') or name.startswith('data/additions/') for name in changed): builders.append('build-add-patterns')
         (work / 'inputs.json').write_text(json.dumps(inputs))
         return dict(id=identity, work=work, source=source, inputs=inputs, builders=builders, provenance=provenance,
-                    force_version=force_version, full=full, revision=base.name if active_sqlite else None)
+                    force_version=force_version, full=full, revision=revision)
 
     def committed(self, identity, *, at=None):
         with self.condition:
@@ -434,6 +442,7 @@ class DataRefresh:
     def build(self, candidate):
         env = node_environment(self.settings.application)
         env.update(LEDGER_DIR=str(candidate['source']), DASHBOARD_DATA_DIR=str(candidate['work']),
+                   EXPENSES_PINNED_EXTENSIONS='1' if self.format3 else '0',
                    EXPENSES_BUILD_SNAPSHOT='1', EXPENSES_DATA_BUILDERS=json.dumps(candidate['builders']))
         completed = subprocess.run(['node', 'review-dashboard/scripts/build-data.mjs'],
                                    cwd=self.settings.application, env=env, capture_output=True, text=True, timeout=120)

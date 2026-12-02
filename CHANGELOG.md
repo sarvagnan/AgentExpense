@@ -19,6 +19,7 @@ that fails and keep its output.
 ### Changed
 
 - Format 3 saves read the documents their planners need, reuse the validated ledger at the current revision, and check the normalized projections affected by the save.
+- Format 3 saves reuse unchanged entry models and check shared evidence once per write. Dashboard refreshes build from inputs pinned to one SQLite revision.
 
 ## [0.2.10] - 2026-12-01
 

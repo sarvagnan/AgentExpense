@@ -124,6 +124,7 @@ class Session:
         self.store = store(self.ledger) if self.format3 else None
         self._snapshots = {}
         self._versions = self._export = None
+        self._data_version = None
 
     @cached_property
     def revision(self):
@@ -197,6 +198,7 @@ class Session:
         if not self.format3:
             return plan_format2(family, command, snapshot, context, read_versions)
         plan, operation = self._plan(family, command, snapshot(), context())
+        data_version = self._data_version
 
         def before_apply(inspected):
             self.pins.check()
@@ -207,7 +209,7 @@ class Session:
             from agentexpense_core import EvidenceBusy
             try:
                 # The receipt with the revision of its own change, also when this replays an earlier save.
-                saved, fresh = plan.apply_format3(self.store, key, before_apply)
+                saved, fresh = plan.apply_format3(self.store, key, before_apply, data_version)
             except Exception as exc:
                 # Look for the receipt before classifying the error: a receipt means the save committed.
                 try:

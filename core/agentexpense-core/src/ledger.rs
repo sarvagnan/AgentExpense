@@ -1,5 +1,6 @@
 //! Cross-document format 2 checks. These operate on an in-memory ledger.
 
+use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet};
 
 use indexmap::IndexMap;
@@ -56,11 +57,32 @@ pub struct Ledger {
 
 impl Ledger {
     pub fn validate(&self, currency_codes: &[String]) -> Result<(), DocumentError> {
+        LedgerChecks {
+            accounts: &self.accounts,
+            years: &self.years,
+            forecast: &self.forecast,
+            statements: &self.statements,
+            trash: self.trash.as_ref(),
+        }
+        .validate(currency_codes)
+    }
+}
+
+pub(crate) struct LedgerChecks<'a, E> {
+    pub accounts: &'a Accounts,
+    pub years: &'a IndexMap<String, Vec<E>>,
+    pub forecast: &'a Forecast,
+    pub statements: &'a Statements,
+    pub trash: Option<&'a Trash>,
+}
+
+impl<E: Borrow<Entry>> LedgerChecks<'_, E> {
+    pub fn validate(&self, currency_codes: &[String]) -> Result<(), DocumentError> {
         let declared = self.accounts.commodities.0.iter().enumerate().map(|(index, directive)| {
             commodity_symbol(directive).ok_or_else(|| problem(ACCOUNTS, format!("commodities.{index}"),
                 format!("Commodity directive {directive:?} must be one symbol (quoted when it holds anything but letters or currency signs), or an amount with \".\" as its decimal mark")))
         }).collect::<Result<HashSet<_>, _>>()?;
-        let points = declared_points(&self.accounts);
+        let points = declared_points(self.accounts);
         for (name, meta) in &self.accounts.accounts {
             if let Some(currency) = meta.currency() {
                 let field = || format!("accounts.{name}.currency");
@@ -88,7 +110,7 @@ impl Ledger {
             codes,
             ids: HashMap::new(),
         };
-        for (path, entries) in &self.years {
+        for (path, entries) in self.years {
             checks.year(path, entries)?;
         }
         checks.forecast()?;
@@ -97,10 +119,15 @@ impl Ledger {
     }
 
     fn links_and_trash(&self) -> Result<(), DocumentError> {
-        let actual: HashSet<&str> = self.years.values().flatten().map(|e| &*e.id).collect();
+        let actual: HashSet<&str> = self
+            .years
+            .values()
+            .flatten()
+            .map(|e| &*e.borrow().id)
+            .collect();
         let rules: HashSet<&str> = self.forecast.0.iter().map(|r| &*r.id).collect();
-        for (path, rows) in &self.years {
-            for (index, row) in rows.iter().enumerate() {
+        for (path, rows) in self.years {
+            for (index, row) in rows.iter().map(Borrow::borrow).enumerate() {
                 if row
                     .rule
                     .as_ref()
@@ -129,7 +156,7 @@ impl Ledger {
         let mut trashed = HashSet::<&str>::new();
         let mut operations = HashSet::new();
         let mut stored_paths = HashSet::new();
-        if let Some(trash) = &self.trash {
+        if let Some(trash) = self.trash {
             for (index, item) in trash.iter().enumerate() {
                 if !trashed.insert(&item.entry.id) || actual.contains(&*item.entry.id) {
                     return Err(problem(
@@ -221,14 +248,14 @@ impl Ledger {
     }
 }
 
-struct Checks<'a> {
-    ledger: &'a Ledger,
+struct Checks<'a, E> {
+    ledger: &'a LedgerChecks<'a, E>,
     points: HashSet<&'a str>,
     codes: HashSet<&'a str>,
     ids: HashMap<&'a str, &'a str>,
 }
 
-impl<'a> Checks<'a> {
+impl<'a, E: Borrow<Entry>> Checks<'a, E> {
     fn identity(&mut self, path: &'a str, index: usize, id: &'a str) -> Result<(), DocumentError> {
         if let Some(previous) = self.ids.insert(id, path) {
             return Err(problem(
@@ -240,14 +267,14 @@ impl<'a> Checks<'a> {
         Ok(())
     }
 
-    fn year(&mut self, path: &'a str, entries: &'a [Entry]) -> Result<(), DocumentError> {
+    fn year(&mut self, path: &'a str, entries: &'a [E]) -> Result<(), DocumentError> {
         let name = path.rsplit('/').next().expect("document path");
         let year = name
             .strip_suffix(".json")
             .filter(|year| year.chars().count() == 4 && year.chars().all(decimal_digit))
             .ok_or_else(|| problem(path, "", format!("Not a calendar-year filename: {name}")))?;
         let mut previous = "";
-        for (index, entry) in entries.iter().enumerate() {
+        for (index, entry) in entries.iter().map(Borrow::borrow).enumerate() {
             self.identity(path, index, &entry.id)?;
             self.postings(path, index, &entry.id, &entry.postings.0)?;
             if !entry.date.starts_with(year) {
@@ -276,7 +303,7 @@ impl<'a> Checks<'a> {
         for (index, rule) in self.ledger.forecast.0.iter().enumerate() {
             self.identity(FORECAST, index, &rule.id)?;
             self.postings(FORECAST, index, &rule.id, &rule.postings.0)?;
-            forecast_rule(rule, &self.ledger.accounts, index)?;
+            forecast_rule(rule, self.ledger.accounts, index)?;
         }
         Ok(())
     }

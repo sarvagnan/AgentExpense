@@ -303,10 +303,11 @@ fn journal<E>(
             )));
         }
         last_day = &entry.date;
-        if previous
-            .and_then(|old| old.raw_row(&entry.id))
-            .is_some_and(|old| Some(old) == candidate.raw_row(&entry.id))
-        {
+        if previous.is_some_and(|old| {
+            candidate
+                .raw_row(&entry.id)
+                .is_some_and(|row| old.has_row(&entry.id, row))
+        }) {
             continue;
         }
         for posting in &entry.postings.0 {

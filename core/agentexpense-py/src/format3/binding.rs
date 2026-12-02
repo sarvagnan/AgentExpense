@@ -146,10 +146,11 @@ impl SqliteCandidate {
         &mut self,
         py: Python<'py>,
         plan: Plan,
+        data_version: Option<i64>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let store = &mut self.0;
         let (mut result, revision, fresh) = py
-            .allow_threads(move || store.write(plan))
+            .allow_threads(move || store.write(plan, data_version))
             .map_err(apply_error)?;
         if let Some(fields) = result.as_object_mut() {
             fields.insert("commit_id".into(), Value::String(revision));
@@ -262,6 +263,12 @@ impl SqliteCandidate {
     fn publish(&mut self, py: Python<'_>, output: PathBuf) -> PyResult<PathBuf> {
         let store = &mut self.0;
         py.allow_threads(move || store.publish(&output))
+            .map_err(store_error)
+    }
+
+    fn dashboard_inputs(&mut self, py: Python<'_>, output: PathBuf) -> PyResult<String> {
+        let store = &mut self.0;
+        py.allow_threads(move || store.dashboard_inputs(&output))
             .map_err(store_error)
     }
 

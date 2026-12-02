@@ -1,6 +1,7 @@
 """The save seam on format 3, and the oracle comparing one request sequence on both formats.
 
 Every test activates its own disposable ledger, so the module runs the same in both test modes."""
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, redirect_stdout
 from dataclasses import replace
 from importlib.util import find_spec
@@ -108,6 +109,22 @@ with sqlite3.connect(sys.argv[1]) as db:
                 session.snapshot('data/recurring-settings.json')
             self.assertEqual(session.store.snapshot([])[0], versions)
 
+    def test_save_refuses_a_same_revision_edit_after_planning(self):
+        from agentexpense_core import WriteConflict
+
+        self.activate_any()
+        with LedgerWriter(self.ledger).session() as session:
+            operation = secrets.token_hex(16)
+            save = self.rename(session, 'River Ledger', operation, 'key')
+            before = session.store.snapshot([])[0]
+            self.foreign_sql("UPDATE ledger_settings SET body=json_set(body,'$.name','Fictional outside edit')")
+            with self.assertRaises(WriteConflict):
+                save()
+            versions, documents = session.store.snapshot(['ledger.json'])
+            self.assertEqual(versions, before)
+            self.assertEqual(documents['ledger.json']['name'], 'Fictional outside edit')
+            self.assertEqual(session.store.receipts(operation), [])
+
     def test_rename_still_checks_manifest(self):
         self.activate_any()
         with LedgerWriter(self.ledger).session() as session:
@@ -119,6 +136,62 @@ with sqlite3.connect(sys.argv[1]) as db:
                 self.replay_document(store, before, 'ledger.json', dict(before[1]['ledger.json'], name=' '), operation)
             self.assertEqual(store.snapshot(), before)
             self.assertEqual(store.receipts(operation), [])
+
+    def test_warm_write_rechecks_entry_models_and_their_extension_definitions(self):
+        self.file_evidence('0000000000000a01', '2026-10-29', 'first.txt')
+        path, definition_path = 'data/expenses/2026.json', 'extensions/marker.json'
+        field = {'type': 'text', 'filled-by': 'person', 'description': 'Fictional marker', 'journal-tag': 'fixture-marker'}
+        definition = dict(name='marker', description='Fictional marker', fields={'value': field})
+        (self.ledger / definition_path).parent.mkdir()
+        (self.ledger / definition_path).write_text(json.dumps(definition))
+        manifest, rows = (read_json(self.ledger / name) for name in ('ledger.json', path))
+        manifest['extensions']['marker'] = {'ask': False}
+        rows[0]['extensions']['marker'] = {'value': 'Fictional'}
+        dump(self.ledger / 'ledger.json', manifest)
+        dump(self.ledger / path, rows)
+        self.activate_any()
+        with LedgerWriter(self.ledger).session() as session:
+            store = session.store
+            store.validate()
+            before = store.snapshot()
+            invalid_entry = dict(before[1][path][0], postings=[posting('Assets:Cash', '-10.00')])
+            for document, body, message in (
+                (path, [invalid_entry], 'postings do not balance'),
+                (path, [dict(before[1][path][0], description='7' * 400_001)], 'decimal exponent range'),
+                ('ledger.json', dict(before[1]['ledger.json'], extensions={}), 'extensions.*fuel'),
+                (definition_path, dict(definition, fields={'value': dict(field, type='decimal')}),
+                 'extensions.*marker.*value'),
+            ):
+                operation = secrets.token_hex(16)
+                with self.subTest(document=document), self.assertRaisesRegex(ValueError, message):
+                    self.replay_document(store, before, document, body, operation)
+                self.assertEqual(store.snapshot(), before)
+                self.assertEqual(store.receipts(operation), [])
+
+    def test_warm_add_checks_unchanged_evidence_again(self):
+        self.file_evidence('0000000000000a01', '2026-10-29', 'first.txt')
+        self.activate_any()
+        with LedgerWriter(self.ledger).session() as session:
+            store = session.store
+            store.validate()
+            before = store.snapshot()
+            path = 'data/expenses/2026.json'
+            old = before[1][path][0]
+            second = dict(old, id='0000000000000a02', description='Fictional second expense')
+            self.replay_document(store, before, path, [old, second], secrets.token_hex(16))
+            before = store.snapshot()
+            new = dict(old, id='0000000000000a03', evidence=[])
+            receipt = self.ledger / old['evidence'][0]
+            moved = receipt.with_suffix('.moved')
+            receipt.rename(moved)
+            for message in ('missing or invalid evidence path', 'symbolic link'):
+                operation = secrets.token_hex(16)
+                with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                    self.replay_document(store, before, path, [old, second, new], operation)
+                self.assertEqual(store.snapshot(), before)
+                self.assertEqual(store.receipts(operation), [])
+                if not receipt.is_symlink():
+                    receipt.symlink_to(moved.name)
 
     def test_other_connection_write_drops_warm_cache(self):
         self.activate_any()
@@ -451,6 +524,82 @@ with sqlite3.connect(sys.argv[1]) as db:
     def test_activation_waits_for_every_action(self):
         self.assertTrue(activation_gate())
         self.assertFalse(set(activation_gate()) & ACTIONS)
+
+    def test_dashboard_inputs_share_a_snapshot_during_another_commit(self):
+        from format3_store import Compatibility, connect
+        from outcomes import draft_event
+
+        self.activate_any()
+        entered, release = threading.Event(), threading.Event()
+
+        class PauseAfterDocuments(Compatibility):
+            def fault(self, point):
+                if point == 'dashboard_documents':
+                    entered.set()
+                    if not release.wait(30):
+                        raise TimeoutError('Fictional commit did not finish')
+
+        output = self.base / 'staged'
+        output.mkdir()
+        older = revision(self.ledger)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            staged = pool.submit(lambda: connect(self.ledger, callbacks=PauseAfterDocuments()).dashboard_inputs(output))
+            try:
+                self.assertTrue(entered.wait(30))
+                with LedgerWriter(self.ledger).session() as session:
+                    versions, documents = session.store.snapshot()
+                    operation, now = secrets.token_hex(16), stamp()
+                    new = entry('0000000000000a01', '2026-10-29', 'Fictional cafe', [
+                        posting('Expenses:Food', '100.00'), posting('Assets:Cash', '-100.00')])
+                    audit = draft_event(dict(id=operation, text='Fictional cafe', saved_at=now, client_time=now,
+                                             client_zone='UTC', files=[], questions=[], runs=[], check_errors=[]),
+                                        'added', dict(entry_id=new['id']))
+                    plan = dict(versions={'ledger': versions['ledger']},
+                                documents={'ledger.json': dict(documents['ledger.json'], name='River Ledger'),
+                                           'data/expenses/2026.json': [new]},
+                                text_files={}, audit=[audit], message='Write fixture', evidence=[], actor='user', time=now,
+                                receipt=dict(operation_id=operation, request_hash=operation, result={}))
+                    session.store.replay_plan(json.dumps(plan))
+            finally:
+                release.set()
+            self.assertEqual(staged.result(timeout=30), older)
+        self.assertNotEqual(revision(self.ledger), older)
+        self.assertEqual(read_json(output / 'ledger.json')['name'], 'Offline fixture')
+        self.assertEqual(read_json(output / 'data/expenses/2026.json'), [])
+        self.assertFalse(any(audit['id'] in file.read_text() for file in (output / 'data/additions').glob('*.jsonl')))
+        self.assertEqual(self.foreign_sql('', f"SELECT count(*) FROM audit_events WHERE id='{audit['id']}'"), [[1]])
+
+    def test_dashboard_inputs_match_export_and_keep_the_pinned_builtin(self):
+        from data_refresh import DataRefresh
+        from format3_store import pinned_export
+
+        self.activate_any()
+        refresh = DataRefresh(self.settings)
+        with LedgerWriter(self.ledger).session() as session:
+            saved = self.rename(session, 'River Ledger', secrets.token_hex(16), 'key')()
+        staged = refresh.snapshot()
+        self.assertEqual(staged['revision'], saved['commit_id'])
+        builtin = self.application / 'extensions/fuel.json'
+        with pinned_export(self.ledger, staged['revision']) as export:
+            inputs = set(export.glob('data/*.json')) | {
+                file for folder in ('data/expenses', 'data/prices', 'data/additions', 'extensions')
+                for file in (export / folder).rglob('*') if file.is_file()}
+            expected = {file.relative_to(export).as_posix(): file for file in inputs
+                        if file != export / 'data/prices/fund-sources.json'}
+            expected['ledger.json'] = export / 'ledger.json'
+            expected['@extensions/fuel.json'] = builtin
+            self.assertEqual(set(staged['inputs']), set(expected))
+            for name, file in expected.items():
+                actual = staged['source'] / name
+                read = read_json if file.suffix == '.json' else Path.read_bytes
+                self.assertEqual(read(actual), read(file), name)
+        published = staged['work'] / 'app/data/dashboard.json'
+        refresh.build(staged)
+        before = read_json(published)['meta']['extensions']
+        self.assertEqual(before[0]['description'], read_json(builtin)['description'])
+        builtin.write_text(json.dumps(dict(read_json(builtin), description='Fictional later definition')))
+        refresh.build(staged)
+        self.assertEqual(read_json(published)['meta']['extensions'], before)
 
     def test_publication_installs_only_the_newest_request(self):
         """Preparation of save A is held while B saves or Retry runs; A then finishes or fails."""

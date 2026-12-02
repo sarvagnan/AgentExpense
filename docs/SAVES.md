@@ -542,6 +542,10 @@ runs the family's `checks` and `session.pins` on the inspected plan, applies it 
 the dashboard publication for the new revision (`DataRefresh.request(revision)`: saves coalesce
 and a build publishes only while its revision is still wanted).
 
+- **Dashboard inputs.** The preparer reads documents, prices and audit lines in one
+  SQLite read transaction and gives its revision to the publication state machine.
+  Compatibility exports remain available to readers that need the journal or evidence.
+  The first such reader, including the background hledger check, builds the export on demand.
 - **Replays.** The intake `key` is stored as the receipt's request hash. `session.prior(op, key)`
   returns the saved result or refuses another request with the same operation ID; it also
   matches receipts imported at activation. Rust rechecks only native receipts. After any error

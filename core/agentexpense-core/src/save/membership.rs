@@ -81,11 +81,11 @@ pub(super) fn check(candidate: &Documents, previous: Option<&Documents>) -> Resu
     };
     let changed = candidate
         .rows()
-        .filter(|(entry, row)| previous.raw_row(&entry.id) != Some(*row))
+        .filter(|(entry, row)| !previous.has_row(&entry.id, row))
         .chain(
             previous
                 .rows()
-                .filter(|(entry, row)| candidate.raw_row(&entry.id) != Some(*row)),
+                .filter(|(entry, row)| !candidate.has_row(&entry.id, row)),
         );
     let mut affected = HashSet::new();
     for (entry, _) in changed {

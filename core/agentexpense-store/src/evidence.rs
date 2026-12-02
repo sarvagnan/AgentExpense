@@ -36,6 +36,15 @@ pub fn check_evidence<'a>(
     path: &str,
     document: &'a Value,
 ) -> Result<Vec<String>, EvidenceError<'a>> {
+    check_evidence_with(root, path, document, Path::is_file)
+}
+
+pub(crate) fn check_evidence_with<'a>(
+    root: &Path,
+    path: &str,
+    document: &'a Value,
+    mut is_file: impl FnMut(&Path) -> bool,
+) -> Result<Vec<String>, EvidenceError<'a>> {
     if matches!(path, ACCOUNTS | SETTINGS) {
         return Ok(vec![]);
     }
@@ -74,7 +83,7 @@ pub fn check_evidence<'a>(
             if relative
                 .components()
                 .any(|part| part == Component::ParentDir)
-                || !root.join(relative).is_file()
+                || !is_file(&root.join(relative))
             {
                 return Err(EvidenceError::InvalidPath {
                     id: text(&row["id"]),

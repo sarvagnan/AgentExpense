@@ -9,7 +9,7 @@ plan uses the worker and writer with a prepared fictional expense, reading accou
 and the target year. Fictional data only; nothing touches the network.
 
     uv run --locked --offline --project review-dashboard/server python review-dashboard/server/bench_format3.py \\
-        [--fixture asha|large] [--plan rename|add] [--entries N] [--saves 20] [--slow 1.0]
+        [--fixture asha|large] [--plan rename|add] [--entries N] [--saves 20] [--slow 1.0] [--ledger-check]
 """
 import argparse
 from contextlib import ExitStack, redirect_stdout
@@ -96,8 +96,11 @@ def main(argv=None):
     parser.add_argument('--plan', choices=('rename', 'add'), default='rename')
     parser.add_argument('--entries', type=int)
     parser.add_argument('--saves', type=int, default=20)
+    parser.add_argument('--ledger-check', action='store_true', help='run the background hledger check alongside publication')
     parser.add_argument('--slow', type=float, default=1.0, help='seconds added to each publication build')
     args = parser.parse_args(argv)
+    if args.ledger_check and not shutil.which('hledger'):
+        parser.error('--ledger-check requires hledger')
     os.environ.update(PYTHONDONTWRITEBYTECODE='1', npm_config_update_notifier='false', EXPENSES_TIMING_LOG='0')
     root = Path(tempfile.mkdtemp(prefix='agentexpense-bench-format3-', dir='/tmp'))
     lines, rows = [], []
@@ -141,7 +144,7 @@ def main(argv=None):
         handler = Capture(logging.INFO)
         save_timing.LOG.addHandler(handler)
         settings = Settings(application=APPLICATION, ledger=target, dashboard_data=root / 'dashboard',
-                            state_dir=root / 'state', dev=True, old_ledger=None, ledger_check=False)
+                            state_dir=root / 'state', dev=True, old_ledger=None, ledger_check=args.ledger_check)
         with ExitStack() as stack:
             started = time.perf_counter()
             client = stack.enter_context(TestClient(create_app(settings, start_worker=True)))
@@ -195,6 +198,8 @@ def main(argv=None):
                      ('Rapid saves: builds for saves', f'{len(builds)} for {args.saves}'),
                      ('Rapid saves: last commit to fresh view', f'{refresh.fresh_seconds:.2f} s'),
                      ('Rapid saves: drain after the last save', f'{time.perf_counter() - started:.2f} s')]
+            if args.ledger_check:
+                rows.append(('Background hledger check runs', str(client.app.state.ledger_check.runs)))
         save_timing.LOG.removeHandler(handler)
         print(f'# Format 3 {args.plan} save cost ({args.fixture}{f", {args.entries} entries" if args.entries else ""}, {args.saves} saves)\n')
         print('| Measure | Value |\n|---|---|')

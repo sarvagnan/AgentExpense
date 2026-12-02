@@ -531,13 +531,17 @@ fn write_object(
 pub(super) fn sync_objects(
     db: &Connection,
     change: &mut Change<'_>,
-    old: &Map<String, Value>,
-    docs: &Map<String, Value>,
+    old: &agentexpense_core::save::RawDocuments,
+    docs: &agentexpense_core::save::RawDocuments,
 ) -> Result<()> {
     use rusqlite::OptionalExtension;
     let (before, after) = (
-        objects(old.iter().filter(|(path, _)| docs.contains_key(*path)))?,
-        objects(docs)?,
+        objects(
+            old.iter()
+                .filter(|(path, _)| docs.contains_key(*path))
+                .map(|(path, value)| (path, value.as_ref())),
+        )?,
+        objects(docs.iter().map(|(path, value)| (path, value.as_ref())))?,
     );
     let ids: BTreeSet<_> = before.keys().chain(after.keys()).copied().collect();
     let mut pending = Vec::new();
@@ -602,14 +606,17 @@ pub(super) fn sync_objects(
     }
     // Rebuild only card memberships whose indexed order or membership changed.
     let card_rows = "
-        SELECT s.id, row_number() OVER (PARTITION BY s.id ORDER BY e.day,e.day_position)-1 AS position,e.id
+        SELECT s.id, row_number() OVER (PARTITION BY s.id ORDER BY e.day,e.day_position)-1 AS position,e.id AS entry_id
         FROM statements s JOIN entries e ON e.statement_end=s.end
-        WHERE s.kind='card' AND EXISTS (
-            SELECT 1 FROM entry_postings p WHERE p.entry_id=e.id AND p.account_id=s.account_id)";
+        WHERE s.kind='card' AND s.account_id IN (
+            SELECT p.account_id FROM entry_postings p WHERE p.entry_id=e.id)";
+    // Materialize the desired rows once so SQLite can index the membership lookup.
     db.execute(
         &format!(
-            "WITH wanted AS ({card_rows}) DELETE FROM card_statement_rows
-        WHERE (statement_id,position,entry_id) NOT IN (SELECT * FROM wanted)"
+            "WITH wanted AS MATERIALIZED ({card_rows}) DELETE FROM card_statement_rows AS current
+        WHERE NOT EXISTS (SELECT 1 FROM wanted
+            WHERE wanted.id=current.statement_id AND wanted.position=current.position
+              AND wanted.entry_id=current.entry_id)"
         ),
         [],
     )?;

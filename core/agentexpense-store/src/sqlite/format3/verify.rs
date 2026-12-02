@@ -1,12 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use agentexpense_core::documents::{Day, ExtensionDefinition, Manifest, Posting};
-use agentexpense_core::ledger::{
-    ACCOUNTS, FORECAST, Ledger, MANIFEST, SETTINGS, STATEMENTS, TRASH,
+use agentexpense_core::documents::{
+    Day, ExtensionDefinition, Manifest, Posting, RecurringSettings, Trash,
 };
-use agentexpense_core::save::{Documents, HistoryIndex, MembershipError};
+use agentexpense_core::ledger::{ACCOUNTS, FORECAST, MANIFEST, SETTINGS, TRASH};
+use agentexpense_core::save::{Documents, HistoryIndex, MembershipError, RawDocuments};
 use agentexpense_core::{Decode, Definitions, parse_json};
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use super::super::{BUILTIN, CURRENCIES, FUEL_LOG, PRICE_BOOK, price_key};
 use super::{Compatibility, Result, invalid, same_json};
@@ -14,6 +14,7 @@ use super::{Compatibility, Result, invalid, same_json};
 pub(super) struct Checked {
     pub documents: Documents,
     pub history: HistoryIndex,
+    entry_definitions: Vec<Vec<u8>>,
 }
 
 pub(super) fn prices_active(manifest: &Value) -> bool {
@@ -41,15 +42,16 @@ pub(super) fn currencies(host: &impl Compatibility) -> Result<Vec<u8>> {
 }
 
 pub(super) fn candidate(
-    raw: &Map<String, Value>,
+    raw: RawDocuments,
     files: &BTreeMap<String, Vec<u8>>,
     host: &impl Compatibility,
     previous: Option<&Checked>,
     currencies: &[u8],
 ) -> Result<Checked> {
-    let manifest = Manifest::decode(raw[MANIFEST].clone())?;
+    let manifest = Manifest::decode(raw[MANIFEST].as_ref().clone())?;
     let mut extensions = Definitions::new();
     let mut tags = BTreeSet::new();
+    let mut entry_definitions = Vec::new();
     for name in manifest.extensions.keys() {
         let path = if name == "fuel" {
             BUILTIN.into()
@@ -69,6 +71,7 @@ pub(super) fn candidate(
             return Err(invalid("Invalid extension name or duplicate journal tag"));
         }
         extensions.insert(name.clone(), def);
+        entry_definitions.push(raw.clone());
     }
     if let Some(fuel) = files.get(FUEL_LOG) {
         let value = parse_json(std::str::from_utf8(fuel)?, true)?;
@@ -77,35 +80,26 @@ pub(super) fn candidate(
         }
     }
 
-    let years = raw
-        .iter()
-        .filter(|(path, _)| path.starts_with("data/expenses/"))
-        .map(|(path, v)| Ok((path.clone(), Decode::decode_with(v.clone(), &extensions)?)))
-        .collect::<Result<_>>()?;
-    let ledger = Ledger {
-        manifest,
-        accounts: Decode::decode(raw[ACCOUNTS].clone())?,
-        years,
-        forecast: Decode::decode(raw[FORECAST].clone())?,
-        statements: Decode::decode(raw[STATEMENTS].clone())?,
-        settings: raw.get(SETTINGS).cloned().map(Decode::decode).transpose()?,
-        trash: raw
-            .get(TRASH)
-            .cloned()
-            .map(|v| Decode::decode_with(v, &extensions))
-            .transpose()?,
-        extensions,
-    };
-    let codes = serde_json::from_slice::<Vec<String>>(currencies)?;
-    ledger.validate(&codes)?;
+    if let Some(settings) = raw.get(SETTINGS) {
+        RecurringSettings::decode(settings.as_ref().clone())?;
+    }
+    let trash = raw
+        .get(TRASH)
+        .map(|v| Trash::decode_with(v.as_ref().clone(), &extensions))
+        .transpose()?;
 
     let previous_docs = previous.map(|old| &old.documents);
-    let documents = Documents::decode(
-        raw.clone(),
-        &ledger.extensions,
-        ledger.manifest.start_date.as_ref().map(ToString::to_string),
-        previous_docs,
+    let documents = Documents::decode_shared(
+        raw,
+        &extensions,
+        manifest.start_date.as_ref().map(ToString::to_string),
+        previous
+            .filter(|old| old.entry_definitions == entry_definitions)
+            .map(|old| &old.documents),
     )?;
+    let codes = serde_json::from_slice::<Vec<String>>(currencies)?;
+    documents.validate_models(trash.as_ref(), &codes)?;
+    let raw = documents.raw();
     let membership = documents.check_membership(previous_docs).map_err(|err| {
         if previous_docs.is_none() {
             return err;
@@ -174,7 +168,11 @@ pub(super) fn candidate(
                     .unwrap_or("Strict check failed"),
             )
         })?;
-    Ok(Checked { documents, history })
+    Ok(Checked {
+        documents,
+        history,
+        entry_definitions,
+    })
 }
 
 pub(super) fn audit_year(time: &str) -> Result<i64> {

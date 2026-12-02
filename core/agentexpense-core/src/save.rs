@@ -9,12 +9,14 @@ use std::sync::Arc;
 use indexmap::IndexMap;
 use serde_json::Value;
 
-use crate::documents::{Accounts, Entry, Forecast, Posting, Statements};
-use crate::ledger::{ACCOUNTS, FORECAST, MANIFEST, STATEMENTS};
+use crate::documents::{Accounts, Entry, Forecast, Posting, Statements, Trash};
+use crate::ledger::{ACCOUNTS, DocumentError, FORECAST, LedgerChecks, MANIFEST, STATEMENTS};
 use crate::{Decode, Definitions, FieldError};
 
 pub use membership::MembershipError;
 pub use strict::{HistoryIndex, StrictError};
+
+pub type RawDocuments = IndexMap<String, Arc<Value>>;
 
 pub struct Documents {
     pub accounts: Accounts,
@@ -22,7 +24,7 @@ pub struct Documents {
     pub rules: Forecast,
     pub statements: Statements,
     pub start_date: Option<String>,
-    raw: serde_json::Map<String, Value>,
+    raw: RawDocuments,
     locations: HashMap<String, (usize, usize)>,
 }
 
@@ -33,14 +35,37 @@ impl Documents {
         start_date: Option<String>,
         previous: Option<&Self>,
     ) -> Result<Self, FieldError> {
+        Self::decode_shared(
+            raw.into_iter()
+                .map(|(path, value)| (path, Arc::new(value)))
+                .collect(),
+            extensions,
+            start_date,
+            previous,
+        )
+    }
+
+    /// The caller may share immutable documents with its validated baseline.
+    /// Pass previous models only when the entry extension definitions agree.
+    pub fn decode_shared(
+        raw: RawDocuments,
+        extensions: &Definitions,
+        start_date: Option<String>,
+        previous: Option<&Self>,
+    ) -> Result<Self, FieldError> {
         // CPython's Decimal also has exponent limits. Keep exceptional spans
         // with the reference context, including its underflow and trap behavior.
-        for value in raw.values() {
-            Self::check_decimal_context(value)?;
+        for (path, value) in &raw {
+            if !previous
+                .and_then(|old| old.raw.get(path))
+                .is_some_and(|old| Arc::ptr_eq(old, value))
+            {
+                Self::check_decimal_context(value)?;
+            }
         }
         let read = |path: &str| {
             raw.get(path)
-                .cloned()
+                .map(|value| value.as_ref().clone())
                 .ok_or_else(|| FieldError::new("Missing document").at(path))
         };
         let mut years = IndexMap::new();
@@ -52,16 +77,21 @@ impl Documents {
             let array = value
                 .as_array()
                 .ok_or_else(|| FieldError::new("Expected a year array").at(path))?;
+            let unchanged =
+                previous.filter(|old| old.raw.get(path).is_some_and(|old| Arc::ptr_eq(old, value)));
             let mut entries = Vec::with_capacity(array.len());
             for (row, raw_entry) in array.iter().enumerate() {
-                // The Python gate has checked extensions against the current
-                // definitions. The financial checks here only use core fields.
-                let saved = previous.and_then(|old| {
-                    let id = raw_entry.get("id")?.as_str()?;
-                    let &(year, index) = old.locations.get(id)?;
-                    let (old_path, entries) = old.years.get_index(year)?;
-                    (&old.raw[old_path][index] == raw_entry).then(|| Arc::clone(&entries[index]))
-                });
+                let saved = unchanged
+                    .map(|old| Arc::clone(&old.years[path][row]))
+                    .or_else(|| {
+                        previous.and_then(|old| {
+                            let id = raw_entry.get("id")?.as_str()?;
+                            let &(year, index) = old.locations.get(id)?;
+                            let (old_path, entries) = old.years.get_index(year)?;
+                            (&old.raw[old_path][index] == raw_entry)
+                                .then(|| Arc::clone(&entries[index]))
+                        })
+                    });
                 let entry = match saved {
                     Some(entry) => entry,
                     None => Arc::new(
@@ -86,11 +116,26 @@ impl Documents {
     }
 
     pub fn document(&self, path: &str) -> Option<&Value> {
-        self.raw.get(path)
+        self.raw.get(path).map(Arc::as_ref)
     }
 
-    pub fn raw(&self) -> &serde_json::Map<String, Value> {
+    pub fn raw(&self) -> &RawDocuments {
         &self.raw
+    }
+
+    pub fn validate_models(
+        &self,
+        trash: Option<&Trash>,
+        currencies: &[String],
+    ) -> Result<(), DocumentError> {
+        LedgerChecks {
+            accounts: &self.accounts,
+            years: &self.years,
+            forecast: &self.rules,
+            statements: &self.statements,
+            trash,
+        }
+        .validate(currencies)
     }
 
     pub fn check_decimal_context(value: &Value) -> Result<(), FieldError> {
@@ -104,7 +149,7 @@ impl Documents {
 
     /// Refresh the cached wire value after a validated, committed rename.
     pub fn rename_manifest(&mut self, name: String) {
-        self.raw[MANIFEST]["name"] = Value::String(name);
+        Arc::make_mut(&mut self.raw[MANIFEST])["name"] = Value::String(name);
     }
 
     fn rows(&self) -> impl Iterator<Item = (&Entry, &Value)> {
@@ -125,6 +170,11 @@ impl Documents {
         let &(year, row) = self.locations.get(id)?;
         let (path, _) = self.years.get_index(year)?;
         Some(&self.raw[path][row])
+    }
+
+    fn has_row(&self, id: &str, row: &Value) -> bool {
+        self.raw_row(id)
+            .is_some_and(|saved| std::ptr::eq(saved, row) || saved == row)
     }
 
     pub fn check_membership(&self, previous: Option<&Self>) -> Result<Value, MembershipError> {

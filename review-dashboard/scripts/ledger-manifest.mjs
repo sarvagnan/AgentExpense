@@ -231,7 +231,9 @@ export async function readExtensions(root = ledgerRoot(), manifest) {
     let file = own;
     if (BUILT_IN_EXTENSIONS.has(name)) {
       if (await readFile(own).then(() => true, () => false)) throw new Error(`extensions/${name}.json: "${name}" is a built-in extension; choose another name`);
-      file = path.join(applicationRoot, 'extensions', `${name}.json`);
+      file = process.env.EXPENSES_PINNED_EXTENSIONS === '1'
+        ? path.join(root, '@extensions', `${name}.json`)
+        : path.join(applicationRoot, 'extensions', `${name}.json`);
     }
     let definition;
     try { definition = await readJson(file); }

@@ -14,15 +14,16 @@ mod rows;
 mod verify;
 
 use std::cell::Cell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use agentexpense_core::commands::{Plan, Versions};
 use agentexpense_core::ledger::{ACCOUNTS, FORECAST, MANIFEST, SETTINGS, STATEMENTS, TRASH};
+use agentexpense_core::save::RawDocuments;
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 use serde_json::{Map, Value};
 
@@ -59,7 +60,7 @@ fn same_json(a: &Value, b: &Value) -> bool {
     }
 }
 
-fn same_documents(projected: &Map<String, Value>, expected: &Map<String, Value>) -> bool {
+fn same_documents(projected: &Map<String, Value>, expected: &RawDocuments) -> bool {
     projected.len() == expected.len()
         && expected
             .iter()
@@ -279,10 +280,10 @@ impl<H: Compatibility> Format3<H> {
         let (_, incarnation, number) = state(&read)?;
         check_schema_version(&read, &self.schema_version)?;
         let version = data_version(&read)?;
-        let docs = projection::documents(&read)?;
+        let docs = projection::shared_documents(&read)?;
         let files = projection::other_files(&read, false)?;
         let currencies = verify::currencies(&self.host)?;
-        let checked = verify::candidate(&docs, &files, &self.host, None, &currencies)?;
+        let checked = verify::candidate(docs, &files, &self.host, None, &currencies)?;
         evidence::verify_export(&read, &self.root, &self.host)?;
         let review_objects = evidence::review_index(&read)?;
         read.commit()?;
@@ -311,6 +312,18 @@ impl<H: Compatibility> Format3<H> {
             &self.host,
             false,
         )
+    }
+
+    /// Stage dashboard inputs with the revision read in the same transaction.
+    pub fn dashboard_inputs(&self, output: &Path) -> Result<String> {
+        writable(&self.root, &self.database)?;
+        let read = self.db.unchecked_transaction()?;
+        let (_, incarnation, number) = state(&read)?;
+        check_schema_version(&read, &self.schema_version)?;
+        projection::dashboard_files(&read, output, &self.host)?;
+        read.commit()?;
+        writable(&self.root, &self.database)?;
+        Ok(format!("{incarnation}-{number:020}"))
     }
 
     pub fn backup(&self, output: &Path) -> Result<PathBuf> {
@@ -399,7 +412,7 @@ impl<H: Compatibility> WriteStore for &mut Format3<H> {
     }
 
     fn apply(self, plan: Plan) -> std::result::Result<Value, ApplyError<Error>> {
-        self.write(plan).map(|(result, _, _)| result)
+        self.write(plan, None).map(|(result, _, _)| result)
     }
 }
 
@@ -408,6 +421,7 @@ impl<H: Compatibility> Format3<H> {
     pub fn write(
         &mut self,
         plan: Plan,
+        planned_data_version: Option<i64>,
     ) -> std::result::Result<(Value, String, bool), ApplyError<Error>> {
         type Outcome = std::result::Result<(Value, String, bool), ApplyError<Error>>;
         fn backend(result: Result<Outcome>) -> Outcome {
@@ -478,14 +492,17 @@ impl<H: Compatibility> Format3<H> {
             if let Some(receipt) = history::receipt(&tx, op, &hash)? {
                 return Ok(Ok((receipt.0, receipt.1, false)));
             }
-            if plan.versions.is_empty() || versions(&tx, plan.versions.keys())? != plan.versions {
+            let version = data_version(&tx)?;
+            if planned_data_version.is_some_and(|planned| planned != version)
+                || plan.versions.is_empty()
+                || versions(&tx, plan.versions.keys())? != plan.versions
+            {
                 return Ok(Err(ApplyError::Stale));
             }
             tx.pragma_update(None, "defer_foreign_keys", true)?;
             let (uuid, incarnation, number) = state(&tx)?;
             // The tokens pin the validated documents to this SQLite transaction.
             // data_version also drops the cache after any other connection writes.
-            let version = data_version(&tx)?;
             let currencies = verify::currencies(&self.host)?;
             let warm = self.baseline.as_ref().filter(|saved| {
                 saved.incarnation == incarnation
@@ -497,7 +514,7 @@ impl<H: Compatibility> Format3<H> {
             let baseline = match warm {
                 Some(saved) => &saved.checked,
                 None => &verify::candidate(
-                    &projection::documents(&tx)?,
+                    projection::shared_documents(&tx)?,
                     &originals,
                     &self.host,
                     None,
@@ -505,7 +522,7 @@ impl<H: Compatibility> Format3<H> {
                 )?,
             };
             let before = baseline.documents.raw();
-            let mut updates = Map::new();
+            let mut updates = RawDocuments::new();
             let mut files = originals.clone();
             let mut affected = BTreeSet::new();
             let mut change = history::Change::start(&tx, &plan)?;
@@ -555,9 +572,15 @@ impl<H: Compatibility> Format3<H> {
                     changed_objects = true;
                 }
                 if matches!(path.as_str(), MANIFEST | ACCOUNTS | SETTINGS) || old.is_none() {
-                    change.item("document", None, Some(path), old, Some(body))?;
+                    change.item(
+                        "document",
+                        None,
+                        Some(path),
+                        old.map(Arc::as_ref),
+                        Some(body),
+                    )?;
                 }
-                updates.insert(path.clone(), body.clone());
+                updates.insert(path.clone(), Arc::new(body.clone()));
             }
             for (path, body) in &plan.text_files {
                 evidence::checked_path(&self.root, path)?;
@@ -592,13 +615,17 @@ impl<H: Compatibility> Format3<H> {
                 docs.extend(updates.clone());
                 docs
             };
-            let candidate = rename.is_none().then(&merged);
-            let checked = candidate
-                .as_ref()
-                .map(|docs| {
-                    verify::candidate(docs, &files, &self.host, Some(baseline), &currencies)
-                })
-                .transpose()?;
+            let checked = if rename.is_none() {
+                Some(verify::candidate(
+                    merged(),
+                    &files,
+                    &self.host,
+                    Some(baseline),
+                    &currencies,
+                )?)
+            } else {
+                None
+            };
             for (path, data) in &files {
                 if originals.get(path) == Some(data) {
                     continue;
@@ -640,11 +667,21 @@ impl<H: Compatibility> Format3<H> {
             if changed_objects {
                 rows::sync_objects(&tx, &mut change, before, &updates)?;
             }
+            // A statement PDF can occur in many rows. Check each distinct file
+            // against the live filesystem on this save, even for unchanged rows.
+            let mut files_checked = HashSet::new();
+            let mut paths_checked = HashSet::new();
             for (path, body) in &plan.documents {
-                let paths = crate::check_evidence(&self.root, path, body)
-                    .map_err(|error| invalid(error.message(|path| format!("{path:?}"))))?;
+                let paths = crate::evidence::check_evidence_with(&self.root, path, body, |file| {
+                    files_checked.contains(file)
+                        || (file.is_file() && files_checked.insert(file.to_owned()))
+                })
+                .map_err(|error| invalid(error.message(|path| format!("{path:?}"))))?;
                 for path in paths {
-                    evidence::checked_path(&self.root, &path)?;
+                    if !paths_checked.contains(&path) {
+                        evidence::checked_path(&self.root, &path)?;
+                        paths_checked.insert(path);
+                    }
                 }
             }
             self.host.fault("rows")?;
@@ -654,15 +691,15 @@ impl<H: Compatibility> Format3<H> {
             let matches = if full {
                 same_documents(
                     &projection::documents(&tx)?,
-                    candidate.as_ref().expect("checked ledger"),
+                    checked.as_ref().expect("checked ledger").documents.raw(),
                 )
             } else {
                 let paths = updates.keys().cloned().collect::<Vec<_>>();
                 let matches = same_documents(&projection::selected(&tx, Some(&paths))?, &updates);
                 if cfg!(test) || std::env::var("EXPENSES_TEST_FORMAT").as_deref() == Ok("3") {
                     let renamed;
-                    let expected = match candidate.as_ref() {
-                        Some(docs) => docs,
+                    let expected = match checked.as_ref() {
+                        Some(checked) => checked.documents.raw(),
                         None => {
                             renamed = merged();
                             &renamed

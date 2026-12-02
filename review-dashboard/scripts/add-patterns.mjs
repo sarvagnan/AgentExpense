@@ -63,11 +63,15 @@ export function buildPatterns(transactions, metadata = {}, manifest = {}, foreca
     if(line.kind==='rule-review'){reviews[line.rule_id]=line;reviewStates[line.rule_id]=line.rule_verdict;}
     if(line.kind==='rule'&&['removed','kept'].includes(line.rule_action))for(const id of new Set([line.rule_id,...line.rule_changes.map(c=>c.id)].filter(Boolean))){delete reviews[id];reviewStates[id]=line.rule_action==='kept'?'owner-kept':'owner-removed';}
   }
+  const mainAccounts = entry => [...new Set(mainPostings(entry,metadata).map(p=>p.account))].sort().join();
+  const actual = transactions.filter(entry => !ignored.has(entry.id));
+  const paymentKeys = actual.map(entry => ({entry, main: mainAccounts(entry), payer: rulePayer(entry,metadata)}));
   const rules = rawRules.map(rule => {
-    const main = [...new Set(mainPostings(rule,metadata).map(p=>p.account))].sort().join();
+    const main = mainAccounts(rule);
     const payer = rulePayer(rule,metadata);
-    const actual=transactions.filter(e=>!ignored.has(e.id));
-    const paid = rule.amount==='varies'?varyingPayments(rule,actual,metadata):actual.filter(e=>(e.rule?.id===rule.id || main && rulePayer(e,metadata) && [...new Set(mainPostings(e,metadata).map(p=>p.account))].sort().join()===main && (!payer || rulePayer(e,metadata).account===payer.account)));
+    const paid = rule.amount==='varies' ? varyingPayments(rule,actual,metadata) : paymentKeys
+      .filter(item => item.entry.rule?.id === rule.id || main && item.payer && item.main === main && (!payer || item.payer.account === payer.account))
+      .map(item => item.entry);
     const last_payment = [...paid].sort((a,b)=>b.date.localeCompare(a.date))[0] || null;
     return {...rule, next_due:rule.bill?.['pay-by']||rule.date, last_payment, review:reviews[rule.id]||null, review_state:reviewStates[rule.id]||'waiting', payments:paid.map(e=>({id:e.id,date:e.date,...(e.rule?{rule:e.rule}:{})})),...(rule.amount==='varies'?{varying:varyingDetails(rule,actual,metadata)}:{})};
   });
