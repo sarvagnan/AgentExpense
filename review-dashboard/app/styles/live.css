@@ -2360,6 +2360,13 @@ html {
     display: none;
   }
 }
+@media (max-width: 360px) {
+  /* Allow three rows of touch targets, including a wrapped description. */
+  .add-page .interpretation-sentence {
+    block-size: 12.5rem;
+    max-block-size: none;
+  }
+}
 /* Dynamic results must not let scroll anchoring move the focused composer. */
 html:has(.add-page) {
   overflow-anchor: none;
