@@ -12,6 +12,14 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+### Fixed
+
+- Format 3 Review, Queue, Statements, Trash, account details and retention settings reuse committed SQLite data without waiting for an export.
+
+### Upgrade notes
+
+1. If you run a format 3 ledger from a development checkout, run `make core` before starting the server.
+
 ## [0.2.12] - 2026-12-03
 
 ### Added

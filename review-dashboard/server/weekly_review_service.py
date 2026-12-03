@@ -15,10 +15,10 @@ from adapters.base import AdapterError
 from audit_changes import identity
 from daily_refresh import local_today
 from ledger_lock import ledger_lock
-from ledger_manifest import read_manifest
+from ledger_manifest import module_settings, read_manifest
 from review_lookup import committed_snapshot
 from review_write import audit_key, plan_review
-from store import read_json
+from store import activated, read_json
 from transactions import Transaction, clean
 from weekly_review_batch import freeze_run, period, run_batch, save
 from weekly_review_report import display_report, report_input, summarize
@@ -141,8 +141,19 @@ class WeeklyReview:
         )
 
     def status(self, offset, limit):
-        run = self.state()["active"]
-        _, modules, rows = self.published()
+        if activated(self.root):
+            from read_cache import committed_inputs, live_then_committed
+
+            state, (_, docs, rows, *_) = live_then_committed(
+                self.root,
+                self.state,
+                lambda: committed_inputs(self.root, ["ledger.json"], audit=True),
+            )
+            modules = module_settings(docs[self.root / "ledger.json"])
+        else:
+            state = self.state()
+            _, modules, rows = self.published()
+        run = state["active"]
         history = sorted(
             (
                 row

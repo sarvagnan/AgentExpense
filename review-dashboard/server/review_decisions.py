@@ -407,32 +407,26 @@ def suggestions_current(settings, review, answer):
 
 @lru_cache(maxsize=4)
 def queue(settings, revision):
-    from review_lookup import (
-        committed_snapshot,
-        entry_statements,
-        evidence_paths,
-        statement_matches,
-    )
-    from rules_service import review_proposals
-    from transactions import payment_details
+    from review_lookup import committed_snapshot
 
-    root, base = settings.ledger, settings.base_path
+    root = settings.ledger
     with TemporaryDirectory() as work:
         snapshot = committed_snapshot(root, Path(work), revision)
         rows = audit.records(snapshot)
         documents = load(snapshot)
         try:
-            import format3_review as archive
-
-            if archive.activated(root):
-                history = [
-                    dict(commit=commit, reason="No audit record at cutover")
-                    for commit in archive.revisions(root, unrecorded=True)
-                ]
-            else:
-                history = unrecorded(root, rows, snapshot=snapshot, revision=revision)
+            history = unrecorded(root, rows, snapshot=snapshot, revision=revision)
         except HistoryUnavailable as exc:
             history = [dict(commit="history", reason=str(exc))]
+    return queue_projection(settings, revision, snapshot, documents, rows, history)
+
+
+def queue_projection(settings, revision, snapshot, documents, rows, history):
+    from review_lookup import entry_statements, evidence_paths, statement_matches
+    from rules_service import review_proposals
+    from transactions import payment_details
+
+    base = settings.base_path
     by_id = {row["id"]: row for row in rows}
     questions, carried, covered = {}, set(), {}
     for row in rows:

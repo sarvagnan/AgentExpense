@@ -275,8 +275,8 @@ def statement_members(documents, root):
     }
 
 
-def timed_snapshot(root, at, *, base=None):
-    lines = records(root)
+def timed_snapshot(root, at, *, base=None, documents=None, lines=None):
+    lines = records(root) if lines is None else lines
     times = (
         datetime.fromisoformat(line["time"])
         for line in lines
@@ -290,7 +290,11 @@ def timed_snapshot(root, at, *, base=None):
     ]
     start = max((change for change in changes if change <= at), default=None)
     end = min((change for change in changes if change > at), default=None)
-    return snapshot(root, clock=lambda: at, lines=lines, base=base), start, end
+    return (
+        snapshot(root, clock=lambda: at, documents=documents, lines=lines, base=base),
+        start,
+        end,
+    )
 
 
 def snapshot(root, *, clock=None, documents=None, lines=None, base=None):

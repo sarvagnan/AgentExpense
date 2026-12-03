@@ -175,6 +175,10 @@ def _older_audit_view(record):
     return record
 
 
+def decode_record(line):
+    return _older_audit_view(json.loads(line, object_pairs_hook=_unique_object))
+
+
 def records(root=ROOT):
     from store import _model_memos, require_live
 
@@ -191,9 +195,7 @@ def records(root=ROOT):
             raise ValueError(f"Invalid audit year file: {path.name}")
         for number, line in enumerate(path.read_text().splitlines(), 1):
             try:
-                record = _older_audit_view(
-                    json.loads(line, object_pairs_hook=_unique_object)
-                )
+                record = decode_record(line)
                 key = (
                     (schema_key, hashlib.sha256(line.encode()).digest())
                     if memo

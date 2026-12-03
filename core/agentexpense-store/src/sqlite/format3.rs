@@ -177,6 +177,61 @@ pub fn identity(path: &Path) -> Result<(String, String, i64)> {
     state(&db)
 }
 
+type CommittedRead = (
+    String,
+    Map<String, Value>,
+    Vec<String>,
+    Vec<String>,
+    Vec<(String, bool, Option<String>)>,
+);
+
+/// Capture web read inputs together from WAL without opening a compatibility export.
+pub fn committed_read(
+    database: &Path,
+    paths: Option<&[String]>,
+    audit: bool,
+    entry_origins: bool,
+    cutover: bool,
+) -> Result<CommittedRead> {
+    let db = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    db.busy_timeout(Duration::from_secs(2))?;
+    check_header(&db)?;
+    let read = db.unchecked_transaction()?;
+    let (_, incarnation, number) = state(&read)?;
+    let documents = projection::selected(&read, paths)?;
+    let audit = if audit {
+        let mut query = read.prepare(
+            "SELECT CAST(raw AS TEXT) FROM audit_events WHERE length(raw)>0
+             ORDER BY legacy_year,legacy_position",
+        )?;
+        query
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?
+    } else {
+        Vec::new()
+    };
+    let unrecorded = if cutover {
+        history::legacy_revisions(&read, true)?
+    } else {
+        Vec::new()
+    };
+    let entry_origins = if entry_origins {
+        read.prepare("SELECT entry_id,first_root,addition_time FROM entry_origins")?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?
+    } else {
+        Vec::new()
+    };
+    read.commit()?;
+    Ok((
+        format!("{incarnation}-{number:020}"),
+        documents,
+        audit,
+        unrecorded,
+        entry_origins,
+    ))
+}
+
 fn versions(db: &Connection, keys: impl IntoIterator<Item = impl AsRef<str>>) -> Result<Versions> {
     let (uuid, incarnation, current) = state(db)?;
     let mut statement =

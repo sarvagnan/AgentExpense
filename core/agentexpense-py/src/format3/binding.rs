@@ -4,7 +4,7 @@ use agentexpense_core::Decode;
 use agentexpense_core::commands::{self, Plan, plan};
 use agentexpense_core::documents::Posting;
 use agentexpense_store::sqlite::format3::{
-    Compatibility, EvidenceBusy as Busy, Format3, Result, identity,
+    Compatibility, EvidenceBusy as Busy, Format3, Result, committed_read, identity,
 };
 use agentexpense_store::write::{ApplyError, WriteStore};
 use pyo3::prelude::*;
@@ -27,6 +27,24 @@ struct Host {
 #[pyfunction]
 pub(crate) fn format3_identity(database: PathBuf) -> PyResult<(String, String, i64)> {
     identity(&database).map_err(value_error)
+}
+
+#[pyfunction]
+#[pyo3(signature = (database, paths, audit, entry_origins, cutover=false))]
+pub(crate) fn format3_committed_read(
+    py: Python<'_>,
+    database: PathBuf,
+    paths: Option<Vec<String>>,
+    audit: bool,
+    entry_origins: bool,
+    cutover: bool,
+) -> PyResult<Bound<'_, PyAny>> {
+    let inputs = py
+        .allow_threads(|| {
+            committed_read(&database, paths.as_deref(), audit, entry_origins, cutover)
+        })
+        .map_err(value_error)?;
+    to_python(py, &inputs)
 }
 
 impl Compatibility for Host {

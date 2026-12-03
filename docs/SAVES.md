@@ -552,6 +552,12 @@ started, Discard returns plain words and becomes available again when it finishe
 
 ## Format 3 saves
 
+Review, Queue, Statements, Trash, account details, retention settings and their
+previews read committed SQLite data without opening the compatibility export. Each cache
+miss captures the revision with its documents and audit in one read transaction.
+Review also observes the doubt window. Queue drafts, statement sessions and
+weekly reviewer progress are read live alongside the cached ledger data.
+
 Format 3 (an activated SQLite ledger) saves through one seam, `scripts/ledger/ledger_writer.py`.
 `LedgerWriter(root).session()` takes `.lock` once per entry point. On format 2, `session.plan`
 returns `plan_format2`'s callable unchanged, so format 2 saves, messages,

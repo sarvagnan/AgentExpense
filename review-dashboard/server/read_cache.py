@@ -46,6 +46,32 @@ def revision_signature(root):
     return revision(root)
 
 
+def committed_inputs(root, paths=None, audit=False, entry_origins=False, cutover=False):
+    from agentexpense_core import format3_committed_read
+    from audit import decode_record
+    from ledger_manifest import SQLITE_DATABASE
+
+    revision, documents, lines, unrecorded, origins = format3_committed_read(
+        root / SQLITE_DATABASE, paths, audit, entry_origins, cutover
+    )
+    return (
+        revision,
+        {root / path: body for path, body in documents.items()},
+        [decode_record(line) for line in lines],
+        unrecorded,
+        origins,
+    )
+
+
+def live_then_committed(root, read_live, read_committed):
+    before = revision_signature(root)
+    live = read_live()
+    committed = read_committed()
+    if before != committed[0]:
+        return read_live(), read_committed()
+    return live, committed
+
+
 class ReadCache:
     def __init__(self, root, *, signature=store_signature):
         self.root = root
@@ -71,6 +97,15 @@ class ReadCache:
 
     def get(self, build, *, key=None, usable=lambda value: True, blocking=True):
         return self.snapshot(build, key=key, usable=usable, blocking=blocking)[2]
+
+    def committed(self, build, *, key=None, usable=lambda _: True, **inputs):
+        def pin():
+            captured = committed_inputs(self.root, **inputs)
+            return captured[0], captured
+
+        return self.snapshot(
+            lambda value: build(*value), key=key, usable=usable, pin=pin
+        )[2]
 
     def snapshot(
         self, build, *, key=None, usable=lambda value: True, blocking=True, pin=None

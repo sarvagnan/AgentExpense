@@ -4,6 +4,8 @@ from contextlib import asynccontextmanager, nullcontext
 import asyncio
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
+from functools import cache
+from gzip import compress
 from hashlib import sha256
 import re
 import io
@@ -29,10 +31,11 @@ from fastapi import (
     Query,
 )
 from fastapi.responses import FileResponse, JSONResponse
+from starlette.datastructures import Headers
 from starlette.concurrency import run_in_threadpool
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from starlette.middleware.gzip import GZipMiddleware
+from starlette.middleware.gzip import GZipMiddleware, GZipResponder, IdentityResponder
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 import pypdfium2 as pdfium
 import route_timing
@@ -71,9 +74,9 @@ def error_detail(exc):
 def conditional_json(request, value, *, revision=None):
     # Live lists have independent changes outside their cached ledger data.
     # Fingerprint their final representation, including worker status and expiry.
-    response = None
+    response = value if isinstance(value, Response) else None
     if revision is None:
-        response = JSONResponse(value)
+        response = response if response is not None else JSONResponse(value)
         revision = sha256(response.body).hexdigest()
     tag = f'"{revision}"'
     headers = {"ETag": f"W/{tag}", "Cache-Control": "private, no-store"}
@@ -94,6 +97,12 @@ LOCK_WARNING_SECONDS = 60
 API_READ_SLOTS = 16
 API_WRITE_SLOTS = 8
 API_TYPING_SLOTS = 4
+API_COMMITTED_READ_SLOTS = 8
+GZIP_MINIMUM_SIZE = 1024
+COMMITTED_GET = re.compile(
+    r"/api/(?:accounts/details|drafts|entries/[^/]+/retention|review(?:/details|/weekly|/sources/[^/]+)?"
+    r"|settings/retention|statements|trash)"
+)
 RULES_QUEUE_WAIT = 8
 TYPING_ROUTES = {
     "GET": re.compile(r"/api/(?:rules/match|drafts/[a-f0-9]{32})"),
@@ -282,12 +291,46 @@ RETENTION_ACTIONS = {
 }
 
 
+def accepts_gzip(headers):
+    accepted = {}
+    for value in headers.getlist("accept-encoding"):
+        for item in value.split(","):
+            name, *parameters = item.lower().split(";")
+            name = name.strip()
+            if name not in ("gzip", "*"):
+                continue
+            allowed = accepted.get(name, True)
+            for parameter in parameters:
+                key, _, quality = parameter.partition("=")
+                if key.strip() == "q":
+                    try:
+                        allowed = allowed and 0 < float(quality) <= 1
+                    except ValueError:
+                        allowed = False
+            accepted[name] = allowed
+    return accepted.get("gzip", accepted.get("*", False))
+
+
 class DashboardGZipMiddleware(GZipMiddleware):
     async def __call__(self, scope, receive, send):
-        if scope.get("path", "").endswith(".gz"):
+        if scope["type"] != "http" or scope["path"].endswith(".gz"):
             await self.app(scope, receive, send)
+            return
+        if accepts_gzip(Headers(scope=scope)):
+            responder = GZipResponder(
+                self.app,
+                self.minimum_size,
+                compresslevel=self.compresslevel,
+                thread_minimum_size=self.thread_minimum_size,
+                exclude_content_types=self.exclude_content_types,
+            )
         else:
-            await super().__call__(scope, receive, send)
+            responder = IdentityResponder(
+                self.app,
+                self.minimum_size,
+                exclude_content_types=self.exclude_content_types,
+            )
+        await responder(scope, receive, send)
 
 
 def create_app(
@@ -348,6 +391,7 @@ def create_app(
         audit_signature,
         history_signature,
         ledger_signature,
+        live_then_committed,
         TYPING_PATHS,
         typing_signature,
         typing_stamp,
@@ -361,6 +405,8 @@ def create_app(
         signature=lambda root: (history_signature(root), retention.history.head),
     )
     receipt_audit_cache = ReadCache(settings.ledger, signature=audit_signature)
+    queue_review_cache = ReadCache(settings.ledger)
+    retention_cache = ReadCache(settings.ledger)
     rule_match_cache = ReadCache(settings.ledger, signature=typing_signature)
     empty_typing = (
         ([], {}, {"defaultCurrency": None}),
@@ -377,6 +423,7 @@ def create_app(
     lock_seen_at = None
     # Leave AnyIO threads available for static responses and unrelated work.
     read_slots = asyncio.Semaphore(API_READ_SLOTS)
+    committed_slots = asyncio.Semaphore(API_COMMITTED_READ_SLOTS)
     write_slots = asyncio.Semaphore(API_WRITE_SLOTS)
     typing_slots = asyncio.Semaphore(API_TYPING_SLOTS)
     rules_slot = asyncio.Semaphore(1)
@@ -468,7 +515,7 @@ def create_app(
             headers={"Cache-Control": "no-store"},
         )
 
-    app.add_middleware(DashboardGZipMiddleware, minimum_size=1024)
+    app.add_middleware(DashboardGZipMiddleware, minimum_size=GZIP_MINIMUM_SIZE)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(settings.hosts))
 
     @app.exception_handler(LedgerLockTimeout)
@@ -626,6 +673,13 @@ def create_app(
         typing_route = TYPING_ROUTES.get(request.method)
         if request.method == "GET" and endpoint == "/api/rules":
             return await read_rules(request, call_next, arrived)
+        if active_sqlite and (
+            (reading and COMMITTED_GET.fullmatch(endpoint))
+            or endpoint == "/api/settings/retention-preview"
+        ):
+            # These reads can use WAL even while all ordinary read slots wait on exports.
+            async with committed_slots:
+                return await call_next(request)
         if typing_route and typing_route.fullmatch(endpoint):
             # Autosave and hints wait independently of checked writes and polling.
             api_slots = typing_slots
@@ -729,7 +783,12 @@ def create_app(
                     ]
         return result
 
-    def public_many(values):
+    def committed_audit():
+        return receipt_audit_cache.committed(
+            lambda _, documents, rows, *history: rows, paths=[], audit=True
+        )
+
+    def public_many(values, receipt_lines=None):
         values = list(values)
         if not any(
             isinstance(d.get("result"), dict)
@@ -740,15 +799,16 @@ def create_app(
             return [public(d, receipt_lines=False) for d in values]
         from audit import records
 
-        try:
-            if active_sqlite:
-                with committed_reader() as reader:
-                    lines = records(reader.ledger)
-            else:
-                lines = receipt_audit_cache.get(lambda: records(settings.ledger))
-        except LedgerLockTimeout:
-            lines = False
-        return [public(d, receipt_lines=lines) for d in values]
+        if receipt_lines is None:
+            try:
+                receipt_lines = (
+                    committed_audit()
+                    if active_sqlite
+                    else receipt_audit_cache.get(lambda: records(settings.ledger))
+                )
+            except LedgerLockTimeout:
+                receipt_lines = False
+        return [public(d, receipt_lines=receipt_lines) for d in values]
 
     @app.get("/api/rules")
     def list_rules(request: Request):
@@ -1188,8 +1248,12 @@ def create_app(
 
         try:
             if active_sqlite:
-                with committed_reader() as reader:
-                    result = account_details(reader, account)
+                result = account_details_cache.committed(
+                    lambda _, documents, *history: account_details(
+                        settings, account, documents=documents
+                    ),
+                    key=account,
+                )
             elif backend := sqlite_backend():
                 result = sqlite_reads.read(
                     backend,
@@ -1328,21 +1392,54 @@ def create_app(
         from review import timed_snapshot
 
         at = review_clock() if review_clock else datetime.now(timezone.utc)
-        if active_sqlite:
-            with committed_reader() as reader:
-                result, _, _ = timed_snapshot(
-                    reader.ledger, at, base=settings.base_path
-                )
-            return conditional_json(
-                request,
-                result
-                if fields is None
-                else {field: result[field] for field in fields},
-            )
 
         def usable(value):
             _, start, end = value
             return (start is None or start <= at) and (end is None or at < end)
+
+        if active_sqlite:
+
+            def build(_, documents, rows, *history):
+                result, start, end = timed_snapshot(
+                    settings.ledger,
+                    at,
+                    base=settings.base_path,
+                    documents=documents,
+                    lines=rows,
+                )
+
+                @cache
+                def details():
+                    raw = JSONResponse(result).body
+                    compressed = (
+                        compress(raw, compresslevel=1)
+                        if len(raw) >= GZIP_MINIMUM_SIZE
+                        else None
+                    )
+                    return raw, compressed, sha256(raw).hexdigest()
+
+                return (result, details), start, end
+
+            (result, details), _, _ = review_cache.committed(
+                build,
+                key=(at.astimezone().date(), settings.base_path),
+                usable=usable,
+                audit=True,
+            )
+            if fields is not None:
+                return conditional_json(
+                    request, {field: result[field] for field in fields}
+                )
+            raw, compressed, tag = details()
+            headers = None
+            if compressed is not None and accepts_gzip(request.headers):
+                raw = compressed
+                headers = {"Content-Encoding": "gzip", "Vary": "Accept-Encoding"}
+            return conditional_json(
+                request,
+                Response(raw, media_type="application/json", headers=headers),
+                revision=tag,
+            )
 
         key, stamp, (result, start, end) = review_cache.snapshot(
             lambda: timed_snapshot(settings.ledger, at, base=settings.base_path),
@@ -1392,12 +1489,10 @@ def create_app(
         from review_decisions import published
 
         if active_sqlite:
-            from format3_store import revision as current
-
-            key = current(settings.ledger)
+            rows = committed_audit()
         else:
             key = revision(settings.ledger, "main")["commit"]
-        rows = published(settings.ledger, key)
+            rows = published(settings.ledger, key)
         if row := next((r for r in rows if r["id"] == identity), None):
             return row
         raise HTTPException(404, "Unknown review source")
@@ -1548,37 +1643,56 @@ def create_app(
         review_limit: int = Query(20, ge=1, le=50),
     ):
         drafts.purge()
-        listed = sorted(
-            public_many(
-                d
-                for d in drafts.all()
-                if include_added
-                or d["state"] != "added"
-                or d.get("receipt_reading", {}).get("state")
-                in ("queued", "reading", "ready", "question", "failed")
-            ),
-            key=lambda d: d["created_at"],
+        committed = rows = weekly_state = None
+        if active_sqlite and include_review:
+            from review_decisions import queue_projection
+
+            def build(revision, documents, rows, unrecorded, _):
+                history = [
+                    dict(commit=commit, reason="No audit record at cutover")
+                    for commit in unrecorded
+                ]
+                return (
+                    revision,
+                    queue_projection(
+                        settings, revision, settings.ledger, documents, rows, history
+                    ),
+                    rows,
+                )
+
+            (draft_rows, weekly_state), (_, committed, rows) = live_then_committed(
+                settings.ledger,
+                lambda: (drafts.all(), worker.weekly.state()),
+                lambda: queue_review_cache.committed(build, audit=True, cutover=True),
+            )
+        else:
+            draft_rows = drafts.all()
+        visible = (
+            d
+            for d in draft_rows
+            if include_added
+            or d["state"] != "added"
+            or d.get("receipt_reading", {}).get("state")
+            in ("queued", "reading", "ready", "question", "failed")
         )
+        listed = sorted(public_many(visible, rows), key=lambda d: d["created_at"])
         if include_review:
             from audit_changes import identity
             from review_decisions import queue as review_queue_snapshot
             from review_followup import queue
 
-            # Format 3: one leased export keeps the revision's generation for both reads.
-            with committed_reader() as reader:
-                revision = (
-                    reader.ledger.name
-                    if active_sqlite
-                    else identity(settings.ledger, "main")["commit"]
-                )
+            if committed is None:
+                revision = identity(settings.ledger, "main")["commit"]
                 committed = review_queue_snapshot(settings, revision)
-                review = queue(
-                    worker.weekly,
-                    committed,
-                    review_issue_id,
-                    review_offset,
-                    review_limit,
-                )
+            review = queue(
+                worker.weekly,
+                committed,
+                review_issue_id,
+                review_offset,
+                review_limit,
+                rows=rows,
+                state=weekly_state,
+            )
             return conditional_json(request, dict(drafts=listed, review=review))
         return conditional_json(request, listed)
 
@@ -2490,35 +2604,57 @@ def create_app(
     @app.get("/api/entries/{entry_id}/retention")
     def entry_retention(entry_id: str):
         try:
-            if active_sqlite:
-                from format3_server import retention_reader
-                from audit import records
-                from store import entries, load
+            if not active_sqlite:
+                return retention.eligibility(entry_id)
+            from format3_store import pinned_export
+            from store import entries
 
-                with retention_reader(retention, settings) as reader:
-                    root = reader.settings.ledger
-                    docs = load(root)
-                    if entry := next(
-                        (e for e in entries(docs) if e["id"] == entry_id), None
+            for attempt in range(2):
+                revision, inputs = committed_retention()
+                entry = next(
+                    (e for e in entries(inputs["documents"]) if e["id"] == entry_id),
+                    None,
+                )
+                if entry is None:
+                    raise ValueError("Unknown entry")
+                if not any(source.startswith("Bills/") for source in entry["evidence"]):
+                    return retention.entry_status(entry=entry, **inputs)
+                try:
+                    with (
+                        request_deadline.set(time.monotonic() + REQUEST_LOCK_WAIT),
+                        pinned_export(settings.ledger, revision) as generation,
                     ):
-                        return reader.entry_status(docs, entry, records(root))
-                raise ValueError("Unknown entry")
-            return retention.eligibility(entry_id)
+                        return retention.entry_status(
+                            entry=entry, evidence_root=generation, **inputs
+                        )
+                except ValueError as exc:
+                    if attempt or str(exc) != "revision_unavailable":
+                        raise
         except ValueError as exc:
             raise HTTPException(409, str(exc))
 
+    def committed_trash():
+        from retention_service import limits
+
+        return trash_cache.committed(
+            lambda _, documents, *history: (
+                documents,
+                limits(documents[settings.ledger / "ledger.json"]),
+            ),
+            paths=["ledger.json", "data/trash.json"],
+        )
+
     @app.get("/api/trash")
     def trash_list():
-        if active_sqlite:
-            from format3_server import retention_reader
-
-            with retention_reader(retention, settings) as reader:
-                return reader.listing()
         from retention_service import limits
         from store import load
 
-        documents, values = trash_cache.get(
-            lambda: (load(settings.ledger), limits(read_manifest(settings.ledger)))
+        documents, values = (
+            committed_trash()
+            if active_sqlite
+            else trash_cache.get(
+                lambda: (load(settings.ledger), limits(read_manifest(settings.ledger)))
+            )
         )
         return retention.listing(documents=documents, settings=values)
 
@@ -2526,17 +2662,32 @@ def create_app(
     def retention_settings():
         from retention_service import limits
 
-        with committed_reader() as reader:
-            return limits(read_manifest(reader.ledger))
+        if active_sqlite:
+            return committed_trash()[1]
+        return limits(read_manifest(settings.ledger))
+
+    def committed_retention():
+        from retention_service import AdditionTimes, limits
+
+        def build(revision, documents, rows, unrecorded, origins):
+            history = AdditionTimes(settings.ledger)
+            history.initial.update(i for i, first, _ in origins if first)
+            history.times.update((i, at) for i, _, at in origins if at)
+            return revision, dict(
+                documents=documents,
+                lines=rows,
+                history=history,
+                before=limits(documents[settings.ledger / "ledger.json"]),
+            )
+
+        return retention_cache.committed(build, audit=True, entry_origins=True)
 
     @app.post("/api/settings/retention-preview")
     def retention_preview(body: dict = Body(...)):
         try:
             if active_sqlite:
-                from format3_server import retention_reader
-
-                with retention_reader(retention, settings) as reader:
-                    return reader.preview(body)
+                _, inputs = committed_retention()
+                return retention.preview(body, **inputs)
             with ledger_lock(settings.ledger):
                 return retention.preview(body)
         except ValueError as exc:
@@ -2693,17 +2844,19 @@ def create_app(
 
         statements.purge()
 
-        def ledger_metadata():
-            with committed_reader() as reader:
-                root = reader.ledger
-                documents = load(root)
-                return dict(
-                    filed=documents[root / "data/card-statements.json"],
-                    accounts=list(documents[root / "data/accounts.json"]["accounts"]),
-                )
+        def ledger_metadata(documents=None):
+            root = settings.ledger
+            documents = load(root) if documents is None else documents
+            return dict(
+                filed=documents[root / "data/card-statements.json"],
+                accounts=list(documents[root / "data/accounts.json"]["accounts"]),
+            )
 
         metadata = (
-            ledger_metadata()
+            statement_metadata_cache.committed(
+                lambda _, documents, *history: ledger_metadata(documents),
+                paths=["data/accounts.json", "data/card-statements.json"],
+            )
             if active_sqlite
             else statement_metadata_cache.get(ledger_metadata)
         )

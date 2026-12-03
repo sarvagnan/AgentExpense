@@ -230,10 +230,11 @@ def update_weekly_review(settings, enabled, day, operation_id, today):
     )
 
 
-def account_details(settings, account):
+def account_details(settings, account, *, documents=None):
     from store import load, entries
 
-    documents = load(settings.ledger)
+    supplied = documents
+    documents = load(settings.ledger) if supplied is None else supplied
     metadata = documents[settings.ledger / "data/accounts.json"]["accounts"].get(
         account
     )
@@ -242,7 +243,13 @@ def account_details(settings, account):
     reason = None
     try:
         # Use the write path's exact opening/forecast/statement rules, without writing.
-        currency_changes(settings.ledger, metadata["currency"], account, native=False)
+        currency_changes(
+            settings.ledger,
+            metadata["currency"],
+            account,
+            native=False,
+            documents=supplied,
+        )
     except ValueError as exc:
         reason = str(exc)
     from decimal import Decimal

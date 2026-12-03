@@ -97,12 +97,12 @@ def coverage(documents, root, entry, *, restoring=False):
     return None
 
 
-def file_plan(documents, root, entry, reserved=()):
+def file_plan(documents, root, entry, reserved=(), *, evidence_root=None):
     owned, kept = [], []
     for source in entry["evidence"]:
         if not source.startswith("Bills/"):
             continue
-        safe_evidence(root, source)
+        safe_evidence(root if evidence_root is None else evidence_root, source)
         others = sum(
             source in e["evidence"]
             for e in entries(documents)
@@ -180,12 +180,15 @@ class Retention:
                 raise ValueError("Unknown entry")
             return self.entry_status(docs, entry, records(root))
 
-    def entry_status(self, docs, entry, lines):
-        self.history.refresh()
+    def entry_status(
+        self, documents, entry, lines, *, before=None, history=None, evidence_root=None
+    ):
+        history = self.history if history is None else history
+        history.refresh()
         root = self.settings.ledger
-        settings = limits(read_manifest(root))
-        added = self.history.get(entry["id"], lines)
-        reason = coverage(docs, root, entry)
+        settings = limits(read_manifest(root)) if before is None else before
+        added = history.get(entry["id"], lines)
+        covered = reason = coverage(documents, root, entry)
         until = (
             (
                 datetime.fromisoformat(added) + timedelta(days=settings["delete_days"])
@@ -202,13 +205,13 @@ class Retention:
         rule = next(
             (
                 r
-                for r in docs[root / "data/forecast.json"]
+                for r in documents[root / "data/forecast.json"]
                 if r["id"] == (link or {}).get("id")
             ),
             None,
         )
         if rule and not any(
-            e["id"] != entry["id"] and e.get("rule") == link for e in entries(docs)
+            e["id"] != entry["id"] and e.get("rule") == link for e in entries(documents)
         ):
             bill = paid_bill(lines, entry["id"])
             if bill:
@@ -217,14 +220,16 @@ class Retention:
                     for s in bill["evidence"]
                     if s not in (rule["bill"] or {}).get("evidence", [])
                 ]
-        owned, kept = file_plan(docs, root, entry, reserved)
+        owned, kept = file_plan(
+            documents, root, entry, reserved, evidence_root=evidence_root
+        )
         return dict(
             entry_id=entry["id"],
             description=entry["description"],
             version=entry_hash(entry),
             offered=reason is None,
             reason=reason,
-            lock="statement" if coverage(docs, root, entry) else "clock",
+            lock="statement" if covered else "clock",
             added_at=added,
             delete_until=until,
             restore_until=(
@@ -297,28 +302,35 @@ class Retention:
             limits=settings,
         )
 
-    def preview(self, values, *, documents=None, lines=None):
+    def preview(self, values, *, documents=None, lines=None, before=None, history=None):
         self.validate_limits(values)
         root = self.settings.ledger
-        before, now = limits(read_manifest(root)), utc(self.clock)
+        before = limits(read_manifest(root)) if before is None else before
+        now = utc(self.clock)
         docs = load(root) if documents is None else documents
         trash, saved, token = self.affected_limits(values, before, docs, now)
         reopened = []
         if values["delete_days"] > before["delete_days"]:
             lines = records(root) if lines is None else lines
-            self.history.refresh()
+            history = self.history if history is None else history
+            history.refresh()
+            additions = {}
+            for line in lines:
+                if line["kind"] == "draft" and line.get("outcome") == "added":
+                    additions.setdefault(line["entry_id"], line["time"])
+            oldest = now - timedelta(days=values["delete_days"])
+            newest = now - timedelta(days=before["delete_days"])
             for e in entries(docs):
-                added = self.history.get(e["id"], lines)
+                identity = e["id"]
+                if identity in history.initial:
+                    continue
+                added = additions.get(identity) or history.times.get(identity)
                 if (
                     added
+                    and oldest < datetime.fromisoformat(added) <= newest
                     and not coverage(docs, root, e)
-                    and datetime.fromisoformat(added)
-                    + timedelta(days=before["delete_days"])
-                    <= now
-                    < datetime.fromisoformat(added)
-                    + timedelta(days=values["delete_days"])
                 ):
-                    reopened.append(dict(id=e["id"], description=e["description"]))
+                    reopened.append(dict(id=identity, description=e["description"]))
         return dict(
             before=before,
             after=values,

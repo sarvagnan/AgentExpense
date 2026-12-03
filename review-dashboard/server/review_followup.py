@@ -256,9 +256,11 @@ def retry(weekly, issue, operation):
     return dict(reply_id=operation)
 
 
-def queue(weekly, snapshot, issue, offset, limit):
-    rows = published(weekly.root, snapshot["revision"])
-    waiting, state = pending(rows), weekly.state()
+def queue(weekly, snapshot, issue, offset, limit, *, rows=None, state=None):
+    if rows is None:
+        rows = published(weekly.root, snapshot["revision"])
+    waiting = pending(rows)
+    state = weekly.state() if state is None else state
     counts = weekly_reply_counts(rows, weekly.today())
     items = []
     for item in snapshot["items"]:

@@ -721,12 +721,12 @@ with sqlite3.connect(sys.argv[1]) as db:
 
         original = review_followup.queue
 
-        def during(*args):
+        def during(*args, **kwargs):
             with LedgerWriter(self.ledger).session() as session:
                 self.rename(session, "River Ledger", secrets.token_hex(16), "key")()
             with pinned_export(self.ledger):
                 pass  # Publishes the new revision and prunes every generation no reader holds.
-            return original(*args)
+            return original(*args, **kwargs)
 
         with (
             self.client(worker=False) as client,

@@ -718,23 +718,44 @@ class ApiTests(Fixture):
             )
             with external_locks(*locks):
                 try:
-                    cold = "/api/statements"
-                    if not FORMAT3:
+                    if FORMAT3:
+                        from format3_store import export_lock
+
+                        cold = "/api/settings"
+                        observe_target, observe_method, observe_call = (
+                            "format3_store",
+                            "export_lock",
+                            export_lock,
+                        )
+                    else:
+                        cold = "/api/statements"
                         self.assertEqual(client.get(cold).status_code, 200)
                         os.utime(self.ledger / "data/accounts.json", None)
-                    statements = client.app.state.statements
-                    purge = statements.purge
+                        observe_target, observe_method, observe_call = (
+                            client.app.state.statements,
+                            "purge",
+                            client.app.state.statements.purge,
+                        )
                     admitted, slots_full = set(), threading.Event()
 
-                    def observe_admission():
+                    def observe_admission(*args, **kwargs):
                         if request_deadline.get() is not None:
                             admitted.add(threading.get_ident())
                             if len(admitted) == API_READ_SLOTS:
                                 slots_full.set()
-                        return purge()
+                        return observe_call(*args, **kwargs)
 
                     cleanup.enter_context(
-                        patch.object(statements, "purge", side_effect=observe_admission)
+                        patch(
+                            f"{observe_target}.{observe_method}",
+                            side_effect=observe_admission,
+                        )
+                        if isinstance(observe_target, str)
+                        else patch.object(
+                            observe_target,
+                            observe_method,
+                            side_effect=observe_admission,
+                        )
                     )
                     barrier = threading.Barrier(51)
 
@@ -755,6 +776,7 @@ class ApiTests(Fixture):
                             "/",
                             "/api/data-status",
                             f"/api/data/{generation}/dashboard.json.gz",
+                            *(("/api/statements",) if FORMAT3 else ()),
                         )
                     }
                     for future in probes.values():

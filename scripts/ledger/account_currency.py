@@ -56,6 +56,7 @@ def currency_changes(
     inputs=None,
     session=None,
     skip_unchanged=False,
+    documents=None,
 ):
     """Return changed documents, or None for an unchanged settings request."""
     if account is None:
@@ -69,9 +70,11 @@ def currency_changes(
             if account is None
             else session.absolute_documents()
         )
-    else:
+    if documents is None:
         documents = load(root)
-    manifest = documents[path] if session else read_json(path)
+        manifest = read_json(path)
+    else:
+        manifest = documents[path]
     if session or skip_unchanged:
         current = (
             manifest["defaultCurrency"]
