@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "agentexpense-core"
-version = "0.2.11"
+version = "0.2.12"
 dependencies = [
  "indexmap",
  "serde",
@@ -14,7 +14,7 @@ dependencies = [
 
 [[package]]
 name = "agentexpense-py"
-version = "0.2.11"
+version = "0.2.12"
 dependencies = [
  "agentexpense-core",
  "agentexpense-store",
@@ -25,7 +25,7 @@ dependencies = [
 
 [[package]]
 name = "agentexpense-store"
-version = "0.2.11"
+version = "0.2.12"
 dependencies = [
  "agentexpense-core",
  "indexmap",

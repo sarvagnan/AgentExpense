@@ -12,6 +12,8 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+## [0.2.12] - 2026-12-03
+
 ### Added
 
 - Opt-in timings for dashboard browser actions and API requests, with per-route p50, p95 and maximum. Existing installations need no setup changes.
@@ -32,7 +34,9 @@ that fails and keep its output.
 
 ### Upgrade notes
 
-1. Reload any dashboard tabs left open during the update before saving a usual payment or bill. Drafts are kept.
+1. Update with `make update ARGS="--yes"`.
+2. Reload any dashboard tabs left open during the update before saving a usual payment or bill. Drafts are kept.
+3. For a static dashboard without a running server, run `make build-dashboard` to rebuild it.
 
 ## [0.2.11] - 2026-12-02
 
