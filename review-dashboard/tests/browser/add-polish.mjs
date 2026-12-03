@@ -92,13 +92,13 @@ export async function runAddPolish({
   await guess.getByLabel("Payment date").fill("2026-10-30");
   await guess.getByRole("checkbox", { name: /Add another anyway/ }).check();
   const addUsual = guess.getByRole("button", { name: "Add as usual" });
-  await addUsual.evaluate((button, question) => {
+  await addUsual.evaluate((button, pending) => {
     button.addEventListener(
       "click",
       () => {
         const start = performance.now();
         const observer = new MutationObserver(() => {
-          if (document.querySelector(".understood-panel")?.textContent.includes(question)) return;
+          if (document.querySelector(".understood-panel")?.textContent.includes(pending)) return;
           performance.measure("usual-pdf-answer", { start });
           observer.disconnect();
         });
