@@ -44,13 +44,20 @@ from drafts import Drafts
 from run_events import read_events
 from settings import Settings, UPLOAD_FILE_BYTES
 from dashboard_data import public_data
-from ledger_manifest import app_version, read_manifest, sqlite_identity
+from ledger_manifest import (
+    SQLITE_DATABASE,
+    ManifestReadError,
+    app_version,
+    read_manifest,
+    sqlite_identity,
+)
 from worker import Worker
 from transactions import BalanceRefusal, ledger_lock
 from ledger_lock import (
     LedgerLockTimeout,
     REQUEST_LOCK_WAIT,
     ledger_contended,
+    ledger_read,
     request_deadline,
 )
 from ledger_writer import NEEDS_WRITER, supported
@@ -87,6 +94,7 @@ LOCK_WARNING_SECONDS = 60
 API_READ_SLOTS = 16
 API_WRITE_SLOTS = 8
 API_TYPING_SLOTS = 4
+RULES_QUEUE_WAIT = 8
 TYPING_ROUTES = {
     "GET": re.compile(r"/api/(?:rules/match|drafts/[a-f0-9]{32})"),
     "POST": re.compile(r"/api/(?:add/interpret|drafts(?:/[a-f0-9]{32}/interpret)?)"),
@@ -340,7 +348,11 @@ def create_app(
         audit_signature,
         history_signature,
         ledger_signature,
+        TYPING_PATHS,
+        typing_signature,
+        typing_stamp,
     )
+    from store import read_json
 
     saves, data_refresh = SaveService(settings), DataRefresh(settings)
     rules_cache = ReadCache(settings.ledger, signature=ledger_signature)
@@ -349,7 +361,12 @@ def create_app(
         signature=lambda root: (history_signature(root), retention.history.head),
     )
     receipt_audit_cache = ReadCache(settings.ledger, signature=audit_signature)
-    rule_match_cache = ReadCache(settings.ledger)
+    rule_match_cache = ReadCache(settings.ledger, signature=typing_signature)
+    empty_typing = (
+        ([], {}, {"defaultCurrency": None}),
+        None,
+        dict(stamp=None, fresh=False),
+    )
     account_details_cache = ReadCache(settings.ledger)
     core_cache = ReadCache(settings.ledger)
     sqlite_reads = SqliteReads(settings.ledger)
@@ -362,6 +379,8 @@ def create_app(
     read_slots = asyncio.Semaphore(API_READ_SLOTS)
     write_slots = asyncio.Semaphore(API_WRITE_SLOTS)
     typing_slots = asyncio.Semaphore(API_TYPING_SLOTS)
+    rules_slot = asyncio.Semaphore(1)
+    rules_burst = {"readers": 0, "failures": 0}
 
     async def monitor_lock():
         nonlocal lock_seen_at
@@ -466,8 +485,58 @@ def create_app(
             headers={"Retry-After": str(REQUEST_LOCK_WAIT)},
         )
 
+    def rules_busy():
+        return JSONResponse(
+            {"detail": "Rules are busy. Try again shortly."}, status_code=503
+        )
+
+    async def read_rules(request, call_next, arrived):
+        nonlocal rules_burst
+        at = agent_clock() if agent_clock else datetime.now().astimezone()
+        if latest := rules_cache.hit(at.date().isoformat(), lambda _: True):
+            route_timing.cache_lookup(True)
+            request.state.rules_body = latest[2]
+            return await call_next(request)
+        request.state.rules_at = at
+        burst = rules_burst
+        burst["readers"] += 1
+        try:
+            try:
+                await asyncio.wait_for(
+                    rules_slot.acquire(), arrived + RULES_QUEUE_WAIT - time.monotonic()
+                )
+            except TimeoutError:
+                return rules_busy()
+            try:
+                if await request.is_disconnected():
+                    return Response(status_code=499)
+                if burst is not rules_burst:
+                    return rules_busy()
+                token = request_deadline.set(time.monotonic() + REQUEST_LOCK_WAIT)
+                try:
+                    response = await call_next(request)
+                except Exception:
+                    logging.getLogger(__name__).exception("Rules projection failed")
+                    response = rules_busy()
+                finally:
+                    request_deadline.reset(token)
+                burst["failures"] = (
+                    burst["failures"] + 1 if response.status_code >= 500 else 0
+                )
+                if burst["failures"] >= 2:
+                    rules_burst = {"readers": 0, "failures": 0}
+                    return rules_busy()
+                return response
+            finally:
+                rules_slot.release()
+        finally:
+            burst["readers"] -= 1
+            if not burst["readers"]:
+                burst["failures"] = 0
+
     @app.middleware("http")
     async def access(request: Request, call_next):
+        arrived = time.monotonic()
         if request.method == "POST":
             save_timing.request_started.set(time.perf_counter())
         # Accept both direct base-prefixed requests and Tailscale's stripped paths.
@@ -480,14 +549,10 @@ def create_app(
                 break
             decoded = further
         if "\\" in decoded or ".." in decoded.split("/") or "\x00" in decoded:
-            from fastapi.responses import JSONResponse
-
             return JSONResponse({"detail": "Invalid path"}, status_code=400)
         if base and (path == base or path.startswith(base + "/")):
             request.scope["path"] = path[len(base) :] or "/"
         if request.method not in ("GET", "HEAD", "OPTIONS"):
-            from fastapi.responses import JSONResponse
-
             if (
                 not settings.dev
                 and request.headers.get("tailscale-user-login")
@@ -521,23 +586,28 @@ def create_app(
             or endpoint.startswith("/api/data/")
         ):
             return await call_next(request)
+        match_route = request.method == "GET" and endpoint == "/api/rules/match"
         try:
-            live_sqlite = bool(sqlite_identity(settings.ledger))
+            live_sqlite = bool(
+                sqlite_identity(settings.ledger, transient_manifest=match_route)
+            )
             if live_sqlite != active_sqlite:
                 raise ValueError(
                     "The ledger format changed. Restart the dashboard server."
                 )
             if not active_sqlite:
-                read_manifest(settings.ledger)
+                read_manifest(settings.ledger, transient=match_route)
         except (ValueError, OSError) as exc:
-            if request.scope["path"] == "/api/add/interpret" and isinstance(
+            if endpoint == "/api/add/interpret" and isinstance(
                 exc, (json.JSONDecodeError, OSError)
             ):
-                # A hint may be blank during rollback; unsupported ledger
-                # formats still use the normal guard below.
                 return await call_next(request)
-            from fastapi.responses import JSONResponse
-
+            if (
+                isinstance(exc, ManifestReadError)
+                and not active_sqlite
+                and not (settings.ledger / SQLITE_DATABASE).exists()
+            ):
+                return JSONResponse(match_reply("", None, None, empty_typing))
             return JSONResponse({"detail": str(exc)}, status_code=409)
         reading = request.method in ("GET", "HEAD", "OPTIONS")
         if active_sqlite and not reading:
@@ -554,6 +624,8 @@ def create_app(
             ):
                 return JSONResponse({"detail": NEEDS_WRITER}, status_code=409)
         typing_route = TYPING_ROUTES.get(request.method)
+        if request.method == "GET" and endpoint == "/api/rules":
+            return await read_rules(request, call_next, arrived)
         if typing_route and typing_route.fullmatch(endpoint):
             # Autosave and hints wait independently of checked writes and polling.
             api_slots = typing_slots
@@ -679,32 +751,97 @@ def create_app(
         return [public(d, receipt_lines=lines) for d in values]
 
     @app.get("/api/rules")
-    def list_rules():
-        from rules_service import snapshot, today
+    def list_rules(request: Request):
+        if (body := getattr(request.state, "rules_body", None)) is not None:
+            return Response(body, media_type="application/json")
+        from rules_service import snapshot, snapshot_inputs, today
 
-        at = agent_clock() if agent_clock else datetime.now().astimezone()
+        at = request.state.rules_at
         clock = lambda: at
-        if active_sqlite:
-            with committed_reader() as reader:
-                return snapshot(reader, clock=clock)
-        return rules_cache.get(
-            lambda: snapshot(settings, clock=clock), key=today(clock)
-        )
+
+        def pin():
+            root = settings.ledger
+            with (
+                nullcontext() if active_sqlite else ledger_read(root),
+                committed_reader() as reader,
+            ):
+                revision = reader.ledger.name if active_sqlite else None
+                return revision or ledger_signature(root), (
+                    reader,
+                    typing_stamp(root, revision),
+                    read_manifest(reader.ledger)["defaultCurrency"],
+                    snapshot_inputs(reader),
+                )
+
+        def project(pinned):
+            reader, stamp, currency, inputs = pinned
+            return JSONResponse(
+                dict(
+                    snapshot(reader, clock=clock, inputs=inputs),
+                    stamp=stamp,
+                    defaultCurrency=currency,
+                )
+            ).body
+
+        body = rules_cache.snapshot(project, key=today(clock), pin=pin)[2]
+        return Response(body, media_type="application/json")
+
+    def typing_projection():
+        from recurring import match_index
+        from rules_service import read_match_inputs
+
+        root = settings.ledger
+
+        def pin():
+            forecast, accounts, manifest = TYPING_PATHS
+            with nullcontext() if active_sqlite else ledger_read(root, blocking=False):
+                stamp = rule_match_cache.signature(root)
+                if active_sqlite:
+                    from format3_store import connect
+
+                    _, documents = connect(root).snapshot(list(TYPING_PATHS))
+                    inputs = (
+                        documents[forecast],
+                        documents[accounts]["accounts"],
+                        documents[manifest],
+                    )
+                else:
+                    inputs = read_match_inputs(root)
+                if stamp != rule_match_cache.signature(root):
+                    raise BlockingIOError("Typing inputs changed during capture")
+            return stamp, inputs
+
+        def project(inputs):
+            return inputs, match_index(*inputs[:2])
+
+        try:
+            _, signature, (inputs, index) = rule_match_cache.snapshot(
+                project, pin=pin, blocking=False
+            )
+            return inputs, index, dict(stamp=typing_stamp(root, signature))
+        except (BlockingIOError, FileNotFoundError, json.JSONDecodeError):
+            latest = rule_match_cache.latest
+            if latest is not None:
+                _, signature, (inputs, index) = latest
+                return (
+                    inputs,
+                    index,
+                    dict(stamp=typing_stamp(root, signature), fresh=False),
+                )
+            return empty_typing
+
+    def match_reply(text, day, currency, projection):
+        from rules_service import match
+
+        inputs, index, authority = projection
+        return dict(match(text, day, currency, inputs=inputs, index=index), **authority)
 
     @app.get("/api/rules/match")
     def match_rules(
         text: str = "", today: str | None = None, currency: str | None = None
     ):
-        from rules_service import match, match_inputs
-
         try:
-            if active_sqlite:
-                with committed_reader() as reader:
-                    return match(
-                        reader, text, today, currency, inputs=match_inputs(reader)
-                    )
-            inputs = rule_match_cache.get(lambda: match_inputs(settings))
-            return match(settings, text, today, currency, inputs=inputs)
+            return match_reply(text, today, currency, typing_projection())
         except (ValueError, TypeError) as exc:
             raise HTTPException(422, str(exc)) from exc
 
@@ -758,20 +895,24 @@ def create_app(
         except (ValueError, TypeError, KeyError, ArithmeticError) as exc:
             raise HTTPException(409, error_detail(exc)) from exc
 
+    def rule_payment_files(draft, body, accepted):
+        from add_intake import validate_payment_files
+
+        if draft.get(accepted):
+            return None
+        if not body.get("stamp") or not body.get("version"):
+            raise ValueError("This page is out of date. Reload it to save.")
+        return validate_payment_files(settings, drafts, draft, body)
+
     @app.post("/api/drafts/{identity}/bill")
     def save_bill(identity: str, body: dict):
         from rules_service import queue_bill, AmountCheck
         from ledger_lock import ledger_lock
-        from add_intake import validate_payment_files
 
         with ledger_lock(settings.ledger), drafts.mutex:
             draft = get(identity)
             try:
-                attachments = (
-                    None
-                    if draft.get("bill_request")
-                    else validate_payment_files(settings, drafts, draft, body)
-                )
+                attachments = rule_payment_files(draft, body, "bill_request")
                 queue_bill(settings, drafts, draft, body, attachments=attachments)
             except AmountCheck as exc:
                 raise HTTPException(
@@ -786,16 +927,11 @@ def create_app(
     def usual_payment(identity: str, body: dict):
         from rules_service import queue_usual, AmountCheck
         from ledger_lock import ledger_lock
-        from add_intake import validate_payment_files
 
         with ledger_lock(settings.ledger), drafts.mutex:
             draft = get(identity)
             try:
-                attachments = (
-                    None
-                    if draft.get("usual_payment")
-                    else validate_payment_files(settings, drafts, draft, body)
-                )
+                attachments = rule_payment_files(draft, body, "usual_payment")
                 queue_usual(settings, drafts, draft, body, attachments=attachments)
             except AmountCheck as exc:
                 raise HTTPException(
@@ -1625,24 +1761,27 @@ def create_app(
             drafts.put(draft)
             return public(draft)
 
+    def atomic_words_documents(root):
+        return read_json(root / "data/accounts.json")["accounts"], read_manifest(root)
+
     @app.post("/api/add/interpret")
     def interpret_words(body: dict):
         from add_intake import word_statement
-        from store import read_json
 
         # These independently replaced documents are enough for a hint.
         # Saves validate the linked store under the ledger lock.
         try:
-            with (
-                committed_reader() as reader
-            ):  # Format 3: the committed export, never the frozen root files.
-                accounts = read_json(reader.ledger / "data/accounts.json")["accounts"]
-                locale = read_manifest(reader.ledger).get("locale", "en")
+            if active_sqlite:
+                (_, accounts, manifest), _, _ = typing_projection()
+            else:
+                accounts, manifest = atomic_words_documents(settings.ledger)
         except (OSError, ValueError, KeyError, TypeError):
             # Rollback may briefly restore an empty document. A typing hint can
             # be blank; the locked save still validates the complete store.
             return dict(kind="expense", account=None)
-        return word_statement(str(body.get("text", ""))[:100000], accounts, locale)
+        return word_statement(
+            str(body.get("text", ""))[:100000], accounts, manifest.get("locale", "en")
+        )
 
     async def intake_body(request):
         # Avoid validation errors echoing passwords into responses or diagnostics.
@@ -1660,19 +1799,34 @@ def create_app(
         from add_intake import interpret
 
         body = await intake_body(request)
-        with drafts.mutex:
-            draft = get(identity)
-            require(draft, "editing")
+
+        def preview():
             try:
-                return interpret(
-                    settings,
-                    drafts,
-                    {**draft, "text": str(body.get("text", draft["text"]))[:100000]},
-                    body.get("choices"),
-                    body.get("passwords"),
-                )
+                if active_sqlite:
+                    (_, accounts, manifest), _, authority = typing_projection()
+                    if authority.get("fresh") is False:
+                        with committed_reader() as reader:
+                            accounts, manifest = atomic_words_documents(reader.ledger)
+                else:
+                    accounts, manifest = atomic_words_documents(settings.ledger)
+                with drafts.mutex:
+                    draft = get(identity)
+                    require(draft, "editing")
+                    return interpret(
+                        settings,
+                        drafts,
+                        {
+                            **draft,
+                            "text": str(body.get("text", draft["text"]))[:100000],
+                        },
+                        body.get("choices"),
+                        body.get("passwords"),
+                        words_context=(accounts, manifest.get("locale", "en")),
+                    )
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from None
+
+        return await run_in_threadpool(preview)
 
     @app.post("/api/drafts/{identity}/continue")
     async def continue_add(identity: str, request: Request):

@@ -219,7 +219,7 @@ class ConfirmedBalanceTests(Fixture):
             ).json()
             response = client.post(
                 "/api/drafts/" + d["id"] + "/usual",
-                json=dict(rule_id=rule["id"], date="2026-10-30"),
+                json=dict(self.rule_card(client, rule["id"]), date="2026-10-30"),
             )
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.json()["refusal"]["kind"], "confirmed_balance")

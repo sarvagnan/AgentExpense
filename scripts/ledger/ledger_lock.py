@@ -102,6 +102,14 @@ def inherited_lock_fd(path: Path | None = None) -> int | None:
 
 
 @contextmanager
+def ledger_read(root: Path, *, blocking=True):
+    """Capture a consistent view while checked writers are excluded."""
+    with (root / ".lock").open("a+b") as handle:
+        acquire_flock(handle.fileno(), fcntl.LOCK_SH, blocking=blocking)
+        yield
+
+
+@contextmanager
 def ledger_lock(root: Path, *, blocking=True):
     path = root / ".lock"
     fd = inherited_lock_fd(path)

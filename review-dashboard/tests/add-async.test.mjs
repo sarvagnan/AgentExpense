@@ -1,8 +1,9 @@
 import "./test-isolation.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { deferred, hookHarness } from "./hook-harness.mjs";
+import { deferred, hookHarness, stubImports } from "./hook-harness.mjs";
 import * as recurring from "../scripts/recurring-ui.mjs";
+import ruleCardRefusals from "../server/tests/fixtures/rule-card-refusals.json" with { type: "json" };
 
 const id = "a".repeat(32),
   file = {
@@ -79,7 +80,7 @@ function composerFixture(overrides = {}) {
     "./use-drafts": { draftsChanged() {} },
     ...overrides.dependencies,
   };
-  const h = hookHarness("../app/live/composer.ts", dependencies);
+  const h = hookHarness("../app/live/composer.ts", dependencies, overrides.globals);
   let active = true;
   h.render((m) => m.useComposer(active));
   return {
@@ -644,41 +645,64 @@ test("Held recovery is invalidated by discard and cannot replace a new input", a
   }
 });
 
-test("Rule guesses wait 180ms, cancel obsolete matches, and retain authoritative choices during a refresh", async () => {
+test("Rule guesses wait 180ms, cancel obsolete matches, and retry stale choices after a refresh", async () => {
   const rule = { id: "rent", description: "Birch rent", amount: "fixed" },
-    result = { matches: [{ id: "rent" }], rule_id: "rent", pick_list: false },
+    result = { matches: [{ id: "rent" }], rule_id: "rent", pick_list: false, stamp: "v1" },
+    ledger = { locale: "en-US", defaultCurrency: "INR" },
     requests = [];
+  let rules = [rule],
+    stamp = "v1",
+    currency = "INR",
+    day = "2026-11-02",
+    refreshes = 0;
+  const refresh = async () => {
+    refreshes++;
+    return stamp;
+  };
+  const saved = [];
   const composer = {
-    form: { text: "Birch rent", declined_rules: [] },
+    form: { text: "Birch rent", declined_rules: [], edits: {} },
+    ruleSaveRefusals: 0,
     built: { fields: {} },
     draft: null,
     pending: [],
     interpretation: { busy: false, value: null },
     update() {},
-    save() {},
+    save: (body) => saved.push(body),
     setUsualCard() {},
   };
-  const element = (type, props) => ({ type, props });
-  const h = hookHarness("../app/live/rule-guess.tsx", {
-    "./add-intake": {},
-    "../data": { dashboard: { meta: { ledger: { locale: "en-US" }, accounts: {} } } },
-    "../date-time": { localDate: () => "2026-11-02" },
-    "../ui": {},
-    "../rules": {},
-    "./builder": { mentionsPoints: () => false },
-    "../../scripts/recurring-ui.mjs": { matchRules: () => result },
-    "./rules-api": {
-      useRules: () => ({ data: { rules: [rule] }, ready: true }),
-      rulesApi: {
-        match: (text, signal) => {
+  const element = (type, props, key) => ({ type, props, key });
+  const rulesFile = "../app/live/rules-api.ts";
+  const rulesClient = hookHarness(
+    rulesFile,
+    {
+      ...stubImports(rulesFile),
+      "./api": {
+        request: (path, { signal }) => {
+          const url = new URL(path, "http://fixture.invalid/expenses/api/");
+          const { text, currency: requestedCurrency } = Object.fromEntries(url.searchParams);
           const hold = deferred();
-          requests.push({ text, signal, ...hold });
+          requests.push({ text, currency: requestedCurrency, url, signal, ...hold });
           signal.addEventListener("abort", () =>
             hold.reject(new DOMException("cancelled", "AbortError")),
           );
           return hold.promise;
         },
       },
+    },
+    { URLSearchParams },
+  );
+  const h = hookHarness("../app/live/rule-guess.tsx", {
+    "./add-intake": {},
+    "../data": { dashboard: { meta: { ledger, accounts: {} } } },
+    "../date-time": { localDate: () => day },
+    "../ui": {},
+    "../rules": {},
+    "./builder": { mentionsPoints: () => false },
+    "../../scripts/recurring-ui.mjs": { matchRules: () => result },
+    "./rules-api": {
+      useRules: () => ({ data: { rules, stamp, defaultCurrency: currency }, ready: true, refresh }),
+      rulesApi: rulesClient.exports.rulesApi,
     },
     "react/jsx-runtime": { jsx: element, jsxs: element, Fragment: "fragment" },
   });
@@ -708,11 +732,92 @@ test("Rule guesses wait 180ms, cancel obsolete matches, and retain authoritative
     requests[1].resolve(result);
     await h.settle();
     assert.equal(choice(h.current).props.disabled, false);
+    rules = [{ ...rule }];
+    render();
+    assert.equal(
+      choice(h.current).props.disabled,
+      false,
+      "An identical Rules refresh keeps authority",
+    );
+    await h.advance(180);
+    assert.equal(requests.length, 2);
+    composer.form.edits.currency = "USD";
+    render();
+    assert.equal(
+      choice(h.current).props.disabled,
+      true,
+      "The old currency cannot authorize a save",
+    );
+    await h.advance(180);
+    assert.equal(requests[2].currency, "USD");
+    requests[2].resolve({ ...result, stamp: "v2" });
+    await h.settle();
+    assert.equal(choice(h.current).props.disabled, true, "A v2 match cannot authorize a v1 card");
+    assert.equal(refreshes, 1);
+    assert.equal(requests.length, 4);
+    stamp = "v2";
+    currency = "USD";
+    composer.form.edits.currency = "";
+    rules = [{ ...rule, description: "Birch rent revised" }];
+    render();
+    assert.equal(choice(h.current).props.rule.description, "Birch rent revised");
+    assert.equal(
+      choice(h.current).props.disabled,
+      false,
+      "The v2 match authorizes the v2 Rules snapshot",
+    );
+    await h.advance(180);
+    assert.equal(ledger.defaultCurrency, "INR");
+    assert.equal(choice(h.current).props.currency, "USD");
+    assert.equal(requests[4].currency, "USD", "Rules can publish USD before dashboard data");
+    requests[4].resolve({ ...result, stamp });
+    await h.settle();
+    const yesterday = choice(h.current).props.onAdd;
+    day = "2026-11-03";
+    render();
+    assert.equal(choice(h.current).props.disabled, true, "Midnight invalidates the match");
+    yesterday({ rule_id: "rent" });
+    assert.deepEqual(saved, [], "A submission from yesterday's render cannot save");
+    await h.advance(180);
+    assert.equal(
+      requests[5].url.searchParams.get("today"),
+      day,
+      "The match URL carries the new browser day",
+    );
+    requests[5].resolve({ ...result, stamp });
+    await h.settle();
+    assert.equal(choice(h.current).props.disabled, false);
+    const previousChoice = choice(h.current).key;
+    composer.ruleSaveRefusals++;
+    render();
+    assert.equal(choice(h.current).props.disabled, true, "A refused save needs a new match");
+    assert.notEqual(choice(h.current).key, previousChoice, "Reconsider the previous choice");
+    await h.advance(180);
+    requests[6].resolve({ ...result, stamp, fresh: false });
+    await h.settle();
+    for (const [attempt, interval] of [400, 400, 400, 400, 400, 3000, 3000].entries()) {
+      const count = requests.length;
+      rules = [...rules];
+      render();
+      await h.advance(interval - 1);
+      assert.equal(requests.length, count);
+      await h.advance(1);
+      assert.equal(requests.length, count + 1, `A stale match retries after ${interval} ms`);
+      assert.equal(requests.at(-1).text, composer.form.text);
+      if (attempt === 5) requests.at(-1).reject(Error("Connection interrupted"));
+      else requests.at(-1).resolve({ ...result, stamp, fresh: false });
+      await h.settle();
+    }
+    await h.advance(3000);
+    requests.at(-1).resolve({ ...result, stamp });
+    await h.settle();
+    assert.equal(choice(h.current).props.disabled, false);
     composer.form.declined_rules = ["rent"];
     render();
     assert.equal(h.current, null, "Not this stays dismissed after an authoritative response");
   } finally {
     h.close();
+    rulesClient.close();
   }
 });
 
@@ -720,7 +825,8 @@ test("Rule guesses wait 180ms, cancel obsolete matches, and retain authoritative
 // a match that ignores the signal stands in for that order (carry-over from terra.patch).
 test("A rule match answered after its request was aborted cannot replace the newer match", async () => {
   const rule = { id: "rent", description: "Birch rent", amount: "fixed" },
-    result = { matches: [{ id: "rent" }], rule_id: "rent", pick_list: false },
+    rules = [rule],
+    result = { matches: [{ id: "rent" }], rule_id: "rent", pick_list: false, stamp: "v1" },
     requests = [];
   let composer = {
     form: { text: "Birch rent", declined_rules: [] },
@@ -742,9 +848,9 @@ test("A rule match answered after its request was aborted cannot replace the new
     "./builder": { mentionsPoints: () => false },
     "../../scripts/recurring-ui.mjs": { matchRules: () => result },
     "./rules-api": {
-      useRules: () => ({ data: { rules: [rule] }, ready: true }),
+      useRules: () => ({ data: { rules, stamp: "v1" }, ready: true }),
       rulesApi: {
-        match: (text, signal) => {
+        match: (text, _currency, _day, signal) => {
           const hold = deferred();
           requests.push({ text, signal, ...hold });
           return hold.promise;
@@ -821,6 +927,7 @@ test("Usual payment keeps the native payer and amount choice through a rule refr
     rule,
     match,
     text: "Fable support 16 EUR",
+    currency: "EUR",
     onAdd: (body) => sent.push(body),
     onDecline() {},
   };
@@ -1443,6 +1550,117 @@ test("An autosave resumed after usual Retry must not put next-expense words on t
     h.close();
   }
 });
+
+test("Server rule-card refusal wording and client handling agree", () => {
+  const apiFile = "../app/live/api.ts";
+  const api = hookHarness(apiFile, stubImports(apiFile));
+  try {
+    for (const [kind, detail] of Object.entries(ruleCardRefusals)) {
+      const message = api.exports.errorMessage(409, { detail });
+      assert.equal(new api.exports.ApiError(409, message).retryable, false, kind);
+      assert.equal(api.exports.staleRuleCard(message), kind !== "outdated", kind);
+    }
+  } finally {
+    api.close();
+  }
+});
+
+for (const after503 of [false, true]) {
+  const step = after503 ? "Visible Retry after a 503" : "The first usual payment submission";
+  test(`${step} recovers when the rule has changed`, async () => {
+    let refreshes = 0,
+      beforeRefusal;
+    const requests = [],
+      rejection = after503 ? 2 : 1,
+      events = new EventTarget();
+    const direct = hookHarness(
+      "../app/live/direct-writes.ts",
+      {},
+      {
+        window: events,
+        Error,
+        location: { pathname: "/expenses/add/", search: "" },
+      },
+    );
+    const apiFile = "../app/live/api.ts";
+    const api = hookHarness(
+      apiFile,
+      { ...stubImports(apiFile), "./direct-writes": direct.exports },
+      {
+        window: events,
+        fetch: async (url, options) => {
+          requests.push({ url, body: options.body });
+          if (after503 && requests.length === 1)
+            return Response.json({ detail: "Rules are busy." }, { status: 503 });
+          if (requests.length === rejection) {
+            beforeRefusal = refreshes;
+            return Response.json({ detail: ruleCardRefusals.changed }, { status: 409 });
+          }
+          return Response.json({ state: "added", result: {} });
+        },
+      },
+    );
+    const f = composerFixture({
+      globals: { window: events },
+      dependencies: { "./use-drafts": { draftsChanged: () => refreshes++ } },
+      transport: {
+        ApiError: api.exports.ApiError,
+        staleRuleCard: api.exports.staleRuleCard,
+        request: api.exports.request,
+      },
+    });
+    const feedbackFile = "../app/live/pending-actions.tsx";
+    const element = (type, props) => ({ type, props });
+    const feedback = hookHarness(feedbackFile, {
+      ...stubImports(feedbackFile),
+      "./direct-writes": direct.exports,
+      "react/jsx-runtime": { jsx: element, jsxs: element },
+    });
+    const { h } = f;
+    const retryButton = () => {
+      const slot = feedback.render((m) =>
+        m.ActionFeedback({ scope: "entry", path: h.current.directPath }),
+      ).props.children;
+      return slot
+        ?.type(slot.props)
+        .props.children.find(
+          (child) => child?.type === "button" && child.props.children === "Retry",
+        );
+    };
+    try {
+      await h.settle();
+      f.type("Birch rent");
+      await h.advance(350);
+      const body = { rule_id: "rent", date: "2026-11-02", stamp: "old", version: "v1" };
+      assert.equal(await h.current.save(body), false);
+      await h.settle();
+      if (after503) {
+        assert.equal(h.current.ruleSaveRefusals, 0);
+        const button = retryButton();
+        assert.ok(button, "The transient failure exposes Retry");
+        await button.props.onClick();
+        await h.settle();
+        assert.deepEqual(requests[1], requests[0], "The visible Retry sends the original request");
+      }
+      assert.equal(h.current.form.text, "Birch rent");
+      assert.equal(h.current.form.id, id);
+      assert.equal(h.current.ruleSaveRefusals, 1, "The owning composer invalidates its choice");
+      assert.match(h.current.error, /This rule changed/);
+      assert.equal(refreshes, beforeRefusal + 1, "The refusal refreshes Rules");
+      assert.equal(retryButton(), undefined, "The stale request loses its Retry button");
+      await h.current.retrySave();
+      assert.equal(requests.length, rejection, "Retry cannot resubmit the refused payload");
+      assert.equal(await h.current.save({ ...body, stamp: "current", version: "v2" }), true);
+      assert.equal(requests[rejection].url, requests[0].url);
+      assert.equal(JSON.parse(requests[rejection].body).stamp, "current");
+    } finally {
+      h.close();
+      feedback.close();
+      api.close();
+      direct.close();
+    }
+  });
+}
 
 for (const completion of ["before", "after"])
   test(`A usual bill Retry must not autosave its frozen payment or retain a Queue error (${completion} completion)`, async () => {

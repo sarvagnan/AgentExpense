@@ -1745,6 +1745,10 @@ html {
   font: var(--text-callout);
   margin: 4px 0 0;
 }
+/* A match refresh must leave the receipt actions below the card in place. */
+.rule-guess .rule-match-status {
+  min-block-size: 1lh;
+}
 /* A one-word match is a quiet suggestion: no raised card and no primary action. */
 .rule-guess.rule-suggestion {
   padding: 12px 14px;

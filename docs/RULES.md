@@ -62,12 +62,16 @@ Set `EXPENSES_CORE=0` to run the Python implementation.
 
 | Method/path | Contract |
 | --- | --- |
-| GET `/api/rules` | `rules`, `suggestions`, `history`; each rule includes lifecycle, `version`, `last_payment`, `next_due`, `rule_status`, latest outstanding `review`. Status is on-track, due, overdue, stale, paused, ended or removed. |
-| GET `/api/rules/match?text=…&today=YYYY-MM-DD&currency=EUR` | Ranked `matches`, `pick_list`, unambiguous `rule_id` or null. A description/category name word is mandatory; date words are excluded from amount ranking. The page supplies local today and currency; browserless defaults use the server date and ledger default currency. |
+| GET `/api/rules` | `rules`, `suggestions`, `history`, the matching-input `stamp` and its pinned `defaultCurrency`. Each rule includes lifecycle, `version`, `last_payment`, `next_due`, `rule_status`, latest outstanding `review`. Status is on-track, due, overdue, stale, paused, ended or removed. |
+| GET `/api/rules/match?text=…&today=YYYY-MM-DD&currency=EUR` | Ranked `matches`, `pick_list`, unambiguous `rule_id` or null, and the matching-input `stamp`. Fallbacks carry `fresh: false`. A description/category name word is mandatory; date words are excluded from amount ranking. The page supplies local today and currency; browserless defaults use the server date and ledger default currency. |
 | GET `/api/rules/from-entry/{entry-id}` | Complete owner-rule proposal and `entry_id`; no write. |
-| POST `/api/drafts/{draft-id}/usual` | `rule_id`, optional `version`, `date`, positive decimal-string `amount`, `update_rule`, `account`, `remember_account`, `another_anyway`, `client_time`, `client_zone`. Returns the queued draft; poll the existing draft endpoint for completion. |
+| POST `/api/drafts/{draft-id}/usual` | Requires `rule_id`, `version` and `stamp`. Also accepts `date`, positive decimal-string `amount`, `update_rule`, `account`, `remember_account`, `another_anyway`, `client_time`, `client_zone`. Returns the queued draft. Poll the existing draft endpoint for completion. |
 | POST `/api/drafts/{draft-id}/answer` | For a rule question, sends the displayed choice as `answer` and `rule_question.id` as `rule_choice`. An identical retry returns the draft. |
 | POST `/api/rules/operations/{32-hex-operation-id}` | Operation body below. Identical retry returns `replayed: true`; a changed payload with the same ID is refused. |
+
+Add as usual and Save bill send the matching-input `stamp` and rule `version`
+from the card. Both checked routes refuse missing or stale values with HTTP 409
+and keep the draft. An identical accepted request can still replay.
 
 A usual payment keeps the original draft FIFO position. New drafts use the local
 save date unless `date` is supplied. The rule is frozen by hash and rechecked under
@@ -232,7 +236,8 @@ The Node forecast expands the same dates. A clamped multi-month cadence uses
 unbounded calendar phases when needed to keep all main dates after the bill. Even a pay-by date after the following
 occurrence does not consume that following estimate.
 
-`POST /api/drafts/{id}/bill` accepts `rule_id`, `amount`, optional `date` (received),
+`POST /api/drafts/{id}/bill` requires `rule_id`, `version`, `stamp` and `amount`.
+It accepts an optional `date` (received),
 `pay_by`, `amount_anyway`, `client_time` and `client_zone`. The draft ID is the
 operation ID. Its files use ordinary evidence filing/compression. The FIFO runs
 `operate`, the ledger lock, rollback journal, strict checks and `make commit`.

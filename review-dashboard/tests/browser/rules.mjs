@@ -2,7 +2,7 @@ import { runInvestmentRules } from "./investment-rules.mjs";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { gone } from "./held.mjs";
+import { gone, hold } from "./held.mjs";
 
 export async function openLiveRules({ page, base, expect }) {
   // Exercise Forecast navigation with the existing live connection, rather than
@@ -99,7 +99,7 @@ async function checkRules({
   quiesce,
   resetDrafts,
 }) {
-  await page.clock.setFixedTime(new Date("2026-11-02T12:00:00Z"));
+  await page.clock.install({ time: new Date("2026-11-02T12:00:00Z") });
   const submitted = new Set();
   const get = async (path) => {
     const response = await fetch(base + "api/" + path);
@@ -167,7 +167,77 @@ async function checkRules({
   const countPath = join(stage.root, "fake.count");
   const fakeCount = async () => readFile(countPath, "utf8").catch(() => "0");
   const beforeFake = await fakeCount();
-  await type("Birch rent 100 " + seed.currency);
+  const typedUsual = "Birch rent 100 " + seed.currency;
+  const matchPath = "**/api/rules/match?*";
+  const sameText = (_, response) => new URL(response.url()).searchParams.get("text") === typedUsual;
+  const addUsual = () => guess().getByRole("button", { name: "Add as usual", exact: true });
+  await type(typedUsual);
+  await expect(addUsual()).toBeEnabled();
+  const rename = async (description) => {
+    const operation = crypto.randomUUID().replaceAll("-", "");
+    const response = await fetch(base + "api/rules/operations/" + operation, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "edited", rule_id: seed.rules[0].id, rule: { description } }),
+    });
+    assert.ok(response.ok, await response.text());
+    await page.evaluate(() => window.dispatchEvent(new Event("drafts-changed")));
+  };
+  const replacement = await hold(page, matchPath, {
+    accept: (body, response) =>
+      sameText(body, response) &&
+      JSON.parse(body.toString()).matches[0]?.description === "Birch rent revised",
+    limit: 5000,
+  });
+  try {
+    await rename("Birch rent revised");
+    await replacement.ready;
+    await expect(words()).toHaveValue(typedUsual);
+    await expect(
+      guess().getByRole("heading", { name: "Birch rent revised", exact: true }),
+    ).toBeVisible();
+    await expect(addUsual()).toBeDisabled();
+    await replacement.release();
+    await expect(addUsual()).toBeEnabled();
+  } finally {
+    await replacement.release();
+    await rename("Birch rent");
+  }
+  await expect(guess().getByRole("heading", { name: "Birch rent", exact: true })).toBeVisible();
+  await expect(addUsual()).toBeEnabled();
+  record("A refreshed Rules card waits for the replacement match for the same text");
+  await words().fill("");
+  await expect(guess()).toHaveCount(0);
+  // Routes run in reverse registration order. Hold the first response as stale,
+  // then hold the retry until the disabled card has been checked. The hook test
+  // measures the exact 399/400 ms boundary with a single scheduler.
+  const retry = await hold(page, matchPath, { accept: sameText, repeat: true, limit: 15000 });
+  const stale = await hold(page, matchPath, {
+    accept: sameText,
+    limit: 15000,
+    transform: (body) => {
+      const result = JSON.parse(body.toString());
+      result.fresh = false;
+      result.matches[0].matched_words = ["earlier match"];
+      return JSON.stringify(result);
+    },
+  });
+  try {
+    await words().fill(typedUsual);
+    await stale.ready;
+    await stale.release();
+    await expect(guess()).toContainText("Matched ‘earlier match’");
+    await expect(guess()).toContainText("Suggestions are catching up.");
+    await expect(addUsual()).toBeDisabled();
+    await retry.ready;
+    await expect(words()).toHaveValue(typedUsual);
+    await expect(addUsual()).toBeDisabled();
+  } finally {
+    await stale.release();
+    await retry.release();
+  }
+  await expect(addUsual()).toBeEnabled();
+  record("A stale match retries and enables Add as usual without typing");
   await expect(guess()).toContainText("Matched ‘birch’, ‘rent’");
   await expect(guess()).toContainText(new RegExp("100"));
   // A fixed card: Add as usual is the only primary action, and the bar says what to do (grade B-2 N1).

@@ -1,10 +1,29 @@
 """Single-flight snapshots of ledger reads, scoped to one app and endpoint."""
 
+from hashlib import sha256
 from threading import Lock
 
 import ledger_lock
 from route_timing import cache_lookup
 from store import activated, file_signature, store_signature
+
+TYPING_PATHS = ("data/forecast.json", "data/accounts.json", "ledger.json")
+
+
+def typing_signature(root):
+    return file_signature(root / path for path in TYPING_PATHS)
+
+
+def typing_stamp(root, signature=None):
+    if signature is None:
+        signature = (
+            revision_signature(root) if activated(root) else typing_signature(root)
+        )
+    return (
+        signature
+        if isinstance(signature, str)
+        else sha256(repr(signature).encode()).hexdigest()
+    )
 
 
 def audit_signature(root):
@@ -53,7 +72,9 @@ class ReadCache:
     def get(self, build, *, key=None, usable=lambda value: True, blocking=True):
         return self.snapshot(build, key=key, usable=usable, blocking=blocking)[2]
 
-    def snapshot(self, build, *, key=None, usable=lambda value: True, blocking=True):
+    def snapshot(
+        self, build, *, key=None, usable=lambda value: True, blocking=True, pin=None
+    ):
         if latest := self.hit(key, usable):
             cache_lookup(True)
             return latest
@@ -74,10 +95,17 @@ class ReadCache:
                 cache_lookup(True)
                 return latest
             cache_lookup(False)
-            with ledger_lock.ledger_lock(self.root, blocking=blocking):
-                stamp = self.signature(self.root)
-                result = build()
-                latest = self.latest = key, stamp, result
-                return latest
+            if pin is None:
+                with ledger_lock.ledger_lock(self.root, blocking=blocking):
+                    stamp = self.signature(self.root)
+                    result = build()
+                    self.latest = key, stamp, result
+            else:
+                # The caller captures the inputs and their stamp together so
+                # expensive projection work can run after releasing the lease.
+                stamp, inputs = pin()
+                result = build(inputs)
+                self.latest = key, stamp, result
+            return key, stamp, result
         finally:
             self.rebuild.release()

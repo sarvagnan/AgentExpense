@@ -1,7 +1,7 @@
 import { useWriteOwner } from "./pending-actions";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { dashboard, fetchGzipJson, reloadData } from "../data";
-import { clientTime, localDate } from "../date-time";
+import { fetchGzipJson, reloadData } from "../data";
+import { clientTime } from "../date-time";
 import { request } from "./api";
 import { draftsChanged } from "./use-drafts";
 export type RulePosting = {
@@ -62,20 +62,24 @@ export type MatchResult = {
   suggestions?: RuleMatch[];
   pick_list: boolean;
   rule_id: string | null;
+  stamp?: string | null;
+  fresh?: false;
 };
 export type RuleData = {
+  stamp?: string;
+  defaultCurrency?: string;
   rules: Rule[];
   suggestions: { rule: Rule; reason: string; automatic?: boolean }[];
 };
 export const rulesApi = {
   list: (signal?: AbortSignal) => request<RuleData>("rules", { signal }),
-  match: (text: string, signal?: AbortSignal) =>
+  match: (text: string, currency: string, today: string, signal?: AbortSignal) =>
     request<MatchResult>(
       "rules/match?" +
         new URLSearchParams({
           text,
-          today: localDate(),
-          currency: dashboard.meta.ledger.defaultCurrency,
+          today,
+          currency,
         }),
       { signal },
     ),
@@ -99,6 +103,7 @@ export function useRules(online: boolean | null) {
       setData(value);
       setError("");
       setReady(true);
+      return value.stamp;
     } catch (e) {
       if (connection.current === live && run === live.started) {
         setError((e as Error).message);
@@ -140,7 +145,7 @@ export function useRules(online: boolean | null) {
 }
 /** Preserve operation identity after an uncertain response; a changed payload gets a new identity. */
 export function useRuleOperation(
-  onSaved?: () => void | Promise<void>,
+  onSaved?: () => void | Promise<unknown>,
   resource = "page",
   resume = true,
 ) {

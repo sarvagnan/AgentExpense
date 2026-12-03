@@ -9,7 +9,6 @@ from pathlib import Path
 import shutil
 import sys
 from tempfile import TemporaryDirectory
-from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -32,7 +31,7 @@ from core_projections import PythonProjections
 from generate_large import DEFAULT_ENTRIES, main as generate_large
 from ledger_manifest import read_manifest
 from lookups import LookupStore
-from rules_service import match_inputs
+from rules_service import read_match_inputs
 
 
 def rust_module():
@@ -254,9 +253,7 @@ class StoreParityTests(unittest.TestCase):
             with self.subTest(ledger=root.name):
                 python, rust = self.reference[root], self.snapshots[root]
                 self.assertEqual(rust.rule_list(), python.rule_list())
-                self.assertEqual(
-                    rust.match_inputs(), match_inputs(SimpleNamespace(ledger=root))
-                )
+                self.assertEqual(rust.match_inputs(), read_match_inputs(root))
 
     def test_balance_for_every_posting_set_and_exact_edges(self):
         def check(postings):

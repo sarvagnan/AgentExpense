@@ -179,6 +179,12 @@ export type CorrectionResult = {
 };
 export const apiUrl = (path: string, base = import.meta.env.BASE_URL) =>
   `${base.replace(/\/?$/, "/")}api/${path.replace(/^\//, "")}`;
+const staleRuleCardMessages = new Set([
+  "This rule changed. Check the suggestion again.",
+  "Choose an active rule that has not been declined",
+  "Choose an active varying rule without a saved bill",
+]);
+export const staleRuleCard = (message: string) => staleRuleCardMessages.has(message);
 export class ApiError extends Error {
   readonly status: number;
   readonly refusal?: BalanceRefusal;
@@ -196,6 +202,11 @@ export class ApiError extends Error {
     )?.detail;
     this.refusal = detail?.kind === "confirmed_balance" ? detail : undefined;
     if (detail?.kind === "receipt_edit_required") this.retryable = false;
+    if (
+      status === 409 &&
+      (staleRuleCard(message) || message === "This page is out of date. Reload it to save.")
+    )
+      this.retryable = false;
     if (detail?.kind === "receipt_passwords_needed") this.receiptPasswordsNeeded = detail.file_ids;
     this.status = status;
     this.name = "ApiError";

@@ -110,6 +110,27 @@ class AddIntake(Fixture):
                 self.assertEqual(response.json()["kind"], "statement")
 
     @format2_only("r6-statements")
+    def test_statement_attachment_uses_accounts_with_a_cold_cache_during_a_writer(self):
+        from ledger_lock import ledger_lock
+
+        with self.client(worker=False) as client, ThreadPoolExecutor(1) as pool:
+            identity, _ = self.attach(
+                client,
+                "Read everyday statement for October",
+                [
+                    (
+                        "Document.pdf",
+                        statement_pdf("Fictional export"),
+                        "application/pdf",
+                    )
+                ],
+            )
+            with ledger_lock(self.ledger):
+                preview = pool.submit(self.interpretation, client, identity).result(5)
+            self.assertEqual(preview["files"][0]["kind"], "statement")
+            self.assertEqual(preview["files"][0]["account"], self.bank)
+
+    @format2_only("r6-statements")
     def test_csv_recognition_and_continue_are_separate_and_idempotent(self):
         with self.client(worker=False) as client:
             identity, files = self.attach(
@@ -326,7 +347,7 @@ class AddIntake(Fixture):
                     draft_path = f"/api/drafts/{identity}"
                     path = f"{draft_path}/{route}"
                     body = dict(
-                        rule_id=rule["id"],
+                        **self.rule_card(client, rule["id"]),
                         date=rule["date"],
                         amount="100.00",
                         file_kinds={fid: "receipt"},
@@ -374,7 +395,7 @@ class AddIntake(Fixture):
         identity, [file] = self.attach(client, "Lunch 12", [receipt])
         url = f"/api/drafts/{identity}"
         body = dict(
-            rule_id=rule["id"],
+            **self.rule_card(client, rule["id"]),
             date=rule["date"],
             amount="100.00",
             file_kinds={file["id"]: "receipt"},
@@ -503,7 +524,7 @@ class AddIntake(Fixture):
                         accepted = client.post(
                             f"/api/drafts/{identity}/{route}",
                             json=dict(
-                                rule_id=rule["id"],
+                                **self.rule_card(client, rule["id"]),
                                 date=rule["date"],
                                 amount="100.00",
                                 file_kinds={file["id"]: "receipt"},
@@ -536,7 +557,7 @@ class AddIntake(Fixture):
                     )
                     path = f"/api/drafts/{identity}"
                     body = dict(
-                        rule_id=rule["id"],
+                        **self.rule_card(client, rule["id"]),
                         date=rule["date"],
                         amount="100.00",
                         file_kinds={receipt["id"]: "receipt"},
@@ -621,7 +642,7 @@ class AddIntake(Fixture):
                         result = client.post(
                             f"{path}/{route}",
                             json=dict(
-                                rule_id=rule["id"],
+                                **self.rule_card(client, rule["id"]),
                                 date=rule["date"],
                                 amount="100.00",
                                 file_kinds={fid: "receipt"},

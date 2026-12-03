@@ -26,8 +26,13 @@ that fails and keep its output.
 
 ### Fixed
 
+- Rules reuse the schedule, history and suggestions until the ledger or local date changes. Usual-payment hints and draft interpretation read only the small documents they need.
 - Review shows why an entry is pending, prefills its saved details, and supports individual decisions and bulk decisions for ordinary pending entries.
 - Statement Apply confirms fully categorized pending matches with a clear pairing and consistent foreign amounts. Receipt waits and entries matched on an earlier bank statement stay pending. The result links to confirmed entries and explains which matches stayed pending.
+
+### Upgrade notes
+
+1. Reload any dashboard tabs left open during the update before saving a usual payment or bill. Drafts are kept.
 
 ## [0.2.11] - 2026-12-02
 

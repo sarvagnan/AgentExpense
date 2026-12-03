@@ -190,7 +190,8 @@ test("Usual payment waits for file interpretation before enabling its moving act
     },
   ).outputText;
   const rule = { id: "fictional-rule", description: "Fictional usual payment" },
-    result = { matches: [{ id: rule.id }], rule_id: rule.id, pick_list: false };
+    rules = [rule],
+    result = { matches: [{ id: rule.id }], rule_id: rule.id, pick_list: false, stamp: "v1" };
   const composer = {
     form: { text: "Fictional usual payment", declined_rules: [] },
     built: { fields: {} },
@@ -227,19 +228,22 @@ test("Usual payment waits for file interpretation before enabling its moving act
           useMemo: (fn) => fn(),
           useEffect() {},
           useState: (initial) => [
-            initial === null ? { text: composer.form.text, result } : initial,
+            initial === null
+              ? { text: composer.form.text, currency: "INR", day: "", result }
+              : initial,
             () => {},
           ],
         };
       if (name === "react/jsx-runtime")
         return { jsx: element, jsxs: element, Fragment: "fragment" };
-      if (name === "../data") return { dashboard: { meta: { accounts: {}, ledger: {} } } };
+      if (name === "../data")
+        return { dashboard: { meta: { accounts: {}, ledger: { defaultCurrency: "INR" } } } };
       if (name === "../date-time") return { localDate: () => "" };
       if (name === "./builder") return { mentionsPoints: () => false };
       if (name === "./add-intake") return intake;
       if (name === "../../scripts/recurring-ui.mjs") return { matchRules: () => result };
       if (name === "./rules-api")
-        return { useRules: () => ({ data: { rules: [rule] }, ready: true }) };
+        return { useRules: () => ({ data: { rules, stamp: "v1" }, ready: true }) };
       return {};
     },
   });

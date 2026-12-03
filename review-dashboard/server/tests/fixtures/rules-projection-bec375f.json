@@ -1,0 +1,19 @@
+{
+  "rules": {
+    "rules": [
+      {"id": "f000000000000001", "date": "2026-11-15", "status": "confirmed", "description": "Willow club", "schedule": {"every": "month", "from": "2026-11-15", "interval": 1, "anchor-day": null}, "amount": "fixed", "lifecycle": "active", "origin": {"kind": "owner", "words": null, "entry-ids": [], "came-back": false}, "created": null, "removal": null, "bill": null, "evidence": [], "references": null, "classification": null, "original-amount": null, "reimbursement": null, "excluded-from-estimate": null, "notes": [], "postings": [{"account": "Expenses:Food", "amount": "100.00", "commodity": "INR", "cost": null, "assert": null, "notes": []}, {"account": "Assets:Cash", "amount": "-100.00", "commodity": "INR", "cost": null, "assert": null, "notes": []}], "version": "9ca35795307fe2f77e83c3b6830552308cad331b48665e7e331957869f4964dc", "last_payment": null, "next_due": "2026-11-15", "payments": [], "rule_status": "due", "review": null, "review_state": "waiting"}
+    ],
+    "suggestions": [
+      {"rule": {"id": "generated", "date": "2026-11-22", "status": "confirmed", "description": "Reed workshop", "schedule": {"every": "month", "from": "2026-11-22", "interval": 1, "anchor-day": 22}, "amount": "fixed", "lifecycle": "active", "origin": {"kind": "monthly-history", "words": null, "entry-ids": ["0000000000000001", "0000000000000002"], "came-back": false}, "created": "2026-11-15", "removal": null, "bill": null, "evidence": [], "references": null, "classification": null, "original-amount": null, "reimbursement": null, "excluded-from-estimate": null, "notes": [], "postings": [{"account": "Expenses:Reed Workshop", "amount": "12.00", "commodity": "INR", "cost": null, "assert": null, "notes": []}, {"account": "Assets:Cash", "amount": "-12.00", "commodity": "INR", "cost": null, "assert": null, "notes": []}]}, "automatic": false, "reason": "Confirm an irregular or older payment pattern"}
+    ],
+    "history": [
+    ]
+  },
+  "matches": {
+    "Willow 100 INR": {"matches": [{"id": "f000000000000001", "description": "Willow club", "score": 7.0, "next_due": "2026-11-15", "matched_words": ["willow"], "matched_alias": null, "matched_amounts": [{"amount": "100", "currency": "INR"}]}], "suggestions": [], "pick_list": false, "rule_id": "f000000000000001"},
+    "Willow": {"matches": [], "suggestions": [{"id": "f000000000000001", "description": "Willow club", "score": 5.0, "next_due": "2026-11-15", "matched_words": ["willow"], "matched_alias": null, "matched_amounts": []}], "pick_list": false, "rule_id": null},
+    "club": {"matches": [], "suggestions": [{"id": "f000000000000001", "description": "Willow club", "score": 5.0, "next_due": "2026-11-15", "matched_words": ["club"], "matched_alias": null, "matched_amounts": []}], "pick_list": false, "rule_id": null},
+    "Food 100 USD": {"matches": [], "suggestions": [{"id": "f000000000000001", "description": "Willow club", "score": 5.0, "next_due": "2026-11-15", "matched_words": ["food"], "matched_alias": null, "matched_amounts": []}], "pick_list": false, "rule_id": null},
+    "": {"matches": [], "suggestions": [], "pick_list": false, "rule_id": null}
+  }
+}

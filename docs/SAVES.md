@@ -291,7 +291,9 @@ possibly older published dashboard. Every edited field enters the FIFO together,
 so a later save cannot overtake a field waiting for an earlier response.
 A successful shelf retry also acknowledges
 the active hand form, composer or Review outbox. Newer usual-payment words start
-a separate draft, so autosave cannot change the submitted payment’s audit text. A failed usual payment or bill keeps ownership of that submitted draft until explicit Retry completes; background autosave does not edit it.
+a separate draft, so autosave cannot change the submitted payment’s audit text.
+A retryable failure keeps the submitted draft reserved for Retry. A stale-rule
+refusal releases it for editing and refreshes the suggestion before another save.
 Ordinary saves, shelf retries and reload recovery share the same API completion
 path for tombstones and notifications. A Queue discard keeps its last visible row
 in a distinct pending-removal slot until the committed response, even when a poll
@@ -318,11 +320,19 @@ assignment runs only in the same mounted import with the same file version and
 account choice. A newer choice stays in place; after leaving, choose the created
 account for the file when returning.
 
-Words-only Add interpretation reads only atomically replaced `accounts.json` and
+Format 2 words-only Add interpretation reads only atomically replaced `accounts.json` and
 the manifest, without a full linked-store load or an exclusive lock on a typing
 pause. If those reads straddle a commit, a hint may pair old account aliases with
 the new locale. It writes nothing; the eventual save validates current linked
 documents under the ledger lock.
+
+Rules cache the serialized list by local date and the format 2 store and audit
+signatures, or the format 3 revision. The typing index uses the forecast,
+accounts and manifest signatures in format 2 and the revision in format 3.
+Format 2 pins a miss under a non-blocking shared lock. Format 3 reads the small
+documents directly from SQLite. A contended or rebuilding index supplies the
+prior hint, if available, with `fresh: false` and Add as usual disabled.
+Format 3 words-only interpretation and format 2 draft preview may use prior or empty typing context without a freshness flag. These reads never save.
 
 Form and agent answer refusals translate model failures into practical field
 instructions. A non-positive cost explains that refunds use a negative posting

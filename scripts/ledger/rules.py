@@ -46,7 +46,10 @@ def main(argv=None):
                     rules_service.snapshot(settings)
                     if args.command == "list"
                     else rules_service.match(
-                        settings, args.text, args.today, args.currency
+                        args.text,
+                        args.today,
+                        args.currency,
+                        inputs=rules_service.read_match_inputs(settings.ledger),
                     )
                 )
         else:

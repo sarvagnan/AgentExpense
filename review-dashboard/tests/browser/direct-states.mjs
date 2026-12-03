@@ -951,15 +951,40 @@ export async function runDirectStates({
       const reading = page.locator(
         `.just-added-row[data-result-id="${receiptDraft.id}"] .receipt-inline`,
       );
-      await action(
-        "receipt-" + choice,
-        reading.getByRole("button", {
-          name: choice === "keep" ? "Keep the entry" : "Use the receipt",
-          exact: true,
-        }),
-        "**/api/drafts/*/receipt-choice",
-        { input: words },
-      );
+      const text = (await words.inputValue()) + " later";
+      const nextMatch = (url) =>
+        url.pathname.endsWith("/api/rules/match") && url.searchParams.get("text") === text;
+      const fresh = await holdResult(page, nextMatch, { repeat: true, limit: 15000 });
+      const stale = await holdResult(page, nextMatch, {
+        limit: 15000,
+        transform: (body) => JSON.stringify({ ...JSON.parse(body.toString()), fresh: false }),
+      });
+      try {
+        await words.fill(text);
+        await stale.ready;
+        await stale.release();
+        const catchingUp = page.getByText("Suggestions are catching up.", { exact: true });
+        await expect(catchingUp).toBeVisible();
+        await action(
+          "receipt-" + choice,
+          reading.getByRole("button", {
+            name: choice === "keep" ? "Keep the entry" : "Use the receipt",
+            exact: true,
+          }),
+          "**/api/drafts/*/receipt-choice",
+          {
+            input: words,
+            onFailed: async () => {
+              await fresh.ready;
+              await fresh.release();
+              await expect(catchingUp).toHaveCount(0);
+            },
+          },
+        );
+      } finally {
+        await stale.release();
+        await fresh.release();
+      }
       const saved = await get(receiptPath);
       assert.equal(saved.receipt_reading.state, "done");
       assert.ok(saved.receipt_reading.result.commit_id);

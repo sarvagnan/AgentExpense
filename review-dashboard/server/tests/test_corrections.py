@@ -1148,7 +1148,8 @@ class CorrectionTests(Fixture):
                 client.get("/api/drafts/" + draft["id"]).json()["state"], "editing"
             )
             response = client.post(
-                "/api/drafts/" + draft["id"] + "/usual", json={"rule_id": rule["id"]}
+                "/api/drafts/" + draft["id"] + "/usual",
+                json=self.rule_card(client, rule["id"]),
             )
             self.assertEqual(response.status_code, 409)
         drafts = Drafts(self.ledger)

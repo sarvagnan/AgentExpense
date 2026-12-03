@@ -218,15 +218,15 @@ function ruleGuessHarness(instant) {
       ruleAmounts: () => ({}),
     },
     "./rules-api": {
-      useRules: () => ({ data: { rules }, ready: true }),
+      useRules: () => ({ data: { rules, stamp: "v1" }, ready: true }),
       rulesApi: {
-        match: (text, signal) => {
+        match: (text, _currency, _day, signal) => {
           const hold = deferred();
           requests.push({ text, signal, ...hold });
           signal.addEventListener("abort", () =>
             hold.reject(new DOMException("cancelled", "AbortError")),
           );
-          return hold.promise;
+          return hold.promise.then((value) => ({ ...value, stamp: "v1" }));
         },
       },
     },

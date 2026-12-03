@@ -16,13 +16,25 @@ ACTIVATION = ".format3"
 REVIEW_OBJECTS = ACTIVATION + "/review-evidence"
 
 
+class ManifestReadError(ValueError):
+    """The live format guard could not read or decode ledger.json."""
+
+
 def incomplete_format_change(pending):
-    if pending.is_file() and pending.read_text().startswith("switch-back-"):
+    try:
+        switching_back = pending.is_file() and pending.read_text().startswith(
+            "switch-back-"
+        )
+    except (OSError, UnicodeDecodeError):
+        switching_back = False
+    if switching_back:
         return 'SQLite switch-back is incomplete. Resume with make upgrade-ledger ARGS="--to 2 --from-recovery".'
     return "SQLite activation or restore is incomplete. Resume or roll it back before opening the ledger."
 
 
-def sqlite_identity(root, *, maintenance=False, standalone=False):
+def sqlite_identity(
+    root, *, maintenance=False, standalone=False, transient_manifest=False
+):
     """Discover an activated ledger without letting legacy readers open its files."""
     from contextlib import closing
     import sqlite3
@@ -34,7 +46,7 @@ def sqlite_identity(root, *, maintenance=False, standalone=False):
         raise ValueError("Invalid SQLite maintenance directory.")
     if pending.exists() and not maintenance:
         raise ValueError(incomplete_format_change(pending))
-    marker = read_manifest(root, check_format=False)
+    marker = read_manifest(root, check_format=False, transient=transient_manifest)
     database = root / SQLITE_DATABASE
     if marker["format"] != 3:
         if any(
@@ -272,7 +284,7 @@ def manifest_schema():
     return json.loads((APPLICATION_ROOT / "schema/ledger.schema.json").read_text())
 
 
-def read_manifest(root=None, *, check_format=True):
+def read_manifest(root=None, *, check_format=True, transient=False):
     root = Path(root) if root is not None else ledger_root()
     path = root / "ledger.json"
 
@@ -284,11 +296,16 @@ def read_manifest(root=None, *, check_format=True):
             result[key] = value
         return result
 
-    manifest = (
-        json.loads(path.read_text(), object_pairs_hook=unique)
-        if path.exists()
-        else {"format": 0}
-    )
+    try:
+        manifest = (
+            json.loads(path.read_text(), object_pairs_hook=unique)
+            if transient or path.exists()
+            else {"format": 0}
+        )
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        if not transient:
+            raise
+        raise ManifestReadError(str(exc)) from exc
     version = manifest.get("format") if isinstance(manifest, dict) else None
     if type(version) is not int or version < 0:
         raise ValueError("Invalid ledger format.")

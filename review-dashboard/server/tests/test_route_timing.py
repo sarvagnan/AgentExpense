@@ -45,9 +45,7 @@ class RouteTimingTests(Fixture):
         )
         self.assertEqual(
             [row["cache_hit"] for row in rows],
-            [None, None, None, None, None]
-            if FORMAT3
-            else [False, True, None, None, None],
+            [False, True, None, None, None],
         )
         self.assertNotIn(identity, json.dumps(rows))
         self.assertNotIn("private-name", json.dumps(rows))

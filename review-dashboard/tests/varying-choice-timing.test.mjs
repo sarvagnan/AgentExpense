@@ -52,12 +52,16 @@ test("Varying bill selection follows the new amount while the preview is still d
     jsx = (type, props) => ({ type, props });
   const dashboard = {
     meta: {
-      ledger: { defaultCurrency: "USD", locale: "en" },
+      ledger: { defaultCurrency: "INR", locale: "en" },
       accounts: { "Assets:Bank:Willow": { label: "Willow" } },
     },
   };
-  const rule = { id: "willow", description: "Willow Energy", amount: "varies" },
-    result = { matches: [{ id: rule.id, matched_words: ["energy"] }], rule_id: rule.id };
+  const rule = { id: "willow", description: "Willow Energy", amount: "varies", version: "rule-v1" },
+    result = {
+      matches: [{ id: rule.id, matched_words: ["energy"] }],
+      rule_id: rule.id,
+      stamp: "v1",
+    };
   let matchRequest;
   const dependencies = {
     react,
@@ -67,7 +71,7 @@ test("Varying bill selection follows the new amount while the preview is still d
     "../ui": { money: (n) => String(n), dayLabel: (x) => x },
     "./builder": { mentionsPoints: () => false },
     "./rules-api": {
-      useRules: () => ({ data: { rules }, ready: true }),
+      useRules: () => ({ data: { rules, stamp: "v1", defaultCurrency: "USD" }, ready: true }),
       rulesApi: { match: async () => result },
     },
     "../../scripts/recurring-ui.mjs": {
@@ -93,7 +97,7 @@ test("Varying bill selection follows the new amount while the preview is still d
     clearTimeout() {},
     require: (name) => dependencies[name] || {},
   });
-  let text = "Willow Energy 2000 USD",
+  let text = "Willow Energy 2000",
     previewText = text;
   const sent = [];
   const walk = (node) =>
@@ -130,11 +134,12 @@ test("Varying bill selection follows the new amount while the preview is still d
   };
   render();
   flush();
+  assert.ok(bill(), "The pinned USD default makes the unmarked bill amount usable");
   bill().props.onChange();
   render();
   flush();
   assert.equal(bill().props.checked, true);
-  text = "Willow Energy 125.25 USD";
+  text = "Willow Energy 125.25";
   render();
   // Chromium does not emit a change for an already checked radio. Keep the
   // old preview through the gesture and the Pay by input.
@@ -170,4 +175,6 @@ test("Varying bill selection follows the new amount while the preview is still d
   save.props.onClick();
   assert.equal(sent[0].amount, "125.25");
   assert.equal(sent[0].pay_by, "2026-11-20");
+  assert.equal(sent[0].stamp, "v1");
+  assert.equal(sent[0].version, "rule-v1");
 });

@@ -12,6 +12,7 @@ import {
   isRemoved,
   isRemovalPending,
   ApiError,
+  staleRuleCard,
   request,
   upload,
   type Attachment,
@@ -24,6 +25,7 @@ const KEY = "ledger-add-v1";
 type UsualRequest = {
   rule_id: string;
   version?: string;
+  stamp?: string;
   date: string;
   amount?: string;
   update_rule?: boolean;
@@ -535,6 +537,7 @@ export function useComposer(active: boolean) {
   }
   // The usual-payment card on show: a fixed card offers Add as usual first; a varying card needs a choice before anything is sent.
   const [directPath, setDirectPath] = useState<string | null>(null);
+  const [ruleSaveRefusals, setRuleSaveRefusals] = useState(0);
   const [usualCard, setUsualCard] = useState<"" | "fixed" | "varies">(""),
     ruleDecisionNeeded = usualCard === "varies";
   const usualRetry = useRef<{
@@ -580,8 +583,39 @@ export function useComposer(active: boolean) {
           edits: restorePieceEdits(detail.result.pieces),
         });
     };
+    const failed = (event: Event) => {
+      const {
+        path,
+        body,
+        error: failure,
+      } = (event as CustomEvent<{ path: string; body: string; error: unknown }>).detail;
+      if (
+        !(failure instanceof ApiError && failure.status === 409 && staleRuleCard(failure.message))
+      )
+        return;
+      const id = path.match(/^drafts\/([^/]+)\/(bill|usual)$/)?.[1];
+      if (!id || current.current.id !== id) return;
+      const attempt = usualRetry.current;
+      if (attempt) {
+        const { bill_only, ...payload } = attempt.body;
+        if (
+          path !== `drafts/${attempt.id}/${bill_only ? "bill" : "usual"}` ||
+          body !== JSON.stringify(payload)
+        )
+          return;
+      }
+      usualRetry.current = null;
+      lastSave.current = null;
+      setRuleSaveRefusals((count) => count + 1);
+      setError(`Could not save. ${failure.message}`);
+      draftsChanged();
+    };
     window.addEventListener("direct-write-saved", saved);
-    return () => window.removeEventListener("direct-write-saved", saved);
+    window.addEventListener("direct-write-failed", failed);
+    return () => {
+      window.removeEventListener("direct-write-saved", saved);
+      window.removeEventListener("direct-write-failed", failed);
+    };
   }, []);
   async function saveUsual(id: string, body: UsualPayload) {
     const { bill_only, ...payload } = body;
@@ -600,7 +634,7 @@ export function useComposer(active: boolean) {
       throw new ApiError(409, "A confirmed balance would change.", { detail: result.refusal });
     return result;
   }
-  const lastSave = useRef<UsualRequest | undefined>(undefined);
+  const lastSave = useRef<UsualRequest | null | undefined>(undefined);
   async function save(usual?: UsualRequest) {
     if (savingRef.current || uploads.current.some((p) => p.busy)) return;
     const fileKinds: UsualPayload["file_kinds"] = {};
@@ -754,6 +788,7 @@ export function useComposer(active: boolean) {
   }
   async function retrySave() {
     const attempt = usualRetry.current;
+    if (lastSave.current === null) return;
     if (!attempt || completedUsual.current.has(attempt.id)) return save(lastSave.current);
     if (savingRef.current) return;
     savingRef.current = true;
@@ -774,6 +809,7 @@ export function useComposer(active: boolean) {
   return {
     retrySave,
     directPath,
+    ruleSaveRefusals,
     usualCard,
     setUsualCard,
     ruleDecisionNeeded,

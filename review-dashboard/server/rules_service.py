@@ -10,7 +10,16 @@ import secrets
 
 from transactions import BalanceRefusal, LedgerBusy, Transaction, jj, refresh
 from currency_settings import SettingsRecords
-from store import load, entries, dump, validate, store_paths, new_id
+from store import (
+    check_document,
+    load,
+    entries,
+    dump,
+    read_json,
+    validate,
+    new_id,
+)
+from read_cache import TYPING_PATHS, typing_stamp
 from recurring import (
     active,
     advance,
@@ -771,6 +780,15 @@ def wire_proposal(rule, day, filenames, root, body):
     }, estimated
 
 
+def check_card(root, rule, body):
+    version = digest(rule)
+    if body.get("version") not in (None, version) or (
+        "stamp" in body and body["stamp"] != typing_stamp(root)
+    ):
+        raise ValueError("This rule changed. Check the suggestion again.")
+    return version
+
+
 def queue_usual(settings, drafts, draft, body, *, attachments=None):
     if draft.get("correction"):
         raise ValueError("A correction form cannot add another usual payment")
@@ -779,6 +797,7 @@ def queue_usual(settings, drafts, draft, body, *, attachments=None):
     allowed = {
         "rule_id",
         "version",
+        "stamp",
         "date",
         "amount",
         "update_rule",
@@ -820,9 +839,7 @@ def queue_usual(settings, drafts, draft, body, *, attachments=None):
     rule = next((r for r in rules if r["id"] == body.get("rule_id")), None)
     if not rule or not active(rule) or rule["id"] in draft.get("declined_rules", []):
         raise ValueError("Choose an active rule that has not been declined")
-    version = digest(rule)
-    if body.get("version") not in (None, version):
-        raise ValueError("The rule changed; choose Add as usual again")
+    version = check_card(settings.ledger, rule, body)
     from draft_time import client_context
 
     context = (
@@ -924,6 +941,8 @@ def queue_bill(settings, drafts, draft, body, *, attachments=None):
     """Freeze an unpaid bill in the existing durable FIFO, without an agent."""
     allowed = {
         "rule_id",
+        "version",
+        "stamp",
         "amount",
         "date",
         "pay_by",
@@ -963,7 +982,7 @@ def queue_bill(settings, drafts, draft, body, *, attachments=None):
     )
     if not rule or not active(rule) or rule["amount"] != "varies" or rule["bill"]:
         raise ValueError("Choose an active varying rule without a saved bill")
-    version = digest(rule)
+    version = check_card(root, rule, body)
     value = body.get("amount")
     value = (
         decimal_text(value)
@@ -1050,16 +1069,18 @@ def review_proposals(lines):
     return proposals, review_states
 
 
-def snapshot(settings, clock=None):
-    with read_only_pass():
-        return _snapshot(settings, clock)
-
-
-def _snapshot(settings, clock):
-    day = today(clock)
+def snapshot_inputs(settings):
     root = settings.ledger
-    documents = load(root)
-    lines = records(root)
+    return load(root), records(root)
+
+
+def snapshot(settings, clock=None, *, inputs=None):
+    documents, lines = snapshot_inputs(settings) if inputs is None else inputs
+    with read_only_pass():
+        return _snapshot(settings.ledger, today(clock), documents, lines)
+
+
+def _snapshot(root, day, documents, lines):
     accounts = documents[root / "data/accounts.json"]["accounts"]
     ignored = ignored_entries(lines)
     actual = [e for e in entries(documents) if e["id"] not in ignored]
@@ -1127,18 +1148,16 @@ def _snapshot(settings, clock):
     )
 
 
-def match_inputs(settings):
-    root = settings.ledger
-    documents, manifest = load(root), read_manifest(root)
-    return (
-        documents[root / "data/forecast.json"],
-        documents[root / "data/accounts.json"]["accounts"],
-        manifest,
-    )
+def read_match_inputs(root):
+    forecast, accounts, _ = (root / path for path in TYPING_PATHS)
+    rules, declarations = read_json(forecast), read_json(accounts)
+    check_document(forecast, rules, root)
+    check_document(accounts, declarations, root)
+    return rules, declarations["accounts"], read_manifest(root)
 
 
-def match(settings, text, day=None, currency=None, *, inputs=None):
-    rules, accounts, manifest = match_inputs(settings) if inputs is None else inputs
+def match(text, day=None, currency=None, *, inputs, index=None):
+    rules, accounts, manifest = inputs
     return match_text(
         rules,
         text,
@@ -1146,6 +1165,7 @@ def match(settings, text, day=None, currency=None, *, inputs=None):
         day or today(),
         currency or manifest["defaultCurrency"],
         manifest.get("locale"),
+        index=index,
     )
 
 

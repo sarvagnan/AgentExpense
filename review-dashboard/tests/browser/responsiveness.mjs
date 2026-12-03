@@ -309,10 +309,12 @@ export async function runResponsiveness({
           ["[role=dialog] h2"],
         );
         await page.getByLabel("Ledger account", { exact: true }).fill("Expenses:Review Coverage");
-        await click("Resolve Review item", button("Resolve"), () => expect(row).toHaveCount(0), [
-          "[role=dialog] h2",
-          ...pending,
-        ]);
+        await click(
+          "Resolve Review item",
+          page.getByRole("dialog").getByRole("button", { name: /^(Resolve|Confirm)$/ }),
+          () => expect(row).toHaveCount(0),
+          ["[role=dialog] h2", ...pending],
+        );
       });
       await group("Edit", async () => {
         await quiesce();

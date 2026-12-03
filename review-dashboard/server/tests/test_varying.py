@@ -102,7 +102,7 @@ class VaryingTests(Fixture):
         with self.client(worker=False) as client:
             identity = self.create(client)
             body = dict(
-                rule_id=r["id"],
+                **self.rule_card(client, r["id"]),
                 amount="125.00",
                 date="2026-11-01",
                 pay_by="2026-11-20",
@@ -258,7 +258,9 @@ class VaryingTests(Fixture):
         r = self.seed()
         with self.client(worker=False) as client:
             identity = self.create(client, upload=False)
-            body = dict(rule_id=r["id"], amount="125.00", date="2026-11-01")
+            body = dict(
+                self.rule_card(client, r["id"]), amount="125.00", date="2026-11-01"
+            )
             response = client.post(f"/api/drafts/{identity}/bill", json=body)
             self.assertEqual(response.status_code, 200, response.text)
             client.app.state.worker.process(client.app.state.drafts.get(identity))
@@ -283,7 +285,9 @@ class VaryingTests(Fixture):
             unrelated = self.ledger / "owner-note.txt"
             unrelated.write_text("Fictional unfinished work.")
             identity = self.create(client, upload=False)
-            body = dict(rule_id=r["id"], amount="125", date="2026-11-01")
+            body = dict(
+                self.rule_card(client, r["id"]), amount="125", date="2026-11-01"
+            )
             response = client.post(f"/api/drafts/{identity}/bill", json=body)
             self.assertEqual(response.status_code, 200, response.text)
             position = response.json()["queued_at"]
@@ -307,7 +311,9 @@ class VaryingTests(Fixture):
         r = self.seed()
         with self.client(worker=False) as client:
             identity = self.create(client, upload=False)
-            body = dict(rule_id=r["id"], amount="125.00", date="2026-11-01")
+            body = dict(
+                self.rule_card(client, r["id"]), amount="125.00", date="2026-11-01"
+            )
             response = client.post(f"/api/drafts/{identity}/bill", json=body)
             self.assertEqual(response.status_code, 200, response.text)
             drafts = client.app.state.drafts

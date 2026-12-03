@@ -443,6 +443,9 @@ class Bench:
         )
 
     def bill(self, rule):
+        from read_cache import typing_stamp
+        from rules_service import digest
+
         since = len(self.lines)
         identity = self.ok(
             self.client.post(
@@ -451,6 +454,7 @@ class Bench:
             201,
         )["id"]
         amount = rule["postings"][0]["amount"]
+        stamp = typing_stamp(self.ledger)
         started = time.perf_counter()
         self.ok(
             self.client.post(
@@ -458,6 +462,8 @@ class Bench:
                 json=dict(
                     rule_id=rule["id"],
                     amount=amount,
+                    stamp=stamp,
+                    version=digest(rule),
                     date="2026-11-01",
                     amount_anyway=True,
                 ),

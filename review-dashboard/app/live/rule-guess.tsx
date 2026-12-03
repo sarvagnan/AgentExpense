@@ -30,43 +30,83 @@ export function RuleGuess({
 }) {
   const source = useRules(online),
     rules = source.data.rules,
+    stamp = source.data.stamp,
+    hasRules = rules.length > 0,
+    refresh = source.refresh,
     metadata = dashboard.meta.accounts,
     locale = dashboard.meta.ledger.locale || navigator.language;
-  const currency = dashboard.meta.ledger.defaultCurrency;
+  const currency =
+    c.form.edits?.currency || source.data.defaultCurrency || dashboard.meta.ledger.defaultCurrency;
+  const day = localDate(),
+    refusals = c.ruleSaveRefusals;
   const instant = useMemo(
-    () => matchRules(rules, c.previewText, metadata, localDate(), currency, locale),
-    [rules, c.previewText, metadata, currency, locale],
+    () => matchRules(rules, c.previewText, metadata, day, currency, locale),
+    [rules, c.previewText, metadata, day, currency, locale],
   );
-  const [live, setLive] = useState<{ text: string; result: MatchResult } | null>(null),
+  const [live, setLive] = useState<{
+      text: string;
+      currency: string;
+      day: string;
+      refusals: number;
+      result: MatchResult;
+    } | null>(null),
     [matchError, setMatchError] = useState("");
-  const [selected, setSelected] = useState("");
-  useEffect(() => setSelected(""), [c.form.text]);
+  const choiceKey = JSON.stringify([c.form.text, day, refusals]);
+  const [selection, setSelection] = useState({ key: choiceKey, id: "" });
+  if (selection.key !== choiceKey) setSelection({ key: choiceKey, id: "" });
+  const selected = selection.key === choiceKey ? selection.id : "";
+  const setSelected = (id: string) => setSelection({ key: choiceKey, id });
   useEffect(() => {
     if (checkingFiles) return;
-    if (!rules.length || !c.form.text.trim() || online !== true) {
+    if (!hasRules || !stamp || !c.form.text.trim() || online !== true) {
       setLive(null);
       return;
     }
     const controller = new AbortController();
-    const timer = setTimeout(() => {
-      void rulesApi.match(c.form.text, controller.signal).then(
+    let retries = 0;
+    let reconciled = false;
+    let waitingForFresh = false;
+    let timer = setTimeout(ask, 180);
+    const retry = () => (timer = setTimeout(ask, retries++ < 5 ? 400 : 3000));
+    function ask() {
+      void rulesApi.match(c.form.text, currency, day, controller.signal).then(
         (result) => {
           if (!controller.signal.aborted) {
-            setLive({ text: c.form.text, result });
+            setLive({ text: c.form.text, currency, day, refusals, result });
             setMatchError("");
+            waitingForFresh = result.fresh === false;
+            if (waitingForFresh) retry();
+            else if (result.stamp !== stamp && !reconciled) {
+              reconciled = true;
+              void refresh().then((updated) => {
+                if (!controller.signal.aborted && (!updated || updated === stamp)) ask();
+              });
+            }
           }
         },
         (e) => {
-          if (!controller.signal.aborted) setMatchError((e as Error).message);
+          if (!controller.signal.aborted) {
+            setMatchError((e as Error).message);
+            if (waitingForFresh) retry();
+          }
         },
       );
-    }, 180);
+    }
     return () => {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [c.form.text, online, rules, checkingFiles]);
+  }, [c.form.text, currency, day, refusals, online, hasRules, stamp, checkingFiles, refresh]);
   const authoritative = live?.text === c.form.text;
+  const current =
+    authoritative && live.currency === currency && live.day === day && live.refusals === refusals;
+  const fresh = current && !!stamp && live.result.stamp === stamp && live.result.fresh !== false;
+  const catchingUp = current && live.result.fresh === false;
+  const matchStatus = (
+    <p className="live-hint rule-match-status" role="status">
+      {catchingUp && "Suggestions are catching up."}
+    </p>
+  );
   const attached = c.draft?.files.length || 0,
     interpreted = c.interpretation.value?.files;
   // Recognition can insert file details above this action. Wait for the
@@ -99,7 +139,8 @@ export function RuleGuess({
     c.setUsualCard?.(card);
     return () => c.setUsualCard?.("");
   }, [card]);
-  if (!shown || (!matches.length && !suggestions.length)) return null;
+  if (!shown) return null;
+  if (!matches.length && !suggestions.length) return catchingUp ? matchStatus : null;
   // Varying radio state follows the current words even while the match preview is deferred.
   const choiceText = rule?.amount === "varies" ? c.form.text : c.previewText;
   const decline = (ids: string[]) =>
@@ -140,6 +181,7 @@ export function RuleGuess({
             Not this
           </button>
         </div>
+        {matchStatus}
       </aside>
     );
   return (
@@ -177,14 +219,15 @@ export function RuleGuess({
         </>
       ) : (
         <RuleGuessChoice
-          key={rule.id}
+          key={`${rule.id}:${refusals}`}
           rule={rule}
           match={match!}
           text={choiceText}
+          currency={currency}
           initialDate={c.built.fields.date?.value}
           disabled={
             c.previewText !== c.form.text ||
-            !authoritative ||
+            !fresh ||
             online !== true ||
             !source.ready ||
             c.saving ||
@@ -194,12 +237,16 @@ export function RuleGuess({
             !filesReady ||
             c.pending.some((p) => p.busy || !!p.error)
           }
-          onAdd={(body) => c.save(body)}
+          onAdd={async (body) => {
+            if (day !== localDate()) setLive(null);
+            else if (fresh) return c.save({ ...body, stamp });
+          }}
           onDecline={() => {
             c.update({ ...c.form, declined_rules: [...(c.form.declined_rules || []), rule.id] });
           }}
         />
       )}
+      {matchStatus}
       {matchError && <p className="live-hint">Live matching is unavailable. {matchError}</p>}
     </aside>
   );
@@ -213,16 +260,16 @@ export function RuleGuessChoice(props: Parameters<typeof FixedRuleChoice>[0]) {
 }
 
 const currencies = new Set(Intl.supportedValuesOf("currency"));
-function useTypedAmount(text: string, code: string) {
-  const { defaultCurrency, locale = navigator.language } = dashboard.meta.ledger;
+function useTypedAmount(text: string, code: string, currency: string) {
+  const { locale = navigator.language } = dashboard.meta.ledger;
   return useMemo(() => {
     const explicit = (text.match(/\b[A-Za-z]{3}\b/g) || [])
       .map((c) => c.toUpperCase())
       .filter((c) => currencies.has(c));
-    return (explicit.length ? explicit.includes(code) : code === defaultCurrency)
+    return (explicit.length ? explicit.includes(code) : code === currency)
       ? textAmounts(text, locale)[0]
       : undefined;
-  }, [text, code, defaultCurrency, locale]);
+  }, [text, code, currency, locale]);
 }
 
 function useRuleChoice(rule: Rule, date: string, amountChange = "") {
@@ -271,6 +318,7 @@ function FixedRuleChoice({
   rule,
   match,
   text,
+  currency,
   initialDate,
   disabled,
   onAdd,
@@ -279,9 +327,10 @@ function FixedRuleChoice({
   rule: Rule;
   match: MatchResult["matches"][number];
   text: string;
+  currency: string;
   initialDate?: string;
   disabled: boolean;
-  onAdd: Composer["save"];
+  onAdd: (body: NonNullable<Parameters<Composer["save"]>[0]>) => ReturnType<Composer["save"]>;
   onDecline: () => void;
 }) {
   const accounts = dashboard.meta.accounts,
@@ -289,7 +338,7 @@ function FixedRuleChoice({
     code = Object.keys(amounts)[0],
     value = amounts[code],
     pay = payer(rule, accounts);
-  const typed = useTypedAmount(text, code);
+  const typed = useTypedAmount(text, code, currency);
   const different =
     Object.keys(amounts).length === 1 &&
     typed !== undefined &&
@@ -457,6 +506,7 @@ function VaryingRuleChoice({
   rule,
   match,
   text,
+  currency,
   initialDate,
   disabled,
   onAdd,
@@ -466,7 +516,7 @@ function VaryingRuleChoice({
     code = Object.keys(amounts)[0],
     estimate = amounts[code],
     bill = rule.bill;
-  const typed = useTypedAmount(text, code);
+  const typed = useTypedAmount(text, code, currency);
   const key = JSON.stringify([text, bill?.amount ?? null]),
     empty = { choice: null as "paid" | "bill" | null, anyway: false, another: false };
   const [selection, setSelection] = useState({ ...empty, key }),
@@ -489,13 +539,14 @@ function VaryingRuleChoice({
   const add = () =>
     onAdd({
       rule_id: rule.id,
+      version: rule.version,
       date,
       amount: String(amount),
       ...(choice === "bill" && !bill
         ? { bill_only: true, ...(payBy ? { pay_by: payBy } : {}) }
         : {}),
       ...(check ? { amount_anyway: anyway } : {}),
-      ...(paying ? { version: rule.version, update_rule: update, another_anyway: another } : {}),
+      ...(paying ? { update_rule: update, another_anyway: another } : {}),
     });
   return (
     <>

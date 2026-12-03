@@ -355,6 +355,13 @@ class Fixture(unittest.TestCase):
     # manifest and extension-checked documents before the first client.
     format3_files = None
 
+    def rule_card(self, client, identity):
+        response = client.get("/api/rules")
+        self.assertEqual(response.status_code, 200, response.text)
+        snapshot = response.json()
+        rule = next(rule for rule in snapshot["rules"] if rule["id"] == identity)
+        return dict(rule_id=identity, stamp=snapshot["stamp"], version=rule["version"])
+
     def activate_format3(self):
         if not FORMAT3 or self.format3_files is not None:
             return

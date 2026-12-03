@@ -511,13 +511,10 @@ def category_words(rules, accounts):
     )
 
 
-def match_text(rules, text, accounts, today, currency=None, locale=None):
-    tokens = words(text)
-    quantities = text_amounts(text, locale)
+def match_index(rules, accounts):
     commodities = currency_codes() | {
         p["commodity"] for rule in rules for p in rule["postings"]
     }
-    explicit = {c.upper() for c in re.findall(r"\b[A-Za-z]{3}\b", text)} & commodities
     payment_words = set().union(
         *(
             words(alias)
@@ -530,48 +527,65 @@ def match_text(rules, text, accounts, today, currency=None, locale=None):
             ]
         )
     )
-    current = [rule for rule in rules if active(rule)]
+    current = [(rule, rule_names(rule, accounts)) for rule in rules if active(rule)]
     # A word is distinctive when at most two rules' names use it and it names no category
     # group, account kind or paying account; shared words only rank.
     named = {}
-    for rule in current:
-        for word in rule_names(rule, accounts):
+    for _, names in current:
+        for word in names:
             named[word] = named.get(word, 0) + 1
     common = (
-        category_words(current, accounts)
+        category_words([rule for rule, _ in current], accounts)
         | KIND_WORDS
         | {meta.get("kind", "") for meta in accounts.values()}
         | payment_words
     )
-    ranked, weak = [], []
-    for rule in current:
-        names = rule_names(rule, accounts) - payment_words
+    by_word, candidates = {}, []
+    for rule, names in current:
+        names = names - payment_words
         distinctive = {w for w in names if named[w] <= 2 and w not in common}
         # A rule named only by shared words (two or more) is found by its whole name, which counts as one word.
-        whole = not distinctive and len(names) > 1 and names <= tokens
+        whole = not distinctive and len(names) > 1
         if whole:
             distinctive = names
-        if not tokens & distinctive:
+        if not distinctive:
             continue
-        score = 4 * len(tokens & distinctive) + len(tokens & (names - distinctive))
-        matched_alias = None
-        matched_amounts = []
+        aliases = []
+        compared = amounts(rule, accounts)
         payer = paying(rule, accounts)
         if payer:
             meta = accounts[payer["account"]]
-            matched_alias = next(
-                (
-                    alias
-                    for alias in [meta.get("label") or "", *(meta.get("aliases") or [])]
-                    if alias and words(alias) <= tokens
-                ),
-                None,
-            )
-            if matched_alias:
-                score += 3
-        compared = amounts(rule, accounts)
-        if payer:
+            aliases = [
+                (alias, words(alias))
+                for alias in [meta.get("label") or "", *(meta.get("aliases") or [])]
+                if alias
+            ]
             compared.setdefault(payer["commodity"], abs(Decimal(payer["amount"])))
+        for word in distinctive:
+            by_word.setdefault(word, []).append(len(candidates))
+        candidates.append((rule, names, distinctive, whole, aliases, compared))
+    return commodities, by_word, candidates
+
+
+def match_text(rules, text, accounts, today, currency=None, locale=None, *, index=None):
+    tokens = words(text)
+    quantities = text_amounts(text, locale)
+    commodities, by_word, candidates = (
+        match_index(rules, accounts) if index is None else index
+    )
+    explicit = {c.upper() for c in re.findall(r"\b[A-Za-z]{3}\b", text)} & commodities
+    ranked, weak = [], []
+    for i in sorted({i for word in tokens for i in by_word.get(word, ())}):
+        rule, names, distinctive, whole, aliases, compared = candidates[i]
+        if whole and not names <= tokens:
+            continue
+        score = 4 * len(tokens & distinctive) + len(tokens & (names - distinctive))
+        matched_alias = next(
+            (alias for alias, words in aliases if words <= tokens), None
+        )
+        if matched_alias:
+            score += 3
+        matched_amounts = []
         for code, value in compared.items():
             if explicit and code in explicit or not explicit and code == currency:
                 near = [
@@ -586,21 +600,20 @@ def match_text(rules, text, accounts, today, currency=None, locale=None):
             (date.fromisoformat(rule["date"]) - date.fromisoformat(today)).days
         )
         score += max(0, 1 - distance / 40)
+        matched_words = sorted(tokens & distinctive)
         found = dict(
             id=rule["id"],
             description=rule["description"],
             score=score,
             next_due=rule["date"],
-            matched_words=sorted(tokens & distinctive),
+            matched_words=matched_words,
             matched_alias=matched_alias,
             matched_amounts=matched_amounts,
         )
         # One distinctive word alone is a quiet suggestion, never a proposal: a proposal needs
         # two distinctive words, or one with the rule's amount. The paying account only ranks.
         (
-            ranked
-            if len(found["matched_words"]) > 1 and not whole or matched_amounts
-            else weak
+            ranked if len(matched_words) > 1 and not whole or matched_amounts else weak
         ).append(found)
     ranked.sort(key=lambda r: (-r["score"], r["id"]))
     weak.sort(key=lambda r: (-r["score"], r["id"]))
@@ -794,8 +807,13 @@ def candidate(
 
 def detect(actual, rules, accounts, settings, today):
     made, suggestions = [], []
+    by_payment = {}
+    for entry in actual:
+        if key := identity(entry, accounts):
+            by_payment.setdefault(key, []).append(entry)
     for entry in sorted(actual, key=lambda e: e["date"], reverse=True):
-        found = candidate(entry, actual, [*rules, *made], accounts, settings, today)
+        history = by_payment.get(identity(entry, accounts), ())
+        found = candidate(entry, history, [*rules, *made], accounts, settings, today)
         if found:
             if found["automatic"]:
                 made.append(found["rule"])

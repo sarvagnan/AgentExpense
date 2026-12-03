@@ -225,6 +225,11 @@ function start(job: Job) {
         );
         job.reason = error instanceof Error ? error.message : String(error);
         publish();
+        window.dispatchEvent(
+          new CustomEvent("direct-write-failed", {
+            detail: { path: job.path, body: job.body, error },
+          }),
+        );
         throw error;
       } finally {
         release();

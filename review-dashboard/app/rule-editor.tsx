@@ -40,7 +40,7 @@ export function RuleEditor({
     explain: (question: string) => Promise<boolean>;
   };
   onClose: () => void;
-  onSaved: (unchanged?: () => boolean) => void | Promise<void>;
+  onSaved: (unchanged?: () => boolean) => void | Promise<unknown>;
 }) {
   useDocumentScrollLock();
   const guard = useActionGuard();

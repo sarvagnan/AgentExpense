@@ -136,12 +136,24 @@ def unlock_receipts(drafts, draft, passwords):
 
 
 def interpret(
-    settings, drafts, draft, choices=None, passwords=None, *, payment_hashes=None
+    settings,
+    drafts,
+    draft,
+    choices=None,
+    passwords=None,
+    *,
+    payment_hashes=None,
+    words_context=None,
 ):
     choices = draft.get("file_choices", {}) if choices is None else choices
     passwords = passwords or {}
-    metadata = load(settings.ledger)[settings.ledger / "data/accounts.json"]["accounts"]
-    locale = read_manifest(settings.ledger).get("locale", "en")
+    if words_context is None:
+        metadata = load(settings.ledger)[settings.ledger / "data/accounts.json"][
+            "accounts"
+        ]
+        locale = read_manifest(settings.ledger).get("locale", "en")
+    else:
+        metadata, locale = words_context
     words = word_statement(draft["text"], metadata, locale)
     has_image = any(f["media_type"].startswith("image/") for f in draft["files"])
     registry = Registry(settings.ledger)
