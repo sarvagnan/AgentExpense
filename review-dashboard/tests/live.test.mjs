@@ -225,7 +225,7 @@ test("API URLs, action errors, timeouts and atomic concurrent data reload", asyn
   });
   const original = globalThis.fetch;
   try {
-    const { apiUrl, request, errorMessage, conditionalList } =
+    const { api, apiUrl, request, errorMessage, conditionalList } =
       await server.ssrLoadModule("/app/live/api.ts");
     assert.equal(apiUrl("drafts", "/"), "/api/drafts");
     assert.equal(apiUrl("/health", "/expenses/"), "/expenses/api/health");
@@ -269,12 +269,24 @@ test("API URLs, action errors, timeouts and atomic concurrent data reload", asyn
     const currentList = await newList;
     oldList(new Response(null, { status: 304 }));
     assert.equal(await heldList, currentList, "A delayed 304 cannot replace a newer list");
+    globalThis.fetch = async () => Response.json({ sessions: [], fresh: false });
+    assert.deepEqual(await list(), { ...currentList, fresh: false });
     globalThis.fetch = async (_url, init) => {
       assert.equal(init.headers["If-None-Match"], 'W/"two"');
       return new Response(null, { status: 304 });
     };
     assert.equal(await list(), currentList, "304 reuses the parsed object");
     assert.notEqual(currentList, firstList);
+    globalThis.fetch = async () =>
+      Response.json({ drafts: [], review: { revision: "before", items: [{ id: "settled" }] } });
+    await api.queue();
+    const contended = {
+      drafts: [{ id: "willow", state: "added" }],
+      review: { revision: "current", items: [] },
+      fresh: false,
+    };
+    globalThis.fetch = async () => Response.json(contended);
+    assert.deepEqual(await api.queue(), contended);
     globalThis.fetch = async (_url, init) =>
       new Promise((_, reject) =>
         init.signal.addEventListener("abort", () =>

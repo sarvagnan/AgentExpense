@@ -23,6 +23,7 @@ let index = 0,
   dirty = false,
   current;
 let review = { revision: "initial", items: [], needs_you: 0 };
+let fresh;
 const window = new EventTarget(),
   document = new EventTarget();
 document.hidden = false;
@@ -115,6 +116,7 @@ vm.runInNewContext(source, {
                   return {
                     drafts: listWait.length ? await listWait.shift() : records,
                     review: snapshot,
+                    fresh,
                   };
                 },
               },
@@ -146,6 +148,24 @@ render();
 await settle();
 assert.equal(delay(), 30000);
 assert.equal(current.online, true);
+fresh = false;
+review = { revision: "contended", items: [{ id: "current-finding" }], needs_you: 1 };
+records = [draft("added")];
+fire();
+await settle();
+assert.equal(
+  current.drafts[0].state,
+  "added",
+  "A stale Queue read still includes live completions",
+);
+assert.equal(current.review.revision, "contended", "Queue displays the current committed revision");
+assert.equal(delay(), 400, "A contended Queue read brings the next poll forward");
+fresh = undefined;
+review = { revision: "initial", items: [], needs_you: 0 };
+records = [];
+fire();
+await settle();
+assert.equal(delay(), 30000, "A fresh reply restores the idle interval");
 records = [draft("queued")];
 window.dispatchEvent(new Event("drafts-changed"));
 await settle();

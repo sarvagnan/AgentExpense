@@ -102,7 +102,7 @@ export async function runAdd({
   }
   await words.fill("");
   await expect(list).toHaveCount(0);
-  const seeded = await control("add-result", { state: "working" });
+  const seeded = await control("add-result", { state: "working", pending_question: true });
   await visit([seeded]);
   await expect(list).toContainText("Working");
   await shots("working");

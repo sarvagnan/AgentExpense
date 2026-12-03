@@ -2,6 +2,7 @@ import { assertOwnAlertsClear } from "./action-alerts.mjs";
 import { expectInjectedHttp } from "./expected-errors.mjs";
 import { coveredAction, committedOutcome } from "./action-coverage.mjs";
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { hold as holdResult, forward, guard, gone } from "./held.mjs";
 import { holdWrite } from "./immediate-actions.mjs";
 
@@ -1563,6 +1564,8 @@ export async function runReviewCoverage({
   const download = await downloaded,
     exportPath = stage.root + "/coverage-review.json";
   await download.saveAs(exportPath);
+  const exported = JSON.parse(await readFile(exportPath, "utf8"));
+  assert.ok(exported.transactions.some((row) => row.decision.status === "followup"));
   await quiesce();
   await control("reset-review", {});
   await control("review-action-scenario", {});

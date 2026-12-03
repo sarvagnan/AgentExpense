@@ -3,17 +3,29 @@
 import fcntl
 import json
 import os
+import sys
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from gzip import decompress
 from secrets import token_hex
+from threading import Event
+import time
 import unittest
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 from starlette.responses import JSONResponse
 
-from support import FORMAT3, Fixture, entry, external_locks, metadata, posting
+from support import (
+    FORMAT3,
+    Fixture,
+    entry,
+    external_locks,
+    format2_only,
+    metadata,
+    posting,
+)
 from route_timing import LOG
 import save_timing
 
@@ -192,6 +204,360 @@ class CommittedReadTests(Fixture):
         )
         append(self.ledger, dict(answered, time=at.isoformat()))
         return cash, bank, recent, added
+
+    @format2_only("format2-transaction")
+    def test_format2_reads_keep_the_complete_last_answer_during_a_write(self):
+        from ledger_lock import acquire_flock
+        from ledger_manifest import read_manifest
+        from store import dump
+
+        at = datetime(2026, 11, 1, tzinfo=timezone.utc)
+        self.seed_identity(at)
+        self.checkpoint("Seed read projections")
+        queue = "/api/drafts?include_review=true&include_added=true"
+        limits = "/api/settings/retention"
+        routes = (
+            queue,
+            "/api/statements",
+            "/api/review",
+            "/api/review?summary=true",
+            "/api/review/details",
+            "/api/trash",
+        )
+        with self.client(worker=False) as client:
+            drafts = client.app.state.drafts
+            self.assertEqual(client.get(queue).json()["drafts"], [])
+            draft = drafts.create("Fictional pending draft")
+            answers = {}
+            for route in routes:
+                response = client.get(route)
+                self.assertEqual(response.status_code, 200)
+                self.assertNotIn("fresh", response.json())
+                answers[route] = response
+            self.assertEqual(
+                [value["id"] for value in answers[queue].json()["drafts"]],
+                [draft["id"]],
+            )
+
+            manifest = read_manifest(self.ledger)
+            path = self.ledger / "ledger.json"
+            changed = dict(client.get(limits).json(), trash_days=14)
+            flock = fcntl.flock
+            probes = []
+
+            def probe(handle, mode):
+                probes.append(mode)
+                self.assertEqual(mode, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                return flock(handle, mode)
+
+            def acquire(handle, mode, *, blocking=True):
+                self.assertFalse(blocking)
+                return acquire_flock(handle, mode, blocking=blocking)
+
+            with (
+                external_locks(self.ledger / ".lock"),
+                patch("fcntl.flock", side_effect=probe),
+                patch("ledger_lock.acquire_flock", side_effect=acquire),
+            ):
+                dump(path, dict(manifest, retention=changed))
+                dump(self.ledger / "data/trash.json", [])
+                draft.update(state="added", completed_at=draft["created_at"])
+                drafts.put(draft)
+                unseen = drafts.create("Fictional completion after the last poll")
+                drafts.completed(unseen, {"entry_id": "a" * 16})
+                for route, previous in answers.items():
+                    with self.subTest(route=route):
+                        response = client.get(
+                            route,
+                            headers={"If-None-Match": previous.headers.get("etag", "")},
+                        )
+                        self.assertEqual(response.status_code, 200)
+                        expected = dict(previous.json(), fresh=False)
+                        if route == queue:
+                            self.assertEqual(
+                                {
+                                    d["id"]: d["state"]
+                                    for d in response.json()["drafts"]
+                                },
+                                {draft["id"]: "added", unseen["id"]: "added"},
+                            )
+                            self.assertEqual(
+                                response.json()["review"], expected["review"]
+                            )
+                            self.assertFalse(response.json()["fresh"])
+                        else:
+                            self.assertEqual(response.json(), expected)
+                self.assertGreaterEqual(len(probes), len(routes))
+                path.write_text("{")
+                self.assertEqual(
+                    client.get("/api/trash").json(),
+                    dict(answers["/api/trash"].json(), fresh=False),
+                )
+                dump(path, dict(manifest, retention=changed))
+
+            self.assertEqual(client.get(limits).json(), changed)
+            self.assertEqual(client.get("/api/trash").json()["items"], [])
+            self.assertEqual(client.get(queue).json()["drafts"][0]["state"], "added")
+
+            # An explicit export must follow the current-read path even when a
+            # screen poll has a complete older answer to reuse.
+            with (
+                external_locks(self.ledger / ".lock"),
+                patch("app.REQUEST_LOCK_WAIT", 0.3),
+            ):
+                os.utime(self.ledger / "data/expenses/2026.json", None)
+                self.assertFalse(client.get("/api/review/details").json()["fresh"])
+                exported = client.get("/api/review/details?fresh=true")
+                self.assertEqual(exported.status_code, 503, exported.text)
+
+    @format2_only("format2-transaction")
+    def test_cold_queue_projection_does_not_block_delete_eligibility(self):
+        from review_decisions import queue
+
+        _, _, entry, _ = self.seed_identity(datetime(2026, 11, 1, tzinfo=timezone.utc))
+        self.checkpoint("Seed Queue and Delete")
+        started, release = Event(), Event()
+
+        def paused(*args):
+            started.set()
+            self.assertTrue(release.wait(8))
+            return queue(*args)
+
+        with self.client(worker=False) as client, ThreadPoolExecutor() as executor:
+            eligibility = "/api/entries/" + entry["id"] + "/retention"
+            self.assertEqual(client.get(eligibility).status_code, 200)
+            with patch("review_decisions.queue", side_effect=paused):
+                future = executor.submit(client.get, "/api/drafts?include_review=true")
+                try:
+                    self.assertTrue(started.wait(5))
+                    with patch("app.REQUEST_LOCK_WAIT", 0.3):
+                        self.assertEqual(client.get(eligibility).status_code, 200)
+                    self.assertFalse(future.done())
+                finally:
+                    release.set()
+                self.assertEqual(future.result(8).status_code, 200)
+
+    @format2_only("format2-transaction")
+    def test_warm_queue_enumeration_does_not_block_delete_eligibility(self):
+        _, _, entry, _ = self.seed_identity(datetime(2026, 11, 1, tzinfo=timezone.utc))
+        self.checkpoint("Seed warm Queue")
+        started, release = Event(), Event()
+        route = "/api/drafts?include_review=true"
+        eligibility = "/api/entries/" + entry["id"] + "/retention"
+        with self.client(worker=False) as client, ThreadPoolExecutor() as executor:
+            self.assertEqual(client.get(route).status_code, 200)
+            self.assertEqual(client.get(eligibility).status_code, 200)
+            drafts = client.app.state.drafts
+            read = drafts.all
+
+            def paused(**options):
+                if not options:
+                    started.set()
+                    self.assertTrue(release.wait(8))
+                return read(**options)
+
+            with patch.object(drafts, "all", side_effect=paused):
+                future = executor.submit(client.get, route)
+                try:
+                    self.assertTrue(started.wait(5))
+                    with patch("app.REQUEST_LOCK_WAIT", 0.3):
+                        self.assertEqual(client.get(eligibility).status_code, 200)
+                    self.assertFalse(future.done())
+                finally:
+                    release.set()
+                self.assertEqual(future.result(8).status_code, 200)
+
+    def complete_receipt_draft(self, client, entry, addition):
+        drafts = client.app.state.drafts
+        drafts.completed(
+            drafts.create("Fictional receipt"),
+            {
+                "entry_id": entry["id"],
+                "audit_id": addition["id"],
+                "resume_rules": [{"id": "e" * 16}],
+            },
+        )
+
+    def resume_receipt_rule(self):
+        from audit import append, event
+
+        append(
+            self.ledger,
+            event(
+                "rule",
+                rule_action="resumed",
+                rule_id="e" * 16,
+                request_id=token_hex(16),
+                request_hash="e" * 64,
+                rule_changes=[],
+            ),
+        )
+
+    @format2_only("format2-transaction")
+    def test_queue_capture_order_follows_revision_resolution_and_keeps_current_main(
+        self,
+    ):
+        from audit_changes import identity
+
+        _, _, entry, addition = self.seed_identity(
+            datetime(2026, 11, 1, tzinfo=timezone.utc)
+        )
+        self.checkpoint("Seed receipt in Queue")
+        started, release = Event(), Event()
+        route = "/api/drafts?include_review=true&include_added=true"
+
+        def paused(*args):
+            if not started.is_set():
+                started.set()
+                self.assertTrue(release.wait(30))
+            return identity(*args)
+
+        with self.client(worker=False) as client, ThreadPoolExecutor() as executor:
+            self.complete_receipt_draft(client, entry, addition)
+            with patch("audit_changes.identity", side_effect=paused):
+                delayed = executor.submit(client.get, route)
+                try:
+                    self.assertTrue(started.wait(5))
+                    first = client.get(route).json()
+                    self.assertEqual(
+                        first["drafts"][0]["result"]["resume_rules"], [{"id": "e" * 16}]
+                    )
+                    self.resume_receipt_rule()
+                    self.checkpoint("Publish receipt decision")
+                finally:
+                    release.set()
+                reply = delayed.result(8).json()
+                self.assertNotIn("fresh", reply)
+                self.assertNotEqual(
+                    reply["review"]["revision"], first["review"]["revision"]
+                )
+            # Publish once more without a fresh Queue poll. The projection follows
+            # main, while the receipt lines come from the newer validated capture.
+            (self.ledger / "fictional-note.txt").write_text("Published after the poll")
+            self.checkpoint("Advance main between Queue polls")
+            current = self.head()
+            with external_locks(self.ledger / ".lock"):
+                reply = client.get(route).json()
+                self.assertFalse(reply["fresh"])
+                self.assertEqual(reply["review"]["revision"], current)
+                self.assertEqual(reply["drafts"][0]["result"]["resume_rules"], [])
+
+    @format2_only("format2-transaction")
+    def test_older_queue_projection_cannot_replace_a_newer_capture(self):
+        from review_decisions import queue
+
+        _, _, entry, addition = self.seed_identity(
+            datetime(2026, 11, 1, tzinfo=timezone.utc)
+        )
+        self.checkpoint("Seed old Queue")
+        old = self.head()
+        started, release = Event(), Event()
+        route = "/api/drafts?include_review=true&include_added=true"
+
+        def paused(settings, revision):
+            if revision == old:
+                started.set()
+                self.assertTrue(release.wait(30))
+            return queue(settings, revision)
+
+        with self.client(worker=False) as client, ThreadPoolExecutor() as executor:
+            self.complete_receipt_draft(client, entry, addition)
+            with patch("review_decisions.queue", side_effect=paused):
+                older = executor.submit(client.get, route)
+                try:
+                    self.assertTrue(started.wait(5))
+                    (self.ledger / "fictional-note.txt").write_text(
+                        "New Queue revision"
+                    )
+                    self.checkpoint("Publish newer Queue")
+                    current = client.get(route).json()
+                    new = current["review"]["revision"]
+                    self.assertNotEqual(new, old)
+                    self.resume_receipt_rule()
+                finally:
+                    release.set()
+                delayed = older.result(8).json()
+                self.assertEqual(delayed["review"]["revision"], old)
+                self.assertIs(delayed.get("fresh"), False)
+                self.assertEqual(delayed["drafts"][0]["result"]["resume_rules"], [])
+            with external_locks(self.ledger / ".lock"):
+                reply = client.get(route).json()
+                self.assertFalse(reply["fresh"])
+                self.assertEqual(reply["review"]["revision"], new)
+                self.assertEqual(reply["drafts"], current["drafts"])
+
+    @format2_only("format2-transaction")
+    def test_format2_read_expiry_falls_back_to_the_original_path(self):
+        with self.client(worker=False) as client:
+            route = "/api/trash"
+            before = client.get(route)
+            self.assertNotIn("etag", before.headers)
+            monotonic = time.monotonic
+            with (
+                external_locks(self.ledger / ".lock"),
+                patch("app.time", wraps=time) as clock,
+            ):
+                clock.monotonic.side_effect = lambda: monotonic() + 61
+                self.assertEqual(client.get(route).content, before.content)
+
+    @format2_only("format2-tooling")
+    def test_format2_hand_commit_and_settings_save_invalidate_warm_projections(self):
+        import subprocess
+
+        from store import dump, read_json
+
+        _, _, recent, _ = self.seed_identity(datetime(2026, 11, 1, tzinfo=timezone.utc))
+        self.checkpoint("Seed review and statements")
+        with self.client(worker=False) as client:
+            queue = "/api/drafts?include_review=true"
+            review = "/api/review/details"
+            prefs = "/api/settings/retention"
+            prior_revision = client.get(queue).json()["review"]["revision"]
+            self.assertEqual(
+                client.get(review).json()["entries"][recent["id"]]["description"],
+                recent["description"],
+            )
+            before = client.get(prefs).json()
+            self.assertTrue(client.get("/api/trash").json()["items"])
+            filed = client.get("/api/statements").json()["filed"]
+            year = self.ledger / "data/expenses/2026.json"
+            rows = read_json(year)
+            rows[-1]["description"] = "Fictional changed expense"
+            dump(year, rows)
+            statement_path = self.ledger / "data/card-statements.json"
+            updated = read_json(statement_path)
+            updated[0]["members"][0]["citation"]["line"] += 10
+            dump(statement_path, updated)
+            result = subprocess.run(
+                ["make", "commit", "m=Fictional hand edit", "by=user"],
+                cwd=self.settings.application,
+                env=dict(
+                    os.environ,
+                    LEDGER_DIR=str(self.ledger),
+                    LEDGER_PYTHON=sys.executable,
+                ),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotEqual(
+                client.get(queue).json()["review"]["revision"], prior_revision
+            )
+            self.assertEqual(
+                client.get(review).json()["entries"][recent["id"]]["description"],
+                rows[-1]["description"],
+            )
+            self.assertNotEqual(filed, updated)
+            self.assertEqual(client.get("/api/statements").json()["filed"], updated)
+            changed = dict(before, trash_days=14)
+            saved = client.post(
+                "/api/retention/operations/" + "a" * 32,
+                json=dict(action="settings", limits=changed),
+            )
+            self.assertEqual(saved.status_code, 200, saved.text)
+            self.assertEqual(client.get(prefs).json(), changed)
+            self.assertEqual(client.get("/api/trash").json()["limits"], changed)
 
     @unittest.skipUnless(FORMAT3, "requires an activated SQLite fixture")
     def test_cold_and_warm_reads_use_no_ledger_or_export_lock_and_match_export(self):

@@ -298,7 +298,7 @@ function ResultRow({
     r = d.result,
     facts = r ? resultFacts(r) : { total: "", account: "" };
   const expenses =
-    d.proposal?.entry.postings.filter((p) => p.account.startsWith("Expenses:")) || [];
+    d.proposal?.entry?.postings.filter((p) => p.account.startsWith("Expenses:")) || [];
   const planned =
     r?.usual_payment?.estimated &&
     expenses.length === 1 &&

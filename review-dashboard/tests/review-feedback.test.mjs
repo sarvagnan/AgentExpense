@@ -53,6 +53,7 @@ for (const outcome of ["failed", "saved"])
     const h = hookHarness(
       "../app/review/page.tsx",
       {
+        "../live/api": { request: async () => data },
         "../live/interaction": {
           useActionGuard: () => ({ begin: () => 0, unchanged: () => true, interaction: {} }),
         },

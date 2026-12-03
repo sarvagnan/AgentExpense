@@ -102,7 +102,8 @@ export function useReview(detailed: boolean) {
     shown = useRef(0),
     latest = useRef<SnapshotRead<Snapshot> | undefined>(undefined);
   const poll = useRef<{ path: string; result: SnapshotRead<Counts> } | null>(null);
-  const lifetime = useRef<AbortController | null>(null);
+  const lifetime = useRef<AbortController | null>(null),
+    retry = useRef<(() => void) | undefined>(undefined);
   const refresh = useCallback(async () => {
     const signal = lifetime.current?.signal;
     if (!signal || signal.aborted || document.hidden) return null;
@@ -111,6 +112,10 @@ export function useReview(detailed: boolean) {
     try {
       const next = await readSnapshot<Counts>(path, previous, signal, 120000);
       if (signal.aborted || ticket < shown.current) return latest.current?.value ?? null;
+      if (next.fresh === false) {
+        retry.current?.();
+        return latest.current?.value ?? null;
+      }
       // Read the complete Review state only after a changed poll. Both reads
       // have to succeed before we remember the poll tag, so a failure can retry.
       const details =
@@ -118,6 +123,10 @@ export function useReview(detailed: boolean) {
           ? await readSnapshot<Snapshot>("review/details", latest.current, signal, 120000)
           : latest.current;
       if (signal.aborted || ticket < shown.current) return latest.current?.value ?? null;
+      if (details?.fresh === false) {
+        retry.current?.();
+        return latest.current?.value ?? null;
+      }
       shown.current = ticket;
       poll.current = { path, result: next };
       latest.current = details;
@@ -138,18 +147,25 @@ export function useReview(detailed: boolean) {
     }
   }, [detailed, path]);
   useEffect(() => {
-    let timer: ReturnType<typeof setTimeout>;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const stop = () => {
       lifetime.current?.abort();
       lifetime.current = null;
       clearTimeout(timer);
+      retry.current = undefined;
     };
     const start = () => {
       if (document.hidden || lifetime.current) return;
       const controller = (lifetime.current = new AbortController());
       const tick = async () => {
+        timer = undefined;
         await refresh();
-        if (!controller.signal.aborted) timer = setTimeout(tick, detailed ? 2000 : 30000);
+        if (!controller.signal.aborted && timer === undefined)
+          timer = setTimeout(tick, detailed ? 2000 : 30000);
+      };
+      retry.current = () => {
+        clearTimeout(timer);
+        timer = setTimeout(tick, 400);
       };
       void tick();
     };

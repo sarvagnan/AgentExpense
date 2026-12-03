@@ -649,6 +649,11 @@ def add_result(body: dict):
             draft["questions"] = [
                 dict(question="Which account did you pay from?", answer=None)
             ]
+        if body.get("pending_question"):
+            assert state == "working"
+            draft["proposal"] = answer_envelope(
+                "question", question="Which account did you pay from?"
+            )
         drafts.put(draft)
         return dict(id=draft["id"], type="draft")
 

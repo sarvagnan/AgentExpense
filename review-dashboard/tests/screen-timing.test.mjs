@@ -93,6 +93,39 @@ test("Review retains its snapshot during ledger contention and recovers on the n
   }
 });
 
+test("Stale Review polls and details keep the state and retry without advancing the ticket", async () => {
+  const { h, requests, answer } = reviewHarness();
+  try {
+    await answer(0, snapshot(1, ["a"]));
+    const older = h.current.refresh();
+    const stale = h.current.refresh();
+    requests[3].resolve({ etag: "stale-poll", value: snapshot(5, []), fresh: false });
+    await stale;
+    assert.equal(h.current.data.count, 1);
+    await answer(2, snapshot(2, ["a", "b"]));
+    assert.equal((await older).count, 2);
+    await h.advance(399);
+    assert.equal(requests.length, 5);
+    await h.advance(1);
+    assert.equal(requests[5].previous.etag, "poll-2");
+    requests[5].resolve({ etag: "fresh-poll", value: snapshot(0, []) });
+    await h.settle();
+    const staleDetail = h.current.refresh();
+    requests[7].resolve({ etag: "other-poll", value: snapshot(5, []) });
+    await h.settle();
+    requests[8].resolve({ etag: "stale-details", value: snapshot(5, []), fresh: false });
+    await staleDetail;
+    assert.equal(h.current.data.count, 2);
+    requests[6].resolve({ etag: "fresh-details", value: snapshot(0, []) });
+    await h.settle();
+    assert.equal(h.current.data.count, 0);
+    await h.advance(400);
+    assert.equal(requests[9].previous.etag, "fresh-poll");
+  } finally {
+    h.close();
+  }
+});
+
 test("The badge polls counts only at 30 seconds, refreshes after a save and pauses while hidden", async () => {
   const { h, requests, answer } = reviewHarness(false);
   try {

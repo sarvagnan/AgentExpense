@@ -358,6 +358,7 @@ export default function Trash() {
     retryOps = useRef(new Map<string, { id: string; body: object }>());
   const op = useRef<{ id: string; body: object } | null>(null),
     generation = useRef(0),
+    retryPoll = useRef<ReturnType<typeof setTimeout> | undefined>(undefined),
     alive = useRef(false),
     acting = useRef(false),
     selected = new URLSearchParams(location.search).get("item");
@@ -376,11 +377,16 @@ export default function Trash() {
     },
   );
   async function load() {
+    clearTimeout(retryPoll.current);
     if (acting.current) return;
     const run = ++generation.current;
     try {
-      const result = await request<{ items: TrashItem[] }>("trash");
+      const result = await request<{ items: TrashItem[]; fresh?: false }>("trash");
       if (alive.current && run === generation.current) {
+        if (result.fresh === false) {
+          retryPoll.current = setTimeout(() => void load(), 400);
+          return;
+        }
         setItems((previous) => {
           const fresh = new Map(result.items.map((item) => [item.id, item]));
           return [
@@ -406,6 +412,7 @@ export default function Trash() {
       alive.current = false;
       generation.current++;
       clearInterval(timer);
+      clearTimeout(retryPoll.current);
       window.removeEventListener("drafts-changed", changed);
     };
   }, []);

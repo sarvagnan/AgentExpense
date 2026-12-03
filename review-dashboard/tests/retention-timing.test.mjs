@@ -134,6 +134,12 @@ function component(file, name, dependencies = {}) {
       return id;
     },
     clearInterval: (id) => timers.delete(id),
+    setTimeout: (fn, ms) => {
+      const id = ++timer;
+      timers.set(id, { fn: () => (timers.delete(id), fn()), ms });
+      return id;
+    },
+    clearTimeout: (id) => timers.delete(id),
   });
   const render = () => {
     index = 0;
@@ -391,6 +397,34 @@ test("Trash initial loading under the pointer cannot freeze an empty list", asyn
     "The first loaded rows must appear even if the pointer arrived before the response",
   );
   h.unmount();
+});
+test("Trash keeps current rows and retries a stale answer at 400 ms", async () => {
+  let reads = 0;
+  const h = component("../app/live/retention.tsx", "default", {
+    "./api": {
+      request: async () => {
+        ++reads;
+        return reads === 1
+          ? { items: [item] }
+          : { items: [], fresh: reads === 2 ? false : undefined };
+      },
+    },
+    "../date-time": { formatTimestamp: (x) => x },
+    "../ui": ui,
+  });
+  h.render();
+  await h.settle();
+  [...h.timers.values()].find(({ ms }) => ms === 30000).fn();
+  await h.settle();
+  assert.ok(button(h, "Restore"));
+  const retry = [...h.timers.values()].find(({ ms }) => ms === 400);
+  assert.ok(retry);
+  retry.fn();
+  await h.settle();
+  assert.equal(reads, 3);
+  assert.equal(button(h, "Restore"), undefined);
+  h.unmount();
+  assert.equal(h.timers.size, 0);
 });
 test("Queue initial session loading under the pointer cannot freeze empty rows", async () => {
   const session = {

@@ -1,7 +1,8 @@
 import { retryWrite, writeSnapshot, type DirectWrite } from "../live/direct-writes";
+import { request } from "../live/api";
 import { useActionGuard } from "../live/interaction";
 import { ActionFeedback, PendingLabel } from "../live/pending-actions";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { dashboard, reloadData } from "../data";
 import { reviewKeys } from "../../scripts/account-metadata.mjs";
 import { Dialog, Icon, PageHeader, dayLabel, evidenceHref, EvidenceName } from "../ui";
@@ -253,8 +254,8 @@ function ReviewChanges({ data }: { data: Snapshot }) {
 export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
   const { data, error, ledgerBusy, refresh } = live;
   const guard = useActionGuard();
-  const entryForId = (id: string) =>
-    data && Object.hasOwn(data.entries, id) ? data.entries[id] : undefined;
+  const entryForId = (id: string, snapshot = data) =>
+    snapshot && Object.hasOwn(snapshot.entries, id) ? snapshot.entries[id] : undefined;
   const keys = reviewKeys(dashboard.meta.ledger),
     outboxKey = keys.decisions + ":outbox";
   const [drafts, setDrafts] = useState<Record<string, Draft>>(() => read(keys.drafts, {}));
@@ -294,7 +295,7 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
   const [later, setLater] = useState(() => read(keys.decisions + ":later", false));
   const [fuelOpen, setFuelOpen] = useState(false);
   const file = useRef<HTMLInputElement>(null);
-  const persist = (key: string, value: unknown) => {
+  const persist = useCallback((key: string, value: unknown) => {
     try {
       if (value === null) localStorage.removeItem(key);
       else localStorage.setItem(key, JSON.stringify(value));
@@ -306,25 +307,25 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
       );
       return false;
     }
-  };
+  }, []);
   const pendingLegacy = Object.entries(legacy)
     .filter(([, d]) => d && ["resolved", "followup"].includes(d.status))
     .filter(([id, d]) => !decisionEqual(storedDecision(id, data?.decisions || {}), d));
-  const exportPayload = (): Export => {
-    const waiting = new Set(data?.items.flatMap((item) => item.entries.map((e) => e.id)) || []);
-    for (const id of Object.keys(data?.decisions || {})) waiting.add(id);
+  const exportPayload = (view = data): Export => {
+    const waiting = new Set(view?.items.flatMap((item) => item.entries.map((e) => e.id)) || []);
+    for (const id of Object.keys(view?.decisions || {})) waiting.add(id);
     for (const id of Object.keys(legacy))
       waiting.add(id.match(/^([0-9a-f]{16})-[A-Z]{3}$/)?.[1] || id);
     const entries = Object.fromEntries(
-      Object.entries(data?.export_entries || data?.entries || {}).filter(([id]) => waiting.has(id)),
+      Object.entries(view?.export_entries || view?.entries || {}).filter(([id]) => waiting.has(id)),
     );
-    const transactions = reviewExportRows(entries, data?.decisions || {}, legacy);
+    const transactions = reviewExportRows(entries, view?.decisions || {}, legacy);
     const known = new Set(transactions.map((row: { id: string }) => row.id));
     return {
       reviewVersion: 2,
       transactions,
       unmatched: Object.fromEntries(
-        Object.entries(legacy).filter(([id]) => !known.has(id) && !entryForId(id)),
+        Object.entries(legacy).filter(([id]) => !known.has(id) && !entryForId(id, view)),
       ),
       drafts,
     };
@@ -367,9 +368,9 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
       "expense-review-decisions.csv",
     );
   };
-  const exportWork = () =>
+  const exportWork = async () =>
     saveFile({
-      ...exportPayload(),
+      ...exportPayload(await request<Snapshot>("review/details?fresh=true").catch(() => data)),
       exportedAt: new Date().toISOString(),
       sourceLedger: "data/expenses/*.json",
       recovery: { request: outbox },
@@ -430,7 +431,7 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
   const latestOutbox = useRef(outbox);
   latestOutbox.current = outbox;
   const running = useRef(false);
-  const showPendingResult = (action: Action, result: ActionResult) => {
+  const showPendingResult = useCallback((action: Action, result: ActionResult) => {
     const changes = result.changes || [];
     const refusals = result.refused_entries || {};
     setRefused(refusals);
@@ -453,7 +454,7 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
         ? `Review saved to the ledger. ${changes.length} ${changes.length === 1 ? "entry" : "entries"} ${action.action === "keep-pending" ? "kept as is" : "confirmed"}.`
         : "No entries were saved.",
     );
-  };
+  }, []);
   useEffect(() => {
     if (selected || !focusAfterConfirm.current) return;
     focusAfterConfirm.current = false;
@@ -486,7 +487,7 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
     };
     window.addEventListener("direct-write-saved", complete);
     return () => window.removeEventListener("direct-write-saved", complete);
-  }, []);
+  }, [outboxKey, persist, refresh, showPendingResult]);
   const run = async (action: Action, retry?: DirectWrite) => {
     const actionNotice = (text: string) => {
       setNoticeFor(action.entry_id || null);

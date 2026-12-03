@@ -52,13 +52,14 @@ export type HandChecks = {
   new_accounts: string[];
   proposal_hash: string;
 };
+type AgentProposal = Omit<Proposal, "entry"> & { entry: Proposal["entry"] | null };
 export type Draft = {
   receipt_passwords_needed?: string[];
-  last_proposal?: Proposal | null;
+  last_proposal?: AgentProposal | null;
   file_choices?: Record<string, import("./add-intake").FileChoice>;
   correction_save?: string;
   hand_form?: Proposal | null;
-  proposal?: Proposal | null;
+  proposal?: AgentProposal | null;
   trashed_at?: string | null;
   refusal?: BalanceRefusal;
   intake_complete?: boolean;
@@ -449,7 +450,7 @@ async function readJson<T>(response: Response): Promise<T> {
   return response.status === 204 ? (undefined as T) : ((await response.json()) as T);
 }
 
-export type SnapshotRead<T> = { etag: string | null; value: T };
+export type SnapshotRead<T> = { etag: string | null; value: T; fresh?: false };
 export function readSnapshot<T>(
   path: string,
   previous?: SnapshotRead<T>,
@@ -459,18 +460,25 @@ export function readSnapshot<T>(
   const headers = previous?.etag ? { "If-None-Match": previous.etag } : undefined;
   return transport<SnapshotRead<T>>(path, { signal, headers }, timeout, async (response) => {
     if (response.status === 304 && previous) return previous;
-    return { etag: response.headers.get("etag"), value: await readJson<T>(response) };
+    const value = await readJson<T & { fresh?: boolean }>(response);
+    return {
+      etag: response.headers.get("etag"),
+      value,
+      ...(value?.fresh === false ? { fresh: false } : {}),
+    };
   });
 }
 
-export function conditionalList<T>(path: string) {
+export function conditionalList<T extends object>(path: string, live = false) {
   let cached: SnapshotRead<T> | undefined,
     issued = 0,
     shown = 0;
-  return async (signal?: AbortSignal) => {
+  return async (signal?: AbortSignal): Promise<T & { fresh?: false }> => {
     const ticket = ++issued;
     const next = await readSnapshot(path, cached, signal);
-    if (ticket < shown) return cached!.value;
+    if (cached && ticket < shown) return cached.value;
+    if (next.fresh === false)
+      return { ...(live ? next.value : (cached?.value ?? next.value)), fresh: false };
     if (!signal?.aborted) {
       cached = next;
       shown = ticket;
@@ -604,6 +612,7 @@ const json = (method: string, body?: unknown): RequestInit => ({
 });
 const readQueue = conditionalList<{ drafts: Draft[]; review: ReviewQueue }>(
   "drafts?include_added=true&include_review=true",
+  true,
 );
 export const api = {
   correctionForm: (id: string, review?: ReviewLink) =>

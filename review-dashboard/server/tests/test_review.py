@@ -695,6 +695,41 @@ class ReviewTests(Fixture):
             )
             self.assertEqual(entries(load(self.ledger))[2]["status"], "pending")
 
+    def test_review_cache_rebuilds_at_midnight_without_a_doubt_transition(self):
+        self.seed()
+        self.activate_format3()
+        at = datetime(2026, 11, 2).astimezone() - timedelta.resolution
+        app = create_app(self.settings, start_worker=False, review_clock=lambda: at)
+        with (
+            TestClient(app) as client,
+            patch("review.snapshot", wraps=snapshot) as build,
+        ):
+            before = client.get("/api/review")
+            self.assertEqual(build.call_count, 1)
+            at += timedelta.resolution
+            after = client.get(
+                "/api/review", headers={"If-None-Match": before.headers["etag"]}
+            )
+            self.assertEqual(after.status_code, 304 if FORMAT3 else 200)
+            self.assertEqual(after.content, b"" if FORMAT3 else before.content)
+            self.assertEqual(build.call_count, 2)
+
+    @format2_only("format2-transaction")
+    def test_review_cache_observes_an_audit_only_commit(self):
+        row = self.seed()[0]
+        route = "/api/review/details"
+        with self.client(worker=False) as client:
+            before = client.get(route)
+            self.assertNotIn(row["id"], before.json()["decisions"])
+            apply(
+                self.settings,
+                self.body("followup", row["id"], decision=self.decide("followup")),
+            )
+            after = client.get(route, headers={"If-None-Match": before.headers["etag"]})
+            self.assertEqual(after.status_code, 200)
+            self.assertEqual(after.json()["decisions"][row["id"]]["status"], "followup")
+
+    @format2_only("r7-review")
     def test_review_cache_ages_out_doubts_and_reads_a_committed_decision(self):
         row = self.seed()[0]
         line = event(
@@ -751,6 +786,7 @@ class ReviewTests(Fixture):
 
             at += timedelta.resolution
             response = client.get("/api/review", headers={"If-None-Match": revision})
+            self.assertEqual(response.status_code, 200)
             expired = response.json()
             self.assertNotEqual(response.headers["etag"], revision)
             self.assertEqual(expired["important"], 0)
@@ -777,8 +813,7 @@ class ReviewTests(Fixture):
             self.assertEqual(saved.json()["entries"][row["id"]]["status"], "confirmed")
 
     def test_draft_and_statement_list_revisions_include_live_items(self):
-        app = create_app(self.settings, start_worker=False)
-        with TestClient(app) as client:
+        with self.client(worker=False) as client:
 
             def assert_unchanged(path):
                 response = client.get(path)
@@ -790,9 +825,7 @@ class ReviewTests(Fixture):
 
             draft_path = "/api/drafts?include_added=true&include_review=true"
             draft_revision = assert_unchanged(draft_path)
-            created = client.post(
-                "/api/drafts", json={"text": "Willow workshop"}
-            ).json()
+            created = client.app.state.drafts.create("Willow workshop")
             changed = client.get(draft_path, headers=draft_revision)
             self.assertEqual(changed.json()["drafts"][0]["id"], created["id"])
             self.assertNotEqual(

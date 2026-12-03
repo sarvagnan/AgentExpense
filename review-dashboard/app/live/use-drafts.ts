@@ -72,6 +72,7 @@ export function useDrafts() {
   // One slow or failed read (a loaded remote server, a laptop waking) is not "offline":
   // the quick follow-up check decides, and nothing on screen changes in between.
   const failures = useRef(0),
+    stale = useRef(false),
     retry = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const refresh = useCallback(async () => {
     if (leaving.current || document.hidden) return;
@@ -102,10 +103,15 @@ export function useDrafts() {
             continue;
           const [{ drafts: listed, review }, status, statementList, trash, check] =
             await Promise.all([
-              api.queue(controller.current.signal),
+              api.queue(controller.current.signal).then((result) => {
+                stale.current = result.fresh === false;
+                return result;
+              }),
               request<AgentStatus>("agent-status", { signal: controller.current.signal }),
               statementsApi.list(controller.current.signal),
-              request<{ items: unknown[] }>("trash", { signal: controller.current.signal }),
+              request<{ items: unknown[]; fresh?: false }>("trash", {
+                signal: controller.current.signal,
+              }),
               request<LedgerCheckStatus>("ledger-check", {
                 signal: controller.current.signal,
               }).catch(() => latestCheck.current ?? NO_CHECK),
@@ -121,9 +127,10 @@ export function useDrafts() {
           )
             return;
           for (const d of listed) if (d.trashed_at) rememberRemoved(d);
+          stale.current ||= statementList.fresh === false || trash.fresh === false;
           const next = newestFirst(listed.filter((d) => !d.trashed_at && !isRemoved(d.id)));
           if (mounted.current) {
-            setTrashCount(trash.items.length);
+            if (trash.fresh !== false) setTrashCount(trash.items.length);
             setAgent(status);
             latestCheck.current = check;
             setLedgerCheck(check);
@@ -212,12 +219,14 @@ export function useDrafts() {
       if (active && run === generation && !document.hidden)
         timer = setTimeout(
           tick,
-          pollDelay(
-            latest.current,
-            latestStatements.current,
-            latestCheck.current,
-            latestReview.current,
-          ),
+          stale.current
+            ? 400
+            : pollDelay(
+                latest.current,
+                latestStatements.current,
+                latestCheck.current,
+                latestReview.current,
+              ),
         );
     };
     const focus = () => {

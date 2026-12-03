@@ -34,12 +34,6 @@ def ledger_signature(root):
     return store_signature(root), audit_signature(root)
 
 
-def history_signature(root):
-    return ledger_signature(root), file_signature(
-        sorted((root / ".jj/repo/op_heads/heads").glob("*"))
-    )
-
-
 def revision_signature(root):
     from format3_store import revision
 
@@ -95,8 +89,12 @@ class ReadCache:
             pass
         return None
 
-    def get(self, build, *, key=None, usable=lambda value: True, blocking=True):
-        return self.snapshot(build, key=key, usable=usable, blocking=blocking)[2]
+    def get(
+        self, build, *, key=None, usable=lambda value: True, blocking=True, locked=False
+    ):
+        return self.snapshot(
+            build, key=key, usable=usable, blocking=blocking, locked=locked
+        )[2]
 
     def committed(self, build, *, key=None, usable=lambda _: True, **inputs):
         def pin():
@@ -108,10 +106,29 @@ class ReadCache:
         )[2]
 
     def snapshot(
-        self, build, *, key=None, usable=lambda value: True, blocking=True, pin=None
+        self,
+        build,
+        *,
+        key=None,
+        usable=lambda value: True,
+        blocking=True,
+        pin=None,
+        locked=False,
     ):
         if latest := self.hit(key, usable):
             cache_lookup(True)
+            return latest
+        if locked:
+            # A cold request may already be waiting for its exclusive lock in
+            # rebuild. The caller's shared lease pins these inputs independently.
+            cache_lookup(False)
+            if pin is None:
+                stamp, result = self.signature(self.root), build()
+            else:
+                stamp, inputs = pin()
+                result = build(inputs)
+            latest = key, stamp, result
+            self.latest = latest
             return latest
         try:
             if not blocking and not self.rebuild.acquire(blocking=False):
