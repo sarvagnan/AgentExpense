@@ -206,6 +206,7 @@ test("Review and investment sections render only when enabled; unpriced units re
                 },
                 error: "",
                 refresh: async () => null,
+                receipts: { read: () => ({}), keep: () => {} },
               },
             }
           : {},
