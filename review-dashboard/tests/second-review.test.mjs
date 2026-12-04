@@ -20,8 +20,7 @@ function writes(stored = new Map()) {
 test("Recovered worker Retry forwards acceptance and waiting, releasing later writes", async () => {
   const { h, api, stored } = writes(),
     held = deferred();
-  let polls = 0,
-    sent = false;
+  let sent = false;
   stored.set(
     "ledger-direct-writes-fictional",
     JSON.stringify([
@@ -40,7 +39,7 @@ test("Recovered worker Retry forwards acceptance and waiting, releasing later wr
     api.committedResult(
       path,
       async () => ({ state: "queued" }),
-      async () => (++polls > 480 ? held.promise : { state: "working" }),
+      () => held.promise,
       async () => {},
       undefined,
       accepted,
@@ -54,6 +53,8 @@ test("Recovered worker Retry forwards acceptance and waiting, releasing later wr
   });
   await h.settle();
   assert.equal(sent, true);
+  assert.equal(api.writeSnapshot().find((x) => x.id === "recovered").state, "saving");
+  await h.advance(120000);
   assert.equal(api.writeSnapshot().find((x) => x.id === "recovered").state, "waiting");
   held.resolve({ state: "added", result: { commit_id: "committed" } });
   await Promise.all([first, second]);
@@ -108,14 +109,13 @@ test("Only a known terminal worker refusal authorizes Hand reclaim", async () =>
 test("Statement Apply holds later metadata writes but cancellation bypasses it and ends quietly", async () => {
   const { h, api } = writes(),
     held = deferred();
-  let sent = false,
-    polls = 0;
+  let sent = false;
   const apply = api
     .enqueueWrite("statements/item/apply", post({}), (_retry, accepted, waiting) =>
       api.committedResult(
         "statements/item/apply",
         async () => ({ state: "applying" }),
-        async () => (++polls > 480 ? held.promise : { state: "applying" }),
+        () => held.promise,
         async () => {},
         undefined,
         accepted,
@@ -129,6 +129,7 @@ test("Statement Apply holds later metadata writes but cancellation bypasses it a
   });
   await h.settle();
   assert.equal(sent, false);
+  await h.advance(120000);
   assert.equal(api.writeSnapshot()[0].state, "waiting");
   await api.enqueueWrite("statements/item/cancel", post({}), async () => {
     api.markApplyCancellation("statements/item");

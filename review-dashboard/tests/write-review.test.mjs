@@ -186,7 +186,6 @@ test("A worker releases the page FIFO at acceptance, stays pending after the pol
   const { h, api } = writes(),
     held = deferred(),
     calls = [];
-  let polls = 0;
   const first = api.enqueueWrite("drafts/item/hand-add", options({}), (_retry, accepted, waiting) =>
     api.committedResult(
       "drafts/item/hand-add",
@@ -194,10 +193,7 @@ test("A worker releases the page FIFO at acceptance, stays pending after the pol
         calls.push("accepted");
         return { state: "queued" };
       },
-      async () => {
-        if (++polls > 480) return held.promise;
-        return { state: "working" };
-      },
+      () => held.promise,
       async () => {},
       undefined,
       accepted,
@@ -210,8 +206,9 @@ test("A worker releases the page FIFO at acceptance, stays pending after the pol
   });
   await h.settle();
   await second;
-  await h.settle(2000);
   assert.deepEqual(calls, ["accepted", "setting"]);
+  assert.equal(api.writeSnapshot()[0].state, "saving");
+  await h.advance(120000);
   assert.equal(api.writeSnapshot()[0].state, "waiting");
   held.resolve({ state: "added", result: { entry_id: "entry" } });
   await first;

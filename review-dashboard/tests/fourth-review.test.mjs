@@ -216,6 +216,7 @@ for (const path of ["statements/item/apply", "drafts/item/hand-add", "setup/impo
               ? ((later = true), { commit_id: "later" })
               : { state: p.startsWith("statements/") ? "applying" : "queued" },
         );
+      if (p.startsWith("save-progress?")) return response({}, 404);
       reads++;
       return response({ detail: "Not found" }, 404);
     }, stored);
@@ -628,6 +629,7 @@ test("Network errors and 5xx keep Apply waiting at the controlled slow interval,
       return response(
         path === "settings/name" ? ((later = true), { commit_id: "later" }) : { state: "applying" },
       );
+    if (path.startsWith("save-progress?")) return response({}, 404);
     if (++reads === 1) throw new TypeError("Fictional offline read");
     if (reads === 2) return response({}, 503);
     return response({ state: "applied", result: { commit_id: "saved" } });

@@ -16,6 +16,7 @@ LOG = logging.getLogger("expenses.route_timing")
 class Sample:
     lock_wait: float = 0.0
     cache_hit: bool | None = None
+    excluded_wait: float = 0.0
 
 
 current: ContextVar[Sample | None] = ContextVar("expenses_route_timing", default=None)
@@ -77,7 +78,7 @@ class RouteTiming:
         try:
             await self.app(scope, receive, reply)
         finally:
-            duration = time.perf_counter() - started
+            duration = time.perf_counter() - started - sample.excluded_wait
             current.reset(token)
             route = scope.get("route")
             template = getattr(route, "path", "")

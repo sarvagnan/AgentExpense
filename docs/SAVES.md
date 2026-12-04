@@ -245,10 +245,10 @@ A queued worker response is not a saved result. Hand additions, usual payments,
 bills and statement Apply keep their pending state until a result read reports
 `added` with a result or `applied`. Receipt choices require their own completed
 receipt correction, and nested receipt refusals remain structured refusals. Only
-`queued`, `working` and `applying` keep polling. Network errors and 5xx result reads stay pending and retry. A 404 ends polling and releases the page FIFO with an interrupted, non-retryable notice: the result is unavailable and may already have saved; check the entry, statement history or Queue. It does not claim failure or Saved, and retains the form. Imports retain already known committed results without rereading purged records. Any known terminal state ends the wait with
+`queued`, `working` and `applying` keep waiting. One bounded progress request per page wakes after a terminal record write, then the page reads that attempt's result. Network errors and 5xx result reads stay pending and retry. A 404 on the result read releases the page FIFO with an interrupted, non-retryable notice: the result is unavailable and may already have saved; check the entry, statement history or Queue. It does not claim failure or Saved, and retains the form. Imports retain already known committed results without rereading purged records. Any known terminal state ends the wait with
 its reason, including an unread or already-filed import, an
-editing draft or an item in Trash. Polls wait 250 ms; after 480 waits the status
-becomes “Still in Queue” and polls once a second until a result arrives. This is
+editing draft or an item in Trash. While progress is unavailable, results are polled every 250 ms and progress reconnects with backoff. After two minutes the status
+becomes “Still in Queue” and fallback polling slows to once a second. This is
 not a failure and does not authorize another write. A refusal keeps its reason
 and recovery controls; an impossible replay does not offer Retry. A successful
 financial commit with stale views remains saved while data publication catches up.

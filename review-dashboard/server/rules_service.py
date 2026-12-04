@@ -790,6 +790,8 @@ def check_card(root, rule, body):
 
 
 def queue_usual(settings, drafts, draft, body, *, attachments=None):
+    from agent import now
+
     if draft.get("correction"):
         raise ValueError("A correction form cannot add another usual payment")
     if draft.get("bill_request"):
@@ -824,7 +826,7 @@ def queue_usual(settings, drafts, draft, body, *, attachments=None):
         if draft["usual_payment"]["request_hash"] != request_hash:
             raise ValueError("This draft already has a different usual payment")
         if draft["state"] == "failed" and draft.get("proposal"):
-            draft.update(state="queued", error=None, waiting=None)
+            draft.update(state="queued", save_attempt=now(), error=None, waiting=None)
             drafts.put(draft)
         return draft
     if draft["state"] not in ("editing", "queued", "failed", "question") or draft.get(
@@ -909,10 +911,9 @@ def queue_usual(settings, drafts, draft, body, *, attachments=None):
         rule, accounts, period
     ):
         raise ValueError("This period already has a payment; choose Add another anyway")
-    from agent import now
-
     if draft.get("saved_at") is None:
         drafts.save_time(draft, body.get("client_time"), body.get("client_zone"))
+    attempt = now()
     draft.update(
         usual_payment=dict(
             rule_id=rule["id"],
@@ -928,7 +929,8 @@ def queue_usual(settings, drafts, draft, body, *, attachments=None):
         else attachments,
         usual_rule_hash=version,
         state="queued",
-        queued_at=draft.get("queued_at") or now(),
+        save_attempt=attempt,
+        queued_at=draft.get("queued_at") or attempt,
         proposal=proposal,
         error=None,
         waiting=None,
@@ -939,6 +941,8 @@ def queue_usual(settings, drafts, draft, body, *, attachments=None):
 
 def queue_bill(settings, drafts, draft, body, *, attachments=None):
     """Freeze an unpaid bill in the existing durable FIFO, without an agent."""
+    from agent import now
+
     allowed = {
         "rule_id",
         "version",
@@ -959,7 +963,7 @@ def queue_bill(settings, drafts, draft, body, *, attachments=None):
         if prior["body"] != body:
             raise ValueError("This bill item already has a different request")
         if draft["state"] == "failed":
-            draft.update(state="queued", error=None, waiting=None)
+            draft.update(state="queued", save_attempt=now(), error=None, waiting=None)
             drafts.put(draft)
         return draft
     if draft["state"] != "editing" or draft.get("claim") or draft.get("correction"):
@@ -1014,15 +1018,15 @@ def queue_bill(settings, drafts, draft, body, *, attachments=None):
         **context,
         **({"amount_anyway": body["amount_anyway"]} if "amount_anyway" in body else {}),
     )
-    from agent import now
-
+    attempt = now()
     draft.update(
         bill_request=dict(body=deepcopy(body), operation=operation),
         payment_attachments=drafts.payment_files(draft)
         if attachments is None
         else attachments,
         state="queued",
-        queued_at=draft.get("queued_at") or now(),
+        save_attempt=attempt,
+        queued_at=draft.get("queued_at") or attempt,
         error=None,
         waiting=None,
     )

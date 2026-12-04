@@ -212,6 +212,7 @@ class Statements:
         # acquire the ledger lock or drafts.mutex while holding this mutex.
         self.mutex = threading.RLock()
         self.changed = threading.Condition(self.mutex)
+        self.save_progress = None
         self.in_flight = set()
         self.discard_pending = set()
         self.cleanup_candidates = {}
@@ -259,6 +260,8 @@ class Statements:
                 os.fsync(handle.fileno())
             temporary.replace(folder / "session.json")
             self.changed.notify_all()
+            if self.save_progress:
+                self.save_progress.notify("statements/" + session["id"])
 
     def get(self, identity, *, include_discarded=False):
         with self.mutex:

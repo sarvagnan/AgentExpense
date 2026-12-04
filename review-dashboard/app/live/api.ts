@@ -254,6 +254,7 @@ let departing = false;
 if (typeof window !== "undefined") {
   window.addEventListener("pagehide", () => {
     departing = true;
+    progressPoll?.abort();
   });
   window.addEventListener("pageshow", () => {
     departing = false;
@@ -261,6 +262,65 @@ if (typeof window !== "undefined") {
 }
 // Ordinary requests have time for a slow connection while keeping failures actionable.
 const REQUEST_TIMEOUT_MS = 12000;
+type Progress = { cursor: string; ready: string[] };
+const PROGRESS_TARGET_LIMIT = 64;
+const progressWaiters = new Set<{ targets: string[]; resolve: (ready?: string[]) => void }>();
+let progressPoll: AbortController | undefined,
+  retryProgressAt = 0,
+  progressBackoff = 1000;
+function waitForSaveProgress(targets: string[]) {
+  const active = [...progressWaiters].flatMap((waiter) => waiter.targets);
+  if (Date.now() < retryProgressAt || new Set([...active, ...targets]).size > PROGRESS_TARGET_LIMIT)
+    return Promise.resolve(undefined);
+  return new Promise<string[] | undefined>((resolve) => {
+    progressWaiters.add({ targets, resolve });
+    if (progressPoll) progressPoll.abort();
+    else void pollSaveProgress();
+  });
+}
+async function pollSaveProgress() {
+  let cursor = "";
+  while (progressWaiters.size) {
+    const poll = (progressPoll = new AbortController()),
+      targets = new Set([...progressWaiters].flatMap((waiter) => waiter.targets)),
+      query = [...targets].map((target) => "&target=" + encodeURIComponent(target)).join("");
+    const started = Date.now();
+    try {
+      // oxlint-disable-next-line no-await-in-loop -- Keep one outstanding progress request.
+      const result = await transport<Progress>(
+        "save-progress?cursor=" + encodeURIComponent(cursor) + query,
+        { signal: poll.signal, keepalive: false },
+        30000,
+      );
+      if (poll.signal.aborted) throw new DOMException("Request cancelled", "AbortError");
+      if (typeof result.cursor !== "string" || !result.cursor || !Array.isArray(result.ready))
+        throw new Error("Save progress is unavailable");
+      // Attach may answer immediately, but only a held or terminal reply resets backoff.
+      const held = Date.now() - started >= 20000;
+      if (!result.ready.length && cursor && !held)
+        throw new Error("Save progress ended before the hold");
+      if (held || result.ready.length) progressBackoff = 1000;
+      cursor = result.cursor;
+      for (const waiter of progressWaiters) {
+        const ready = waiter.targets.filter((target) => result.ready.includes(target));
+        if (ready.length) {
+          progressWaiters.delete(waiter);
+          waiter.resolve(ready);
+        }
+      }
+    } catch {
+      if (poll.signal.aborted && !departing) {
+        cursor = "";
+        continue;
+      }
+      retryProgressAt = Date.now() + progressBackoff;
+      progressBackoff = Math.min(8000, progressBackoff * 2);
+      for (const waiter of progressWaiters) waiter.resolve();
+      progressWaiters.clear();
+    }
+  }
+  progressPoll = undefined;
+}
 export async function request<T>(
   path: string,
   options: WriteOptions = {},
@@ -403,6 +463,7 @@ export async function resumeWrite<T>(
       ),
     accepted,
     waiting,
+    waitForSaveProgress,
   );
   completeWrite(path, options, result);
   return result;
@@ -511,12 +572,12 @@ async function transport<T>(
   // units use at most 24 KiB, leaving room in the browser's 64 KiB budget for
   // another autosave; larger supported inputs retain the normal transport.
   const smallBody = typeof options.body === "string" && options.body.length <= 8192;
-  const keepalive = read || (options.keepalive ?? smallBody);
+  const keepalive = options.keepalive ?? (read || smallBody);
   const controller = new AbortController(),
     timer = setTimeout(() => controller.abort(), timeout);
   let rejectCancellation: ((reason: DOMException) => void) | undefined;
   const cancellation =
-    read && options.signal
+    read && keepalive && options.signal
       ? new Promise<never>((_, reject) => {
           rejectCancellation = reject;
         })
@@ -526,7 +587,7 @@ async function transport<T>(
   // keepalive transport finishes safely across WebKit document teardown. Writes
   // retain transport cancellation. Both retain the original network deadline.
   const cancelled = () => {
-    if (read) rejectCancellation?.(abortError());
+    if (read && keepalive) rejectCancellation?.(abortError());
     else controller.abort();
   };
   let started = false;

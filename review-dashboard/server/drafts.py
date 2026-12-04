@@ -29,6 +29,7 @@ class Drafts:
         # acquire the ledger lock while holding this mutex (including responses).
         self.mutex = threading.RLock()
         self.changed = threading.Condition(self.mutex)
+        self.save_progress = None
         self.prepared_adds = OrderedDict()
         self.save_requests = {}
         # The ledger lock protects build candidates awaiting journal cleanup.
@@ -83,6 +84,8 @@ class Drafts:
                 os.fsync(handle.fileno())
             temporary.replace(path)
             self.changed.notify_all()
+            if self.save_progress:
+                self.save_progress.notify("drafts/" + draft["id"])
 
     def create(self, text="", pieces=None, client_time=None, client_zone=None):
         draft = dict(

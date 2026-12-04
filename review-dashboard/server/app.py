@@ -42,6 +42,7 @@ from starlette.middleware.gzip import GZipMiddleware, GZipResponder, IdentityRes
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 import pypdfium2 as pdfium
 import route_timing
+from save_progress import SaveProgress
 
 from agent import now
 from draft_time import client_context
@@ -369,6 +370,8 @@ def create_app(
     retention = Retention(settings, drafts, agent_clock)
     worker.retention = retention
     statements = Statements(settings)
+    progress = SaveProgress(drafts, statements)
+    drafts.save_progress = statements.save_progress = progress
     retention.statements = statements
     worker.statements = statements
     if agent_clock:
@@ -604,6 +607,7 @@ def create_app(
         try:
             yield
         finally:
+            progress.close()
             with warm_lock:
                 closing = True
             monitor.cancel()
@@ -628,6 +632,11 @@ def create_app(
     @app.get("/api/data-status")
     def data_status():
         return data_refresh.status()
+
+    @app.get("/api/save-progress")
+    async def save_progress(request: Request, cursor: str = ""):
+        targets = request.query_params.getlist("target")
+        return await progress.wait(request.receive, targets, cursor)
 
     @app.post("/api/data-refresh")
     def retry_data():
@@ -788,7 +797,7 @@ def create_app(
         endpoint = request.scope["path"]
         if (
             not endpoint.startswith("/api/")
-            or endpoint in ("/api/health", "/api/data-status")
+            or endpoint in ("/api/health", "/api/data-status", "/api/save-progress")
             or endpoint.startswith("/api/data/")
         ):
             return await call_next(request)
@@ -909,6 +918,7 @@ def create_app(
         draft.pop("refusal", None)
         draft.update(
             state="queued",
+            save_attempt=now(),
             queued_at=(draft.get("queued_at") or now())
             if draft.get("usual_payment") or draft.get("bill_request")
             else now(),
@@ -2612,6 +2622,7 @@ def create_app(
             # Retain the original FIFO position. Human proposals bypass agent pauses.
             draft.update(
                 state="queued",
+                save_attempt=now(),
                 queued_at=draft.get("queued_at") or now(),
                 proposal=proposal,
                 error=None,
@@ -3497,4 +3508,11 @@ if __name__ == "__main__":
     import uvicorn
 
     config = Settings.from_env()
-    uvicorn.run(create_app(config), host="127.0.0.1", port=config.port)
+    app = create_app(config)
+
+    class Server(uvicorn.Server):
+        async def shutdown(self, sockets=None):
+            app.state.drafts.save_progress.close()
+            await super().shutdown(sockets)
+
+    Server(uvicorn.Config(app, host="127.0.0.1", port=config.port)).run()

@@ -421,6 +421,8 @@ export function markApplyCancellation(source: string, active = true) {
 }
 type WorkerResult = {
   state?: string;
+  save_attempt?: string;
+  queued_at?: string | null;
   result?: unknown;
   error?: string | null;
   trashed_at?: string | null;
@@ -440,6 +442,7 @@ export async function committedResult<T>(
   refuse?: (failure: WorkerResult) => Error,
   accepted?: () => void,
   waiting?: () => void,
+  observe?: (targets: string[]) => Promise<string[] | undefined>,
 ): Promise<T> {
   const failure = (value: WorkerResult) => {
     const detail =
@@ -483,75 +486,79 @@ export async function committedResult<T>(
       throw error;
     }
   };
-  if (path === "setup/import") {
-    let result: T = await inspect(send);
-    accepted?.();
-    let slow = false;
-    for (let attempts = 0; ; attempts++) {
-      const sessions = (result as { sessions: (WorkerResult & { id: string })[] }).sessions;
-      if (sessions.every((item) => item.state === "applied" && !item.trashed_at)) return result;
-      const terminal = sessions.find(
-        (item) => item.trashed_at || (item.state !== "applied" && !progress(item)),
-      );
-      if (terminal) throw failure(terminal);
-      if (attempts === 480) waiting?.();
-      await pause(slow || attempts >= 480);
-      try {
-        result = {
-          sessions: await Promise.all(
-            sessions.map((item) =>
-              item.state === "applied" ? item : inspect(() => read("statements/" + item.id)),
-            ),
-          ),
-        } as T;
-      } catch (error) {
-        if (error && typeof error === "object" && "resultUnavailable" in error) throw error;
-        slow = true;
-        waiting?.();
-      }
-    }
-  }
+  const target = (source: string, value: WorkerResult) => {
+    const attempt = value.save_attempt || value.queued_at;
+    return attempt ? source + "@" + attempt : source;
+  };
   const match = path.match(
     /^(drafts\/[^/]+)\/(hand-add|usual|bill|approve-accounts|receipt-choice)$|^(statements\/[^/]+)\/apply$/,
   );
-  if (!match) return send();
-  const source = match[1] || match[3],
-    statement = !!match[3],
-    receipt = match[2] === "receipt-choice";
+  const importing = path === "setup/import";
+  if (!importing && !match) return send();
+  const source = match?.[1] || match?.[3] || "",
+    apply = !!match?.[3],
+    receipt = match?.[2] === "receipt-choice";
+  const pending = (value: WorkerResult) => {
+    if (value.trashed_at)
+      throw failure({ ...value, error: value.error || "This item moved to Trash." });
+    if (receipt) {
+      if (value.receipt_reading?.refusal)
+        throw failure({ ...value, refusal: value.receipt_reading.refusal });
+      if (value.receipt_reading?.state === "done" && value.receipt_reading.result) return false;
+      if (value.receipt_reading?.state === "question" && value.receipt_reading.reask) return false;
+    } else if (
+      apply || importing ? value.state === "applied" : value.state === "added" && !!value.result
+    )
+      return false;
+    if (apply && value.state === "review" && !value.error && cancelledApplies.has(source))
+      throw Object.assign(new Error("Apply cancelled. Your checklist is kept."), {
+        applyCancelled: true,
+        retryable: false,
+        terminal: true,
+      });
+    if (!progress(value)) throw failure(value);
+    return true;
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    let result: T = await inspect(send);
-    if (!statement) accepted?.();
+    const result = await inspect(send);
+    if (!apply) accepted?.();
+    let items = importing
+      ? (result as { sessions: (WorkerResult & { id: string })[] }).sessions
+      : [result as WorkerResult & { id?: string }];
+    const sources = items.map((item) => source || "statements/" + item.id),
+      keys = items.map((item, index) => target(sources[index], item));
     let slow = false;
-    for (let attempts = 0; ; attempts++) {
-      const value = result as WorkerResult;
-      if (value.trashed_at)
-        throw failure({ ...value, error: value.error || "This item moved to Trash." });
-      if (receipt) {
-        if (value.receipt_reading?.refusal)
-          throw failure({ ...value, refusal: value.receipt_reading.refusal });
-        if (value.receipt_reading?.state === "done" && value.receipt_reading.result) return result;
-        if (value.receipt_reading?.state === "question" && value.receipt_reading.reask)
-          return result;
-      } else if (statement ? value.state === "applied" : value.state === "added" && !!value.result)
-        return result;
-      if (statement && value.state === "review" && !value.error && cancelledApplies.has(source))
-        throw Object.assign(new Error("Apply cancelled. Your checklist is kept."), {
-          applyCancelled: true,
-          retryable: false,
-          terminal: true,
-        });
-      if (!progress(value)) throw failure(value);
-      if (attempts === 480) waiting?.();
-      await pause(slow || attempts >= 480);
+    timer = setTimeout(() => {
+      slow = true;
+      waiting?.();
+    }, 120000);
+    // oxlint-disable no-await-in-loop -- Read each signalled result before subscribing again.
+    for (;;) {
+      const targets = keys.filter((_, index) => pending(items[index]));
+      if (!targets.length) return (importing ? { ...result, sessions: items } : items[0]) as T;
+      const ready = await observe?.(targets);
+      if (!ready) await pause(slow);
       try {
-        result = (await inspect(() => read(source))) as T;
+        items = await Promise.all(
+          items.map(async (item, index) => {
+            if (!(ready || targets).includes(keys[index])) return item;
+            const readPath = sources[index],
+              value = (await inspect(() => read(readPath))) as typeof item;
+            if (keys[index] !== readPath && keys[index] !== target(readPath, value))
+              throw unavailable();
+            return value;
+          }),
+        );
       } catch (error) {
         if (error && typeof error === "object" && "resultUnavailable" in error) throw error;
         slow = true;
         waiting?.();
+        if (ready) await pause(true);
       }
     }
   } finally {
-    if (statement) cancelledApplies.delete(source);
+    clearTimeout(timer);
+    if (apply) cancelledApplies.delete(source);
   }
 }

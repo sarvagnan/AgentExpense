@@ -154,7 +154,6 @@ test("An asynchronous hand save stays pending through held polls and checks the 
   );
   const applying = apiHook.exports.request("statements/statement/apply", { method: "POST" });
   await apiHook.settle();
-  assert.equal(apiHook.timers.size, 1);
   await apiHook.advance(249);
   assert.equal(api.writeSnapshot().at(-1).state, "saving");
   await apiHook.advance(1);
@@ -196,6 +195,262 @@ test("Every direct-action family uses the same pending pattern; structured refus
     true,
   );
   assert.equal(api.writeSnapshot()[0].state, "failed");
+});
+
+test("Healthy save progress holds one wait for concurrent accepted saves and reads only signalled results", async () => {
+  const { api } = fixture(),
+    calls = [],
+    holds = [];
+  const h = hookHarness(
+    "../app/live/api.ts",
+    { "./direct-writes": api, "../date-time": { clientTime: () => ({}) } },
+    {
+      Error,
+      fetch: async (url, init) => {
+        const path = url.split("/api/")[1];
+        calls.push(path);
+        if (init.method) return Response.json({ state: "queued", save_attempt: "accepted" });
+        if (!path.startsWith("save-progress?"))
+          return Response.json({ state: "added", result: {}, save_attempt: "accepted" });
+        const hold = deferred();
+        holds.push(hold);
+        init.signal.addEventListener("abort", () =>
+          hold.reject(new DOMException("", "AbortError")),
+        );
+        return hold.promise;
+      },
+    },
+  );
+  const first = h.exports.request("drafts/first/bill", { method: "POST" });
+  await h.settle();
+  const second = h.exports.request("drafts/second/usual", { method: "POST" });
+  await h.settle();
+  await h.advance(1000);
+  assert.equal(holds.length, 2);
+  assert.deepEqual(
+    calls.filter((path) => !path.includes("?")),
+    ["drafts/first/bill", "drafts/second/usual"],
+  );
+  const target = (id) => "drafts/" + id + "@accepted";
+  holds[1].resolve(Response.json({ cursor: "one", ready: [target("second")] }));
+  assert.equal((await second).state, "added");
+  await h.settle();
+  assert.deepEqual(calls.filter((path) => !path.includes("?")).slice(2), ["drafts/second"]);
+  holds[2].resolve(Response.json({ cursor: "two", ready: [target("first")] }));
+  assert.equal((await first).state, "added");
+  assert.equal(calls.at(-1), "drafts/first");
+});
+
+test("Progress reconnect backs off while result polling keeps an accepted save alive", async () => {
+  const { api } = fixture(),
+    reconnect = deferred();
+  let now = 0,
+    attaches = 0,
+    reads = 0;
+  const h = hookHarness(
+    "../app/live/api.ts",
+    { "./direct-writes": api, "../date-time": { clientTime: () => ({}) } },
+    {
+      Error,
+      Date: { now: () => now },
+      fetch: async (url, init) => {
+        if (url.includes("/save-progress?")) {
+          assert.match(url, /cursor=&/);
+          if (++attaches === 1) throw new TypeError("Connection lost");
+          if (attaches === 2) return Response.json({}, { status: 404 });
+          return reconnect.promise;
+        }
+        if (!init.method) reads++;
+        return Response.json({
+          state: attaches === 3 ? "added" : "queued",
+          save_attempt: "accepted",
+          result: attaches === 3 ? { entry_id: "entry" } : null,
+        });
+      },
+    },
+  );
+  const operation = h.exports.request("drafts/item/bill", { method: "POST" });
+  await h.settle();
+  await h.advance(249);
+  assert.equal(reads, 0);
+  await h.advance(1);
+  assert.equal(reads, 1);
+  assert.equal(attaches, 1);
+  now = 1000;
+  await h.advance(250);
+  assert.equal(attaches, 2);
+  now = 2999;
+  await h.advance(250);
+  assert.equal(attaches, 2);
+  now = 3000;
+  await h.advance(250);
+  assert.equal(attaches, 3);
+  const beforeSignal = reads;
+  await h.advance(1000);
+  assert.equal(reads, beforeSignal);
+  reconnect.resolve(Response.json({ cursor: "new", ready: ["drafts/item@accepted"] }));
+  assert.equal((await operation).result.entry_id, "entry");
+  assert.equal(reads, beforeSignal + 1);
+  h.close();
+});
+
+test("Repeated immediate empty progress replies back off while canonical reads continue", async () => {
+  const { api } = fixture(),
+    polls = [];
+  let now = 0,
+    reads = 0;
+  const h = hookHarness(
+    "../app/live/api.ts",
+    { "./direct-writes": api, "../date-time": { clientTime: () => ({}) } },
+    {
+      Error,
+      Date: { now: () => now },
+      fetch: async (url, init) => {
+        if (init.method) return Response.json({ state: "queued" });
+        if (url.includes("/save-progress?")) {
+          polls.push(now);
+          if (polls.length === 26) throw new TypeError("Stopped an immediate request loop");
+          return Response.json({ cursor: "same", ready: [] });
+        }
+        reads++;
+        return Response.json(now < 23250 ? { state: "working" } : { state: "added", result: {} });
+      },
+    },
+  );
+  const operation = h.exports.request("drafts/item/bill", { method: "POST" });
+  await h.settle();
+  assert.deepEqual(polls, [0, 0]);
+  assert.equal(reads, 0);
+  for (now = 250; now <= 23250; now += 250) await h.advance(250);
+  assert.deepEqual(polls, [0, 0, 1000, 1000, 3000, 3000, 7000, 7000, 15000, 15000, 23000, 23000]);
+  assert.equal(reads, 93);
+  assert.equal((await operation).state, "added");
+  h.close();
+});
+
+test("A large statement import polls its results until the remaining targets fit one progress request", async () => {
+  const { api } = fixture(),
+    sizes = [],
+    reads = [];
+  let waiting = true;
+  const sessions = Array.from({ length: 65 }, (_, id) => ({ id: String(id), state: "applying" }));
+  const h = hookHarness(
+    "../app/live/api.ts",
+    { "./direct-writes": api, "../date-time": { clientTime: () => ({}) } },
+    {
+      Error,
+      fetch: async (url, init) => {
+        if (init.method) return Response.json({ sessions });
+        if (url.includes("/save-progress?")) {
+          const ready = url.split("&target=").slice(1).map(decodeURIComponent);
+          sizes.push(ready.length);
+          waiting = false;
+          return Response.json({ cursor: "done", ready });
+        }
+        const id = url.split("/").at(-1);
+        reads.push(id);
+        return Response.json({ id, state: waiting && id !== "0" ? "applying" : "applied" });
+      },
+    },
+  );
+  const operation = h.exports.request("setup/import", { method: "POST" });
+  await h.settle();
+  assert.deepEqual(sizes, []);
+  await h.advance(250);
+  assert.deepEqual(sizes, [64]);
+  assert.equal(reads.filter((id) => id === "0").length, 1);
+  assert.ok((await operation).sessions.every((item) => item.state === "applied"));
+  h.close();
+});
+
+test("A quiet progress stream preserves the waiting notice and falls back at its network deadline", async () => {
+  const { h: writes, api } = fixture(),
+    polls = [];
+  let now = 0,
+    reads = 0;
+  const h = hookHarness(
+    "../app/live/api.ts",
+    { "./direct-writes": api, "../date-time": { clientTime: () => ({}) } },
+    {
+      Error,
+      Date: { now: () => now },
+      fetch: async (url, init) => {
+        if (init.method) return Response.json({ state: "queued", save_attempt: "accepted" });
+        if (!url.includes("/save-progress?")) {
+          reads++;
+          return Response.json({ state: "added", save_attempt: "accepted", result: {} });
+        }
+        const hold = deferred();
+        polls.push(hold);
+        init.signal.addEventListener("abort", () =>
+          hold.reject(new DOMException("", "AbortError")),
+        );
+        return hold.promise;
+      },
+    },
+  );
+  const operation = h.exports.request("drafts/item/bill", { method: "POST" });
+  await h.settle();
+  for (let interval = 0; interval < 4; interval++) {
+    now += 25000;
+    await h.advance(25000);
+    polls[interval].resolve(Response.json({ cursor: "same", ready: [] }));
+    await h.settle();
+  }
+  await h.advance(19999);
+  await writes.advance(119999);
+  assert.equal(reads, 0);
+  assert.equal(api.writeSnapshot()[0].state, "saving");
+  await h.advance(1);
+  await writes.advance(1);
+  assert.equal(api.writeSnapshot()[0].state, "waiting");
+  await h.advance(10999);
+  assert.equal(reads, 0);
+  await h.advance(1);
+  assert.equal((await operation).state, "added");
+  assert.equal(reads, 1);
+  h.close();
+  writes.close();
+});
+
+test("Statement Apply holds the FIFO through a cancelled terminal result", async () => {
+  const { api } = fixture(),
+    progress = deferred(),
+    calls = [];
+  const h = hookHarness(
+    "../app/live/api.ts",
+    { "./direct-writes": api, "../date-time": { clientTime: () => ({}) } },
+    {
+      Error,
+      fetch: async (url) => {
+        const path = url.split("/api/")[1];
+        calls.push(path);
+        if (path.startsWith("save-progress?")) return progress.promise;
+        if (path.endsWith("/apply"))
+          return Response.json({ state: "applying", queued_at: "accepted" });
+        return Response.json({ state: "review", queued_at: "accepted" });
+      },
+    },
+  );
+  const applying = h.exports.request("statements/statement/apply", { method: "POST" });
+  const later = h.exports.request("settings/name", options({ name: "Fictional" }));
+  await h.settle();
+  assert.equal(api.writeSnapshot().at(-1).state, "queued");
+  await h.exports.request("statements/statement/cancel", { method: "POST" });
+  progress.resolve(Response.json({ cursor: "done", ready: ["statements/statement@accepted"] }));
+  await assert.rejects(applying, (error) => error.applyCancelled);
+  await later;
+  assert.deepEqual(
+    calls.filter((path) => !path.includes("?")),
+    [
+      "statements/statement/apply",
+      "statements/statement/cancel",
+      "statements/statement",
+      "settings/name",
+    ],
+  );
+  assert.equal(api.writeSnapshot()[0].state, "cancelled");
+  h.close();
 });
 
 test("First-run statement import stays pending until every committed session, with the same controlled poll interval", async () => {
@@ -297,7 +552,7 @@ test("An uncertain Settings response confirms matching committed metadata withou
   h.close();
 });
 
-test("Committed-result polling preserves a confirmed-balance refusal for the existing recovery UI", async () => {
+test("A ready signal preserves a confirmed-balance refusal from the canonical result", async () => {
   const refusal = {
     kind: "confirmed_balance",
     message: "A confirmed balance would change.",
@@ -308,8 +563,17 @@ test("Committed-result polling preserves a confirmed-balance refusal for the exi
     { "./direct-writes": fixture().api, "../date-time": { clientTime: () => ({}) } },
     {
       Error,
-      fetch: async () =>
-        new Response(JSON.stringify({ state: "failed", error: refusal.message, refusal })),
+      fetch: async (url, init) => {
+        if (init.method) return Response.json({ state: "queued", save_attempt: "accepted" });
+        if (url.includes("/save-progress?"))
+          return Response.json({ cursor: "done", ready: ["drafts/item@accepted"] });
+        return Response.json({
+          state: "failed",
+          save_attempt: "accepted",
+          error: refusal.message,
+          refusal,
+        });
+      },
     },
   );
   try {
@@ -322,6 +586,38 @@ test("Committed-result polling preserves a confirmed-balance refusal for the exi
   } finally {
     h.close();
   }
+});
+
+test("Retry after a lost bill acceptance reuses the draft and exact request bytes", async () => {
+  const { api } = fixture(),
+    posts = [];
+  const h = hookHarness(
+    "../app/live/api.ts",
+    { "./direct-writes": api, "../date-time": { clientTime: () => ({}) } },
+    {
+      Error,
+      fetch: async (url, init) => {
+        if (init.method) {
+          posts.push([url, init.body]);
+          if (posts.length === 1) throw new TypeError("Acceptance lost");
+          return Response.json({ state: "queued", save_attempt: "accepted" });
+        }
+        if (url.includes("/save-progress?"))
+          return Response.json({ cursor: "done", ready: ["drafts/same@accepted"] });
+        return Response.json({ state: "added", save_attempt: "accepted", result: {} });
+      },
+    },
+  );
+  await assert.rejects(
+    h.exports.request("drafts/same/bill", options({ stamp: "frozen", amount: "100.00" })),
+  );
+  const failed = api.writeSnapshot()[0];
+  api.retryWrite(failed.id);
+  await h.settle();
+  assert.equal(api.writeSnapshot()[0].id, failed.id);
+  assert.equal(api.writeSnapshot()[0].state, "saved");
+  assert.deepEqual(posts, [posts[0], posts[0]]);
+  h.close();
 });
 
 test("New account declarations and decisions keep unrelated failed requests available for exact Retry", async () => {
