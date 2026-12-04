@@ -783,6 +783,9 @@ html {
   .drafts-page .page-header {
     flex-wrap: wrap;
   }
+  .drafts-page .page-heading p {
+    min-block-size: 2lh;
+  }
   .draft-toolbar {
     width: 100%;
   }

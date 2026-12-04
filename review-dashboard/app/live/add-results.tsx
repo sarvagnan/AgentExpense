@@ -52,7 +52,10 @@ export function useAddResults(live: LiveDrafts) {
     const acknowledge = (event: Event) => {
       const detail = (event as CustomEvent<{ path: string; result?: Draft }>).detail,
         draft = detail?.result;
-      if (draft?.state === "added" && detail.path === `drafts/${draft.id}/usual`)
+      if (
+        draft?.state === "added" &&
+        [`drafts/${draft.id}/usual`, `drafts/${draft.id}/bill`].includes(detail.path)
+      )
         setSaved((old) => ({ ...old, [draft.id]: draft }));
     };
     window.addEventListener("add-results-changed", update);
@@ -85,7 +88,7 @@ export function useAddResults(live: LiveDrafts) {
           ...Object.fromEntries(
             rows
               .filter((row) => row !== null)
-              .filter(([id, value]) => !hasUsualReceipt(old[id]) || value.state === "added"),
+              .filter(([id, value]) => !hasPaymentReceipt(old[id]) || value.state === "added"),
           ),
         }));
     });
@@ -105,7 +108,7 @@ export function useAddResults(live: LiveDrafts) {
           return {
             ...item,
             value:
-              hasUsualReceipt(found) && listed?.state !== "added" && !listed?.trashed_at
+              hasPaymentReceipt(found) && listed?.state !== "added" && !listed?.trashed_at
                 ? found
                 : listed || found,
           };
@@ -153,8 +156,8 @@ export function useAddResults(live: LiveDrafts) {
     [rows, removed, stale, transactions],
   );
 }
-const hasUsualReceipt = (value: Draft | StatementSession | undefined) =>
-  value?.state === "added" && !!value.result?.usual_payment;
+const hasPaymentReceipt = (value: Draft | StatementSession | undefined) =>
+  value?.state === "added" && (!!value.result?.usual_payment || value.result?.outcome === "bill");
 export const AddResults = memo(function AddResults({
   live,
   rows,

@@ -16,6 +16,25 @@ function writes() {
   );
   return { h, api: h.exports };
 }
+test("An all-refused Review response keeps its reasons without a save event", async () => {
+  const { h, api } = writes();
+  const receipt = { changes: [], refused_entries: { a: "Entry changed.", b: "Already reviewed." } };
+  const saved = [];
+  h.events.addEventListener("direct-write-saved", (event) => saved.push(event.detail));
+  try {
+    assert.equal(
+      await api.enqueueWrite("review/actions", options({}), async () => receipt),
+      receipt,
+    );
+    const [job] = api.writeSnapshot();
+    assert.equal(job.state, "failed");
+    assert.equal(job.retryable, false);
+    assert.equal(job.reason, "Entry changed. Already reviewed.");
+    assert.deepEqual(saved, []);
+  } finally {
+    h.close();
+  }
+});
 test("EUR, USD, EUR keeps the last choice after an intervening queued choice", async () => {
   const { h, api } = writes(),
     held = deferred(),
@@ -443,7 +462,7 @@ test("An unmounted Settings save clears its submitted dirty flag after the store
       "./add-visit": {},
       "../data": {
         dashboard: { meta: { ledger: { id: "fictional" } } },
-        reloadData: async () => {},
+        refreshSavedViews() {},
       },
       "./api": {},
       "./direct-writes": {

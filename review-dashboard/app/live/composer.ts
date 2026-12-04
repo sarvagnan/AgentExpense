@@ -567,7 +567,6 @@ export function useComposer(active: boolean) {
     setSuccess(
       bill ? "Saved. Your unpaid bill is recorded." : "Saved. Your usual payment is recorded.",
     );
-    draftsChanged();
   }
   useEffect(() => {
     const saved = (event: Event) => {

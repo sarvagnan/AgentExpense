@@ -681,9 +681,13 @@ test("Add health/draft polling uses 30s idle and 3s active, coalesces held reads
     healthCount = 0,
     reloads = 0,
     healthHold = null,
-    listHold = null;
+    listHold = null,
+    revision = 0;
+  const observed = [];
   const h = hookHarness("../app/live/use-drafts.ts", {
     "../data": {
+      savedViewRevision: () => revision,
+      observeDataStatus: (_status, _refresh, startedAt) => observed.push(startedAt),
       reloadData: async () => {
         reloads++;
       },
@@ -729,6 +733,13 @@ test("Add health/draft polling uses 30s idle and 3s active, coalesces held reads
     await h.settle();
     assert.equal(healthCount, retried + 1, "The follow-up check runs after 2 s");
     assert.equal(h.current.online, false, "A second consecutive failure shows offline");
+    healthHold = deferred();
+    const beforeSave = h.current.refresh();
+    await h.settle();
+    revision++;
+    healthHold.resolve({ ok: true, data: { data_stale: false } });
+    await beforeSave;
+    assert.deepEqual(observed, [0], "A late health reply carries the revision it started at");
     healthHold = null;
     drafts = [{ id, state: "working", created_at: "2026-11-01" }];
     await h.current.refresh();

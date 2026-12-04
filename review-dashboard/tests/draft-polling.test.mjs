@@ -83,6 +83,7 @@ vm.runInNewContext(source, {
       ? hooks
       : name === "../data"
         ? {
+            savedViewRevision: () => 0,
             reloadData: async () => {
               reloads++;
             },

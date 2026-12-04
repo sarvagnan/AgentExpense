@@ -1,6 +1,6 @@
 import { rememberResults } from "./add-visit";
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { dashboard, reloadData } from "../data";
+import { dashboard, refreshSavedViews, type SavedViews } from "../data";
 import { resumeWrite } from "./api";
 import {
   subscribeWrites,
@@ -38,11 +38,11 @@ function State({
           : item.state === "saved"
             ? "Saved."
             : item.state === "queued"
-              ? "Saving… Waiting for the earlier action."
+              ? "Accepted. Waiting for the earlier action."
               : item.state === "saving"
                 ? item.method === "DELETE"
-                  ? "Moving to Trash…"
-                  : "Saving…"
+                  ? "Accepted. Moving to Trash…"
+                  : "Accepted. Saving…"
                 : item.state === "waiting"
                   ? "Still in Queue. Waiting for the result…"
                   : item.reason}
@@ -165,9 +165,17 @@ export function PendingActions() {
           clearedRetained?: string[];
           path: string;
           body: string;
-          result: { state?: string; sessions?: { id: string; state: string }[] };
+          result?: SavedViews & {
+            state?: string;
+            result?: SavedViews;
+          };
         }>
       ).detail;
+      let note = detail?.path.startsWith("settings/")
+        ? "Settings saved."
+        : detail?.path === "accounts/currency"
+          ? "Account currency saved."
+          : "";
       if (detail) {
         const draft = detail.path.match(/^drafts\/([^/]+)\//),
           statement = detail.path.match(/^statements\/([^/]+)\/apply$/);
@@ -189,19 +197,22 @@ export function PendingActions() {
                 JSON.parse(sessionStorage.getItem(prefix + field) || "null") === body[key])
             )
               dirty[field] = false;
-          if (
-            detail.path.startsWith("retention/operations/") &&
-            body.action === "settings" &&
-            sessionStorage.getItem(prefix + "limits") === JSON.stringify(body.limits)
-          )
-            dirty.limits = false;
+          if (detail.path.startsWith("retention/operations/") && body.action === "settings") {
+            note = "Settings saved.";
+            if (sessionStorage.getItem(prefix + "limits") === JSON.stringify(body.limits))
+              dirty.limits = false;
+          }
           if (Object.values(dirty).some(Boolean))
             sessionStorage.setItem(prefix + "dirty", JSON.stringify(dirty));
           else sessionStorage.removeItem(prefix + "dirty");
         } catch {}
       }
-      window.dispatchEvent(new Event("drafts-changed"));
-      void reloadData().catch(() => {});
+      if (
+        detail &&
+        !/^retention\/operations\/|^(drafts|statements)\/[^/]+(\/restore)?$/.test(detail.path)
+      )
+        window.dispatchEvent(new Event("drafts-changed"));
+      refreshSavedViews(detail?.result?.result ?? detail?.result, note);
     };
     window.addEventListener("direct-write-saved", saved);
     return () => window.removeEventListener("direct-write-saved", saved);
@@ -236,7 +247,7 @@ export function PendingActions() {
         <summary>
           {waiting.length} {waiting.length === 1 ? "save" : "saves"}{" "}
           {waiting.some((item) => ["queued", "saving", "waiting"].includes(item.state))
-            ? "in progress"
+            ? "accepted · in progress"
             : "needs attention"}
         </summary>
         <div>

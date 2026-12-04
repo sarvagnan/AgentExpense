@@ -86,7 +86,7 @@ vm.runInNewContext(source, {
     name === "react"
       ? hooks
       : name === "../data"
-        ? { reloadData: async () => {} }
+        ? { reloadData: async () => {}, savedViewRevision: () => 0 }
         : name === "./statements-api"
           ? { statementsApi: { list: async () => ({ sessions: [] }) } }
           : {

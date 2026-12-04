@@ -661,7 +661,7 @@ test("A committed retention result with stale dashboard data waits for an idempo
   assert.equal(changed, 0);
   stale = false;
   await h.exports.retentionOperation(body, id);
-  assert.equal(reads, 1);
+  assert.equal(reads, 0, "A committed response does not reload the viewing data");
   assert.equal(
     changed,
     0,

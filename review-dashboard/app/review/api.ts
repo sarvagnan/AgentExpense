@@ -90,17 +90,21 @@ export type Preview = {
   token: string;
 };
 type Counts = Pick<Snapshot, "count" | "important">;
+export type ReviewedVersion = { version: string; ticket: number };
 export function useReview(detailed: boolean) {
-  const [data, setData] = useState<Snapshot | null>(null),
+  const [projection, setProjection] = useState<{ data: Snapshot; ticket: number } | null>(null),
     [failure, setFailure] = useState<{ message: string; busy: boolean } | null>(null);
   const [counts, setCounts] = useState<Counts>({ count: 0, important: 0 });
   const path = detailed ? "review" : "review?summary=true";
-  // Polls and post-action refreshes overlap. Publish only a read issued after the one
-  // already shown, so a poll that read the ledger before a decision committed cannot
-  // bring the decided item, or the old badge count, back.
+  // Overlapping polls and post-action reads publish in ticket order.
   const issued = useRef(0),
     shown = useRef(0),
     latest = useRef<SnapshotRead<Snapshot> | undefined>(undefined);
+  // Save receipts outlive the Entries view, which unmounts when another Review section opens.
+  const [receipts] = useState(() => {
+    let saved: Record<string, ReviewedVersion> = {};
+    return { read: () => saved, keep: (next: typeof saved) => void (saved = next) };
+  });
   const poll = useRef<{ path: string; result: SnapshotRead<Counts> } | null>(null);
   const lifetime = useRef<AbortController | null>(null),
     retry = useRef<(() => void) | undefined>(undefined);
@@ -119,7 +123,7 @@ export function useReview(detailed: boolean) {
       // Read the complete Review state only after a changed poll. Both reads
       // have to succeed before we remember the poll tag, so a failure can retry.
       const details =
-        detailed && next !== previous
+        detailed && next !== poll.current?.result
           ? await readSnapshot<Snapshot>("review/details", latest.current, signal, 120000)
           : latest.current;
       if (signal.aborted || ticket < shown.current) return latest.current?.value ?? null;
@@ -134,7 +138,7 @@ export function useReview(detailed: boolean) {
       setCounts((old) =>
         old.count === count && old.important === important ? old : { count, important },
       );
-      if (detailed && details) setData(details.value);
+      if (detailed && details) setProjection({ data: details.value, ticket });
       setFailure(null);
       return details?.value ?? null;
     } catch (e) {
@@ -176,7 +180,7 @@ export function useReview(detailed: boolean) {
     const saved = (event: Event) => {
       const path = (event as CustomEvent<{ path?: string }>).detail?.path || "";
       if (
-        (path === "review/actions" && !detailed) ||
+        path === "review/actions" ||
         /^(entries\/|retention\/operations\/|drafts\/[^/]+\/(hand-add|usual|approve-accounts|receipt-choice)$|statements\/[^/]+\/apply$)/.test(
           path,
         )
@@ -205,7 +209,10 @@ export function useReview(detailed: boolean) {
     };
   }, [detailed, refresh]);
   return {
-    data,
+    data: projection?.data ?? null,
+    readTicket: projection?.ticket ?? 0,
+    issued,
+    receipts,
     error: failure?.message || "",
     ledgerBusy: failure?.busy ?? false,
     refresh,

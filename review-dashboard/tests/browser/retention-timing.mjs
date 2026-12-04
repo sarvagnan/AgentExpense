@@ -61,6 +61,7 @@ export async function runRetentionTiming({
     await unchanged(discard, box, expect);
     await expect(words).toHaveValue("Willow words kept during held autosave 37");
     await discard.click();
+    await expect(detail.locator(".action-feedback")).toContainText("Accepted.");
     await autosave.release();
     await expect(page.locator(".drafts-page > .live-notice")).toContainText(
       "Item moved to Trash.",

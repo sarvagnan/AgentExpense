@@ -31,6 +31,10 @@ let backendStatus: DataStatus | null = null,
   publishedGeneration: string | null | undefined;
 const retiredEpochs = new Set<DataStatus["epoch"]>();
 let departure = 0;
+let saveRevision = 0,
+  publishedSaveRevision = 0;
+export const savedViewRevision = () => saveRevision;
+export let savedViewsNote = "";
 function fence(visit: number, signal: AbortSignal) {
   signal.throwIfAborted();
   if (leaving || visit !== departure)
@@ -67,7 +71,8 @@ async function withDataDeadline<T>(
   }
 }
 export async function retryDataRefresh() {
-  const visit = departure;
+  const visit = departure,
+    revision = saveRevision;
   try {
     const status = await withDataDeadline(async (signal) => {
       const response = await fetch(`${import.meta.env.BASE_URL}api/data-refresh`, {
@@ -82,9 +87,9 @@ export async function retryDataRefresh() {
       return value;
     });
     if (!validStatus(status)) throw new Error("The saved views could not refresh.");
-    observeDataStatus(status);
+    observeDataStatus(status, true, revision);
   } catch (error) {
-    if (leaving || visit !== departure) return;
+    if (leaving || visit !== departure || revision !== saveRevision) return;
     if (dataStatus) {
       dataStatus = {
         ...dataStatus,
@@ -120,8 +125,8 @@ function pollReadiness(delay = 250) {
     }, delay);
 }
 /** Saves answer at commit. Keep the last complete views, visibly stale, until ready. */
-export function observeDataStatus(status?: DataStatus, refresh = true) {
-  if (!status || leaving) return;
+export function observeDataStatus(status?: DataStatus, refresh = true, revision = saveRevision) {
+  if (!status || leaving || revision !== saveRevision) return;
   if (retiredEpochs.has(status.epoch)) return;
   if (
     backendStatus &&
@@ -134,7 +139,10 @@ export function observeDataStatus(status?: DataStatus, refresh = true) {
   const previous = dataStatus;
   dataStatus = {
     ...status,
-    data_stale: status.data_stale || (!!dashboard && publishedGeneration !== status.generation),
+    data_stale:
+      status.data_stale ||
+      saveRevision !== publishedSaveRevision ||
+      (!!dashboard && publishedGeneration !== status.generation),
   };
   if (
     previous?.data_stale !== dataStatus.data_stale ||
@@ -148,7 +156,7 @@ export function observeDataStatus(status?: DataStatus, refresh = true) {
     pollReadiness();
   else if (refresh && !status.data_stale && dataStatus.data_stale)
     void reloadData().catch(() => {
-      if (!leaving && dataStatus) {
+      if (!leaving && revision === saveRevision && dataStatus?.data_stale) {
         dataStatus = {
           ...dataStatus,
           data_stale: true,
@@ -162,7 +170,8 @@ async function checkDataReady() {
   if (statusReading || leaving) return;
   statusReading = true;
   let failed = false;
-  const visit = departure;
+  const visit = departure,
+    revision = saveRevision;
   try {
     const next = await withDataDeadline(async (signal) => {
       const response = await fetch(`${import.meta.env.BASE_URL}api/data-status`, {
@@ -177,7 +186,7 @@ async function checkDataReady() {
       return value;
     });
     if (!validStatus(next)) throw new Error("Invalid data status");
-    observeDataStatus(next);
+    observeDataStatus(next, true, revision);
   } catch {
     failed = true;
   } finally {
@@ -297,7 +306,8 @@ async function readData(signal: AbortSignal) {
       await waitForInitialReady(signal);
       continue;
     }
-    const visit = departure;
+    const visit = departure,
+      revision = saveRevision;
     try {
       let status: DataStatus | null = null;
       const response = await fetch(`${import.meta.env.BASE_URL}api/data-status`, {
@@ -310,6 +320,7 @@ async function readData(signal: AbortSignal) {
         throw new Error(`data-status: HTTP ${response.status}`);
       const value: unknown = response.ok ? await response.json().catch(() => null) : null;
       fence(visit, signal);
+      if (revision !== saveRevision) return;
       if (leaving) {
         if (dashboard) return;
         await waitForInitialReady(signal);
@@ -335,6 +346,7 @@ async function readData(signal: AbortSignal) {
       fence(visit, signal);
       if (hasExtension(loadedDashboard.meta.ledger, "fuel")) await import("./styles/fuel.css");
       fence(visit, signal);
+      if (revision !== saveRevision) return;
       if (leaving) {
         if (dashboard) return;
         await waitForInitialReady(signal);
@@ -353,6 +365,8 @@ async function readData(signal: AbortSignal) {
         continue;
       }
       publishedGeneration = generation;
+      publishedSaveRevision = revision;
+      savedViewsNote = "";
       if (backendStatus) dataStatus = { ...backendStatus };
       setData({ dashboard: loadedDashboard, review, fuel });
       return;
@@ -382,4 +396,35 @@ export function reloadData(): Promise<void> {
       return reading ?? reloadData();
     });
   return following;
+}
+
+export type SavedViews = { data_stale?: boolean; commit_id?: string; audit_id?: string };
+export function refreshSavedViews(result?: SavedViews, note = "") {
+  if (leaving) return;
+  if ((result?.data_stale || result?.commit_id || result?.audit_id) && dataStatus) {
+    saveRevision++;
+    savedViewsNote = note;
+    dataStatus = { ...dataStatus, data_stale: true, refresh_error: null };
+    notifyStatus();
+  }
+  const visit = departure,
+    revision = saveRevision,
+    generation = publishedGeneration;
+  void reloadData().catch(() => {
+    if (
+      leaving ||
+      visit !== departure ||
+      revision !== saveRevision ||
+      generation !== publishedGeneration ||
+      !dataStatus ||
+      dataStatus.refresh_error
+    )
+      return;
+    dataStatus = {
+      ...dataStatus,
+      data_stale: true,
+      refresh_error: "The saved views could not load.",
+    };
+    notifyStatus();
+  });
 }

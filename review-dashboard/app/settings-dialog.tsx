@@ -6,7 +6,7 @@ import { ActionFeedback, useWriteOwner } from "./live/pending-actions";
 import { useEffect, useRef, useState } from "react";
 import currencies from "../../schema/currencies.json";
 import { isCurrency } from "../scripts/formatting.mjs";
-import { dashboard, dataStatus, reloadData } from "./data";
+import { dashboard, dataStatus } from "./data";
 import {
   Dialog,
   Icon,
@@ -22,10 +22,8 @@ import { retentionOperation, type Limits } from "./live/retention";
 import { AgentNotice, agentIdentity, type AgentStatus } from "./live/agent-status";
 import { UpdateNotice, knownUpdateStatus, refreshUpdateStatus } from "./live/update-notice";
 
-class SettingsRefreshError extends Error {}
-
 async function saveSetting(path: string, body: unknown, owner: WriteOwner) {
-  const result = await request<{ data_stale?: boolean; data_pending?: boolean }>(
+  await request(
     path,
     {
       ...post(body),
@@ -40,10 +38,6 @@ async function saveSetting(path: string, body: unknown, owner: WriteOwner) {
     },
     120000,
   );
-  if (result.data_stale && !result.data_pending)
-    throw new SettingsRefreshError(
-      "The change was saved. Close this dialog and choose Retry refresh on the dashboard.",
-    );
 }
 const weekdays = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 const post = (body: unknown): RequestInit => ({
@@ -124,12 +118,16 @@ export function SettingsDialog({ onClose, agent }: { onClose: () => void; agent:
     [original, setOriginal] = useState<Limits | null>(null),
     [previewResult, setEffects] = useState<Effects | null>(null),
     [previewError, setPreviewError] = useState("");
+  const limitsForm = useRef({ dirty: dirty.limits, initializeLimits });
+  useEffect(() => {
+    limitsForm.current = { dirty: dirty.limits, initializeLimits };
+  }, [dirty.limits, initializeLimits]);
   useEffect(() => {
     let alive = true;
     void request<Limits>("settings/retention").then(
       (value) => {
         if (alive) {
-          if (!dirty.limits) initializeLimits(value);
+          if (!limitsForm.current.dirty) limitsForm.current.initializeLimits(value);
           setOriginal(value);
         }
       },
@@ -321,7 +319,6 @@ export function SettingsDialog({ onClose, agent }: { onClose: () => void; agent:
         );
       }
       await Promise.all(writes);
-      await reloadData();
       announce("Settings saved.");
       if (guard.unchanged(ticket) && JSON.stringify(latest.current) === submitted) {
         clearRetained(["settings-name", "settings-currency", "settings-dirty", "settings-limits"]);
@@ -330,13 +327,7 @@ export function SettingsDialog({ onClose, agent }: { onClose: () => void; agent:
     } catch (e) {
       if ((e as Error).message.startsWith("Confirm the items"))
         recheckPreview((value) => value + 1);
-      // One field may already have committed; reload the actual ledger before retrying.
-      await reloadData().catch(() => undefined);
-      setError(
-        e instanceof SettingsRefreshError
-          ? e.message
-          : `Could not finish saving settings. ${(e as Error).message}`,
-      );
+      setError(`Could not finish saving settings. ${(e as Error).message}`);
     } finally {
       setBusy(false);
     }
@@ -764,7 +755,7 @@ export function AccountDialog({ account, onClose }: { account: string; onClose: 
       },
     );
     return () => controller.abort();
-  }, [account]);
+  }, [account, owner.id, setError]);
   async function save() {
     if (!details?.currencyEditable || busy) return;
     const ticket = guard.begin();
@@ -778,7 +769,6 @@ export function AccountDialog({ account, onClose }: { account: string; onClose: 
           currency === dashboard.meta.ledger.defaultCurrency ? account : `${account}|${currency}`,
           "replace",
         );
-      await reloadData();
       announce("Account currency saved.");
       if (guard.unchanged(ticket)) onClose();
     } catch (e) {

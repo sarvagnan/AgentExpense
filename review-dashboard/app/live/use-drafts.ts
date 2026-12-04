@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { reloadData, observeDataStatus } from "../data";
+import { reloadData, observeDataStatus, savedViewRevision } from "../data";
 import { api, type ApiError, type Draft, request, isRemoved, rememberRemoved } from "./api";
 import type { ReviewQueue } from "../review/weekly-api";
 import type { AgentStatus } from "./agent-status";
@@ -87,9 +87,10 @@ export function useDrafts() {
         try {
           // Let this cheap read finish across navigation. Aborting a health fetch
           // during document teardown can surface a WebKit access-control error.
+          const revision = savedViewRevision();
           const health = await api.health();
           if (!health.ok) throw new Error("The live server is unavailable.");
-          if (health.data) observeDataStatus(health.data);
+          if (health.data) observeDataStatus(health.data, true, revision);
           // Any answered check ends a run of failures, even when a newer pass supersedes this one.
           failures.current = 0;
           clearTimeout(retry.current);

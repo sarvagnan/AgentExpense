@@ -1,6 +1,6 @@
 import { useActionGuard } from "./interaction";
 import { ActionFeedback } from "./pending-actions";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Icon, PageHeader, PanelHeader, Dialog, copyAndAnnounce, money } from "../ui";
 import { api, fileUrl, type Attachment } from "./api";
 import { dashboard } from "../data";
@@ -103,7 +103,7 @@ function AddPage({ live, composer: c }: { live: LiveDrafts; composer: Composer }
     [dragging, setDragging] = useState(false),
     [showExamples, setShowExamples] = useState(false);
   const reach = useRef(0),
-    userCleared = useRef(false);
+    resetAfterSave = useRef<(() => void) | null>(null);
   const page = useRef<HTMLElement>(null),
     input = useRef<HTMLTextAreaElement>(null),
     picker = useRef<HTMLInputElement>(null);
@@ -113,6 +113,7 @@ function AddPage({ live, composer: c }: { live: LiveDrafts; composer: Composer }
   const rows = useAddResults(live),
     current = { current: form };
   const busyFiles = pending.some((p) => p.busy);
+  const cancellingFile = pending.some((p) => p.busy && p.cancelled);
   const intake = intakeView(c.interpretation, draft?.files || [], pending.length);
   const { files, statement: statementIntake, wordsOnlyStatement } = intake;
   const builtin =
@@ -228,16 +229,11 @@ function AddPage({ live, composer: c }: { live: LiveDrafts; composer: Composer }
       window.removeEventListener("resize", preserveScroll);
     };
   }, []);
-  function releaseReach() {
-    reach.current = 0;
-    page.current?.style.removeProperty("min-height");
-  }
-  useEffect(() => {
-    if (empty && userCleared.current) {
-      userCleared.current = false;
-      releaseReach();
-    }
-  }, [empty]);
+  useLayoutEffect(() => {
+    if (!c.lastSavedId) return;
+    resetAfterSave.current?.();
+    resetAfterSave.current = null;
+  }, [c.lastSavedId]);
   useEffect(() => {
     void c.restore(new URLSearchParams(window.location.search).get("draft"));
   }, []);
@@ -253,17 +249,18 @@ function AddPage({ live, composer: c }: { live: LiveDrafts; composer: Composer }
       }));
     }
   }
-  async function completeSave(action: () => ReturnType<Composer["save"]>) {
-    const ticket = guard.begin(),
-      saved = await action();
-    if (saved && guard.unchanged(ticket)) {
-      releaseReach();
+  async function save(...args: Parameters<Composer["save"]>) {
+    const ticket = guard.begin();
+    resetAfterSave.current = () => {
+      if (!guard.unchanged(ticket)) return;
+      reach.current = 0;
+      page.current?.style.removeProperty("min-height");
+      if (window.scrollY) window.scrollTo({ top: 0, behavior: "instant" });
       input.current?.focus({ preventScroll: true });
-    }
+    };
+    const saved = await c.save(...args);
+    if (!saved) resetAfterSave.current = null;
     return saved;
-  }
-  function save(...args: Parameters<Composer["save"]>) {
-    return completeSave(() => c.save(...args));
   }
   function chooseExample(example: string) {
     setShowExamples(false);
@@ -377,7 +374,6 @@ function AddPage({ live, composer: c }: { live: LiveDrafts; composer: Composer }
                 const text = capturedWords.current ?? e.currentTarget.value;
                 capturedWords.current = null;
                 guard.touch();
-                userCleared.current = !text;
                 update({ ...current.current, text }, true);
               }}
               aria-describedby="upload-hint"
@@ -446,16 +442,16 @@ function AddPage({ live, composer: c }: { live: LiveDrafts; composer: Composer }
                     <Icon name="source" />
                     <div className="attachment-name">
                       {p.name}
-                      {p.busy ? (
+                      {p.busy && !p.cancelled ? (
                         <>
                           <progress
                             max={100}
                             value={p.progress}
                             aria-label={`Uploading ${p.name}`}
                           />
-                          <small>Uploading · {p.progress}%</small>
+                          <small>Accepted. Uploading · {p.progress}%</small>
                         </>
-                      ) : (
+                      ) : !p.busy ? (
                         <>
                           <p className="live-error" role="alert">
                             {p.error}
@@ -466,7 +462,7 @@ function AddPage({ live, composer: c }: { live: LiveDrafts; composer: Composer }
                             </button>
                           )}
                         </>
-                      )}
+                      ) : null}
                     </div>
                     {p.busy && (
                       <button
@@ -521,9 +517,11 @@ function AddPage({ live, composer: c }: { live: LiveDrafts; composer: Composer }
         <div>
           <strong>
             {saving
-              ? "Saving…"
+              ? "Accepted. Saving…"
               : busyFiles
-                ? "Uploading…"
+                ? cancellingFile
+                  ? "Cancelling…"
+                  : "Uploading…"
                 : blockedSave
                   ? blockedSave[0]
                   : empty && barResult

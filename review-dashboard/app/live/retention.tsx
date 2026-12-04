@@ -4,7 +4,6 @@ import { ActionFeedback } from "./pending-actions";
 import { useEffect, useRef, useState } from "react";
 import { request, forgetRemoved } from "./api";
 import { clientTime, formatTimestamp } from "../date-time";
-import { reloadData } from "../data";
 import { Dialog, PageHeader, Icon, plural } from "../ui";
 import { useInteractionSnapshot } from "./interaction";
 export type Limits = { delete_days: number; trash_days: number; saved_hours: number };
@@ -65,7 +64,6 @@ export async function retentionOperation(
     throw new Error(
       "The change was saved, but dashboard data could not refresh. Retry this action to refresh it.",
     );
-  if (!result.refused) await reloadData();
   return result;
 }
 export function DeleteEntry({ id, onDeleted }: { id: string; onDeleted: () => void }) {
@@ -470,7 +468,7 @@ export default function Trash() {
       setPendingItems([...pendingSet.current]);
       acting.current = pendingSet.current.size > 0;
       setBusy(acting.current);
-      if (applied && !acting.current) await load();
+      if (applied && !acting.current) void load();
     }
   }
 

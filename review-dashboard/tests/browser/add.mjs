@@ -186,6 +186,8 @@ export async function runAdd({
   await control("gate", { state: "ready" });
   const seed = await control("rules", {});
   await go("add/");
+  const feedback = page.locator(".add-page > .action-feedback");
+  const slotHeight = (await feedback.boundingBox()).height;
   const usual = page.getByRole("complementary", { name: "Usual payment" });
   const paymentDate = usual.getByLabel("Payment date"),
     addUsual = usual.getByRole("button", { name: "Add as usual", exact: true });
@@ -199,6 +201,7 @@ export async function runAdd({
   await addUsual.click();
   await expect(words).toHaveValue("");
   await expect(words).toBeFocused();
+  assert.equal(await position(), top, "The committed save restores the Add input position");
   let added;
   await expect
     .poll(
@@ -222,8 +225,24 @@ export async function runAdd({
   await words.fill("Lunch 14 cash");
   await visibleAboveBar(open);
   await words.fill("");
-  assert.equal(await position(), top);
+  const clearedTop = await position();
+  if (clearedTop !== top) await geometry("after-clearing-next-payment");
+  assert.equal(clearedTop, top);
+  assert.equal((await feedback.boundingBox()).height, slotHeight);
   record("Add as usual waits for a late payment date choice, then saves with This payment only");
+  if (width < 760) {
+    await words.evaluate((node) => {
+      node.focus({ preventScroll: true });
+      window.scrollTo({ top: 32, behavior: "instant" });
+    });
+    const scroll = () => page.evaluate(() => scrollY);
+    assert.equal(await scroll(), 32);
+    await words.fill("Fictional words while scrolled");
+    assert.equal(await scroll(), 32, "Typing keeps the chosen scroll position");
+    await words.fill("");
+    assert.equal(await scroll(), 32, "Erasing keeps the chosen scroll position");
+    record("Typing and clearing Add words keep the chosen scroll position");
+  }
   // A tall phone screenshot stays inside its preview box instead of covering the controls below.
   await quiesce();
   await resetDrafts({ persona, empty: true });

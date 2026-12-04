@@ -206,6 +206,50 @@ hold = null;
 await settle();
 assert.equal(exports.dataStatus.data_stale, false);
 assert.equal(exports.dataStatus.generation, "restart-views");
+const beforeSave = exports.dashboard;
+hold = new Promise((resolve) => (release = resolve));
+const oldSnapshot = exports.reloadData();
+await settle();
+const beforeSaveHealth = exports.savedViewRevision();
+let failSavedRead;
+statusHold = new Promise((_, reject) => (failSavedRead = reject));
+exports.refreshSavedViews({ audit_id: "fictional" }, "Settings saved.");
+await settle();
+assert.equal(
+  exports.dataStatus.data_stale,
+  true,
+  "A saved receipt marks the old view before the read answers",
+);
+assert.equal(exports.dashboard, beforeSave);
+exports.observeDataStatus({ ...status, generation: "before-save-health" }, true, beforeSaveHealth);
+assert.equal(exports.dataStatus.generation, "restart-views");
+assert.equal(
+  exports.dataStatus.data_stale,
+  true,
+  "Health from before the receipt cannot clear stale",
+);
+assert.equal(exports.savedViewsNote, "Settings saved.");
+release();
+hold = null;
+await oldSnapshot;
+await settle();
+assert.equal(exports.dashboard, beforeSave, "A snapshot started before the receipt cannot publish");
+assert.equal(exports.dataStatus.data_stale, true);
+failSavedRead(new TypeError("fixture connection failure"));
+statusHold = null;
+await settle();
+assert.equal(exports.dashboard, beforeSave, "Refresh failure keeps the last complete view");
+assert.match(exports.dataStatus.refresh_error, /saved views could not load/i);
+await exports.reloadData();
+assert.equal(exports.dataStatus.data_stale, false);
+assert.equal(exports.savedViewsNote, "", "A fresh snapshot retires the save's note");
+statusHold = new Promise((resolve) => (releaseStatus = resolve));
+exports.refreshSavedViews({ commit_id: "fictional-trash" });
+assert.equal(exports.dataStatus.data_stale, true);
+assert.equal(exports.savedViewsNote, "", "Trash cannot reuse the previous Settings note");
+releaseStatus();
+statusHold = null;
+await settle();
 status = { ...status, version: 2, data_stale: true, updating: true };
 exports.observeDataStatus(status);
 status = { ...status, version: 3, data_stale: false, updating: false };

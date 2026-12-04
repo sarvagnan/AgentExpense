@@ -149,13 +149,22 @@ function start(job: Job) {
           job.state = "waiting";
           publish();
         });
-        if (result && typeof result === "object" && "refused" in result && result.refused) {
+        const outcome = result as
+          | {
+              changes?: unknown[];
+              refused_entries?: Record<string, string>;
+              refused?: boolean;
+              reason?: string;
+            }
+          | undefined;
+        const refused =
+          job.path === "review/actions" && !outcome?.changes?.length
+            ? Object.values(outcome?.refused_entries || {})
+            : [];
+        if (refused.length || outcome?.refused) {
           job.state = "failed";
           job.retryable = false;
-          job.reason =
-            "reason" in result && typeof result.reason === "string"
-              ? result.reason
-              : "This change was refused.";
+          job.reason = refused.join(" ") || outcome?.reason || "This change was refused.";
           publish();
           return result;
         }

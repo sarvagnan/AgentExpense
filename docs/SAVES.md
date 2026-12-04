@@ -231,8 +231,8 @@ and the held-worker event test check the 200 ms target.
 The page owns a FIFO for direct writes (`review-dashboard/app/live/direct-writes.ts`), shared by
 hand additions, corrections, retention, rules, bills, statement Apply, Review,
 setup and settings. Reads and draft autosaves stay independent. A reserved status
-slot shows Saving… immediately; each rule has its own reserved slot and retry
-request. A later write waits until the earlier HTTP request is accepted. A synchronous
+slot acknowledges that the page received the save. Each rule has its own slot and
+retry request. A later write waits until the earlier HTTP request is accepted. A synchronous
 write holds that place through its commit; an accepted statement Apply also holds
 it through completion. Other worker-accepted writes release it while
 its own result stays pending. The

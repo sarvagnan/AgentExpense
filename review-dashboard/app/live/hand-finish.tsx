@@ -513,6 +513,7 @@ export default function HandFinish({
       : editor.current?.querySelector<HTMLElement>("[data-consent]:not(:checked)");
     target?.focus();
   }, [issue, newAccounts]);
+  const [checkingSave, setCheckingSave] = useState(false);
   async function save() {
     if (
       busy ||
@@ -549,6 +550,7 @@ export default function HandFinish({
       ownsGeneration() &&
       latest.current === submitted &&
       latestExtras.current === submittedExtras;
+    setCheckingSave(true);
     setBusy(true);
     setError("");
     setIssue(null);
@@ -556,6 +558,7 @@ export default function HandFinish({
     try {
       if (autosave.current) clearTimeout(autosave.current);
       const result = (await persist()) as HandChecks | undefined;
+      setCheckingSave(false);
       if (!result || !current() || latestTicks.current !== ticks || departing.current) return;
       const approved = result.new_accounts.filter((account) => ticks.includes(account));
       setNewAccounts(result.new_accounts);
@@ -632,6 +635,7 @@ export default function HandFinish({
     } finally {
       if (submitting.current && !saved.current) departing.current = false;
       submitting.current = false;
+      if (active.current) setCheckingSave(false);
       if (active.current) setBusy(false);
     }
   }
@@ -1523,6 +1527,7 @@ export default function HandFinish({
           </Dialog>
         )}
         <ActionFeedback
+          notice={checkingSave ? "Accepted. Checking…" : undefined}
           retryAllowed={!changedUncertain && !busy && (matchesOfferedSave || !offeredSave.current)}
           scope="entry"
           path={

@@ -190,6 +190,7 @@ export function DraftDetail({
     [hand, setHand] = useState(initialEditing),
     [text, setText] = useState(d.text),
     [busy, setBusy] = useState(false),
+    [preparingDiscard, setPreparingDiscard] = useState(false),
     [error, setError] = useCommittedError(
       (write) => write.path === `drafts/${d.id}` || write.path.startsWith(`drafts/${d.id}/`),
     );
@@ -283,6 +284,7 @@ export function DraftDetail({
   );
   async function act(fn: () => Promise<unknown>, message: string) {
     setBusy(true);
+    if (fn === discardCurrent) setPreparingDiscard(true);
     setError("");
     try {
       await pending.current;
@@ -292,6 +294,7 @@ export function DraftDetail({
     } catch (e) {
       setError((e as Error).message);
     } finally {
+      if (fn === discardCurrent) setPreparingDiscard(false);
       setBusy(false);
     }
   }
@@ -316,13 +319,15 @@ export function DraftDetail({
   async function discardCurrent() {
     if (saveReason) throw Error(saveReason);
     await answer.flush();
-    if (d.correction)
-      await discardEdit(d, {
-        discard: (token) => (onDiscard ? onDiscard(d.id, token) : api.discard(d.id, token)),
-      });
-    else await (onDiscard ? onDiscard(d.id) : api.discard(d.id));
+    const send = (token?: string) => {
+      setPreparingDiscard(false);
+      return onDiscard ? onDiscard(d.id, token) : api.discard(d.id, token);
+    };
+    if (d.correction) await discardEdit(d, { discard: send });
+    else await send();
     answer.clear(true);
   }
+  const discardNotice = preparingDiscard ? "Accepted. Keeping your edits…" : undefined;
   const discard = (
     <button
       className="button destructive"
@@ -381,7 +386,11 @@ export function DraftDetail({
             </div>
           </div>
           {error && <p role="alert">{error}</p>}
-          <ActionFeedback scope="retention" match={(item) => item.path === `drafts/${d.id}`} />
+          <ActionFeedback
+            notice={discardNotice}
+            scope="retention"
+            match={(item) => item.path === `drafts/${d.id}`}
+          />
         </div>
       </article>
     );
@@ -420,6 +429,7 @@ export function DraftDetail({
               )}
             </div>
             <ActionFeedback
+              notice={discardNotice}
               scope={["entry", "retention"]}
               match={(item) =>
                 item.path === `drafts/${d.id}` || item.path.startsWith(`drafts/${d.id}/`)
@@ -892,6 +902,7 @@ export function DraftDetail({
             )}
           </div>
           <ActionFeedback
+            notice={discardNotice}
             scope={["entry", "retention"]}
             match={(item) =>
               item.path === `drafts/${d.id}` || item.path.startsWith(`drafts/${d.id}/`)
@@ -1099,12 +1110,13 @@ export default function Drafts({ live }: { live: LiveDrafts }) {
   const selected = openedFix || drafts.find((d) => d.id === id) || saved,
     details = useRef<HTMLDivElement>(null),
     typeAhead = useRef({ text: "", at: 0 });
+  const missing = !!id && !drafts.some((d) => d.id === id) && !saved;
   useEffect(() => {
-    if (id && live.online === true && !drafts.some((d) => d.id === id) && !saved) {
+    if (missing && live.online === true) {
       setId("", "replace");
       setItem("", "replace");
     }
-  }, [id, live.drafts, live.online]);
+  }, [missing, live.online, setId, setItem]);
   useEffect(() => {
     if (id || check || reviewId)
       details.current?.querySelector<HTMLElement>("h2")?.focus({ preventScroll: true });

@@ -16,6 +16,7 @@ export async function runAttachments({
   queueOnly = false,
   timeoutOnly = false,
 }) {
+  let cancellationFailure;
   if (!queueOnly) {
     await quiesce();
     await control("reset-workflows", {});
@@ -59,9 +60,25 @@ export async function runAttachments({
           .locator(".pending-upload")
           .filter({ hasText: "Fictional-page-12.png" });
         const rowTop = await waitingRow.evaluate((n) => n.getBoundingClientRect().top + scrollY);
-        await page
-          .getByRole("button", { name: "Cancel Fictional-page-13.png", exact: true })
-          .click();
+        const cancelling = page
+          .locator(".pending-upload")
+          .filter({ hasText: "Fictional-page-13.png" });
+        const cleanup = await hold(page, base + "api/drafts/*/uploads/*", { method: "DELETE" });
+        try {
+          await cancelling
+            .getByRole("button", { name: "Cancel Fictional-page-13.png", exact: true })
+            .click();
+          await cleanup.ready;
+          await expect(cancelling).toContainText("Cancelling…");
+          await expect(cancelling).not.toContainText("Accepted. Uploading");
+          await expect(cancelling.getByRole("progressbar")).toHaveCount(0);
+          await expect(page.locator(".add-savebar strong")).toHaveText("Cancelling…");
+          record("attachments: cancelling replaces upload feedback during held cleanup");
+        } catch (error) {
+          cancellationFailure = error;
+        } finally {
+          await cleanup.release();
+        }
         await expect(page.locator(".pending-upload")).toHaveCount(12);
         await expect(
           page.getByRole("button", { name: "Cancel Fictional-page-13.png", exact: true }),
@@ -258,4 +275,5 @@ export async function runAttachments({
   await quiesce();
   await control("reset-workflows", {});
   await resetDrafts({ persona, empty: true });
+  if (cancellationFailure) throw cancellationFailure;
 }

@@ -38,7 +38,13 @@ setPageNotice(RetentionNotice);
 import { useDrafts } from "./live/use-drafts";
 import { LiveDraftsContext } from "./live/context";
 import ReceiptReading from "./live/receipt-reading";
-import { subscribeData, dataVersion, dataStatus, retryDataRefresh as retryData } from "./data";
+import {
+  subscribeData,
+  dataVersion,
+  dataStatus,
+  savedViewsNote,
+  retryDataRefresh as retryData,
+} from "./data";
 /** The published data snapshot's number; a view that memoizes ledger data depends on it. */
 const useDataVersion = () => useSyncExternalStore(subscribeData, dataVersion, dataVersion);
 import AccountSummary from "./account-summary";
@@ -2922,6 +2928,7 @@ export default function Dashboard({ view }: { view: View }) {
         <LedgerCheckBanner status={live.ledgerCheck} />
         {dataStatus?.data_stale && (
           <aside className="data-refresh-notice" role="status" aria-label="Dashboard data status">
+            {savedViewsNote && `${savedViewsNote} `}
             {dataStatus.refresh_error ? (
               <>
                 Views could not refresh.{" "}

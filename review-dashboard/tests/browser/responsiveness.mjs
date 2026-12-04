@@ -3,8 +3,29 @@ import { readFile } from "node:fs/promises";
 import { loadavg } from "node:os";
 import { join } from "node:path";
 import { actionTimer } from "./action-timing.mjs";
+import { expectInjectedHttp } from "./expected-errors.mjs";
+import { hold } from "./held.mjs";
+import { holdWrite } from "./immediate-actions.mjs";
 
 const pending = ["[data-action-state]", ".live-notice"];
+const saves = {
+  "Save ledger name": ["settings/name"],
+  "Save Trash time limit": ["retention/operations/*"],
+  "Save rule": ["rules/operations/*", "POST", []],
+  "Save correction": ["drafts/*/hand-form"],
+  "Move entry to Trash": ["retention/operations/*"],
+  "Restore entry": ["retention/operations/*"],
+  "Discard Queue item": ["drafts/*", "DELETE"],
+  "Restore Queue item": ["retention/operations/*"],
+  "Resolve Review item": ["review/actions", "POST", ["data-status", "review/details", "health"]],
+  "Separate duplicate": ["review/actions", "POST", ["data-status", "review/details"]],
+  "Keep selected as is": ["review/actions", "POST", ["data-status", "review/details"]],
+  "Apply statement": ["statements/*/apply"],
+  "Save bill": ["drafts/*", "PATCH", ["data-status", "drafts?*"]],
+  "Add as usual": ["drafts/*", "PATCH"],
+  "Upload statement": ["drafts/*/files", "POST", [], "Fictional-statement.pdf"],
+  "Upload receipt": ["drafts/*/files", "POST", [], "Fictional-receipt.png"],
+};
 
 export async function runResponsiveness({
   page,
@@ -17,6 +38,8 @@ export async function runResponsiveness({
   quiesce,
   record,
 }) {
+  const holdSaves = process.env.BROWSER_SAVE_ACK === "1";
+  const statementOnly = process.env.BROWSER_STATEMENT_TIMING === "1";
   expect = expect.configure({ timeout: 20000 });
   const { base, persona, format3 } = stage;
   const { measure, summary } = await actionTimer(page, {
@@ -29,6 +52,7 @@ export async function runResponsiveness({
   });
   const failures = [];
   async function group(label, run) {
+    if (statementOnly && label !== "Statements") return;
     try {
       await run();
       record("Responsiveness: " + label);
@@ -43,10 +67,149 @@ export async function runResponsiveness({
   const words = page.locator("#expense-words");
   const usual = page.getByRole("complementary", { name: "Usual payment" });
   const result = page.locator(".just-added-row");
+  async function check(name, kind, verify) {
+    try {
+      await verify();
+      console.log("SAVE_ACK_CHECK", name, kind, "pass");
+      return true;
+    } catch (error) {
+      failures.push(new Error(`${name} ${kind}`, { cause: error }));
+      console.log("SAVE_ACK_CHECK", name, kind, "fail", error.message);
+      return false;
+    }
+  }
+  function receipt(name, submission) {
+    return page.waitForResponse(
+      async (response) => {
+        const submitted =
+          response.url() === submission.url() &&
+          response.request().method() === submission.method();
+        if (!response.ok()) return submitted;
+        const path = new URL(response.url()).pathname;
+        if (name === "Save correction") return /\/entries\/[^/]+\/corrections\/[^/]+$/.test(path);
+        if (name === "Apply statement" || name === "Save bill" || name === "Add as usual") {
+          if (response.request().method() !== "GET") return false;
+          const statement = name === "Apply statement";
+          if (!(statement ? /\/statements\/[^/]+$/ : /\/drafts\/[^/]+$/).test(path)) return false;
+          const value = await response.json().catch(() => null);
+          return statement
+            ? value?.state === "applied"
+            : value?.state === "added" &&
+                (name === "Save bill"
+                  ? value.result?.outcome === "bill"
+                  : value.result?.usual_payment);
+        }
+        return submitted;
+      },
+      { timeout: 90000 },
+    );
+  }
+  async function exercise(name, options, action, complete) {
+    if (!holdSaves || !saves[name]) return measure(name, options, action, complete);
+    const [path, method = "POST", views = ["data-status"], file] = saves[name];
+    if (views.length) {
+      await expect(options.target).toBeVisible();
+      await expect(options.target).toBeEnabled();
+    }
+    const write = await holdWrite(page, base + "api/" + path, { method });
+    const reloads = await Promise.all(
+      views.map((view) =>
+        hold(page, base + "api/" + view, {
+          repeat: true,
+          limit: 45000,
+          transform: name === "Keep selected as is" && view === "review/details" ? () => "{" : null,
+        }),
+      ),
+    );
+    if (name === "Save bill") {
+      let receiptRead = false;
+      reloads.push(
+        await hold(page, base + "api/drafts/*", {
+          repeat: true,
+          limit: 45000,
+          accept(body, response) {
+            if (response.status() !== 200) return false;
+            const draft = JSON.parse(body);
+            if (draft.state !== "added" || draft.result?.outcome !== "bill") return false;
+            const wait = receiptRead;
+            receiptRead = true;
+            return wait;
+          },
+        }),
+      );
+    }
+    let finished;
+    try {
+      await action();
+      const submission = await write.ready;
+      const submittedPath = new URL(submission.url()).pathname.split("/api/").at(-1);
+      let acceptSlot = page
+        .locator(`.action-feedback [data-action-path=${JSON.stringify(submittedPath)}]:visible`)
+        .first()
+        .getByRole("status");
+      if (file)
+        acceptSlot = page.locator(".pending-upload").filter({ hasText: file }).locator("small");
+      else if (name === "Save correction")
+        acceptSlot = page
+          .getByRole("article", { name: "Edit entry", exact: true })
+          .locator(".action-feedback [role=status]");
+      else if (name === "Add as usual" || name === "Save bill")
+        acceptSlot = page.locator(".add-page .add-savebar strong");
+      await check(name, "accepted", () =>
+        expect(acceptSlot).toContainText(/\bAccepted\b/i, { timeout: 5000 }),
+      );
+      const committed = reloads.length ? receipt(name, submission) : null;
+      committed?.catch(() => {});
+      await write.release();
+      if (!committed) return await complete();
+      const response = await committed;
+      if (!response.ok())
+        throw Error(`${name}: HTTP ${response.status()} ${await response.text()}`);
+      if (name === "Resolve Review item") {
+        await check(name, "stale", () =>
+          expect(page.locator(".data-refresh-notice")).toContainText("previous saved version", {
+            timeout: 4000,
+          }),
+        );
+        const health = reloads[views.indexOf("health")];
+        await health.ready;
+        await health.release();
+      }
+      finished = await check(name, "saved", async () => {
+        await complete();
+        if (name === "Save ledger name" || name === "Save Trash time limit")
+          await expect(page.locator(".data-refresh-notice")).toContainText("Settings saved.");
+        if (name === "Resolve Review item") {
+          await expect(page.getByRole("dialog")).toHaveCount(0);
+          await expect(page.locator(".review-notice")).toContainText("Review saved to the ledger.");
+        }
+        if (name === "Apply statement")
+          await expect(dialog("Apply this statement?")).toHaveCount(0);
+        await Promise.all(reloads.map((reload) => reload.ready));
+      });
+      if (finished && name === "Keep selected as is") {
+        await reloads[views.indexOf("review/details")].release();
+        await check(name, "details failed", async () => {
+          await expect(page.locator(".server-review-content .message.error")).toBeVisible();
+          await complete();
+        });
+      }
+      if (name === "Move entry to Trash")
+        await check(name, "prefix", async () => {
+          const notice = page.locator(".data-refresh-notice");
+          await expect(notice).toContainText("previous saved version");
+          await expect(notice).not.toContainText("Settings saved.");
+        });
+    } finally {
+      await write.release();
+      await Promise.all(reloads.map((reload) => reload.release()));
+    }
+    if (!finished) await complete();
+  }
   const click = (name, target, complete, watch = pending) =>
-    measure(name, { target, watch }, () => target.click(), complete);
+    exercise(name, { target, watch }, () => target.click(), complete);
   const input = (name, target, action, complete, watch) =>
-    measure(name, { target, event: "input", watch }, action, complete);
+    exercise(name, { target, event: "input", watch }, action, complete);
   const open = (path) => page.goto(base + path, { waitUntil: "domcontentloaded" });
   const ready = async (target) => {
     await expect(target).toBeVisible();
@@ -296,7 +459,7 @@ export async function runResponsiveness({
       });
       await group("Review", async () => {
         await quiesce();
-        await control("review-action-scenario", {});
+        const seed = await control("review-action-scenario", {});
         await open("review/");
         const row = page.locator(".review-rest-row").filter({ hasText: "Willow review decision" });
         const more = page.getByRole("button", { name: /Show .* more/ });
@@ -309,13 +472,82 @@ export async function runResponsiveness({
           ["[role=dialog] h2"],
         );
         await page.getByLabel("Ledger account", { exact: true }).fill("Expenses:Review Coverage");
-        await click(
-          "Resolve Review item",
-          page.getByRole("dialog").getByRole("button", { name: /^(Resolve|Confirm)$/ }),
-          () => expect(row).toHaveCount(0),
-          ["[role=dialog] h2", ...pending],
-        );
+        const confirm = page
+          .getByRole("dialog")
+          .getByRole("button", { name: /^(Resolve|Confirm)$/ });
+        if (holdSaves) {
+          const reason = "Fictional entry changed before confirming.";
+          await page.evaluate(() => {
+            window.addEventListener("direct-write-saved", (event) => {
+              if (event.detail.path === "review/actions") document.body.dataset.reviewSaved = "yes";
+            });
+          });
+          await page.route(
+            base + "api/review/actions",
+            (route) =>
+              route.fulfill({ json: { changes: [], refused_entries: { [seed.ids[2]]: reason } } }),
+            { times: 1 },
+          );
+          await confirm.click();
+          await check("All-refused Review", "refused", async () => {
+            await expect(page.locator(".review-notice")).toContainText(reason);
+            await expect(
+              page.getByRole("dialog").getByRole("status").filter({ hasText: reason }),
+            ).toBeVisible();
+            await expect(row).toHaveCount(1);
+            assert.equal(await page.locator("body").getAttribute("data-review-saved"), null);
+          });
+        }
+        await click("Resolve Review item", confirm, () => expect(row).toHaveCount(0), [
+          "[role=dialog] h2",
+          ...pending,
+        ]);
       });
+      if (holdSaves)
+        await group("Settle duplicate from its receipt", async () => {
+          await quiesce();
+          await open("review/");
+          const pair = page
+            .locator('.review-card[data-kind="duplicate"]')
+            .filter({ hasText: "Meadow receipt" });
+          const separate = pair.getByRole("button", { name: "These are separate", exact: true });
+          const reason = "Fictional pair changed before the decision.";
+          const actions = base + "api/review/actions";
+          await page.route(
+            actions,
+            (route) => {
+              expectInjectedHttp(page, actions, 409);
+              return route.fulfill({ status: 409, json: { detail: reason } });
+            },
+            { times: 1 },
+          );
+          await separate.click();
+          await check("Separate duplicate", "refused", async () => {
+            await expect(page.locator(".review-notice")).toContainText(reason);
+            await expect(separate).toBeEnabled();
+          });
+          await click("Separate duplicate", separate, async () => {
+            await expect(page.locator(".review-notice")).toContainText("Marked as separate.");
+            await expect(pair).toHaveCount(0);
+          });
+        });
+      if (holdSaves)
+        await group("Keep pending from its receipt", async () => {
+          await quiesce();
+          await open("review/");
+          const count = page.locator(".review-count");
+          await expect(count).toBeVisible();
+          const awaiting = Number.parseInt(await count.innerText(), 10);
+          const rows = page.locator(".review-rest-row");
+          const first = rows.filter({ has: button("Keep as is") }).first();
+          const rowName = await first.locator("strong").innerText();
+          const row = rows.filter({ has: page.getByText(rowName, { exact: true }) });
+          await row.getByRole("checkbox").check();
+          await click("Keep selected as is", button("Keep selected as is"), async () => {
+            await expect(row).toHaveCount(0);
+            await expect(count).toContainText(`${awaiting - 1} waiting`);
+          });
+        });
       await group("Edit", async () => {
         await quiesce();
         const seed = await control("retention", {});
@@ -335,8 +567,21 @@ export async function runResponsiveness({
           () => expect(page.getByText("Correction saved", { exact: true })).toBeVisible(),
           [".hand-finish", ...pending],
         );
-        await open("explorer/?month=2026-11&entry=" + seed.plain);
+        await open("explorer/?month=2026-11" + (holdSaves ? "" : "&entry=" + seed.plain));
         const inspector = page.locator("#transaction-inspector");
+        if (holdSaves) {
+          const name = "Fictional ledger before Trash";
+          const identity = page.locator(".identity:visible");
+          await identity.click();
+          const settings = dialog("Settings");
+          await settings.getByLabel("Name", { exact: true }).fill(name);
+          await settings.getByRole("button", { name: "Save changes", exact: true }).click();
+          await expect(identity).toContainText(name);
+          await expect(page.locator(".data-refresh-notice")).toHaveCount(0);
+          if (await settings.count()) await page.keyboard.press("Escape");
+          await expect(settings).toHaveCount(0);
+          await page.locator('.row-open[title="Willow lunch corrected"]').click();
+        }
         await click(
           "Open Delete confirmation",
           inspector.getByRole("button", { name: "Delete", exact: true }),
@@ -369,22 +614,30 @@ export async function runResponsiveness({
           "Fictional-statement.pdf",
           "application/pdf",
         );
-        await open("add/");
-        const upload = page.getByLabel("Upload files", { exact: true });
-        await expect(upload).toBeEnabled();
-        await input(
-          "Upload statement",
-          upload,
-          () => upload.setInputFiles(file),
-          () => expect(page.locator(".file-interpretation")).toContainText("Statement"),
-          [".pending-upload", ".file-interpretation"],
-        );
-        await click(
-          "Read statement",
-          button("Continue"),
-          () => expect(result.filter({ hasText: file.name })).toContainText("Needs decisions"),
-          [".add-savebar", ".just-added-row", ...pending],
-        );
+        for (let run = 0; run < (statementOnly ? 3 : 1); run++) {
+          if (run) await quiesce();
+          // An earlier Queue case leaves editable words that Add can recover beside this file.
+          await control("drafts", { persona, empty: true });
+          await control("data-refresh", { mode: "wait" });
+          await open("add/");
+          const upload = page.getByLabel("Upload files", { exact: true });
+          await expect(upload).toBeEnabled();
+          await expect(words).toHaveValue("");
+          await input(
+            "Upload statement",
+            upload,
+            () => upload.setInputFiles(file),
+            () => expect(page.locator(".file-interpretation")).toContainText("Statement"),
+            [".pending-upload", ".file-interpretation"],
+          );
+          await click(
+            "Read statement",
+            button("Continue"),
+            () => expect(result.filter({ hasText: file.name })).toContainText("Needs decisions"),
+            [".add-savebar", ".just-added-row", ...pending],
+          );
+        }
+        if (statementOnly) return;
         const session = (await read("statements")).sessions.find(
           (row) => row.original_name === file.name,
         );
@@ -395,10 +648,12 @@ export async function runResponsiveness({
           () => expect(button("Review apply")).toBeVisible(),
           [".statement-current h3", ".statement-checklist", ...pending],
         );
-        for (const decision of await page
+        const decisions = await page
           .locator('.statement-checklist select[id^="decision-"]:enabled')
-          .all())
+          .evaluateAll((nodes) => nodes.map((node) => node.id));
+        for (const decision of decisions.map((id) => page.locator(`[id=${JSON.stringify(id)}]`)))
           await decision.selectOption("pending");
+        await control("data-refresh", { mode: "wait" });
         await button("Review apply").click();
         await click(
           "Apply statement",

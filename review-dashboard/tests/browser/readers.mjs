@@ -246,6 +246,26 @@ export async function runReaderWorkflows({
     assert.equal(summary["closing-balance"], "92.00");
     assert.equal(summary.members.length, 2);
     assert.ok((await readFile(join(stage.ledger, summary.source))).equals(buffer));
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    const queueHeader = page.locator(".drafts-page .page-header");
+    const subtitle = queueHeader.locator(".page-heading p");
+    const viewport = page.viewportSize();
+    const phone = width <= 760;
+    const phoneHeaderHeights = async () => {
+      if (!phone) return [];
+      await page.setViewportSize({ ...viewport, width: 320 });
+      const narrow = (await queueHeader.boundingBox()).height;
+      await page.setViewportSize(viewport);
+      return [narrow, (await queueHeader.boundingBox()).height];
+    };
+    // Exercise the wrap that wider system fonts can produce on phones.
+    const widerSubtitle =
+      phone &&
+      (await page.addStyleTag({
+        content: ".drafts-page .page-heading p { font-family: monospace; }",
+      }));
+    await expect(subtitle).toHaveText(/\d+ needs? your attention/);
+    const headerBefore = await phoneHeaderHeights();
     // Applied, the statement leaves Needs you even while focus stays in its detail.
     const appliedLink = page
       .locator(".statement-applied")
@@ -257,12 +277,18 @@ export async function runReaderWorkflows({
     releaseList();
     const completedLists = await Promise.all(listReads);
     assert.deepEqual(completedLists.filter(Boolean), [], "Held Queue list responses complete");
+    await expect(subtitle).toHaveText("Expenses and statements the agent is helping with.");
     await page.evaluate(
       () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
     );
     await expect(queueRow).toHaveCount(0);
     await expect(appliedLink).toBeFocused();
     const currentBox = await appliedLink.boundingBox();
+    assert.deepEqual(
+      await phoneHeaderHeights(),
+      headerBefore,
+      "Queue header height at 320 and 412 px",
+    );
     for (const key of ["x", "y"])
       assert.ok(
         Math.abs(appliedBox[key] - currentBox[key]) <= 2,
@@ -271,6 +297,7 @@ export async function runReaderWorkflows({
     record(
       "held Queue statement lists: Apply removes its own row while detail focus stays held; late reads keep the result, focus and link geometry",
     );
+    if (widerSubtitle) await widerSubtitle.evaluate((style) => style.remove());
     await snap("applied-agent-statement");
   } finally {
     releaseList();

@@ -55,6 +55,7 @@ test("Review polls after two seconds, skips details after 304 and stops on depar
     await answer(0, snapshot(2, ["a", "b"]));
     const displayed = h.current.data;
     assert.equal(displayed.count, 2);
+    assert.equal(h.current.readTicket, 1);
     await h.advance(1999);
     assert.equal(requests.length, 2);
     await h.advance(1);
@@ -63,6 +64,7 @@ test("Review polls after two seconds, skips details after 304 and stops on depar
     await h.settle();
     assert.equal(requests.length, 3);
     assert.equal(h.current.data, displayed);
+    assert.equal(h.current.readTicket, 2, "A 304 validates the same projection under a new ticket");
     await h.advance(2000);
     assert.equal(requests.length, 4);
     h.close();
@@ -177,6 +179,33 @@ test("A held Review detail read cannot bring back a decided item or the old badg
     );
     await h.advance(2000);
     assert.equal(requests.length, 7, "Polling continues after the stale answer");
+  } finally {
+    h.close();
+  }
+});
+
+test("A Review 304 must match the projection it validates before advancing its ticket", async () => {
+  const { h, requests, answer } = reviewHarness();
+  try {
+    await answer(0, snapshot(2, ["a", "b"]));
+    const older = h.current.refresh();
+    const newer = h.current.refresh();
+    assert.equal(h.current.issued.current, 3);
+    await answer(2, snapshot(1, ["b"]));
+    await older;
+    assert.equal(h.current.readTicket, 2);
+    requests[3].resolve(requests[3].previous);
+    await h.settle();
+    assert.equal(h.current.readTicket, 2, "The old validator does not cover the new details");
+    assert.equal(requests[5].path, "review/details");
+    requests[5].resolve({ etag: "restored", value: snapshot(2, ["a", "b"]) });
+    await newer;
+    await h.settle();
+    assert.equal(h.current.readTicket, 3);
+    assert.deepEqual(
+      h.current.data.items.map((item) => item.id),
+      ["a", "b"],
+    );
   } finally {
     h.close();
   }
