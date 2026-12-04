@@ -1,13 +1,14 @@
 """Retention uses disposable repositories, real checks, and offline doubles only."""
 
 from copy import deepcopy
-from contextlib import ExitStack
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import secrets
 import shutil
 import subprocess
+from threading import Event, Thread
 from unittest.mock import patch
 
 from support import (
@@ -16,7 +17,6 @@ from support import (
     ready,
     entry as store_entry,
     posting,
-    external_locks,
     format2_only,
 )
 from audit import records
@@ -499,47 +499,188 @@ class RetentionTests(Fixture):
         self.assertEqual(read_manifest(self.ledger)["retention"], values)
         self.assertTrue(clean(self.ledger))
 
-    @format2_only("format2-transaction")
-    def test_time_limits_acknowledge_commit_when_forced_sweep_loses_the_lock(self):
-        self.now -= timedelta(hours=18)
+    @contextmanager
+    def hold_sweep_lock(self, service, *, delay=None, after_scan=False):
+        from ledger_lock import ledger_lock
+
+        sweeping, held, release = Event(), Event(), Event()
+        sweep = service.sweep
+
+        def writer():
+            if sweeping.wait(10) and not release.is_set():
+                with ledger_lock(self.ledger):
+                    held.set()
+                    release.wait(delay)
+
+        def acquire_writer():
+            sweeping.set()
+            self.assertTrue(held.wait(5), "The other writer did not acquire the lock")
+
+        def sweep_under_contention(*args, **kwargs):
+            if after_scan:
+                expired_saved = service.expired_saved
+
+                def hold_after_scan(*args, **kwargs):
+                    selected = expired_saved(*args, **kwargs)
+                    acquire_writer()
+                    return selected
+
+                with patch.object(
+                    service, "expired_saved", side_effect=hold_after_scan
+                ):
+                    return sweep(*args, **kwargs)
+            acquire_writer()
+            return sweep(*args, **kwargs)
+
+        thread = Thread(target=writer)
+        thread.start()
+        try:
+            with patch.object(service, "sweep", side_effect=sweep_under_contention):
+                yield
+        finally:
+            release.set()
+            sweeping.set()
+            thread.join(10)
+            self.assertFalse(thread.is_alive())
+
+    def confirmed_limits(self, client):
+        values = dict(delete_days=7, trash_days=1, saved_hours=12)
+        preview = client.post("/api/settings/retention-preview", json=values)
+        self.assertEqual(preview.status_code, 200, preview.text)
+        return (
+            "/api/retention/operations/" + secrets.token_hex(16),
+            dict(
+                action="settings",
+                limits=values,
+                confirmation_token=preview.json()["confirmation_token"],
+            ),
+        )
+
+    @format2_only("r4-retention")
+    def test_confirmed_time_limits_wait_for_queue_and_trash_cleanup(self):
+        removed = self.delete(self.add())["item_id"]
+        self.now += timedelta(hours=30)
         draft = self.drafts.create("Fictional saved words")
-        values = dict(delete_days=7, trash_days=7, saved_hours=12)
+        self.now += timedelta(hours=18)
         with self.client(worker=False) as client:
             service = client.app.state.retention
-            sweep, expired = service.sweep, service.expired_saved
-            with ExitStack() as holder:
+            service.clock = lambda: self.now
+            path, body = self.confirmed_limits(client)
+            self.assertIsNotNone(body["confirmation_token"])
+            with self.hold_sweep_lock(service, delay=0.25):
+                response = client.post(path, json=body)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()["limits"], body["limits"])
+            current = service.drafts.get(draft["id"], include_discarded=True)
+            self.assertEqual(
+                (
+                    bool(current.get("trashed_at")),
+                    [i["id"] for i in service.listing()["items"]],
+                ),
+                (True, [draft["id"]]),
+                f"Trash still has the expired item {removed}",
+            )
 
-                def hold_after_check(*args, **kwargs):
-                    items = expired(*args, **kwargs)
-                    holder.enter_context(external_locks(self.ledger / ".lock"))
-                    return items
-
-                def forced(*args, **kwargs):
-                    with patch.object(
-                        service, "expired_saved", side_effect=hold_after_check
-                    ):
-                        return sweep(*args, **kwargs)
-
-                preview = client.post(
-                    "/api/settings/retention-preview", json=values
-                ).json()
-                path = "/api/retention/operations/" + secrets.token_hex(16)
-                body = dict(
-                    action="settings",
-                    limits=values,
-                    confirmation_token=preview["confirmation_token"],
-                )
-                with patch.object(service, "sweep", side_effect=forced):
+    @format2_only("r4-retention")
+    def test_confirmed_time_limits_report_cleanup_timeout_and_retry(self):
+        self.now -= timedelta(hours=18)
+        draft = self.drafts.create("Fictional saved words")
+        with self.client(worker=False) as client:
+            service = client.app.state.retention
+            path, body = self.confirmed_limits(client)
+            for after_scan in (False, True):
+                with (
+                    self.subTest(after_scan=after_scan),
+                    self.hold_sweep_lock(service, after_scan=after_scan),
+                ):
                     response = client.post(path, json=body)
-                self.assertEqual(response.status_code, 200, response.text)
-                self.assertEqual(response.json()["limits"], values)
-                self.assertFalse(service.drafts.get(draft["id"]).get("trashed_at"))
-            self.assertTrue(client.post(path, json=body).json()["replayed"])
-            service.next_sweep = 0
-            service.sweep()
+                    self.assertEqual(response.status_code, 409, response.text)
+                    self.assertIn(
+                        "The time limits were saved", response.json()["detail"]
+                    )
+                    self.assertIn("Cleanup did not finish", response.json()["detail"])
+                    self.assertFalse(service.drafts.get(draft["id"]).get("trashed_at"))
+            self.assertEqual(read_manifest(self.ledger)["retention"], body["limits"])
+            response = client.post(path, json=body)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertTrue(response.json()["replayed"])
             self.assertTrue(
                 service.drafts.get(draft["id"], include_discarded=True)["trashed_at"]
             )
+            self.assertEqual(
+                sum(
+                    r.get("retention_action") == "settings-changed"
+                    for r in records(self.ledger)
+                ),
+                1,
+            )
+
+    def test_expiry_sweep_keeps_a_draft_edited_after_the_scan(self):
+        draft = self.drafts.create("Fictional saved words")
+        self.now += timedelta(hours=25)
+        operate = self.service.operate
+
+        def edit_before_discard(op_id, body, **kwargs):
+            if body["action"] == "queue-discard":
+                current = self.drafts.get(draft["id"])
+                current["text"] = "Fictional revised words"
+                self.drafts.put(current)
+            return operate(op_id, body, **kwargs)
+
+        with patch.object(self.service, "operate", side_effect=edit_before_discard):
+            self.service.sweep(force=True)
+        current = self.drafts.get(draft["id"], include_discarded=True)
+        self.assertEqual(
+            (current["text"], current.get("trashed_at")),
+            ("Fictional revised words", None),
+        )
+
+    def test_expiry_sweep_skips_a_trash_item_restored_after_the_scan(self):
+        entry = self.add()
+        removed = self.delete(entry)["item_id"]
+        self.now += timedelta(days=8)
+        operate = self.service.operate
+
+        def restore_before_remove(op_id, body, **kwargs):
+            if body["action"] == "remove":
+                operate(secrets.token_hex(16), dict(action="restore", item_id=removed))
+            return operate(op_id, body, **kwargs)
+
+        with patch.object(self.service, "operate", side_effect=restore_before_remove):
+            self.service.sweep(force=True)
+        self.assertEqual([e["id"] for e in entries(load(self.ledger))], [entry["id"]])
+        self.assertFalse(
+            any(
+                r.get("retention_action") == "removed-for-good"
+                for r in records(self.ledger)
+            )
+        )
+
+    def test_time_limits_replay_keeps_a_restored_draft_after_it_expires_again(self):
+        draft = self.drafts.create("Fictional saved words")
+        self.now += timedelta(hours=18)
+        values = dict(delete_days=7, trash_days=7, saved_hours=12)
+        preview = self.service.preview(values)
+        op_id = secrets.token_hex(16)
+        body = dict(
+            action="settings",
+            limits=values,
+            confirmation_token=preview["confirmation_token"],
+        )
+        self.service.operate(op_id, body)
+        self.assertTrue(
+            self.drafts.get(draft["id"], include_discarded=True)["trashed_at"]
+        )
+        self.op("queue-restore", item_id=draft["id"])
+        self.now += timedelta(hours=13)
+
+        before = records(self.ledger)
+        result = self.service.operate(op_id, body)
+        self.assertTrue(result["replayed"])
+        self.assertIsNone(
+            self.drafts.get(draft["id"], include_discarded=True).get("trashed_at")
+        )
+        self.assertEqual(records(self.ledger), before)
 
     def test_sweep_thirty_second_clock_and_saved_then_trash_deadlines(self):
         d = self.drafts.create("Willow saved words")
@@ -625,10 +766,10 @@ class RetentionTests(Fixture):
             self.now += timedelta(hours=12)
             values = dict(delete_days=7, trash_days=1, saved_hours=12)
             preview = self.service.preview(values)
-            self.assertEqual(
-                preview["move_to_trash"],
-                [dict(id=s["id"], description=s["original_name"])],
-            )
+            (item,) = preview["move_to_trash"]
+            self.assertEqual(item["id"], s["id"])
+            self.assertEqual(item["description"], s["original_name"])
+            self.assertRegex(item["version"], r"^[0-9a-f]{64}$")
             self.op(
                 "settings",
                 limits=values,

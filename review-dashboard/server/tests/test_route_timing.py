@@ -1005,6 +1005,37 @@ class CommittedReadTests(Fixture):
         )
 
     @unittest.skipUnless(FORMAT3, "requires an activated SQLite fixture")
+    def test_format3_delete_limit_saves_while_export_is_locked(self):
+        with self.client(worker=False, ledger_check=False) as client:
+            path = "/api/settings/retention"
+            before = client.get(path).json()
+            head = self.head()
+            delete_days = 14 if before["delete_days"] == 30 else 30
+            changed = dict(before, delete_days=delete_days)
+            with external_locks(self.ledger / ".format3/export.lock"):
+                preview = client.post(path + "-preview", json=changed)
+                self.assertEqual(preview.status_code, 200, preview.text)
+                effects = preview.json()
+                self.assertEqual(
+                    (
+                        effects["move_to_trash"],
+                        effects["remove_now"],
+                        effects["confirmation_token"],
+                    ),
+                    ([], [], None),
+                )
+                saved = client.post(
+                    "/api/retention/operations/" + token_hex(16),
+                    json=dict(
+                        action="settings", limits=changed, confirmation_token=None
+                    ),
+                )
+                self.assertEqual(saved.status_code, 200, saved.text)
+                self.assertEqual(saved.json()["limits"], changed)
+                self.assertEqual(client.get(path).json(), changed)
+            self.assertNotEqual(self.head(), head)
+
+    @unittest.skipUnless(FORMAT3, "requires an activated SQLite fixture")
     def test_new_revision_invalidates_a_warm_retention_read(self):
         limits = "/api/settings/retention"
         with self.client() as client:

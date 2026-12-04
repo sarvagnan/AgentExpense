@@ -1,7 +1,7 @@
 """Queue/Trash lifecycle through the shared checked transaction and FIFO."""
 
 from copy import deepcopy
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import json
@@ -13,7 +13,12 @@ import time
 from audit import event, records
 from currency_settings import SettingsRecords
 from draft_time import client_context, saved_local
-from ledger_lock import LedgerLockTimeout, ledger_lock
+from ledger_lock import (
+    REQUEST_LOCK_WAIT,
+    LedgerLockTimeout,
+    ledger_lock,
+    request_deadline,
+)
 from ledger_manifest import read_manifest
 from recurring import occurrence
 from replacements import (
@@ -48,6 +53,13 @@ limits, AdditionTimes, history_for = (
 
 def utc(clock=None):
     return clock() if clock else datetime.now(timezone.utc)
+
+
+def history_from_origins(root, origins):
+    history = AdditionTimes(root)
+    history.initial.update(i for i, first, _ in origins if first)
+    history.times.update((i, at) for i, _, at in origins if at)
+    return history
 
 
 def coverage(documents, root, entry, *, restoring=False):
@@ -376,8 +388,8 @@ class Retention:
                 [
                     before,
                     values,
-                    sorted(i["id"] for i in trash),
-                    sorted(i["id"] for i in saved),
+                    sorted((i["id"], i["removed_at"]) for i in trash),
+                    sorted((i["id"], i["version"]) for i in saved),
                 ]
             )
             if trash or saved
@@ -407,13 +419,24 @@ class Retention:
             for s in statements
             if s["state"] == "saved" and not s.get("trashed_at")
         ]
-        return [
-            dict(id=item["id"], description=description)
-            for item, description in saved
-            if datetime.fromisoformat(item.get("updated_at", item["created_at"]))
-            + timedelta(hours=hours)
-            <= now
-        ]
+        items = []
+        cutoff = now - timedelta(hours=hours)
+        for item, label in saved:
+            updated = item.get("updated_at", item["created_at"])
+            if datetime.fromisoformat(updated) > cutoff:
+                continue
+            version = digest([updated, label, item.get("pieces"), item.get("files")])
+            items.append(dict(id=item["id"], description=label, version=version))
+        return items
+
+    @staticmethod
+    def expired_trash(items, now, versions):
+        return {
+            i["id"]: i["removed_at"]
+            for i in items
+            if datetime.fromisoformat(i["expires_at"]) <= now
+            and (versions is None or versions.get(i["id"]) == i["removed_at"])
+        }
 
     @staticmethod
     def validate_limits(values):
@@ -740,8 +763,9 @@ class Retention:
 
     def limits_format3(self, op_id, body):
         """Format 3 time limits through the save seam. Limits that move or remove items wait for Queue cleanup."""
-        from format3_server import after_commit, retention_reader
+        from format3_server import after_commit
         from ledger_writer import LedgerWriter
+        from read_cache import committed_inputs
 
         cleanup = "These time limits need format 3 Queue and Trash cleanup."
         if not re.fullmatch("[a-f0-9]{32}", op_id):
@@ -760,62 +784,71 @@ class Retention:
             raise ValueError("Enter a short reason")
         hashed, when = digest(body), utc(self.clock).isoformat()
         local = client_context(body.get("client_time"), body.get("client_zone"))
-        writer = LedgerWriter(
-            self.settings.ledger, post_commit=(after_commit(self.settings),)
-        )
+        root = self.settings.ledger
+        writer = LedgerWriter(root, post_commit=(after_commit(self.settings),))
         with writer.session() as session:
             if (prior := session.prior(op_id, hashed)) is not None:
-                return session.committed(
-                    {**prior, "replayed": True}
-                )  # Also asks again to publish the current revision.
-            documents = session.documents()
-            with retention_reader(self, self.settings, session.export()) as reader:
-                projection = {
-                    reader.settings.ledger / path: value
-                    for path, value in documents.items()
-                }
-                preview = reader.preview(body.get("limits"), documents=projection)
-                if preview["move_to_trash"] or preview["remove_now"]:
+                return session.committed({**prior, "replayed": True})
+            projection = session.absolute_documents()
+            # The preview needs committed history, not a filesystem export.
+            _, _, lines, _, origins = committed_inputs(
+                root, paths=[], audit=True, entry_origins=True
+            )
+            preview = self.preview(
+                body.get("limits"),
+                documents=projection,
+                lines=lines,
+                before=limits(projection[root / "ledger.json"]),
+                history=history_from_origins(root, origins),
+            )
+            if preview["move_to_trash"] or preview["remove_now"]:
+                raise ValueError(cleanup)
+
+            def unchanged_expiry(_plan):
+                _, _, token = self.affected_limits(
+                    preview["after"], preview["before"], projection, utc(self.clock)
+                )
+                if token != preview["confirmation_token"]:
                     raise ValueError(cleanup)
 
-                def unchanged_expiry(_plan):
-                    _, _, token = reader.affected_limits(
-                        preview["after"],
-                        preview["before"],
-                        projection,
-                        utc(reader.clock),
-                    )
-                    if token != preview["confirmation_token"]:
-                        raise ValueError(cleanup)
+            save = session.plan(
+                "retention",
+                dict(
+                    action="set_time_limits",
+                    limits=body["limits"],
+                    reason=reason,
+                    confirmation_token=body.get("confirmation_token"),
+                    request_hash=hashed,
+                ),
+                lambda: dict(
+                    versions=session.versions("ledger"),
+                    documents=session.documents(),
+                    retention=preview,
+                ),
+                lambda: dict(
+                    time=when,
+                    **local,
+                    actor="user",
+                    operation_id=op_id,
+                    audit_id=secrets.token_hex(16),
+                    saved_local=saved_local(dict(created_at=when, **local)),
+                ),
+                key=hashed,
+                checks=(unchanged_expiry,),
+            )
+            return save()
 
-                save = session.plan(
-                    "retention",
-                    dict(
-                        action="set_time_limits",
-                        limits=body["limits"],
-                        reason=reason,
-                        confirmation_token=body.get("confirmation_token"),
-                        request_hash=hashed,
-                    ),
-                    lambda: dict(
-                        versions=session.versions("ledger"),
-                        documents=documents,
-                        retention=preview,
-                    ),
-                    lambda: dict(
-                        time=when,
-                        **local,
-                        actor="user",
-                        operation_id=op_id,
-                        audit_id=secrets.token_hex(16),
-                        saved_local=saved_local(dict(created_at=when, **local)),
-                    ),
-                    key=hashed,
-                    checks=(unchanged_expiry,),
-                )
-                return save()
+    def operate(self, op_id, body, *, claim_token="", expiry=None):
+        result, approved = self._operate(
+            op_id, body, claim_token=claim_token, expiry=expiry
+        )
+        if approved and (approved.get("move_to_trash") or approved.get("remove_now")):
+            self.sweep(force=True, approved=approved)
+        if result is not None and not result.get("replayed"):
+            return refresh(self.settings, result)
+        return result
 
-    def operate(self, op_id, body, *, claim_token=""):
+    def _operate(self, op_id, body, *, claim_token, expiry):
         if not re.fullmatch("[a-f0-9]{32}", op_id):
             raise ValueError("Use a unique operation id")
         if not isinstance(body, dict) or set(body) - {
@@ -846,7 +879,7 @@ class Retention:
         runtime = []
         moves = []
         removals = []
-        with ledger_lock(root) as fd:
+        with ledger_lock(root) as fd, ExitStack() as expiry_locks:
             policy(self.settings)
             self.recover(store)
             operation = dict(id=op_id)
@@ -866,9 +899,17 @@ class Retention:
                     raise ValueError(
                         "This operation id was used for a different action"
                     )
-                return {**prior["result"], "replayed": True}
+                approved = prior["details"] if action == "settings" else None
+                return {**prior["result"], "replayed": True}, approved
             if not ready:
                 raise LedgerBusy("Waiting for a clean ledger before changing retention")
+            docs = load(root)
+            if expiry is not None:
+                # Keep runtime edits out until the checked cleanup has been published.
+                expiry_locks.enter_context(self.drafts.mutex)
+                if self.statements:
+                    expiry_locks.enter_context(self.statements.mutex)
+                current_limits, now = limits(read_manifest(root)), utc(self.clock)
             runtime_state, runtime_inputs, expired = None, None, []
             selected_items = body.get("items")
             if action in ("delete", "queue-discard", "queue-restore") or (
@@ -879,7 +920,9 @@ class Retention:
             ):
                 runtime_state = self.write_runtime(body, expired=expired)
                 runtime_inputs = WriteInputs(
-                    lambda: {"retention_runtime": digest(self.write_runtime(body))},
+                    lambda body=body: {
+                        "retention_runtime": digest(self.write_runtime(body))
+                    },
                     expected={"retention_runtime": digest(runtime_state)},
                 )
                 if (
@@ -911,7 +954,26 @@ class Retention:
                     except FileNotFoundError:
                         pass
 
-            docs = load(root)
+            if expiry is not None:
+                if action == "queue-discard":
+                    if runtime_state is None:
+                        return None, None
+                    item, kind = runtime_state["record"], runtime_state["kind"]
+                    runtime_items = ([item], []) if kind == "queue" else ([], [item])
+                    saved = self.expired_saved(
+                        current_limits["saved_hours"], now, runtime=runtime_items
+                    )
+                    if not saved or saved[0]["version"] != expiry:
+                        return None, None
+                else:
+                    items = self.listing(
+                        documents=docs, settings=current_limits, runtime=runtime_state
+                    )["items"]
+                    eligible = self.expired_trash(items, now, expiry)
+                    if not eligible:
+                        return None, None
+                    body = body.copy()
+                    body["items"] = list(eligible)
             before_rules = deepcopy(docs[root / "data/forecast.json"])
             trash = docs.setdefault(root / "data/trash.json", [])
             selected = []
@@ -1512,10 +1574,7 @@ class Retention:
                     removals=removals,
                     runtime=runtime,
                 )
-        result = refresh(self.settings, result)
-        if action == "settings" and (preview["move_to_trash"] or preview["remove_now"]):
-            self.sweep(force=True, approved=preview)
-        return result
+        return result, preview if action == "settings" else None
 
     def safe_target(self, target):
         root = self.settings.ledger
@@ -1553,25 +1612,33 @@ class Retention:
             return
         self.next_sweep = time.monotonic() + 30
         root = self.settings.ledger
+        # Requests keep their remaining lock-wait budget for all cleanup writes.
+        deadline = (
+            request_deadline.set(time.monotonic() + REQUEST_LOCK_WAIT)
+            if approved is not None and request_deadline.get() is None
+            else None
+        )
         try:
-            with ledger_lock(root, blocking=False):
+            with ledger_lock(root, blocking=approved is not None):
                 self.recover(RetentionRecords(root))
                 if not clean(root):
-                    return
+                    raise LedgerBusy(
+                        "Waiting for a clean ledger before sweeping retention"
+                    )
             settings = limits(read_manifest(root))
             now = utc(self.clock)
-            approved_saved = (
-                {i["id"] for i in approved["move_to_trash"]}
-                if approved is not None
-                else None
-            )
+            approved_saved = {
+                i["id"]: i.get("version")
+                for i in (approved or {}).get("move_to_trash", ())
+            }
             approved_trash = (
-                {i["id"] for i in approved["remove_now"]}
+                {i["id"]: i.get("removed_at") for i in approved.get("remove_now", ())}
                 if approved is not None
                 else None
             )
             for item in self.expired_saved(settings["saved_hours"], now):
-                if approved_saved is not None and item["id"] not in approved_saved:
+                version = item["version"]
+                if approved is not None and approved_saved.get(item["id"]) != version:
                     continue
                 self.operate(
                     secrets.token_hex(16),
@@ -1580,17 +1647,24 @@ class Retention:
                         item_id=item["id"],
                         reason="Saved for later expired",
                     ),
+                    expiry=version,
                 )
-            expired = [
-                i["id"]
-                for i in self.listing()["items"]
-                if datetime.fromisoformat(i["expires_at"]) <= now
-                and (approved_trash is None or i["id"] in approved_trash)
-            ]
+            expired = self.expired_trash(self.listing()["items"], now, approved_trash)
             if expired:
                 self.operate(
                     secrets.token_hex(16),
-                    dict(action="remove", items=expired, reason="Trash limit expired"),
+                    dict(
+                        action="remove",
+                        items=list(expired),
+                        reason="Trash limit expired",
+                    ),
+                    expiry=expired,
                 )
-        except (BlockingIOError, LedgerBusy, LedgerLockTimeout):
-            return
+        except (BlockingIOError, LedgerBusy, LedgerLockTimeout) as exc:
+            if approved is not None:
+                raise ValueError(
+                    "The time limits were saved. Cleanup did not finish because the ledger is busy. Try again."
+                ) from exc
+        finally:
+            if deadline is not None:
+                request_deadline.reset(deadline)

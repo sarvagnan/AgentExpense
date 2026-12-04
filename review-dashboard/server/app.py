@@ -2934,16 +2934,13 @@ def create_app(
         return limits(read_manifest(settings.ledger))
 
     def committed_retention():
-        from retention_service import AdditionTimes, limits
+        from retention_service import history_from_origins, limits
 
         def build(revision, documents, rows, unrecorded, origins):
-            history = AdditionTimes(settings.ledger)
-            history.initial.update(i for i, first, _ in origins if first)
-            history.times.update((i, at) for i, _, at in origins if at)
             return revision, dict(
                 documents=documents,
                 lines=rows,
-                history=history,
+                history=history_from_origins(settings.ledger, origins),
                 before=limits(documents[settings.ledger / "ledger.json"]),
             )
 
