@@ -1,5 +1,7 @@
 import { runInvestmentRules } from "./investment-rules.mjs";
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { gone, hold } from "./held.mjs";
@@ -633,4 +635,34 @@ async function checkRules({
     quiesce,
     resetDrafts,
   });
+  if (!stage.format3) {
+    const { currency } = await control("varying", {}),
+      typed = `Hearth Energy 125.25 ${currency}`,
+      query = new URLSearchParams({ text: typed, today: "2026-11-02", currency });
+    await go("add/");
+    await expect.poll(async () => (await get("rules")).fresh ?? true).toBe(true);
+    await expect.poll(async () => (await get("rules/match?" + query)).fresh ?? true).toBe(true);
+    const writer = spawn("python3", [
+      "-c",
+      'import fcntl, sys; lock = open(sys.argv[1], "ab"); fcntl.flock(lock, fcntl.LOCK_EX); print("locked", flush=True); sys.stdin.read()',
+      join(stage.ledger, ".lock"),
+    ]);
+    const closed = once(writer, "close");
+    try {
+      const [signal] = await Promise.race([once(writer.stdout, "data"), closed]);
+      assert.equal(String(signal).trim(), "locked");
+      await words().fill(typed);
+      await guess()
+        .getByLabel(/^Paid /)
+        .check();
+      await expect(guess().getByRole("button", { name: /^Paid / })).toBeEnabled();
+      await guess().getByLabel("Bill only. Not paid yet", { exact: true }).check();
+      await expect(guess().getByRole("button", { name: "Save bill", exact: true })).toBeEnabled();
+    } finally {
+      writer.stdin.end();
+      await closed;
+    }
+    await words().fill("");
+    record("An unrelated writer leaves Usual and Save bill enabled on a valid cache");
+  }
 }

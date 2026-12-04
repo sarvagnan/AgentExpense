@@ -1126,26 +1126,48 @@ class RouteTimingTests(Fixture):
         self.assertNotIn("private-name", json.dumps(rows))
 
     def test_lock_timeout_records_wait(self):
-        lock = (
-            self.ledger / ".format3" / "export.lock"
-            if FORMAT3
-            else self.ledger / ".lock"
-        )
+        from app import create_app
+        from ledger_lock import ledger_read
+        from read_cache import committed_inputs
+
+        self.activate_format3()
+        at = datetime(2026, 11, 15, 12, tzinfo=timezone.utc)
+        path, lock = "/api/rules", self.ledger / ".lock"
+
+        def blocked_capture(root, **options):
+            # The SQLite read bypasses export.lock. Inject contention at the capture
+            # boundary to exercise a real deadline and lock timing in format 3 too.
+            with ledger_read(root):
+                return committed_inputs(root, **options)
+
         with (
             patch.dict(os.environ, {"EXPENSES_ROUTE_TIMING": "1"}),
-            patch("app.REQUEST_LOCK_WAIT", 0.2),
-            self.client(worker=False) as client,
-            lock.open("a+b") as holder,
-            self.assertLogs(LOG, "INFO") as logs,
+            patch("read_cache.committed_inputs", side_effect=blocked_capture),
+            TestClient(
+                create_app(self.settings, start_worker=False, agent_clock=lambda: at)
+            ) as client,
         ):
-            fcntl.flock(holder.fileno(), fcntl.LOCK_EX)
-            self.assertEqual(client.get("/api/rules").status_code, 503)
-        (record,) = logs.records
-        row = json.loads(record.getMessage().removeprefix("route-timing "))
-        self.assertEqual(row["status"], 503)
+            with self.assertLogs(LOG, "INFO") as logs:
+                with external_locks(lock), patch("app.REQUEST_LOCK_WAIT", 0.2):
+                    cold = client.get(path)
+                self.assertEqual(cold.status_code, 503, cold.text)
+                warm = client.get(path)
+                self.assertEqual(warm.status_code, 200, warm.text)
+                with external_locks(lock):
+                    at += timedelta(days=1)
+                    fallback = client.get(path)
+                self.assertEqual(fallback.status_code, 200, fallback.text)
+                self.assertEqual(fallback.json(), {**warm.json(), "fresh": False})
+        cold_row, _, stale_row = [
+            json.loads(record.getMessage().removeprefix("route-timing "))
+            for record in logs.records
+        ]
+        self.assertEqual(cold_row["status"], 503)
         # The deadline also covers work before the lock, so only require a recorded wait.
-        self.assertGreater(row["lock_wait_ms"], 0)
-        self.assertGreaterEqual(row["duration_ms"], row["lock_wait_ms"])
+        self.assertGreater(cold_row["lock_wait_ms"], 0)
+        self.assertGreaterEqual(cold_row["duration_ms"], cold_row["lock_wait_ms"])
+        self.assertEqual(stale_row["status"], 200)
+        self.assertEqual(stale_row["lock_wait_ms"], 0)
 
     def test_default_off(self):
         with (

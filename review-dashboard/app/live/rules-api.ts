@@ -64,15 +64,30 @@ export type MatchResult = {
   rule_id: string | null;
   stamp?: string | null;
   fresh?: false;
+  retry_error?: string;
 };
 export type RuleData = {
   stamp?: string;
+  projection?: number;
+  fresh?: false;
   defaultCurrency?: string;
   rules: Rule[];
   suggestions: { rule: Rule; reason: string; automatic?: boolean }[];
 };
 export const rulesApi = {
-  list: (signal?: AbortSignal) => request<RuleData>("rules", { signal }),
+  list: async (signal?: AbortSignal, read = () => request<RuleData>("rules", { signal })) => {
+    let value = await read();
+    let retries = 0;
+    while (value.fresh === false) {
+      if (signal?.aborted) break;
+      if (retries === 8) throw new Error("Rules could not refresh. Try Refresh rules again.");
+      // oxlint-disable-next-line no-await-in-loop -- Wait for this snapshot before scheduling another retry.
+      value = await new Promise<void>((resolve) =>
+        setTimeout(resolve, retries++ < 5 ? 400 : 3000),
+      ).then(() => (signal?.aborted ? value : read()));
+    }
+    return value;
+  },
   match: (text: string, currency: string, today: string, signal?: AbortSignal) =>
     request<MatchResult>(
       "rules/match?" +
@@ -84,33 +99,56 @@ export const rulesApi = {
       { signal },
     ),
 };
-export function useRules(online: boolean | null) {
+export function useRules(online: boolean | null, onAccepted?: (value: RuleData) => void) {
   const [data, setData] = useState<RuleData>({ rules: [], suggestions: [] }),
     [error, setError] = useState(""),
     [ready, setReady] = useState(false);
   const receivedLive = useRef(false),
-    connection = useRef<{ started: number; published: number } | null>(null);
-  const refresh = useCallback(async () => {
-    const live = connection.current;
-    if (!live) return;
-    const run = ++live.started;
-    try {
-      const value = await rulesApi.list();
-      // A later read in flight cannot prevent a Save refresh from publishing.
-      if (connection.current !== live || run < live.published) return;
-      live.published = run;
-      receivedLive.current = true;
-      setData(value);
-      setError("");
-      setReady(true);
-      return value.stamp;
-    } catch (e) {
-      if (connection.current === live && run === live.started) {
-        setError((e as Error).message);
-        setReady(false);
+    connection = useRef<{
+      started: number;
+      published: number;
+      freshAfter: number;
+      controller: AbortController;
+      value?: RuleData;
+    } | null>(null);
+  const refresh = useCallback(
+    async (keepAlive = false) => {
+      const live = connection.current;
+      if (!live) return;
+      const signal = keepAlive ? undefined : live.controller.signal;
+      let sent = 0;
+      try {
+        const value = await rulesApi.list(signal, async () => {
+          sent = ++live.started;
+          const answer = await request<RuleData>("rules", { signal });
+          if (signal?.aborted) return answer;
+          // Newer projections win. Send order breaks ties, including retries and rollbacks.
+          const projection = (answer.projection ?? 0) - (live.value?.projection ?? 0);
+          const after = answer.fresh === false ? live.published : live.freshAfter;
+          if (projection > 0 || (projection === 0 && sent > after)) {
+            live.freshAfter = answer.fresh === false ? live.started : sent;
+            live.published = sent;
+            live.value = answer;
+            if (connection.current === live) {
+              onAccepted?.(answer);
+              receivedLive.current = true;
+              setData(answer);
+              setReady(true);
+              setError("");
+            }
+          }
+          return live.value ?? answer;
+        });
+        if (!signal?.aborted) return value;
+      } catch (e) {
+        if (connection.current === live && sent === live.started) {
+          setError((e as Error).message);
+          setReady(false);
+        }
       }
-    }
-  }, []);
+    },
+    [onAccepted],
+  );
   // The built snapshot belongs to this mount; connection changes refresh only live data.
   useEffect(() => {
     let alive = true;
@@ -130,13 +168,15 @@ export function useRules(online: boolean | null) {
       setReady(false);
       return;
     }
-    connection.current = { started: 0, published: 0 };
+    const controller = new AbortController();
+    connection.current = { started: 0, published: 0, freshAfter: 0, controller };
     const run = () => void refresh();
     run();
     window.addEventListener("drafts-changed", run);
     const timer = setInterval(run, 30000);
     return () => {
       connection.current = null;
+      controller.abort();
       window.removeEventListener("drafts-changed", run);
       clearInterval(timer);
     };
@@ -165,7 +205,11 @@ export function useRuleOperation(
     window.addEventListener("direct-write-saved", saved);
     return () => window.removeEventListener("direct-write-saved", saved);
   }, []);
-  async function operate(body: object, clearRetained?: Record<string, string | null>) {
+  async function operate(
+    body: object,
+    clearRetained?: Record<string, string | null>,
+    writeHref?: string,
+  ) {
     const signature = JSON.stringify(body);
     if (inFlight.current.has(signature)) return false;
     inFlight.current.add(signature);
@@ -187,6 +231,7 @@ export function useRuleOperation(
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(retry.current.body),
           writeOwner: owner,
+          writeHref,
           clearRetained,
         },
         120000,
@@ -224,6 +269,7 @@ export function useRuleOperation(
     operate,
     busy,
     error,
+    setError,
     owner,
     retry: () => (lastBody.current ? operate(lastBody.current) : Promise.resolve(false)),
   };

@@ -1,5 +1,6 @@
 """Live expense backend. Run from this directory with uv run app.py."""
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, asynccontextmanager, contextmanager, nullcontext
 import asyncio
 from copy import deepcopy
@@ -394,6 +395,7 @@ def create_app(
     from read_cache import (
         ReadCache,
         audit_signature,
+        committed_inputs,
         ledger_signature,
         live_then_committed,
         TYPING_PATHS,
@@ -401,7 +403,7 @@ def create_app(
         typing_stamp,
     )
     from audit import records
-    from store import load, read_json
+    from store import load, read_json, settings_paths, store_paths
 
     saves, data_refresh = SaveService(settings), DataRefresh(settings)
     rules_cache = ReadCache(settings.ledger, signature=ledger_signature)
@@ -427,7 +429,7 @@ def create_app(
     edit_status_cache = ReadCache(settings.ledger)
     last_answers = {}
     answers_lock = Lock()
-    captures = count()
+    captures = count(time.time_ns() // 1000)
 
     @lru_cache(maxsize=4)
     def encode_snapshot(body, stale):
@@ -505,19 +507,77 @@ def create_app(
     typing_slots = asyncio.Semaphore(API_TYPING_SLOTS)
     rules_slot = asyncio.Semaphore(1)
     rules_burst = {"readers": 0, "failures": 0}
+    rules_warmer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="rules-warm")
+    warm_lock = Lock()
+    warming, closing = None, False
+    failed_warmups = {}
+
+    def rules_clock():
+        return agent_clock() if agent_clock else datetime.now().astimezone()
+
+    def rebuild_rules():
+        at = rules_clock()
+        with request_deadline.set(time.monotonic() + REQUEST_LOCK_WAIT):
+            for cache, day, build in (
+                (rule_match_cache, None, lambda: build_typing(blocking=True)),
+                (rules_cache, at.date().isoformat(), lambda: build_rules(at)),
+            ):
+                wanted = None
+                try:
+                    wanted = day, cache.signature(settings.ledger)
+                    if not warm_failed(cache, day, wanted):
+                        build()
+                        failed_warmups.pop(cache, None)
+                except (BlockingIOError, LedgerLockTimeout):
+                    pass  # A later read or maintenance tick can retry.
+                except Exception:
+                    if wanted is not None:
+                        failed_warmups[cache] = wanted, time.monotonic() + 1
+                    logging.getLogger(__name__).exception("Rules warmup failed")
+
+    def warm_rules():
+        nonlocal warming
+        with warm_lock:
+            if not closing and (warming is None or warming.done()):
+                try:
+                    warming = rules_warmer.submit(rebuild_rules)
+                except Exception:
+                    logging.getLogger(__name__).exception(
+                        "Could not start Rules warmup"
+                    )
+
+    def warm_failed(cache, day, wanted=None, *, cooldown=True):
+        return (
+            (failure := failed_warmups.get(cache)) is not None
+            and (cache is rules_cache or not cooldown or time.monotonic() < failure[1])
+            and failure[0] == (wanted or (day, cache.signature(settings.ledger)))
+        )
 
     async def monitor_lock():
         nonlocal lock_seen_at
+        last_day = rules_clock().date().isoformat()
         while True:
-            if ledger_contended(settings.ledger):
-                if lock_seen_at is None:
-                    lock_seen_at = time.monotonic()
-            else:
-                lock_seen_at = None
+            try:
+                if ledger_contended(settings.ledger):
+                    lock_seen_at = lock_seen_at or time.monotonic()
+                else:
+                    lock_seen_at = None
+                    day = rules_clock().date().isoformat()
+                    if day != last_day or any(
+                        cache.latest
+                        and not cache.hit(key, lambda _: True)
+                        and not warm_failed(cache, key)
+                        for cache, key in ((rules_cache, day), (rule_match_cache, None))
+                    ):
+                        warm_rules()
+                    last_day = day
+            except Exception:
+                logging.getLogger(__name__).exception("Rules maintenance check failed")
             await asyncio.sleep(1)
 
     @asynccontextmanager
     async def lifespan(app):
+        nonlocal closing
         from corrections import recover_pending
 
         *_, status = core_status(app_version(), active_sqlite=active_sqlite)
@@ -534,6 +594,7 @@ def create_app(
         if not active_sqlite:
             saves.start()
         data_refresh.start()
+        data_refresh.warm_rules = warm_rules
         gate.start()
         if start_worker and not active_sqlite:
             worker.start()
@@ -543,6 +604,8 @@ def create_app(
         try:
             yield
         finally:
+            with warm_lock:
+                closing = True
             monitor.cancel()
             await asyncio.gather(monitor, return_exceptions=True)
             gate.close()
@@ -550,6 +613,7 @@ def create_app(
             if start_worker:
                 worker.close()
             data_refresh.close()
+            rules_warmer.shutdown(wait=True)
             saves.close()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -609,18 +673,28 @@ def create_app(
             headers={"Retry-After": str(REQUEST_LOCK_WAIT)},
         )
 
-    def rules_busy():
-        return JSONResponse(
-            {"detail": "Rules are busy. Try again shortly."}, status_code=503
-        )
+    def rules_busy(detail="Rules are busy. Try again shortly."):
+        return JSONResponse({"detail": detail}, status_code=503)
 
-    async def read_rules(request, call_next, arrived):
+    async def rules_reply(request, call_next, cached, *, stale=False):
+        route_timing.cache_lookup(not stale)
+        request.state.rules_reply = cached[2], stale
+        return await call_next(request)
+
+    async def read_rules(request, call_next, arrived, at, failed):
         nonlocal rules_burst
-        at = agent_clock() if agent_clock else datetime.now().astimezone()
-        if latest := rules_cache.hit(at.date().isoformat(), lambda _: True):
-            route_timing.cache_lookup(True)
-            request.state.rules_body = latest[2]
-            return await call_next(request)
+        day = at.date().isoformat()
+        if failed:
+            if (previous := rules_cache.latest) and ledger_contended(settings.ledger):
+                return await rules_reply(request, call_next, previous, stale=True)
+            return rules_busy(
+                "Rules could not refresh. Check the ledger or restart the server."
+            )
+        if previous := rules_cache.latest:
+            if latest := rules_cache.hit(day, lambda _: True):
+                return await rules_reply(request, call_next, latest)
+            warm_rules()
+            return await rules_reply(request, call_next, previous, stale=True)
         request.state.rules_at = at
         burst = rules_burst
         burst["readers"] += 1
@@ -727,9 +801,32 @@ def create_app(
                 summary = params.get("summary", "").lower() in TRUE_QUERY
                 request.state.snapshot_key = endpoint, summary
         match_route = request.method == "GET" and endpoint == "/api/rules/match"
+        rules_route = request.method == "GET" and endpoint == "/api/rules"
+        at = rules_clock() if rules_route else None
         try:
+            if (
+                at is not None
+                and not active_sqlite
+                and (previous := rules_cache.latest)
+                and ledger_contended(settings.ledger)
+            ):
+                try:
+                    check_format(transient=True)
+                except ManifestReadError:
+                    if (settings.ledger / SQLITE_DATABASE).exists():
+                        raise
+                    hit = None
+                else:
+                    try:
+                        hit = rules_cache.hit(at.date().isoformat(), lambda _: True)
+                    except (ValueError, OSError):
+                        hit = None
+                return await rules_reply(
+                    request, call_next, hit or previous, stale=hit is None
+                )
             if getattr(request.state, "snapshot_key", None) is None:
                 check_format(match_route)
+            failed = at is not None and warm_failed(rules_cache, at.date().isoformat())
         except (ValueError, OSError) as exc:
             if endpoint == "/api/add/interpret" and isinstance(
                 exc, (json.JSONDecodeError, OSError)
@@ -757,8 +854,8 @@ def create_app(
             ):
                 return JSONResponse({"detail": NEEDS_WRITER}, status_code=409)
         typing_route = TYPING_ROUTES.get(request.method)
-        if request.method == "GET" and endpoint == "/api/rules":
-            return await read_rules(request, call_next, arrived)
+        if at is not None:
+            return await read_rules(request, call_next, arrived, at, failed)
         if active_sqlite and (
             (reading and COMMITTED_GET.fullmatch(endpoint))
             or endpoint == "/api/settings/retention-preview"
@@ -900,85 +997,117 @@ def create_app(
             receipt_lines = receipt_rows(values)
         return [public(d, receipt_lines=receipt_lines) for d in values]
 
-    @app.get("/api/rules")
-    def list_rules(request: Request):
-        if (body := getattr(request.state, "rules_body", None)) is not None:
-            return Response(body, media_type="application/json")
-        from rules_service import snapshot, snapshot_inputs, today
+    def build_rules(at):
+        from rules_service import snapshot
+        from store import file_signature, ledger_models, validate
 
-        at = request.state.rules_at
-        clock = lambda: at
+        root = settings.ledger
 
         def pin():
-            root = settings.ledger
-            with (
-                nullcontext() if active_sqlite else ledger_read(root),
-                committed_reader() as reader,
-            ):
-                revision = reader.ledger.name if active_sqlite else None
-                return revision or ledger_signature(root), (
-                    reader,
-                    typing_stamp(root, revision),
-                    read_manifest(reader.ledger)["defaultCurrency"],
-                    snapshot_inputs(reader),
-                )
+            if active_sqlite:
+                revision, documents, audit, *_ = committed_inputs(root, audit=True)
+                return revision, (revision, documents, audit)
+            with ledger_read(root):
+                files = file_signature(store_paths(root) + [root / "ledger.json"])
+                metadata = file_signature(settings_paths(root))
+                audit = audit_signature(root)
+                raw = {path: path.read_bytes() for path, *_ in files}
+                lines = [(path, path.read_bytes()) for path, *_ in audit]
+                stamp = typing_stamp(root, typing_signature(root))
+            models = ledger_models(root)
+            if metadata != file_signature(settings_paths(root)):
+                raise BlockingIOError("Rules settings changed during capture")
+            return ((models, files), audit), (stamp, raw, lines, models)
 
         def project(pinned):
-            reader, stamp, currency, inputs = pinned
+            if active_sqlite:
+                stamp, documents, lines = pinned
+                manifest = documents[root / "ledger.json"]
+            else:
+                stamp, raw, lines, models = pinned
+                manifest = read_manifest(root, raw=raw.pop(root / "ledger.json"))
+                documents = {
+                    path: read_json(path, raw=body) for path, body in raw.items()
+                }
+                validate(documents, root, manifest=manifest, models=models)
+                lines = records(root, captured=lines)
             return JSONResponse(
                 dict(
-                    snapshot(reader, clock=clock, inputs=inputs),
+                    snapshot(settings, clock=lambda: at, inputs=(documents, lines)),
                     stamp=stamp,
-                    defaultCurrency=currency,
+                    projection=next(captures),
+                    defaultCurrency=manifest["defaultCurrency"],
                 )
             ).body
 
-        body = rules_cache.snapshot(project, key=today(clock), pin=pin)[2]
-        return Response(body, media_type="application/json")
+        return rules_cache.snapshot(project, key=at.date().isoformat(), pin=pin)
 
-    def typing_projection():
+    @app.get("/api/rules")
+    async def list_rules(request: Request):
+        if (reply := getattr(request.state, "rules_reply", None)) is not None:
+            return snapshot_response(request, reply[0], stale=reply[1])
+        day, captured, body = await run_in_threadpool(
+            build_rules, request.state.rules_at
+        )
+        try:
+            stale = (
+                day != rules_clock().date().isoformat()
+                or captured != rules_cache.signature(settings.ledger)
+            )
+        except (ValueError, OSError):
+            stale = True
+        return snapshot_response(request, body, stale=stale)
+
+    def build_typing(*, blocking):
         from recurring import match_index
         from rules_service import read_match_inputs
 
         root = settings.ledger
 
         def pin():
-            forecast, accounts, manifest = TYPING_PATHS
-            with nullcontext() if active_sqlite else ledger_read(root, blocking=False):
-                stamp = rule_match_cache.signature(root)
-                if active_sqlite:
-                    from format3_store import connect
-
-                    _, documents = connect(root).snapshot(list(TYPING_PATHS))
-                    inputs = (
-                        documents[forecast],
-                        documents[accounts]["accounts"],
-                        documents[manifest],
-                    )
-                else:
-                    inputs = read_match_inputs(root)
-                if stamp != rule_match_cache.signature(root):
+            if active_sqlite:
+                stamp, documents, *_ = committed_inputs(root, paths=TYPING_PATHS)
+                forecast, accounts, manifest = (
+                    documents[root / path] for path in TYPING_PATHS
+                )
+                return stamp, (forecast, accounts["accounts"], manifest)
+            with ledger_read(root, blocking=blocking):
+                stamp = typing_signature(root)
+                inputs = tuple((root / path).read_bytes() for path in TYPING_PATHS)
+                if stamp != typing_signature(root):
                     raise BlockingIOError("Typing inputs changed during capture")
             return stamp, inputs
 
         def project(inputs):
+            if not active_sqlite:
+                inputs = read_match_inputs(root, raw=inputs)
             return inputs, match_index(*inputs[:2])
 
-        try:
-            _, signature, (inputs, index) = rule_match_cache.snapshot(
-                project, pin=pin, blocking=False
-            )
-            return inputs, index, dict(stamp=typing_stamp(root, signature))
-        except (BlockingIOError, FileNotFoundError, json.JSONDecodeError):
-            latest = rule_match_cache.latest
-            if latest is not None:
-                _, signature, (inputs, index) = latest
-                return (
-                    inputs,
-                    index,
-                    dict(stamp=typing_stamp(root, signature), fresh=False),
-                )
-            return empty_typing
+        return rule_match_cache.snapshot(project, pin=pin, blocking=blocking)
+
+    def typing_projection():
+        root = settings.ledger
+        previous = rule_match_cache.latest
+        authority = {}
+        if previous is None:
+            try:
+                latest = build_typing(blocking=False)
+            except (BlockingIOError, FileNotFoundError, json.JSONDecodeError):
+                return empty_typing
+        else:
+            latest = rule_match_cache.hit(None, lambda _: True)
+            if latest is None:
+                if active_sqlite or not ledger_contended(root):
+                    if warm_failed(rule_match_cache, None, cooldown=False):
+                        authority["retry_error"] = (
+                            "Suggestions could not refresh. Retrying shortly."
+                        )
+                    if not warm_failed(rule_match_cache, None):
+                        warm_rules()
+                latest = previous
+                authority["fresh"] = False
+        _, signature, (inputs, index) = latest
+        return inputs, index, dict(authority, stamp=typing_stamp(root, signature))
 
     def match_reply(text, day, currency, projection):
         from rules_service import match

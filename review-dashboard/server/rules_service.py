@@ -1148,12 +1148,21 @@ def _snapshot(root, day, documents, lines):
     )
 
 
-def read_match_inputs(root):
+def read_match_inputs(root, *, raw=(None, None, None)):
+    from store_models import Accounts, Forecast
+
     forecast, accounts, _ = (root / path for path in TYPING_PATHS)
-    rules, declarations = read_json(forecast), read_json(accounts)
-    check_document(forecast, rules, root)
-    check_document(accounts, declarations, root)
-    return rules, declarations["accounts"], read_manifest(root)
+    rules, declarations = (
+        read_json(forecast, raw=raw[0]),
+        read_json(accounts, raw=raw[1]),
+    )
+    check_document(
+        forecast, rules, root, model=Forecast if raw[0] is not None else None
+    )
+    check_document(
+        accounts, declarations, root, model=Accounts if raw[1] is not None else None
+    )
+    return rules, declarations["accounts"], read_manifest(root, raw=raw[2])
 
 
 def match(text, day=None, currency=None, *, inputs, index=None):

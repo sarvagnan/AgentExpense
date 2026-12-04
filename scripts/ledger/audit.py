@@ -179,10 +179,14 @@ def decode_record(line):
     return _older_audit_view(json.loads(line, object_pairs_hook=_unique_object))
 
 
-def records(root=ROOT):
+def records(root=ROOT, *, captured=None):
     from store import _model_memos, require_live
 
-    require_live(root / "data/additions")
+    if captured is None:
+        require_live(root / "data/additions")
+        captured = (
+            (path, None) for path in sorted((root / "data/additions").glob("*.jsonl"))
+        )
     memo = _model_memos.get(root.resolve())
     schema = read_json(SCHEMA)
     schema_key = hashlib.sha256(json.dumps(schema).encode()).digest() if memo else None
@@ -190,10 +194,11 @@ def records(root=ROOT):
     used = set()
     changes, commits = set(), set()
     result = []
-    for path in sorted((root / "data/additions").glob("*.jsonl")):
+    for path, raw in captured:
         if not re.fullmatch(r"\d{4}\.jsonl", path.name):
             raise ValueError(f"Invalid audit year file: {path.name}")
-        for number, line in enumerate(path.read_text().splitlines(), 1):
+        text = path.read_text() if raw is None else raw.decode("utf-8")
+        for number, line in enumerate(text.splitlines(), 1):
             try:
                 record = decode_record(line)
                 key = (

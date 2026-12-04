@@ -29,6 +29,8 @@ from drafts import Drafts
 from ledger_lock import ledger_lock
 from rules_service import operate, queue_usual, snapshot
 from transactions import Transaction, clean
+from time import monotonic, sleep
+from contextlib import nullcontext
 
 
 def payment_rule(day="2026-10-15", amount="100.00", life="active"):
@@ -905,106 +907,404 @@ class RuleTests(Fixture):
 
             at += timedelta(days=1)
             self.assertEqual(
-                client.get("/api/rules").json()["rules"][0]["rule_status"], "overdue"
+                self.fresh_rules(client)["rules"][0]["rule_status"], "overdue"
             )
             self.assertEqual(build.call_count, 2)
             dump(
                 self.ledger / "data/recurring-settings.json",
                 {"never-automatic": [category]},
             )
-            self.assertEqual(client.get("/api/rules").json()["suggestions"], [])
+            self.assertEqual(self.fresh_rules(client)["suggestions"], [])
             self.assertEqual(build.call_count, 3)
             self.checkpoint("Fictional recurring settings")
 
             _, _, saved = self.add_direct()
-            rule = client.get("/api/rules").json()["rules"][0]
+            rule = self.fresh_rules(client)["rules"][0]
             self.assertEqual(rule["last_payment"]["id"], saved["entry_id"])
             self.assertEqual(rule["next_due"], "2026-12-15")
             self.assertEqual(build.call_count, 4)
 
-    def test_rules_cache_concurrent_misses_share_one_snapshot(self):
-        from time import sleep
-        from app import sqlite_identity
-
-        self.seed()
+    def test_rules_midnight_warms_once_without_blocking_readers(self):
+        self.seed(payment_rule(day="2026-11-15"))
         self.activate_format3()
-        started, second, release = (
-            threading.Event(),
-            threading.Event(),
-            threading.Event(),
-        )
+        started, release = threading.Event(), threading.Event()
         at = datetime(2026, 11, 15, 12, tzinfo=timezone.utc)
 
         def held_snapshot(*args, **kwargs):
+            self.assertTrue(threading.current_thread().name.startswith("rules-warm"))
             started.set()
             self.assertTrue(release.wait(10))
             return snapshot(*args, **kwargs)
+
+        app = create_app(self.settings, start_worker=False, agent_clock=lambda: at)
+        with TestClient(app) as client, ThreadPoolExecutor(4) as pool:
+            warm = client.get("/api/rules").json()
+            self.assertEqual(warm["rules"][0]["rule_status"], "due")
+            with patch("rules_service.snapshot", side_effect=held_snapshot) as build:
+                try:
+                    at += timedelta(days=1)
+                    # The existing maintenance timer notices midnight without a request.
+                    self.assertTrue(started.wait(5))
+                    futures = [pool.submit(client.get, "/api/rules") for _ in range(4)]
+                    for future in futures:
+                        response = future.result(timeout=1)
+                        self.assertEqual(response.status_code, 200)
+                        self.assertEqual(response.json(), {**warm, "fresh": False})
+                    self.assertEqual(build.call_count, 1)
+                finally:
+                    release.set()
+                self.assertEqual(
+                    self.fresh_rules(client)["rules"][0]["rule_status"], "overdue"
+                )
+                self.assertEqual(build.call_count, 1)
+
+    @format2_only("r5-rules")
+    def test_warmup_thread_start_failure_preserves_rule_save(self):
+        self.seed()
+        route = "/api/rules/operations/" + secrets.token_hex(16)
+        start = threading.Thread.start
+
+        def refuse_warmer(thread):
+            if thread.name.startswith("rules-warm"):
+                raise RuntimeError("Fictional thread-start failure")
+            return start(thread)
+
+        with self.client(worker=False) as client:
+            before = self.head()
+            with (
+                patch.object(threading.Thread, "start", refuse_warmer),
+                self.assertLogs("app", level="ERROR") as errors,
+            ):
+                saved = client.post(
+                    route, json=dict(action="paused", rule_id="f000000000000001")
+                )
+            self.assertEqual(saved.status_code, 200, saved.text)
+            self.assertIn("Fictional thread-start failure", "\n".join(errors.output))
+            self.assertEqual(
+                self.jj("log", "-r", "@-", "--no-graph", "-T", "commit_id"),
+                self.head(),
+            )
+            self.assertNotEqual(self.head(), before)
+            self.assertEqual(
+                read_json(self.ledger / "data/forecast.json")[0]["lifecycle"], "paused"
+            )
+            self.assertEqual(records(self.ledger)[-1]["id"], saved.json()["audit_id"])
+            self.assertEqual(records(self.ledger)[-1]["rule_action"], "paused")
+
+    @format2_only("format2-transaction")
+    def test_rules_monitor_recovers_after_bad_manifest_and_reports_held_lock(self):
+        self.seed(payment_rule(day="2026-11-15"))
+        at = datetime(2026, 11, 15, 12, tzinfo=timezone.utc)
+        app = create_app(self.settings, start_worker=False, agent_clock=lambda: at)
+        manifest = self.ledger / "ledger.json"
+        with TestClient(app) as client:
+            self.assertEqual(
+                client.get("/api/rules").json()["rules"][0]["rule_status"], "due"
+            )
+            self.assertTrue(app.state.data_refresh.wait_idle())
+            original = manifest.read_bytes()
+            with self.assertLogs("app", level="ERROR") as errors:
+                try:
+                    manifest.write_bytes(b"{")
+                    sleep(2.5)
+                finally:
+                    manifest.write_bytes(original)
+                self.assertTrue(
+                    any(
+                        "Rules maintenance check failed" in msg for msg in errors.output
+                    )
+                )
+            rebuilt = threading.Event()
+
+            def watched(*args, **kwargs):
+                rebuilt.set()
+                return snapshot(*args, **kwargs)
+
+            with patch("rules_service.snapshot", side_effect=watched) as build:
+                at += timedelta(days=1)
+                self.assertTrue(rebuilt.wait(5))
+                self.assertEqual(
+                    self.fresh_rules(client)["rules"][0]["rule_status"], "overdue"
+                )
+                self.assertEqual(build.call_count, 1)
+                with patch("app.LOCK_WARNING_SECONDS", 0), ledger_lock(self.ledger):
+                    deadline = monotonic() + 5
+                    while client.get("/api/health").json()["ledger_lock"] is None:
+                        self.assertLess(monotonic(), deadline)
+                        sleep(0.05)
+
+    def test_failed_rules_warmup_waits_for_a_changed_key(self):
+        from read_cache import ledger_signature
+
+        self.seed()
+        self.activate_format3()
+        at = datetime(2026, 11, 15, 12, tzinfo=timezone.utc)
+        malformed = False
+
+        def signature(root):
+            if malformed:
+                raise ValueError("Invalid ledger settings during signature check")
+            return ledger_signature(root)
+
+        with patch("read_cache.ledger_signature", signature):
+            app = create_app(self.settings, start_worker=False, agent_clock=lambda: at)
+        with TestClient(app) as client:
+            self.assertEqual(client.get("/api/rules").status_code, 200)
+            with (
+                patch(
+                    "rules_service.snapshot",
+                    side_effect=ValueError("Fictional projection failure"),
+                ) as build,
+                self.assertLogs("app", level="ERROR"),
+            ):
+                at += timedelta(days=1)
+                deadline = monotonic() + 5
+                while (response := client.get("/api/rules")).status_code == 200:
+                    self.assertIs(response.json()["fresh"], False)
+                    self.assertLess(monotonic(), deadline)
+                    sleep(0.05)
+                self.assertEqual(response.status_code, 503)
+                self.assertIn("Rules could not refresh", response.json()["detail"])
+                sleep(1.1)
+                for _ in range(3):
+                    self.assertEqual(client.get("/api/rules").status_code, 503)
+                self.assertEqual(build.call_count, 1)
+                if self.format3_files is None:
+                    malformed = True
+                    try:
+                        refused = client.get("/api/rules")
+                        self.assertEqual(refused.status_code, 409, refused.text)
+                        self.assertIn(
+                            "Invalid ledger settings", refused.json()["detail"]
+                        )
+                    finally:
+                        malformed = False
+                with ledger_lock(self.ledger):
+                    held = client.get("/api/rules")
+                    self.assertEqual(held.status_code, 200, held.text)
+                    self.assertIs(held.json().get("fresh"), False)
+            saved = client.post("/api/settings/name", json={"name": "River Ledger"})
+            self.assertEqual(saved.status_code, 200, saved.text)
+            self.assertTrue(self.fresh_rules(client)["rules"])
+
+    def test_rules_capture_does_not_block_delete_eligibility(self):
+        source = "Bills/2026-11-15/Willow.txt"
+        evidence = self.ledger / source
+        evidence.parent.mkdir(parents=True, exist_ok=True)
+        evidence.write_text("Fictional receipt")
+        rule = payment_rule(day="2026-11-15")
+        entry = as_entry(rule, id="1000000000000001", evidence=[source])
+        self.seed(rule, [entry])
+        self.activate_format3()
+        started, release = threading.Event(), threading.Event()
+        at = datetime(2026, 11, 15, 12, tzinfo=timezone.utc)
+        app = create_app(self.settings, start_worker=False, agent_clock=lambda: at)
+        path = f"/api/entries/{entry['id']}/retention"
+
+        if self.format3_files is not None:
+            from agentexpense_core import format3_committed_read as genuine
+
+            target = "agentexpense_core.format3_committed_read"
+            model_check = nullcontext()
+        else:
+            from store import ledger_models
+            from store import validate as genuine
+
+            target = "store.validate"
+
+            def check_models(*args, **kwargs):
+                if threading.current_thread().name.startswith("rules-warm"):
+                    with ledger_lock(self.ledger, blocking=False):
+                        pass
+                return ledger_models(*args, **kwargs)
+
+            model_check = patch("store.ledger_models", side_effect=check_models)
+
+        def held(*args, **kwargs):
+            rules_inputs = self.format3_files is None or (args[1] is None and args[2])
+            if rules_inputs and threading.current_thread().name.startswith(
+                "rules-warm"
+            ):
+                started.set()
+                self.assertTrue(release.wait(10))
+            return genuine(*args, **kwargs)
+
+        with TestClient(app) as client, ThreadPoolExecutor(1) as pool:
+            self.assertEqual(client.get("/api/rules").status_code, 200)
+            before = client.get(path)
+            self.assertEqual(before.status_code, 200, before.text)
+            self.assertTrue(app.state.data_refresh.wait_idle())
+            with patch(target, side_effect=held), model_check:
+                try:
+                    at += timedelta(days=1)
+                    self.assertTrue(started.wait(5))
+                    eligibility = pool.submit(client.get, path).result(timeout=2)
+                    self.assertEqual(eligibility.status_code, 200, eligibility.text)
+                    # Restore eligibility uses today's clock independently of Rules.
+                    after, original = eligibility.json(), before.json()
+                    self.assertEqual(
+                        after.pop("restore_until"),
+                        (
+                            datetime.fromisoformat(original.pop("restore_until"))
+                            + timedelta(days=1)
+                        ).isoformat(),
+                    )
+                    self.assertEqual(after, original)
+                finally:
+                    release.set()
+
+    def test_two_cold_rules_reads_share_one_build_and_enforce_admission(self):
+        from app import sqlite_identity
+
+        self.seed()
+        started, release, second = (threading.Event() for _ in range(3))
+
+        def hold(*args, **kwargs):
+            started.set()
+            self.assertTrue(release.wait(10))
+            return snapshot(*args, **kwargs)
+
+        def slow_guard(*args, **kwargs):
+            sleep(0.08)
+            return sqlite_identity(*args, **kwargs)
 
         def arrived(*args, **kwargs):
             second.set()
             return sqlite_identity(*args, **kwargs)
 
-        app = create_app(self.settings, start_worker=False, agent_clock=lambda: at)
         with (
-            TestClient(app) as client,
-            patch("rules_service.snapshot", side_effect=held_snapshot) as build,
+            self.client(worker=False) as client,
+            patch("rules_service.snapshot", side_effect=hold) as build,
             ThreadPoolExecutor(2) as pool,
         ):
-            release.set()
-            warm = client.get("/api/rules")
-            self.assertEqual(warm.status_code, 200)
-            release.clear()
-            started.clear()
-            at += timedelta(days=1)
-            query = {"text": "Willow 100"}
+            path = "/api/rules"
+            with (
+                patch("app.RULES_QUEUE_WAIT", 0.03),
+                patch("app.sqlite_identity", side_effect=slow_guard),
+            ):
+                late = client.get(path)
+            self.assertEqual(late.status_code, 503, late.text)
             self.assertEqual(
-                client.get("/api/rules/match", params=query).status_code, 200
+                late.json()["detail"], "Rules are busy. Try again shortly."
             )
-            first = pool.submit(client.get, "/api/rules")
+            self.assertEqual(build.call_count, 0)
+            first = pool.submit(client.get, path)
             try:
-                self.assertTrue(started.wait(10))
-                at -= timedelta(days=1)
-                hit = pool.submit(client.get, "/api/rules").result(timeout=5)
-                self.assertEqual(hit.content, warm.content)
-                at += timedelta(days=1)
-                with ledger_lock(self.ledger, blocking=False):
-                    hint = client.get("/api/rules/match", params=query)
-                    self.assertEqual(hint.json()["rule_id"], "f000000000000001")
-                with patch("app.RULES_QUEUE_WAIT", 0.1):
-                    busy = pool.submit(client.get, "/api/rules").result(timeout=5)
-                    self.assertEqual(busy.status_code, 503)
-                    self.assertEqual(
-                        busy.json()["detail"], "Rules are busy. Try again shortly."
-                    )
-                with (
-                    patch("app.sqlite_identity", side_effect=arrived),
-                    patch("app.REQUEST_LOCK_WAIT", 0.1),
-                ):
-                    later = pool.submit(client.get, "/api/rules")
-                    self.assertTrue(second.wait(10))
-                    with self.assertRaises(TimeoutError):
-                        later.result(timeout=0.5)
+                self.assertTrue(started.wait(5))
+                with patch("app.RULES_QUEUE_WAIT", 0.05):
+                    busy = client.get(path)
+                self.assertEqual(busy.status_code, 503, busy.text)
+                self.assertEqual(busy.json(), late.json())
+                with patch("app.sqlite_identity", side_effect=arrived):
+                    other = pool.submit(client.get, path)
+                    self.assertTrue(second.wait(5))
             finally:
                 release.set()
             self.assertEqual(first.result().status_code, 200)
-            self.assertEqual(first.result().content, later.result().content)
-            self.assertEqual(build.call_count, 2)
+            self.assertEqual(first.result().content, other.result().content)
+            self.assertEqual(build.call_count, 1)
 
-            def slow_guard(*args, **kwargs):
-                sleep(0.2)
-                return sqlite_identity(*args, **kwargs)
+    def test_cold_read_crossing_midnight_returns_stale(self):
+        self.seed(payment_rule(day="2026-11-15"))
+        self.activate_format3()
+        at = datetime(2026, 11, 15, 12, tzinfo=timezone.utc)
+        app = create_app(self.settings, start_worker=False, agent_clock=lambda: at)
 
+        def cross_midnight(*args, **kwargs):
+            nonlocal at
+            value = snapshot(*args, **kwargs)
             at += timedelta(days=1)
-            with (
-                patch("app.sqlite_identity", side_effect=slow_guard),
-                patch("app.RULES_QUEUE_WAIT", 0.1),
-            ):
-                late = client.get("/api/rules")
-                self.assertEqual(late.status_code, 503)
-                self.assertEqual(
-                    late.json()["detail"], "Rules are busy. Try again shortly."
+            return value
+
+        with (
+            TestClient(app) as client,
+            patch("rules_service.snapshot", side_effect=cross_midnight),
+        ):
+            response = client.get("/api/rules")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()["rules"][0]["rule_status"], "due")
+            self.assertIs(response.json().get("fresh"), False)
+
+    def test_cold_rules_capture_committed_before_a_save_is_stale(self):
+        self.seed()
+        started, release = threading.Event(), threading.Event()
+
+        def held(*args, **kwargs):
+            started.set()
+            self.assertTrue(release.wait(15))
+            return snapshot(*args, **kwargs)
+
+        with (
+            self.client(worker=False) as client,
+            patch("rules_service.snapshot", side_effect=held),
+            ThreadPoolExecutor(1) as pool,
+        ):
+            pending = pool.submit(client.get, "/api/rules")
+            try:
+                self.assertTrue(started.wait(5))
+                before = self.head()
+                saved = client.post(
+                    "/api/settings/name", json={"name": "Fictional cold save"}
                 )
-            self.assertEqual(build.call_count, 2)
+                self.assertEqual(saved.status_code, 200, saved.text)
+                self.assertNotEqual(self.head(), before)
+            finally:
+                release.set()
+            response = pending.result(timeout=5)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertIs(response.json().get("fresh"), False)
+            self.assertNotEqual(
+                self.fresh_rules(client)["stamp"], response.json()["stamp"]
+            )
+
+    @format2_only("format2-transaction")
+    def test_rules_stay_fresh_for_fifteen_seconds_of_writers_on_a_cache_hit(self):
+        self.seed()
+        path = "/api/rules"
+        with self.client(worker=False) as client:
+            before = client.get(path).json()
+            for _ in range(3):
+                with ledger_lock(self.ledger):
+                    deadline = monotonic() + 5
+                    while monotonic() < deadline:
+                        response = client.get(path)
+                        self.assertEqual(response.status_code, 200, response.text)
+                        self.assertEqual(response.json(), before)
+                        sleep(0.4)
+
+    @format2_only("format2-transaction")
+    def test_rules_reuses_previous_projection_under_the_writer_lock(self):
+        self.seed()
+        path = "/api/rules"
+        manifest = self.ledger / "ledger.json"
+        with self.client(worker=False) as client, ThreadPoolExecutor(1) as pool:
+            before = client.get(path).json()
+            original = manifest.read_bytes()
+            with ledger_lock(self.ledger):
+                current = pool.submit(client.get, path).result(timeout=1)
+                self.assertEqual(current.status_code, 200)
+                self.assertIs(current.json().get("fresh", True), True)
+                self.assertEqual(current.json(), before)
+                sidecar = self.ledger / "ledger.sqlite3-wal"
+                sidecar.touch()
+                try:
+                    refused = pool.submit(client.get, path).result(timeout=1)
+                    self.assertEqual(refused.status_code, 409, refused.text)
+                    self.assertIn(
+                        "marker and SQLite database disagree", refused.json()["detail"]
+                    )
+                finally:
+                    sidecar.unlink()
+                try:
+                    changed = dict(json.loads(original), name="Fictional writer")
+                    for staged in (json.dumps(changed).encode(), b""):
+                        manifest.write_bytes(staged)
+                        response = pool.submit(client.get, path).result(timeout=1)
+                        self.assertEqual(response.status_code, 200)
+                        self.assertEqual(response.json(), {**before, "fresh": False})
+                finally:
+                    manifest.write_bytes(original)
+            self.assertEqual(self.fresh_rules(client)["rules"], before["rules"])
 
     def test_rules_queue_skips_disconnected_readers_and_shares_one_retry(self):
         import asyncio
@@ -1151,10 +1451,40 @@ class RuleTests(Fixture):
         with self.client(worker=False) as client:
             before = client.get("/api/rules").json()
             identity = before["rules"][0]["id"]
-            self.op(
-                "edited", rule_id=identity, rule=dict(description="Willow club revised")
-            )
-            after = client.get("/api/rules").json()
+            release = threading.Event()
+
+            def held_snapshot(*args, **kwargs):
+                self.assertTrue(release.wait(10))
+                return snapshot(*args, **kwargs)
+
+            with patch("rules_service.snapshot", side_effect=held_snapshot):
+                try:
+                    self.op(
+                        "edited",
+                        rule_id=identity,
+                        rule=dict(description="Willow club revised"),
+                    )
+                    self.assertEqual(
+                        client.get("/api/rules").json(), {**before, "fresh": False}
+                    )
+                    for action in ("bill", "usual"):
+                        draft = self.create(client, upload=False)
+                        response = client.post(
+                            f"/api/drafts/{draft}/{action}",
+                            json=dict(
+                                rule_id=identity,
+                                amount="100.00",
+                                version=before["rules"][0]["version"],
+                                stamp=before["stamp"],
+                            ),
+                        )
+                        self.assertEqual(response.status_code, 409)
+                        self.assertEqual(
+                            response.json(), {"detail": refusals["changed"]}
+                        )
+                finally:
+                    release.set()
+            after = self.fresh_rules(client)
             self.assertNotEqual(before["stamp"], after["stamp"])
             for action in ("bill", "usual"):
                 draft = self.create(client, upload=False)
@@ -1282,6 +1612,7 @@ class RuleTests(Fixture):
             body = first.json()
             stamp = body.pop("stamp")
             self.assertIsInstance(stamp, str)
+            self.assertIsInstance(body.pop("projection"), int)
             self.assertEqual(body.pop("defaultCurrency"), "INR")
             for suggestion in body.get("suggestions") or []:
                 if "id" in (rule := suggestion.get("rule") or {}):
@@ -1309,7 +1640,8 @@ class RuleTests(Fixture):
                 patch("rules_service.load", side_effect=AssertionError),
                 patch("format3_store.connect", side_effect=AssertionError),
             ):
-                self.assertEqual(client.get("/api/rules").content, first.content)
+                locked = client.get("/api/rules").json()
+                self.assertEqual(locked, first.json())
                 denied = client.get(
                     "/api/rules", headers={"host": "unapproved.invalid"}
                 )
@@ -1331,7 +1663,7 @@ class RuleTests(Fixture):
                 )
                 at += timedelta(days=1)
                 self.assertEqual(
-                    client.get("/api/rules").json()["rules"][0]["rule_status"],
+                    self.fresh_rules(client)["rules"][0]["rule_status"],
                     "overdue",
                 )
 
@@ -1349,12 +1681,12 @@ class RuleTests(Fixture):
             self.assertTrue(release.wait(10))
             return match_index(*args)
 
-        with self.client(worker=False) as client, ThreadPoolExecutor(1) as pool:
+        with self.client(worker=False) as client:
             first = client.get(path, params=query)
             self.assertEqual(first.json()["rule_id"], "f000000000000001")
-            self.op("paused", rule_id="f000000000000001")
+            self.assertEqual(client.get("/api/rules").status_code, 200)
             with patch("recurring.match_index", side_effect=held_index):
-                rebuild = pool.submit(client.get, path, params=query)
+                self.op("paused", rule_id="f000000000000001")
                 try:
                     self.assertTrue(started.wait(10))
                     self.assertEqual(
@@ -1363,10 +1695,48 @@ class RuleTests(Fixture):
                     )
                 finally:
                     release.set()
-                fresh = rebuild.result().json()
+                fresh = self.fresh_rules(client, path, params=query)
                 self.assertIsNone(fresh["rule_id"])
                 self.assertNotIn("fresh", fresh)
                 self.assertEqual(client.get(path, params=query).json(), fresh)
+
+    @format2_only("format2-transaction")
+    def test_typing_reports_repeated_failures_and_recovers_after_a_cooldown(self):
+        from recurring import match_index
+
+        self.seed()
+        path = "/api/rules/match"
+        query = {"text": "Willow 100 INR"}
+        attempts = []
+
+        def fail_twice(*args):
+            attempts.append(monotonic())
+            if len(attempts) <= 2:
+                raise ValueError("Fictional typing build failure")
+            return match_index(*args)
+
+        with self.client(worker=False) as client:
+            first = client.get(path, params=query).json()
+            with patch("recurring.match_index", side_effect=fail_twice) as build:
+                self.op("paused", rule_id="f000000000000001")
+                deadline = monotonic() + 5
+                while True:
+                    response = client.get(path, params=query)
+                    self.assertEqual(response.status_code, 200, response.text)
+                    stale = response.json()
+                    if stale.get("retry_error"):
+                        break
+                    self.assertLess(monotonic(), deadline)
+                    sleep(0.01)
+                self.assertIs(stale.get("fresh"), False)
+                self.assertEqual(stale["stamp"], first["stamp"])
+                fresh = self.fresh_rules(client, path, params=query)
+                self.assertNotEqual(fresh["stamp"], first["stamp"])
+                self.assertIsNone(fresh["rule_id"])
+                self.assertNotIn("retry_error", fresh)
+                self.assertEqual(build.call_count, 3)
+                self.assertGreaterEqual(attempts[1] - attempts[0], 1)
+                self.assertGreaterEqual(attempts[2] - attempts[1], 1)
 
     @format2_only("format2-transaction")
     def test_typing_uses_the_prior_index_while_a_forecast_change_rolls_back(self):
@@ -1394,7 +1764,7 @@ class RuleTests(Fixture):
                     self.assertFalse(empty["fresh"])
                 finally:
                     dump(forecast, original)
-            restored = client.get(path, params={"text": "Willow 100 INR"}).json()
+            restored = self.fresh_rules(client, path, params={"text": "Willow 100 INR"})
             self.assertEqual(
                 restored.pop("stamp"), client.get("/api/rules").json()["stamp"]
             )
@@ -1416,29 +1786,59 @@ class RuleTests(Fixture):
             )
             with ledger_lock(self.ledger):
                 append(self.ledger, review)
-            updated = client.get("/api/rules").json()
+            self.checkpoint("Fictional hand review")
+            refresh = client.app.state.data_refresh
+            with patch.object(refresh, "warm_rules", wraps=refresh.warm_rules) as warm:
+                refresh.tick()
+                warm.assert_called_once()
+            updated = self.fresh_rules(client)
+            self.assertEqual(updated["stamp"], first["stamp"])
+            self.assertGreater(updated["projection"], first["projection"])
             self.assertEqual(updated["rules"][0]["review"], review)
             self.assertEqual(updated["history"], [*first["history"], review])
 
-    def test_rules_and_typing_caches_rebuild_after_a_committed_settings_change(self):
+    def test_rules_and_typing_warm_after_commit_before_another_read(self):
         from recurring import match_index
 
         self.seed()
+        started, release = threading.Event(), threading.Event()
+
+        def held_snapshot(*args, **kwargs):
+            if build.call_count > 1:
+                started.set()
+                self.assertTrue(release.wait(10))
+            return snapshot(*args, **kwargs)
+
         with (
             self.client(worker=False) as client,
-            patch("rules_service.snapshot", wraps=snapshot) as build,
+            patch("rules_service.snapshot", side_effect=held_snapshot) as build,
             patch("recurring.match_index", wraps=match_index) as index,
+            ThreadPoolExecutor(1) as pool,
         ):
-            for _ in range(2):
-                self.assertEqual(client.get("/api/rules").status_code, 200)
-                self.assertEqual(client.get("/api/rules/match").status_code, 200)
-            self.assertEqual((build.call_count, index.call_count), (1, 1))
-            before = self.head()
-            saved = client.post("/api/settings/name", json={"name": "River Ledger"})
-            self.assertEqual(saved.status_code, 200, saved.text)
-            self.assertNotEqual(self.head(), before)
-            self.assertEqual(client.get("/api/rules").status_code, 200)
+            before = client.get("/api/rules").json()
             self.assertEqual(client.get("/api/rules/match").status_code, 200)
+            self.assertEqual((build.call_count, index.call_count), (1, 1))
+            refresh = client.app.state.data_refresh
+            try:
+                with patch.object(
+                    refresh, "warm_rules", wraps=refresh.warm_rules
+                ) as warm:
+                    saved = client.post(
+                        "/api/settings/name", json={"name": "River Ledger"}
+                    )
+                    self.assertEqual(saved.status_code, 200, saved.text)
+                    warm.assert_called_once()
+                self.assertTrue(started.wait(5))
+                response = pool.submit(client.get, "/api/rules").result(timeout=1)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json(), {**before, "fresh": False})
+            finally:
+                release.set()
+            updated = self.fresh_rules(client)
+            self.assertNotEqual(updated["stamp"], before["stamp"])
+            self.assertEqual(
+                client.get("/api/rules/match").json()["stamp"], updated["stamp"]
+            )
             self.assertEqual((build.call_count, index.call_count), (2, 2))
 
     @format2_only("format2-transaction")

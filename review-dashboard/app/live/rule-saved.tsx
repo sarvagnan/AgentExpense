@@ -15,13 +15,15 @@ export function RuleSaved({
   online: boolean | null;
   compact?: boolean;
 }) {
-  const { data, refresh } = useRules(online),
+  const { data, ready, refresh } = useRules(draft.result?.audit_id ? online : null),
     [editing, setEditing] = useState<Rule | null>(null),
     [keptPaused, setKeptPaused] = useState<string[]>([]),
     [more, setMore] = useState(false);
   const op = useRuleOperation(refresh),
     r = draft.result;
   if (!r?.audit_id || r.outcome === "bill") return null;
+  const dueRule =
+    ready && data.fresh !== false && data.rules.find((rule) => rule.id === r.rule?.id);
   const made = data.rules.filter(
     (rule) => r.made_rules?.includes(rule.id) && rule.lifecycle !== "removed",
   );
@@ -41,11 +43,7 @@ export function RuleSaved({
         {!compact && <h2>Added · {r.description}</h2>}
         {compact && <strong>Usual payment saved</strong>}
       </header>
-      {r.next_due && (
-        <p>
-          Next due {dayLabel(data.rules.find((rule) => rule.id === r.rule?.id)?.date || r.next_due)}
-        </p>
-      )}
+      {r.next_due && <p>Next due {dayLabel((dueRule && dueRule.date) || r.next_due)}</p>}
       {r.usual_payment?.estimated && (
         <p className="rule-conversion">
           Added at the planned conversion. Statement reconciliation will correct it.
@@ -141,7 +139,9 @@ export function RuleSaved({
           }}
         />
       )}
-      {editing && <RuleEditor rule={editing} onClose={() => setEditing(null)} onSaved={refresh} />}
+      {editing && (
+        <RuleEditor rule={editing} onClose={() => setEditing(null)} onSaved={() => refresh()} />
+      )}
     </article>
   );
 }

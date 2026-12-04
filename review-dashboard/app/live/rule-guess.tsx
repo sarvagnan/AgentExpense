@@ -73,13 +73,14 @@ export function RuleGuess({
         (result) => {
           if (!controller.signal.aborted) {
             setLive({ text: c.form.text, currency, day, refusals, result });
-            setMatchError("");
+            setMatchError(result.retry_error || "");
             waitingForFresh = result.fresh === false;
             if (waitingForFresh) retry();
             else if (result.stamp !== stamp && !reconciled) {
               reconciled = true;
               void refresh().then((updated) => {
-                if (!controller.signal.aborted && (!updated || updated === stamp)) ask();
+                if (!controller.signal.aborted && (!updated?.stamp || updated.stamp === stamp))
+                  ask();
               });
             }
           }
@@ -104,7 +105,7 @@ export function RuleGuess({
   const catchingUp = current && live.result.fresh === false;
   const matchStatus = (
     <p className="live-hint rule-match-status" role="status">
-      {catchingUp && "Suggestions are catching up."}
+      {matchError || (catchingUp && "Suggestions are catching up.")}
     </p>
   );
   const attached = c.draft?.files.length || 0,
@@ -140,7 +141,7 @@ export function RuleGuess({
     return () => c.setUsualCard?.("");
   }, [card]);
   if (!shown) return null;
-  if (!matches.length && !suggestions.length) return catchingUp ? matchStatus : null;
+  if (!matches.length && !suggestions.length) return catchingUp || matchError ? matchStatus : null;
   // Varying radio state follows the current words even while the match preview is deferred.
   const choiceText = rule?.amount === "varies" ? c.form.text : c.previewText;
   const decline = (ids: string[]) =>
@@ -247,7 +248,6 @@ export function RuleGuess({
         />
       )}
       {matchStatus}
-      {matchError && <p className="live-hint">Live matching is unavailable. {matchError}</p>}
     </aside>
   );
 }

@@ -284,7 +284,7 @@ def manifest_schema():
     return json.loads((APPLICATION_ROOT / "schema/ledger.schema.json").read_text())
 
 
-def read_manifest(root=None, *, check_format=True, transient=False):
+def read_manifest(root=None, *, check_format=True, transient=False, raw=None):
     root = Path(root) if root is not None else ledger_root()
     path = root / "ledger.json"
 
@@ -298,8 +298,11 @@ def read_manifest(root=None, *, check_format=True, transient=False):
 
     try:
         manifest = (
-            json.loads(path.read_text(), object_pairs_hook=unique)
-            if transient or path.exists()
+            json.loads(
+                path.read_text() if raw is None else raw.decode("utf-8"),
+                object_pairs_hook=unique,
+            )
+            if raw is not None or transient or path.exists()
             else {"format": 0}
         )
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:

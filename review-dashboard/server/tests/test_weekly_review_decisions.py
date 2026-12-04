@@ -263,7 +263,9 @@ class WeeklyReviewDecisionTests(Fixture):
 
     @format2_only("r7-review")
     def test_review_owner_actions_close_only_on_verified_commit(self):
+        from threading import Event
         from unittest.mock import patch
+        from rules_service import snapshot
         from transactions import Transaction
 
         entry = test_review.ReviewTests.seed(self)[0]
@@ -324,7 +326,7 @@ class WeeklyReviewDecisionTests(Fixture):
                 return {row["id"]: row for row in queue["items"]}
 
             def get_rule():
-                return client.get("/api/rules").json()["rules"][0]
+                return self.fresh_rules(client)["rules"][0]
 
             def prefill(line):
                 issue = findings[line]
@@ -394,23 +396,70 @@ class WeeklyReviewDecisionTests(Fixture):
                 ),
             )
             self.checkpoint("Fictional later automatic confirmation")
-            self.assertEqual(get_rule()["review"]["id"], proposal_id)
+            before_edit = get_rule()
+            self.assertEqual(before_edit["review"]["id"], proposal_id)
             self.assertIn(proposal_id, review_queue())
 
             rule_link, form = prefill(rule_line)
             form["description"] = "Willow annual membership"
             edit_rule = "/api/rules/operations/" + token_hex(16)
-            edited = client.post(
-                edit_rule,
-                json=dict(
-                    rule_link, rule=form, action="edited", rule_id=recurring["id"]
-                ),
-            )
-            self.assertEqual(edited.status_code, 200, edited.text)
             dispose = "/api/rules/operations/" + token_hex(16)
-            disposition = dict(
-                action="kept", rule_id=recurring["id"], version=get_rule()["version"]
-            )
+            rebuilding, release = Event(), Event()
+
+            def hold_edited_projection(*args, inputs, **kwargs):
+                documents, _ = inputs
+                forecast = documents[self.ledger / "data/forecast.json"]
+                if any(row["description"] == form["description"] for row in forecast):
+                    rebuilding.set()
+                    self.assertTrue(
+                        release.wait(30), "Rules rebuild was never released"
+                    )
+                return snapshot(*args, inputs=inputs, **kwargs)
+
+            disposition = dict(action="kept", rule_id=recurring["id"])
+            with patch("rules_service.snapshot", side_effect=hold_edited_projection):
+                try:
+                    edited = client.post(
+                        edit_rule,
+                        json=dict(
+                            rule_link,
+                            rule=form,
+                            action="edited",
+                            rule_id=recurring["id"],
+                        ),
+                    )
+                    self.assertEqual(edited.status_code, 200, edited.text)
+                    self.assertTrue(rebuilding.wait(10))
+                    response = client.get("/api/rules")
+                    self.assertEqual(response.status_code, 200, response.text)
+                    stale = response.json()
+                    self.assertIs(stale.get("fresh"), False)
+                    stale_version = stale["rules"][0]["version"]
+                    self.assertEqual(stale_version, before_edit["version"])
+                    edited_head = self.head()
+                    self.assertEqual(edited_head, edited.json()["commit_id"])
+                    edited_audit = audit.records(self.ledger)
+                    refused = client.post(
+                        dispose,
+                        json=dict(
+                            disposition,
+                            version=stale_version,
+                            review_proposal_id=proposal_id,
+                        ),
+                    )
+                    self.assertEqual(refused.status_code, 409, refused.text)
+                    self.assertEqual(
+                        refused.json()["detail"], "The rule changed; reload it"
+                    )
+                    self.assertEqual(self.head(), edited_head)
+                    self.assertEqual(audit.records(self.ledger), edited_audit)
+                finally:
+                    release.set()
+
+            fresh_rule = get_rule()
+            self.assertEqual(fresh_rule["description"], form["description"])
+            self.assertNotEqual(fresh_rule["version"], stale_version)
+            disposition["version"] = fresh_rule["version"]
             self.assertEqual(
                 client.post(
                     dispose, json=dict(disposition, review_proposal_id="b" * 32)
@@ -421,6 +470,9 @@ class WeeklyReviewDecisionTests(Fixture):
                 dispose, json=dict(disposition, review_proposal_id=proposal_id)
             )
             self.assertEqual(accepted.status_code, 200, accepted.text)
+            accepted_commit = accepted.json()["commit_id"]
+            self.assertEqual(self.head(), accepted_commit)
+            self.assertNotEqual(accepted_commit, edited_head)
             items = review_queue()
             self.assertTrue(
                 {

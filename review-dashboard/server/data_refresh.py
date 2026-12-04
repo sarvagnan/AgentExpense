@@ -122,6 +122,7 @@ class DataRefresh:
         self.build_seconds = None
         self.stale = True
         self.runner = self.build
+        self.warm_rules = lambda: None
         self.inputs = {}
         self.provenance = {}
         self.force_version = self.satisfied_force = 0
@@ -491,6 +492,7 @@ class DataRefresh:
         One preparer thread snapshots the current revision into its own candidate and hands it to the
         builder only if it still matches the desired request; otherwise, also after a failure, it
         continues with the desired one."""
+        self.warm_rules()
         with self.condition:
             if self.closed:
                 return
@@ -597,6 +599,7 @@ class DataRefresh:
 
     def activate(self, candidate_id):
         """Acknowledge exactly this candidate after its durable receipt boundary."""
+        self.warm_rules()
         with self.condition:
             if self.pending is None or self.pending["id"] != candidate_id:
                 return

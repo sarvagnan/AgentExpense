@@ -216,7 +216,7 @@ test("An explicit Review refresh superseded by a newer poll returns the newest s
   }
 });
 
-function ruleGuessHarness(instant) {
+function ruleGuessHarness(instant, fresh = undefined) {
   const requests = [],
     updates = [];
   const composer = {
@@ -251,7 +251,7 @@ function ruleGuessHarness(instant) {
       ruleAmounts: () => ({}),
     },
     "./rules-api": {
-      useRules: () => ({ data: { rules, stamp: "v1" }, ready: true }),
+      useRules: () => ({ data: { rules, stamp: "v1", fresh }, ready: true }),
       rulesApi: {
         match: (text, _currency, _day, signal) => {
           const hold = deferred();
@@ -283,8 +283,33 @@ function ruleGuessHarness(instant) {
     render,
     button: (text) =>
       nodes(h.current).find((n) => n.type === "button" && n.props.children === text),
+    choice: () => nodes(h.current).find((n) => n.type?.name === "RuleGuessChoice"),
   };
 }
+
+test("A list-only stale reply leaves a confirmed Add rule usable", async () => {
+  const match = {
+    matches: [{ id: "music", matched_words: ["clover"] }],
+    pick_list: false,
+    rule_id: "music",
+  };
+  const g = ruleGuessHarness(match, false);
+  let submitted;
+  g.composer.save = (body) => {
+    submitted = body;
+  };
+  try {
+    g.render();
+    await g.h.advance(180);
+    g.requests[0].resolve(match);
+    await g.h.settle();
+    assert.equal(g.choice().props.disabled, false);
+    await g.choice().props.onAdd({});
+    assert.equal(submitted.stamp, "v1");
+  } finally {
+    g.h.close();
+  }
+});
 
 test("Pick-list Not this stays dismissed when the held authoritative match arrives afterwards (ae-bvv)", async () => {
   const pick = {
@@ -2379,7 +2404,7 @@ test("An unmounted successful claim keeps its recovery token until release is ac
   }
 });
 
-test("Keep paused sends the removal proposal visible on the saved rule", async () => {
+test("A stale saved rule shows the receipt due date and Keep paused sends the visible proposal", async () => {
   const writes = [],
     proposal = "c".repeat(32),
     rule = {
@@ -2387,6 +2412,7 @@ test("Keep paused sends the removal proposal visible on the saved rule", async (
       description: "Willow Studio",
       version: "d".repeat(64),
       lifecycle: "paused",
+      date: "2026-11-15",
       review: { id: proposal, rule_verdict: "propose-removal" },
     };
   const element = (type, props) => ({ type, props });
@@ -2402,7 +2428,7 @@ test("Keep paused sends the removal proposal visible on the saved rule", async (
     "../ui": { dayLabel: (x) => x },
     "../rule-editor": { RuleEditor: "editor" },
     "./rules-api": {
-      useRules: () => ({ data: { rules: [rule] } }),
+      useRules: () => ({ data: { rules: [rule], fresh: false }, ready: true }),
       useRuleOperation: () => ({
         operate: async (body) => {
           writes.push(body);
@@ -2415,9 +2441,25 @@ test("Keep paused sends the removal proposal visible on the saved rule", async (
   try {
     const tree = h.render((m) =>
       m.RuleSaved({
-        draft: { result: { audit_id: "receipt", outcome: "added", resume_rules: [rule] } },
+        draft: {
+          result: {
+            audit_id: "receipt",
+            outcome: "added",
+            resume_rules: [rule],
+            next_due: "2026-12-15",
+            rule: { id: rule.id },
+          },
+        },
         online: true,
       }),
+    );
+    assert.ok(
+      nodes(tree).some(
+        (node) =>
+          node.type === "p" &&
+          Array.isArray(node.props.children) &&
+          node.props.children.at(-1) === "2026-12-15",
+      ),
     );
     nodes(tree)
       .find((node) => node.type === "button" && node.props.children === "Keep paused")
@@ -2428,5 +2470,70 @@ test("Keep paused sends the removal proposal visible on the saved rule", async (
     ]);
   } finally {
     h.close();
+  }
+});
+
+test("Working to Added shows the receipt date until the post-commit Rules list arrives", async () => {
+  const element = (type, props) => ({ type, props });
+  const requests = [],
+    feed = hookHarness("../app/live/rules-api.ts", {
+      "../data": { fetchGzipJson: async () => ({ rules: [] }) },
+      "../date-time": {},
+      "./use-drafts": {},
+      "./api": {
+        request: () => {
+          const reply = deferred();
+          requests.push(reply);
+          return reply.promise;
+        },
+      },
+    }),
+    h = hookHarness("../app/live/rule-saved.tsx", {
+      "./pending-actions": { ActionFeedback: "feedback" },
+      "../../scripts/recurring-ui.mjs": {},
+      "../ui": { dayLabel: (x) => x },
+      "../rule-editor": {},
+      "./rules-api": {
+        useRules: (online) => feed.render((m) => m.useRules(online)),
+        useRuleOperation: () => ({}),
+      },
+      "react/jsx-runtime": { jsx: element, jsxs: element, Fragment: "fragment" },
+    });
+  const rule = { id: "dues", description: "Studio", date: "2026-11-15" },
+    show = (draft) => h.render((m) => m.RuleSaved({ draft, online: true })),
+    working = { id: "payment", state: "running", result: null },
+    added = {
+      ...working,
+      state: "completed",
+      result: {
+        audit_id: "receipt",
+        next_due: "2026-12-15",
+        rule: { id: rule.id },
+        outcome: "added",
+      },
+    };
+  const due = (tree) =>
+    tree.props.children.find((node) => node?.type === "p").props.children.at(-1);
+  try {
+    assert.equal(show(working), null);
+    // A read started while Working would have returned the pre-payment date.
+    requests[0]?.resolve({ rules: [rule], suggestions: [], projection: 1 });
+    await feed.settle();
+    assert.equal(due(show(added)), "2026-12-15");
+    assert.equal(requests.length, 1);
+    requests[0].resolve({ rules: [rule], suggestions: [], projection: 1, fresh: false });
+    await feed.settle();
+    assert.equal(due(show(added)), "2026-12-15");
+    await feed.advance(400);
+    requests[1].resolve({
+      rules: [{ ...rule, date: "2026-12-20" }],
+      suggestions: [],
+      projection: 2,
+    });
+    await feed.settle();
+    assert.equal(due(show(added)), "2026-12-20");
+  } finally {
+    h.close();
+    feed.close();
   }
 });

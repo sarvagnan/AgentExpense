@@ -27,10 +27,10 @@ export const deferred = () => {
   return { promise, resolve, reject };
 };
 export function hookHarness(file, dependencies = {}, globals = {}) {
-  const slots = [],
-    effects = [],
+  const effects = [],
     timers = new Map();
-  let index = 0,
+  let slots = [],
+    index = 0,
     sequence = 0,
     time = 0,
     dirty = false,
@@ -40,15 +40,17 @@ export function hookHarness(file, dependencies = {}, globals = {}) {
   const hooks = {
     useState(initial) {
       const i = index++;
-      slots[i] ??= { value: typeof initial === "function" ? initial() : initial };
-      slots[i].set ??= (value) => {
-        const next = typeof value === "function" ? value(slots[i].value) : value;
-        if (!Object.is(next, slots[i].value)) {
-          slots[i].value = next;
+      const mount = slots;
+      const slot = (slots[i] ??= { value: typeof initial === "function" ? initial() : initial });
+      slot.set ??= (value) => {
+        if (mount !== slots) return;
+        const next = typeof value === "function" ? value(slot.value) : value;
+        if (!Object.is(next, slot.value)) {
+          slot.value = next;
           dirty = true;
         }
       };
-      return [slots[i].value, slots[i].set];
+      return [slot.value, slot.set];
     },
     useRef(initial) {
       const i = index++;
@@ -249,6 +251,8 @@ export function hookHarness(file, dependencies = {}, globals = {}) {
     },
     close() {
       for (const slot of slots) slot?.cleanup?.();
+      slots = [];
+      dirty = false;
     },
   };
 }

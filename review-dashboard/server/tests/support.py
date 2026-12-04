@@ -355,10 +355,19 @@ class Fixture(unittest.TestCase):
     # manifest and extension-checked documents before the first client.
     format3_files = None
 
+    def fresh_rules(self, client, path="/api/rules", **options):
+        deadline = time.monotonic() + 10
+        while True:
+            response = client.get(path, **options)
+            self.assertEqual(response.status_code, 200, response.text)
+            body = response.json()
+            if body.get("fresh") is not False:
+                return body
+            self.assertLess(time.monotonic(), deadline, "Rules did not become fresh")
+            time.sleep(0.01)
+
     def rule_card(self, client, identity):
-        response = client.get("/api/rules")
-        self.assertEqual(response.status_code, 200, response.text)
-        snapshot = response.json()
+        snapshot = self.fresh_rules(client)
         rule = next(rule for rule in snapshot["rules"] if rule["id"] == identity)
         return dict(rule_id=identity, stamp=snapshot["stamp"], version=rule["version"])
 

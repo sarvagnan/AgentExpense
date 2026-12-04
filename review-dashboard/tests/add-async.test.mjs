@@ -449,7 +449,11 @@ test("Live rule refresh waits 30s and rejects an older held snapshot after a new
 test("Successful rule operation publishes the saved rule before a later held read releases", async () => {
   const reads = [],
     post = deferred(),
-    snapshot = (description) => ({ rules: [{ id: "dues", description }], suggestions: [] });
+    snapshot = (description) => ({
+      rules: [{ id: "dues", description }],
+      suggestions: [],
+      projection: description === "Hawthorn dues" ? 1 : 2,
+    });
   const h = hookHarness("../app/live/rules-api.ts", {
     "../data": { reloadData: async () => {}, fetchGzipJson: async () => ({ rules: [] }) },
     "../date-time": { clientTime: () => ({}) },
@@ -476,7 +480,15 @@ test("Successful rule operation publishes the saved rule before a later held rea
     await h.settle();
     assert.equal(reads.length, 3);
     h.events.dispatchEvent(new Event("drafts-changed")); // Newer background read starts before Save finishes.
-    reads[2].resolve(snapshot("Hawthorn annual dues"));
+    reads[2].resolve({ ...snapshot("Hawthorn dues"), fresh: false });
+    await h.settle();
+    assert.equal(h.current.view.data.fresh, false);
+    assert.equal(h.current.view.ready, true);
+    await h.advance(399);
+    assert.equal(reads.length, 4, "The stale view stays open for the retry interval");
+    await h.advance(1);
+    assert.equal(reads.length, 5, "The save waits for the next Rules read");
+    reads[4].resolve(snapshot("Hawthorn annual dues"));
     assert.equal(await saving, true);
     await h.settle();
     assert.equal(
@@ -484,14 +496,181 @@ test("Successful rule operation publishes the saved rule before a later held rea
       "Hawthorn annual dues",
       "Closing the editor can now release the saved Rules view",
     );
-    reads[3].resolve(snapshot("Hawthorn annual dues"));
+    reads[3].resolve({ ...snapshot("Hawthorn dues"), fresh: false });
     reads[1].resolve(snapshot("Hawthorn dues"));
     await h.settle();
+    assert.equal(h.current.view.data.fresh, undefined);
     assert.equal(
       h.current.view.data.rules[0].description,
       "Hawthorn annual dues",
       "A late pre-commit read cannot bring the old card back",
     );
+  } finally {
+    h.close();
+  }
+});
+
+test("A newer stale poll cannot supersede an earlier fresh Save refresh", async () => {
+  const reads = [];
+  const h = hookHarness("../app/live/rules-api.ts", {
+    "../data": { fetchGzipJson: async () => ({ rules: [] }) },
+    "../date-time": {},
+    "./use-drafts": {},
+    "./api": {
+      request() {
+        const hold = deferred();
+        reads.push(hold);
+        return hold.promise;
+      },
+    },
+  });
+  try {
+    h.render((m) => m.useRules(true));
+    const before = { rules: [{ id: "before" }], projection: 2 };
+    reads[0].resolve({ ...before, fresh: false });
+    await h.settle();
+    assert.equal(h.current.ready, true, "The first stale list has usable controls");
+    void h.current.refresh();
+    const saveRefresh = h.current.refresh();
+    h.events.dispatchEvent(new Event("drafts-changed"));
+    reads[3].resolve({ ...before, fresh: false });
+    await h.settle();
+    reads[1].resolve(before);
+    await h.settle();
+    assert.equal(h.current.data.fresh, false, "A delayed reply cannot clear the invalidation");
+    reads[2].resolve({ rules: [{ id: "saved" }], stamp: "saved", projection: 3 });
+    assert.equal((await saveRefresh)?.stamp, "saved");
+    await h.settle();
+    assert.equal(h.current.data.rules[0].id, "saved");
+    assert.equal(h.current.data.fresh, undefined);
+  } finally {
+    h.close();
+  }
+});
+
+test("Rules preserves a newer invalidation and gives a superseded click the accepted snapshot", async () => {
+  const reads = [];
+  const h = hookHarness("../app/live/rules-api.ts", {
+    "../data": { fetchGzipJson: async () => ({ rules: [] }) },
+    "../date-time": {},
+    "./use-drafts": {},
+    "./api": {
+      request: () => {
+        const hold = deferred();
+        reads.push(hold);
+        return hold.promise;
+      },
+    },
+  });
+  try {
+    h.render((m) => m.useRules(true));
+    const before = { rules: [{ id: "rule" }], projection: 2 };
+    const newer = { ...before, projection: 3 };
+    const refresh = h.current.refresh();
+    reads[0].resolve(before);
+    await h.settle();
+    reads[1].resolve({ ...before, fresh: false });
+    await h.settle();
+    assert.equal(
+      h.current.data.fresh,
+      false,
+      "Republishing the same projection cannot mask a stale reply",
+    );
+    const click = h.current.refresh();
+    const poll = h.current.refresh();
+    reads[3].resolve(newer);
+    await poll;
+    reads[2].resolve({ ...before, fresh: false });
+    assert.equal(await click, newer);
+    await h.advance(400);
+    reads[4].resolve(newer);
+    assert.equal(await refresh, newer);
+  } finally {
+    h.close();
+  }
+});
+
+test("Rules orders retry GETs and accepts the same projection after rollback", async () => {
+  const reads = [];
+  const h = hookHarness("../app/live/rules-api.ts", {
+    "../data": { fetchGzipJson: async () => ({ rules: [] }) },
+    "../date-time": {},
+    "./use-drafts": {},
+    "./api": {
+      request() {
+        const hold = deferred();
+        reads.push(hold);
+        return hold.promise;
+      },
+    },
+  });
+  try {
+    h.render((m) => m.useRules(true));
+    const first = { rules: [{ id: "rule" }], projection: 1 },
+      second = { ...first, projection: 2 };
+    reads[0].resolve({ ...first, fresh: false });
+    await h.settle();
+    const poll = h.current.refresh();
+    reads[1].resolve(second);
+    assert.equal(await poll, second);
+    void h.current.refresh(); // A GET sent before the retry's invalidation, answered late.
+    await h.advance(400);
+    assert.equal(reads.length, 4);
+    void h.current.refresh(); // Sent after the stale GET, before its invalidation arrives.
+    reads[3].resolve({ ...second, fresh: false });
+    await h.settle();
+    assert.equal(h.current.data.fresh, false, "A retry has its own place in GET order");
+    reads[2].resolve(second);
+    await h.settle();
+    assert.equal(h.current.data.fresh, false, "An older GET cannot undo the invalidation");
+    reads[4].resolve(second);
+    await h.settle();
+    assert.equal(
+      h.current.data.fresh,
+      false,
+      "A later-sent but in-flight GET cannot undo it either",
+    );
+    await h.advance(400);
+    reads[5].resolve(second);
+    await h.settle();
+    assert.equal(h.current.data, second, "The exact same projection can recover after rollback");
+    assert.equal(h.current.ready, true);
+  } finally {
+    h.close();
+  }
+});
+
+test("A save releases the editor and shows a refresh error after bounded stale retries", async () => {
+  let reads = 0;
+  const h = hookHarness("../app/live/rules-api.ts", {
+    "../data": { reloadData: async () => {}, fetchGzipJson: async () => ({ rules: [] }) },
+    "../date-time": { clientTime: () => ({}) },
+    "./use-drafts": { draftsChanged() {} },
+    "./api": {
+      async request(path) {
+        if (path !== "rules") return {};
+        return { rules: [], fresh: ++reads > 1 ? false : undefined };
+      },
+    },
+  });
+  try {
+    h.render((m) => {
+      const view = m.useRules(true);
+      return { view, op: m.useRuleOperation(view.refresh) };
+    });
+    await h.settle();
+    const saving = h.current.op.operate({ action: "edited", rule_id: "dues" });
+    await h.settle();
+    assert.equal(h.current.op.busy, true);
+    await h.advance(5 * 400);
+    assert.equal(reads, 7);
+    await h.advance(2999);
+    assert.equal(reads, 7);
+    await h.advance(1 + 2 * 3000);
+    assert.equal(h.current.op.busy, false);
+    assert.equal(await saving, true);
+    assert.match(h.current.view.error, /Rules could not refresh/);
+    assert.equal(reads, 10);
   } finally {
     h.close();
   }
@@ -657,7 +836,7 @@ test("Rule guesses wait 180ms, cancel obsolete matches, and retry stale choices 
     refreshes = 0;
   const refresh = async () => {
     refreshes++;
-    return stamp;
+    return { stamp };
   };
   const saved = [];
   const composer = {
@@ -793,8 +972,11 @@ test("Rule guesses wait 180ms, cancel obsolete matches, and retry stale choices 
     assert.equal(choice(h.current).props.disabled, true, "A refused save needs a new match");
     assert.notEqual(choice(h.current).key, previousChoice, "Reconsider the previous choice");
     await h.advance(180);
-    requests[6].resolve({ ...result, stamp, fresh: false });
+    const retryError = "Suggestions could not refresh. Retrying shortly.";
+    requests[6].resolve({ ...result, stamp, fresh: false, retry_error: retryError });
     await h.settle();
+    assert.match(JSON.stringify(h.current), new RegExp(retryError));
+    assert.equal(choice(h.current).props.disabled, true);
     for (const [attempt, interval] of [400, 400, 400, 400, 400, 3000, 3000].entries()) {
       const count = requests.length;
       rules = [...rules];
@@ -805,13 +987,15 @@ test("Rule guesses wait 180ms, cancel obsolete matches, and retry stale choices 
       assert.equal(requests.length, count + 1, `A stale match retries after ${interval} ms`);
       assert.equal(requests.at(-1).text, composer.form.text);
       if (attempt === 5) requests.at(-1).reject(Error("Connection interrupted"));
-      else requests.at(-1).resolve({ ...result, stamp, fresh: false });
+      else requests.at(-1).resolve({ ...result, stamp, fresh: false, retry_error: retryError });
       await h.settle();
+      if (attempt !== 5) assert.match(JSON.stringify(h.current), new RegExp(retryError));
     }
     await h.advance(3000);
     requests.at(-1).resolve({ ...result, stamp });
     await h.settle();
     assert.equal(choice(h.current).props.disabled, false);
+    assert.doesNotMatch(JSON.stringify(h.current), new RegExp(retryError));
     composer.form.declined_rules = ["rent"];
     render();
     assert.equal(h.current, null, "Not this stays dismissed after an authoritative response");

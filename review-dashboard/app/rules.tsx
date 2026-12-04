@@ -1,8 +1,8 @@
 import { sortRules } from "../scripts/rule-sort.mjs";
-import { retryWrite, writeSnapshot, type DirectWrite } from "./live/direct-writes";
+import { enqueueWrite, retryWrite, writeSnapshot, type DirectWrite } from "./live/direct-writes";
 import { useActionGuard, useInteractionSnapshot } from "./live/interaction";
 import { ActionFeedback } from "./live/pending-actions";
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { dashboard } from "./data";
 import { localDate } from "./date-time";
 import { dayLabel, Icon, money, PageHeader, useQueryState } from "./ui";
@@ -17,7 +17,8 @@ import {
 } from "../scripts/recurring-ui.mjs";
 import { RuleEditor } from "./rule-editor";
 import { accountFieldLabel } from "./account-labels";
-import { type Rule, type RulePosting, useRules, useRuleOperation } from "./live/rules-api";
+import type { Rule, RuleData, RulePosting } from "./live/rules-api";
+import { useRules, useRuleOperation } from "./live/rules-api";
 /** A rule's row (and its saved bill) on Forecast › Rules. */
 export const ruleHref = (id: string) =>
   `${import.meta.env.BASE_URL}forecast/?section=rules#rule-${encodeURIComponent(id)}`;
@@ -79,8 +80,24 @@ export function RuleSummary({ rule }: { rule: Rule }) {
 }
 const scheduleLabel = (rule: Rule) =>
   `${cadenceLabel(rule.schedule)} · day ${rule.schedule["anchor-day"] || Number(rule.date.slice(8))}`;
+let pending: string[] = [],
+  latest: RuleData | undefined;
+const listeners = new Set<() => void>();
+const getPending = () => pending;
+function subscribePending(listener: () => void) {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+function setPending(ids: string[]) {
+  pending = ids;
+  listeners.forEach((listener) => listener());
+}
+function rememberRules(value: RuleData) {
+  if ((value.projection ?? 0) >= (latest?.projection ?? 0)) latest = value;
+}
 export default function Rules({ online }: { online: boolean | null }) {
-  const { data: liveData, error, ready, refresh } = useRules(online),
+  const settling = useSyncExternalStore(subscribePending, getPending, getPending);
+  const { data: liveData, error, ready, refresh } = useRules(online, rememberRules),
     [editing, setEditing] = useState<Rule | true | null>(null),
     [dismissed, setDismissed] = useState<string[]>([]);
   const [data, interaction, release] = useInteractionSnapshot(liveData, ready),
@@ -89,12 +106,48 @@ export default function Rules({ online }: { online: boolean | null }) {
     [direction, setDirection] = useQueryState("direction", "asc");
   const ordered = sortRules(data.rules, sort, direction, dashboard.meta.accounts) as Rule[];
   const op = useRuleOperation(refresh),
-    readonly = online !== true || !ready;
-  const operate = async (body: object) => {
+    readonly = online !== true || !ready,
+    catchingUp =
+      !error &&
+      online === true &&
+      (liveData.fresh === false || data.projection !== liveData.projection);
+  const operate = async (body: object, href?: string) => {
     const ticket = guard.begin(),
-      ok = await op.operate(body);
-    if (ok && guard.unchanged(ticket)) release();
+      ok = await op.operate(body, undefined, href);
+    if (!ok || guard.unchanged(ticket)) release();
     return ok;
+  };
+  const settle = async (rule: Rule, action: string, proposal?: string) => {
+    if (pending.includes(rule.id)) return;
+    setPending([...pending, rule.id]);
+    const href = ruleHref(rule.id);
+    const body = { action, rule_id: rule.id, version: rule.version, review_proposal_id: proposal };
+    try {
+      const fresh = catchingUp || op.error ? await refresh(true) : liveData;
+      const newest =
+        (latest?.projection ?? 0) >= (fresh?.projection ?? 0) ? (latest ?? fresh) : fresh;
+      const checked = fresh && newest?.fresh !== false && newest;
+      const current = checked ? checked.rules.find((row) => row.id === rule.id) : undefined;
+      if (
+        current &&
+        current.version === rule.version &&
+        (rule.review?.rule_verdict !== "propose-removal" || current.review?.id === rule.review.id)
+      )
+        return await operate(body, href);
+      release();
+      const reason = checked
+        ? "This rule changed; check it and try again"
+        : "Rules are still catching up. Try again shortly.";
+      if (guard.mounted()) op.setError(reason);
+      else
+        await enqueueWrite(
+          "rules/operations/" + crypto.randomUUID().replaceAll("-", ""),
+          { method: "POST", body: JSON.stringify(body), writeOwner: op.owner, writeHref: href },
+          async () => ({ refused: true, reason }),
+        );
+    } finally {
+      setPending(pending.filter((id) => id !== rule.id));
+    }
   };
   const retry = async (item: DirectWrite) => {
     const ticket = guard.begin();
@@ -121,7 +174,10 @@ export default function Rules({ online }: { online: boolean | null }) {
   );
   return (
     <section className="page rules-page" {...interaction}>
-      <PageHeader title="Rules" subtitle="Regular payments, on your terms." />
+      <PageHeader
+        title="Rules"
+        subtitle={catchingUp ? "Rules are catching up." : "Regular payments, on your terms."}
+      />
       {readonly && (
         <p className="live-notice" role="status">
           Rules are read-only here.{" "}
@@ -189,9 +245,9 @@ export default function Rules({ online }: { online: boolean | null }) {
               key={rule.id}
               rule={rule}
               readonly={readonly}
-              busy={false}
+              busy={settling.includes(rule.id)}
               onEdit={setEditing}
-              operate={operate}
+              settle={(action, proposal) => settle(rule, action, proposal)}
               retry={retry}
               owner={op.owner}
             />
@@ -272,7 +328,7 @@ export function RuleRow({
   readonly,
   busy,
   onEdit,
-  operate,
+  settle,
   retry,
   owner,
 }: {
@@ -281,7 +337,7 @@ export function RuleRow({
   readonly: boolean;
   busy: boolean;
   onEdit: (rule: Rule) => void;
-  operate: (body: object) => Promise<boolean>;
+  settle: (action: string, proposal?: string) => void;
   retry?: (item: DirectWrite) => void;
 }) {
   const life = rule.lifecycle || "active",
@@ -352,31 +408,18 @@ export function RuleRow({
             <button
               className="button"
               disabled={readonly || busy}
-              onClick={() =>
-                void operate({
-                  action: "removed",
-                  rule_id: rule.id,
-                  version: rule.version,
-                  review_proposal_id: rule.review?.id,
-                })
-              }
+              onClick={() => settle("removed", rule.review?.id)}
             >
               Remove
             </button>
             <button
               className="button"
               disabled={readonly || busy}
-              onClick={() =>
-                void operate({
-                  action: "kept",
-                  rule_id: rule.id,
-                  version: rule.version,
-                  review_proposal_id: rule.review?.id,
-                })
-              }
+              onClick={() => settle("kept", rule.review?.id)}
             >
               Keep
             </button>
+            {busy && <span role="status">Working on this rule…</span>}
           </div>
         </div>
       )}
@@ -388,58 +431,28 @@ export function RuleRow({
           <button
             className="button"
             disabled={readonly || busy}
-            onClick={() =>
-              void operate({
-                action: life === "paused" ? "resumed" : "paused",
-                rule_id: rule.id,
-                version: rule.version,
-              })
-            }
+            onClick={() => settle(life === "paused" ? "resumed" : "paused")}
           >
             {life === "paused" ? "Resume" : "Pause"}
           </button>
         )}
         {["active", "paused"].includes(life) && (
-          <button
-            className="button"
-            disabled={readonly || busy}
-            onClick={() =>
-              void operate({ action: "ended", rule_id: rule.id, version: rule.version })
-            }
-          >
+          <button className="button" disabled={readonly || busy} onClick={() => settle("ended")}>
             End
           </button>
         )}
         {["ended", "removed"].includes(life) && (
-          <button
-            className="button"
-            disabled={readonly || busy}
-            onClick={() =>
-              void operate({ action: "restored", rule_id: rule.id, version: rule.version })
-            }
-          >
+          <button className="button" disabled={readonly || busy} onClick={() => settle("restored")}>
             Restore
           </button>
         )}
         {life !== "removed" && rule.review?.rule_verdict !== "propose-removal" && (
-          <button
-            className="button"
-            disabled={readonly || busy}
-            onClick={() =>
-              void operate({ action: "removed", rule_id: rule.id, version: rule.version })
-            }
-          >
+          <button className="button" disabled={readonly || busy} onClick={() => settle("removed")}>
             Remove
           </button>
         )}
         {status === "stale" && (
-          <button
-            className="button"
-            disabled={readonly || busy}
-            onClick={() =>
-              void operate({ action: "catch-up", rule_id: rule.id, version: rule.version })
-            }
-          >
+          <button className="button" disabled={readonly || busy} onClick={() => settle("catch-up")}>
             Move past last payment
           </button>
         )}

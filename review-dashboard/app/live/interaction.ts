@@ -63,6 +63,7 @@ export function useActionGuard() {
   }, []);
   return {
     touch,
+    mounted: () => mounted.current,
     begin: () => revision.current,
     unchanged: (ticket: number) => mounted.current && revision.current === ticket,
     interaction: { onPointerDownCapture: touch, onKeyDownCapture: touch, onFocusCapture: touch },

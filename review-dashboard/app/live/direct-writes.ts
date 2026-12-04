@@ -12,6 +12,7 @@ export type WriteState =
 export type WriteOwner = { id: string; key: string };
 export type WriteOptions = RequestInit & {
   writeOwner?: WriteOwner;
+  writeHref?: string;
   clearRetained?: Record<string, string | null>;
 };
 export type DirectWrite = {
@@ -292,7 +293,7 @@ export function enqueueWrite<T>(
     ...description,
     state: "queued",
     reason: "",
-    href: location.pathname + location.search,
+    href: options.writeHref ?? location.pathname + location.search,
     attempts: 0,
     send,
   };

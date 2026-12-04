@@ -155,12 +155,12 @@ def read_bytes(path: Path) -> bytes:
     return Path(path).read_bytes()
 
 
-def read_json(path: Path) -> Any:
-    require_live(path)
+def read_json(path: Path, *, raw: bytes | None = None) -> Any:
+    if raw is None:
+        require_live(path)
+        raw = path.read_bytes()
     try:
-        return json.loads(
-            path.read_text(encoding="utf-8"), object_pairs_hook=_unique_object
-        )
+        return json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_object)
     except ValueError as error:
         if not str(error).startswith("Duplicate JSON key"):
             raise
@@ -239,12 +239,13 @@ def _error(path: str, error: ValidationError) -> ValueError:
     return ValueError(f"{path}:{where}: {first['msg']}{more}")
 
 
-def check_document(path: Path, value: Any, root: Path | None = None) -> None:
+def check_document(path: Path, value: Any, root=None, *, model=None) -> None:
     """Validate one whole document against its model."""
     root = ledger_of(path) if root is None else root
-    models = ledger_models(root)
     try:
-        models.document(kind_of(path)).model_validate(value)
+        (model or ledger_models(root).document(kind_of(path) or "")).model_validate(
+            value
+        )
     except ValidationError as error:
         raise _error(
             str(Path(path).relative_to(root))

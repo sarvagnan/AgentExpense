@@ -16,6 +16,7 @@ that fails and keep its output.
 
 - Format 3 Review, Queue, Statements, Trash, account details and retention settings reuse committed SQLite data without waiting for an export.
 - Format 2 Review, Statements and Trash reuse a recent answer while a save holds the ledger lock. Queue combines live drafts with the committed Review projection.
+- Rules refreshes in the background after commits and local date changes. While an update is in progress, the previous view stays available and the page retries automatically.
 
 ### Upgrade notes
 

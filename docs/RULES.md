@@ -62,8 +62,8 @@ Set `EXPENSES_CORE=0` to run the Python implementation.
 
 | Method/path | Contract |
 | --- | --- |
-| GET `/api/rules` | `rules`, `suggestions`, `history`, the matching-input `stamp` and its pinned `defaultCurrency`. Each rule includes lifecycle, `version`, `last_payment`, `next_due`, `rule_status`, latest outstanding `review`. Status is on-track, due, overdue, stale, paused, ended or removed. |
-| GET `/api/rules/match?text=…&today=YYYY-MM-DD&currency=EUR` | Ranked `matches`, `pick_list`, unambiguous `rule_id` or null, and the matching-input `stamp`. Fallbacks carry `fresh: false`. A description/category name word is mandatory; date words are excluded from amount ranking. The page supplies local today and currency; browserless defaults use the server date and ledger default currency. |
+| GET `/api/rules` | `rules`, `suggestions`, `history`, the `projection` generation for ledger data, audit and local day, the matching-input `stamp` and pinned `defaultCurrency`. Each rule includes lifecycle, `version`, `last_payment`, `next_due`, `rule_status`, latest outstanding `review`. Status is on-track, due, overdue, stale, paused, ended or removed. API clients must wait for `fresh: true` (also implied when `fresh` is omitted) before sending a rule's `version`, and the server refuses a stale version with HTTP 409. |
+| GET `/api/rules/match?text=…&today=YYYY-MM-DD&currency=EUR` | Ranked `matches`, `pick_list`, unambiguous `rule_id` or null, and the matching-input `stamp`. Fallbacks carry `fresh: false` and can include `retry_error` while the server retries a failed build. Matching requires a description or category word and excludes date words from amount ranking. The page supplies local today and currency. Browserless defaults use the server date and ledger default currency. |
 | GET `/api/rules/from-entry/{entry-id}` | Complete owner-rule proposal and `entry_id`; no write. |
 | POST `/api/drafts/{draft-id}/usual` | Requires `rule_id`, `version` and `stamp`. Also accepts `date`, positive decimal-string `amount`, `update_rule`, `account`, `remember_account`, `another_anyway`, `client_time`, `client_zone`. Returns the queued draft. Poll the existing draft endpoint for completion. |
 | POST `/api/drafts/{draft-id}/answer` | For a rule question, sends the displayed choice as `answer` and `rule_question.id` as `rule_choice`. An identical retry returns the draft. |
@@ -166,7 +166,8 @@ recovery and operation receipts live under ignored `drafts/`, outside the store.
 
 Forecast has Overview and Rules views (`forecast/?section=rules`). Rules shows
 native amounts, full payment/category, cadence, next due, last paid, lifecycle and
-weekly-review state. With no live server the built host snapshot is read-only.
+weekly-review state. Live Rules keeps the previous list visible and retries while it
+refreshes after commits or at midnight. The built host snapshot is read-only.
 Simple two-posting rules have amount/account/destination fields; multi-posting rules
 and conversions retain their full balanced postings as read-only facts. The CLI
 can edit those postings. Lifecycle actions and new rules use the same checked
