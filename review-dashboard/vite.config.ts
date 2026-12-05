@@ -6,6 +6,12 @@ import react from "@vitejs/plugin-react";
 import { defineConfig, type Plugin } from "vite";
 
 const project = ledgerRoot();
+const buildBase = "/expenses/";
+const hint = (file: string) => {
+  const as = file.endsWith(".css") ? "style" : "script";
+  const rel = as === "style" ? "preload" : "modulepreload";
+  return { tag: "link", attrs: { rel, as, href: buildBase + file, crossorigin: true } };
+};
 const TYPES: Record<string, string> = {
   ".pdf": "application/pdf",
   ".png": "image/png",
@@ -71,7 +77,7 @@ function evidence(): Plugin {
 export default defineConfig(({ command, isPreview }) => ({
   publicDir: false,
   define: { "import.meta.env.DASHBOARD_TODAY": JSON.stringify(process.env.DASHBOARD_TODAY || "") },
-  base: command === "build" || isPreview ? "/expenses/" : "/",
+  base: command === "build" || isPreview ? buildBase : "/",
   server: {
     host: "127.0.0.1",
     proxy:
@@ -88,8 +94,15 @@ export default defineConfig(({ command, isPreview }) => ({
     react(),
     evidence(),
     {
-      name: "application-version",
+      name: "dashboard-build",
       apply: "build",
+      transformIndexHtml(_html, { bundle }) {
+        const dashboard = Object.values(bundle ?? {}).find(
+          (item) => item.type === "chunk" && item.facadeModuleId?.endsWith("/app/dashboard.tsx"),
+        );
+        if (dashboard?.type !== "chunk") return;
+        return [dashboard.fileName, ...(dashboard.viteMetadata?.importedCss ?? [])].map(hint);
+      },
       generateBundle() {
         const version = readFileSync(new URL("../VERSION", import.meta.url), "utf8").trim();
         this.emitFile({ type: "asset", fileName: ".app-version", source: version + "\n" });

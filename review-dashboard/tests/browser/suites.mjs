@@ -585,6 +585,7 @@ export async function runSuite({
             quiesce,
             resetDrafts,
             snap,
+            shellTab,
           });
           await runAccountGroups({
             page,
@@ -1286,6 +1287,7 @@ export async function runSuite({
             quiesce,
             resetDrafts,
             snap,
+            shellTab,
           });
           await directObserver.close();
           assert.deepEqual(errors, [], "No browser console errors or uncaught page errors");
@@ -2525,12 +2527,10 @@ export async function runSuite({
             ).toBeVisible();
             await expect(page.locator('.content svg[role="img"]')).toHaveCount(0);
           }
-          // Empty Forecast uses the standard header: the title first, with Overview/Rules as its tools.
-          assert.equal(
-            await page.locator(".content .page > :first-child").evaluate((node) => node.className),
-            "page-header",
-          );
-          await expect(page.locator(".page-header .page-tools .forecast-sections")).toHaveCount(1);
+          // Empty Forecast keeps Overview and Rules in the same bar as populated Forecast.
+          await expect(
+            page.locator(".forecast-sections + .forecast-heading .page-header"),
+          ).toBeVisible();
           await expect(page.locator(".viewing-empty > .icon")).toHaveCount(1);
           await control("openings", { enabled: false });
           console.log(
@@ -3098,6 +3098,7 @@ export async function runSuite({
               quiesce,
               resetDrafts,
               snap,
+              shellTab,
             }),
           );
           await timed("runAccountGroups", () =>

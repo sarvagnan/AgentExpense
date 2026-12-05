@@ -52,14 +52,20 @@ type Portion = DashboardData["forecast"]["variable"]["portions"][number];
 const portionLabel = (portion: Portion, days = 31) =>
   `${portion.from}–${Math.min(portion.to, days)}`;
 
-export default function Forecast({ online }: { online: boolean | null }) {
+export default function Forecast({
+  online,
+  loading,
+}: {
+  online: boolean | null;
+  loading?: (title: string) => ReactNode;
+}) {
   const [section, setSection] = useQueryState(
     "section",
     "overview",
     (v) => v === "overview" || v === "rules",
   );
-  const sections = (header = false) => (
-    <nav className={`forecast-sections ${header ? "in-header" : ""}`} aria-label="Forecast views">
+  const sections = (
+    <nav className="forecast-sections" aria-label="Forecast views">
       <button
         type="button"
         className="button"
@@ -78,26 +84,18 @@ export default function Forecast({ online }: { online: boolean | null }) {
       </button>
     </nav>
   );
-  // With nothing to forecast, the page uses the standard header, with the sections as its tools.
-  if (
-    section === "overview" &&
-    !data.months.some((month) => month.count > 0) &&
-    !data.forecasts.some((f) => f.items.length)
-  )
-    return <ForecastEmpty sections={sections(true)} />;
+  const content = section === "rules" ? <Rules online={online} /> : <ForecastOverview />;
   return (
     <>
-      {sections()}
-      {section === "rules" ? <Rules online={online} /> : <ForecastOverview />}
+      {sections}
+      {loading ? loading(section === "rules" ? "Rules" : "Forecast") : content}
     </>
   );
 }
-function ForecastEmpty({ sections }: { sections: ReactNode }) {
+function ForecastEmpty() {
   return (
-    <section className="page">
-      <PageHeader title="Forecast" subtitle="Where this month’s spending is heading.">
-        {sections}
-      </PageHeader>
+    <section className="page forecast-heading">
+      <PageHeader title="Forecast" subtitle="Where this month’s spending is heading." />
       <div className="panel empty viewing-empty">
         <Icon name="forecast" />
         <strong>No expenses yet.</strong>
@@ -115,8 +113,14 @@ function ForecastOverview() {
       forecast.items.length ||
       data.months.some((month) => month.currency === forecast.currency && month.count),
   );
+  if (!active.length && !data.months.some((month) => month.count > 0)) return <ForecastEmpty />;
   return (
     <>
+      {active.length > 1 && (
+        <div className="page forecast-heading" style={{ paddingBottom: 0 }}>
+          <PageHeader title="Forecast" />
+        </div>
+      )}
       {(active.length ? active : [data.forecast]).map((forecast) => (
         <CurrencyForecast key={forecast.currency} forecast={forecast} mixed={active.length > 1} />
       ))}
@@ -467,6 +471,7 @@ function CurrencyForecast({
     <section className="page forecast">
       <PageHeader
         title={`Forecast${mixed ? ` · ${forecast.currency}` : ""}`}
+        level={mixed ? 2 : 1}
         subtitle="Cumulative expenses by day · amounts rounded to whole currency units."
       >
         <label className="compact-field">

@@ -1722,8 +1722,8 @@ html {
   margin: 0;
   padding: var(--space-5) var(--space-6) 0;
 }
-.forecast-sections.in-header {
-  padding: 0;
+:is(.forecast, .forecast-heading) .page-header {
+  align-items: flex-start;
 }
 .rule-guess {
   margin: 16px 0;
@@ -1974,9 +1974,6 @@ html {
   }
   .forecast-sections {
     padding: var(--space-4) var(--space-4) 0;
-  }
-  .forecast-sections.in-header {
-    padding: 0;
   }
 }
 

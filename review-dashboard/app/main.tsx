@@ -1,9 +1,10 @@
 import { editOverviewOnLoad, watchEditRestores } from "../scripts/edit-navigation.mjs";
 import { sidebarSearch } from "../scripts/sidebar-navigation.mjs";
 import { PendingActions } from "./live/pending-actions";
-import { StrictMode, useCallback, useEffect, useRef, useState } from "react";
+import { StrictMode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-import Dashboard, { type View } from "./dashboard";
+import type { View } from "./dashboard";
 import { announce, sessionRead, sessionWrite, useAppearance } from "./ui";
 import { dashboard, loadData } from "./data";
 import FirstRun, { needsFirstRun } from "./first-run";
@@ -30,7 +31,19 @@ function routeFor(pathname: string): View {
   return routes[path] || "explorer";
 }
 
-function App() {
+const initialAttempt = new AbortController();
+let initialRetried = false;
+let reportInitialRetry = () => {
+  initialRetried = true;
+};
+let initialRead: Promise<void> | undefined = loadData({
+  signal: initialAttempt.signal,
+  onRetry: () => reportInitialRetry(),
+});
+// The app takes over both outcomes when it mounts.
+void initialRead.catch(() => {});
+
+function App({ Dashboard }: { Dashboard: typeof import("./dashboard").default }) {
   // Loading and recovery use the same remembered appearance as the dashboard.
   useAppearance();
   // A reload keeps the form's recovery but returns to the Queue overview.
@@ -79,38 +92,48 @@ function App() {
   }, [setup]);
   const attempt = useRef<AbortController>(null);
   const previousView = useRef(view);
-  const focusAfterRetry = useRef(false);
+  const focusAfterLoad = useRef<"retry" | "heading" | undefined>(undefined);
   useEffect(() => {
-    if (load.state !== "ready" || !focusAfterRetry.current) return;
+    if (load.state !== "ready" || !focusAfterLoad.current) return;
     const frame = requestAnimationFrame(() => {
-      focusAfterRetry.current = false;
-      document.querySelector<HTMLElement>(".content h1")?.focus({ preventScroll: true });
-      announce("Ledger loaded.");
+      const retried = focusAfterLoad.current === "retry";
+      focusAfterLoad.current = undefined;
+      if (document.activeElement === document.body)
+        document.querySelector<HTMLElement>(".content h1")?.focus({ preventScroll: true });
+      if (retried) announce("Ledger loaded.");
     });
     return () => cancelAnimationFrame(frame);
   }, [load.state]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (previousView.current === view) return;
     previousView.current = view;
     // Query changes keep focus; a newly opened modal manages its own focus.
-    const frame = requestAnimationFrame(() => {
+    const focus = () => {
       if (!document.querySelector('[aria-modal="true"]'))
         document.querySelector<HTMLElement>(".content h1")?.focus({ preventScroll: true });
-    });
+    };
+    if (load.state === "loading") return focus();
+    const frame = requestAnimationFrame(focus);
     return () => cancelAnimationFrame(frame);
-  }, [view]);
+  }, [view, load.state]);
 
   const retry = useCallback((explicit = false) => {
-    focusAfterRetry.current = explicit;
+    focusAfterLoad.current = explicit ? "retry" : undefined;
     attempt.current?.abort();
-    const current = (attempt.current = new AbortController());
-    setLoad({ state: "loading" });
-    loadData({
-      signal: current.signal,
-      onRetry: () => setLoad({ state: "loading", retrying: true }),
-    }).then(
+    const pending = initialRead;
+    initialRead = undefined;
+    const current = (attempt.current = pending ? initialAttempt : new AbortController());
+    const onRetry = () => setLoad({ state: "loading", retrying: true });
+    if (explicit) setLoad({ state: "loading" });
+    if (pending) {
+      reportInitialRetry = onRetry;
+      if (initialRetried) onRetry();
+    }
+    (pending ?? loadData({ signal: current.signal, onRetry })).then(
       () => {
         if (!current.signal.aborted) {
+          if (document.activeElement?.matches(".loading-state h1"))
+            focusAfterLoad.current ??= "heading";
           setSetup(needsFirstRun());
           setLoad({ state: "ready" });
         }
@@ -189,35 +212,47 @@ function App() {
     };
   }, []);
 
-  if (load.state === "ready")
+  if (load.state !== "failed")
     return (
       <>
-        <PendingActions />
-        {setup ? <FirstRun onDone={finishSetup} /> : <Dashboard view={view} />}
+        {load.state === "ready" && <PendingActions />}
+        {setup ? (
+          <FirstRun onDone={finishSetup} />
+        ) : (
+          <Dashboard
+            view={view}
+            loading={
+              load.state === "loading"
+                ? load.retrying
+                  ? "Ledger data took too long to load. Trying again…"
+                  : "Loading ledger data…"
+                : undefined
+            }
+          />
+        )}
       </>
     );
+  return <LoadScreen message={load.message} retry={() => retry(true)} />;
+}
+
+function LoadScreen({ message, retry }: { message?: string; retry?: () => void }) {
   return (
-    <main className="loading-state" aria-busy={load.state === "loading"}>
-      <div role="status" className={load.state === "failed" ? "load-failure" : undefined}>
+    <main className="loading-state" aria-busy={!retry}>
+      <div role="status" className={retry ? "load-failure" : undefined}>
         <span className="wordmark-badge" aria-hidden="true">
           A
         </span>
-        {load.state === "loading" ? (
-          <p>
-            {load.retrying
-              ? "Ledger data took too long to load. Trying again…"
-              : "Loading ledger data…"}
-          </p>
-        ) : (
+        {!retry && <p>Loading ledger data…</p>}
+        {retry && (
           <>
             <h1>Ledger unavailable</h1>
             <p>We couldn’t fetch your ledger data. Check your connection and try again.</p>
-            <button type="button" className="button primary" onClick={() => retry(true)}>
+            <button type="button" className="button primary" onClick={retry}>
               Retry
             </button>
             <details>
               <summary>Details</summary>
-              <p>{load.message}</p>
+              <p>{message}</p>
               <p>
                 If the data files are missing, run <code>npm run data</code>.
               </p>
@@ -229,8 +264,32 @@ function App() {
   );
 }
 
-createRoot(document.getElementById("root")!).render(
-  <StrictMode>
-    <App />
-  </StrictMode>,
+let retryingAssets = false;
+async function retryAssets() {
+  if (retryingAssets) return;
+  retryingAssets = true;
+  flushSync(() => root.render(<LoadScreen />));
+  // WebKit can retain failed preloads across a reload.
+  const assets = document.querySelectorAll<HTMLLinkElement>("link[as=script], link[as=style]");
+  const options = { cache: "reload", signal: AbortSignal.timeout(12_000) } as const;
+  await Promise.allSettled(
+    [...assets].map(({ href }) => fetch(href, options).then((response) => response.arrayBuffer())),
+  );
+  location.reload();
+}
+
+// Load the view code in parallel with the initial data request.
+const root = createRoot(document.getElementById("root")!);
+flushSync(() => root.render(<LoadScreen />));
+void import("./dashboard").then(
+  ({ default: Dashboard }) =>
+    root.render(
+      <StrictMode>
+        <App Dashboard={Dashboard} />
+      </StrictMode>,
+    ),
+  (error: unknown) => {
+    initialAttempt.abort();
+    root.render(<LoadScreen message={String(error)} retry={() => void retryAssets()} />);
+  },
 );

@@ -289,17 +289,20 @@ export function PageHeader({
   title,
   subtitle,
   children,
+  level = 1,
 }: {
   title: string;
   subtitle?: ReactNode;
   children?: ReactNode;
+  level?: 1 | 2;
 }) {
-  const Notice = PageNotice;
+  const Notice = level === 1 ? PageNotice : null;
+  const Heading = level === 2 ? "h2" : "h1";
   return (
     <>
       <header className="page-header">
         <div className="page-heading">
-          <h1 tabIndex={-1}>{title}</h1>
+          <Heading tabIndex={-1}>{title}</Heading>
           {subtitle && <p>{subtitle}</p>}
         </div>
         {children && <div className="page-tools">{children}</div>}

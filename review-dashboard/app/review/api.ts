@@ -91,7 +91,7 @@ export type Preview = {
 };
 type Counts = Pick<Snapshot, "count" | "important">;
 export type ReviewedVersion = { version: string; ticket: number };
-export function useReview(detailed: boolean) {
+export function useReview(detailed: boolean, ready = true) {
   const [projection, setProjection] = useState<{ data: Snapshot; ticket: number } | null>(null),
     [failure, setFailure] = useState<{ message: string; busy: boolean } | null>(null);
   const [counts, setCounts] = useState<Counts>({ count: 0, important: 0 });
@@ -151,6 +151,7 @@ export function useReview(detailed: boolean) {
     }
   }, [detailed, path]);
   useEffect(() => {
+    if (!ready) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const stop = () => {
       lifetime.current?.abort();
@@ -207,7 +208,7 @@ export function useReview(detailed: boolean) {
       window.removeEventListener("pageshow", start);
       window.removeEventListener("direct-write-saved", saved);
     };
-  }, [detailed, refresh]);
+  }, [detailed, ready, refresh]);
   return {
     data: projection?.data ?? null,
     readTicket: projection?.ticket ?? 0,

@@ -31,7 +31,7 @@ import Add from "./live/add";
 import { clearFirstRunDone } from "./first-run";
 import { useAnswerGuard } from "./live/answers";
 import { useLiveFocus } from "./live/focus";
-import Drafts from "./live/drafts";
+import Drafts, { isCorrectionId } from "./live/drafts";
 import { LedgerCheckBanner } from "./live/ledger-check";
 import Trash, { DeleteEntry, RetentionNotice } from "./live/retention";
 setPageNotice(RetentionNotice);
@@ -46,7 +46,12 @@ import {
   retryDataRefresh as retryData,
 } from "./data";
 /** The published data snapshot's number; a view that memoizes ledger data depends on it. */
-const useDataVersion = () => useSyncExternalStore(subscribeData, dataVersion, dataVersion);
+const ignoreDataUpdates = () => () => {};
+const initialDataVersion = () => 0;
+const useDataVersion = (ready = true) => {
+  const snapshot = ready ? dataVersion : initialDataVersion;
+  return useSyncExternalStore(ready ? subscribeData : ignoreDataUpdates, snapshot, snapshot);
+};
 import AccountSummary from "./account-summary";
 import { displayAccountLabel, summarizeAccounts } from "./account-labels";
 import { paymentSide } from "./payment-side";
@@ -240,7 +245,9 @@ export function entryMenu(
     },
   ];
 }
+const isMonthShape = (value: string) => /^\d{4}-(0[1-9]|1[0-2])$/.test(value);
 const isMonth = (value: string) => monthKeys().includes(value);
+const isJournalMonth = (value: string) => journalMonthKeys().includes(value);
 
 const SHORTCUTS: [string, [string, string][]][] = [
   [
@@ -427,19 +434,23 @@ function HelpDialog({ onClose }: { onClose: () => void }) {
   );
 }
 
-function DataBuilt() {
+function DataBuilt({ ready }: { ready: boolean }) {
   // The time never breaks inside itself ("AM" alone on a line); it moves whole to the next line.
   return (
-    <p className="data-built">
-      Data built <span className="data-built-time">{formatTimestamp(data.meta.generatedAt)}</span>
+    <p className="data-built" aria-hidden={!ready}>
+      Data built{" "}
+      <span className="data-built-time">
+        {ready ? formatTimestamp(data.meta.generatedAt) : " "}
+      </span>
     </p>
   );
 }
 
-function Identity({ onSettings }: { onSettings: () => void }) {
+function Identity({ onSettings, ready }: { onSettings: () => void; ready: boolean }) {
   // Hold the pointer target through activation, not through restored keyboard focus.
   const [name, { onPointerEnter, onPointerLeave }, release] = useInteractionSnapshot(
-    data.meta.ledger.name,
+    ready ? data.meta.ledger.name : "\u00a0",
+    ready,
   );
   const initials = name
     .trim()
@@ -452,6 +463,7 @@ function Identity({ onSettings }: { onSettings: () => void }) {
     <button
       type="button"
       className="identity"
+      disabled={!ready}
       onPointerEnter={onPointerEnter}
       onPointerLeave={onPointerLeave}
       onPointerDown={onPointerEnter}
@@ -546,6 +558,7 @@ function EmptyMonth({
 
 function Sidebar({
   active,
+  ready,
   month,
   attention,
   unreviewed,
@@ -556,6 +569,7 @@ function Sidebar({
 }: {
   trashCount: number;
   active: View;
+  ready: boolean;
   month: string;
   attention: number;
   unreviewed: number;
@@ -575,7 +589,7 @@ function Sidebar({
         </span>
         <span className="sidebar-label">AgentExpense</span>
       </a>
-      <Identity onSettings={onSettings} />
+      <Identity ready={ready} onSettings={onSettings} />
       <nav aria-label="Views">
         {VIEWS.map((view, index) => (
           <Fragment key={view.id}>
@@ -640,6 +654,7 @@ function Sidebar({
           type="button"
           className="sidebar-button"
           title="Help & Shortcuts"
+          disabled={!ready}
           onClick={(event) => {
             event.currentTarget.focus();
             onHelp();
@@ -648,7 +663,7 @@ function Sidebar({
           <Icon name="help" />
           <span className="sidebar-label">Help &amp; Shortcuts</span>
         </button>
-        <DataBuilt />
+        <DataBuilt ready={ready} />
       </div>
     </aside>
   );
@@ -2719,15 +2734,39 @@ const TITLES: Record<View, string> = {
   trash: "Trash",
 };
 
-export default function Dashboard({ view }: { view: View }) {
+function loadingPage(view: View, message: string, title = TITLES[view]) {
+  const classes =
+    view === "add" ? "live-page add-page" : view === "queue" ? "live-page drafts-page" : view;
+  if (view === "queue" && isCorrectionId(new URLSearchParams(location.search).get("correct") || ""))
+    title = "Edit entry";
+  const subtitles: Partial<Record<string, string>> = {
+    Add: "Expenses, receipts and statements. Start with what you have.",
+    Queue: "Expenses and statements the agent is helping with.",
+    Atlas: ATLAS_SUBTITLE,
+  };
+  const subtitle =
+    subtitles[title] ??
+    (["Review", "Edit entry", "Accounts"].includes(title) ? undefined : "\u00a0");
+  return (
+    <section className={`page loading-state ${classes}`}>
+      <PageHeader title={title} subtitle={subtitle} />
+      <div className="panel panel-body load-skeleton">
+        <p role="status">{message}</p>
+      </div>
+    </section>
+  );
+}
+
+export default function Dashboard({ view, loading }: { view: View; loading?: string }) {
+  const ready = !loading;
   const [month, setMonth] = useQueryState(
     "month",
     defaultMonth(),
-    view === "journal" ? (value) => journalMonthKeys().includes(value) : isMonth,
+    !ready ? isMonthShape : view === "journal" ? isJournalMonth : isMonth,
   );
   // A data reload re-renders the open view in place; remounting it would drop focus, open dialogs and typing.
-  useDataVersion();
-  const live = useDrafts();
+  useDataVersion(ready);
+  const live = useDrafts(ready);
   // Settings shows the update notice, when the server turns it on, from this earlier read.
   useEffect(() => {
     if (live.online) void refreshUpdateStatus();
@@ -2742,7 +2781,7 @@ export default function Dashboard({ view }: { view: View }) {
   }, [settingsQuery]);
   const [status, setStatus] = useState("");
   const [reviewSection, setReviewSection] = useQueryState("section", "entries");
-  const reviewLive = useReview(view === "review" && reviewSection !== "weekly");
+  const reviewLive = useReview(view === "review" && reviewSection !== "weekly", ready);
   const unreviewed = reviewLive.counts.count;
   const important = !!reviewLive.counts.important;
   useEffect(() => {
@@ -2787,8 +2826,8 @@ export default function Dashboard({ view }: { view: View }) {
   }, [view]);
   useWindowActivity();
   useEffect(() => {
-    if (view !== "accounts") document.title = `${TITLES[view]} — Ledger`;
-  }, [view]);
+    if (!ready || view !== "accounts") document.title = `${TITLES[view]} — Ledger`;
+  }, [ready, view]);
   useEffect(() => {
     // ⌥⌘F is the Mac shortcut for focusing a window's search field; ⌘F stays the browser's Find.
     const onKey = (event: KeyboardEvent) => {
@@ -2849,6 +2888,7 @@ export default function Dashboard({ view }: { view: View }) {
       document.removeEventListener("copy", onCopy);
     };
   }, []);
+  const placeholder = loading ? (title?: string) => loadingPage(view, loading, title) : undefined;
   return (
     <LiveDraftsContext.Provider value={live}>
       <main
@@ -2859,13 +2899,16 @@ export default function Dashboard({ view }: { view: View }) {
           href="#main-content"
           onClick={(event) => {
             event.preventDefault();
-            document.querySelector<HTMLElement>(".content h1")?.focus({ preventScroll: true });
+            document
+              .querySelector<HTMLElement>(ready ? ".content h1" : ".content")
+              ?.focus({ preventScroll: true });
           }}
         >
           Skip to content
         </a>
         <Sidebar
           active={navView}
+          ready={ready}
           month={month}
           attention={live.attention}
           unreviewed={unreviewed}
@@ -2890,10 +2933,14 @@ export default function Dashboard({ view }: { view: View }) {
               </span>
               AgentExpense
             </span>
-            <Identity onSettings={() => setSettingsOpen(true)} />
+            <Identity ready={ready} onSettings={() => setSettingsOpen(true)} />
           </header>
-          <Add live={live} active={view === "add"} />
-          {view === "add" ? null : view === "queue" ? (
+          {ready && <Add live={live} active={view === "add"} />}
+          {view === "forecast" ? (
+            <Forecast online={live.online} loading={placeholder} />
+          ) : placeholder ? (
+            placeholder()
+          ) : view === "add" ? null : view === "queue" ? (
             <Drafts live={live} />
           ) : view === "trash" ? (
             <Trash />
@@ -2909,8 +2956,6 @@ export default function Dashboard({ view }: { view: View }) {
                 ) : (
                   <EmptyMonth title="Journal" month={month} setMonth={setMonth} />
                 )
-              ) : view === "forecast" ? (
-                <Forecast online={live.online} />
               ) : view === "accounts" ? (
                 <AccountSummary />
               ) : (
@@ -2926,7 +2971,7 @@ export default function Dashboard({ view }: { view: View }) {
           )}
         </div>
         <LedgerCheckBanner status={live.ledgerCheck} />
-        {dataStatus?.data_stale && (
+        {ready && dataStatus?.data_stale && (
           <aside className="data-refresh-notice" role="status" aria-label="Dashboard data status">
             {savedViewsNote && `${savedViewsNote} `}
             {dataStatus.refresh_error ? (
@@ -2976,10 +3021,12 @@ export default function Dashboard({ view }: { view: View }) {
             aria-controls="phone-more-views"
             onClick={() => {
               setMore(!more);
-              if (!more)
-                requestAnimationFrame(() =>
-                  document.querySelector<HTMLElement>("#phone-more-views a")?.focus(),
-                );
+              if (more) return;
+              const focused = document.activeElement;
+              requestAnimationFrame(() => {
+                if (document.activeElement === focused)
+                  document.querySelector<HTMLElement>("#phone-more-views a")?.focus();
+              });
             }}
           >
             <Icon name="explorer" />
@@ -3028,6 +3075,7 @@ export default function Dashboard({ view }: { view: View }) {
               <button
                 type="button"
                 className="sheet-row"
+                disabled={!ready}
                 onClick={() => {
                   closeViews();
                   setShortcutsOpen(true);
@@ -3039,6 +3087,7 @@ export default function Dashboard({ view }: { view: View }) {
             </div>
             <button
               className="button"
+              disabled={!ready}
               onClick={() => {
                 closeViews();
                 setSettingsOpen(true);
@@ -3051,7 +3100,7 @@ export default function Dashboard({ view }: { view: View }) {
             </button>
           </div>
         )}
-        {settingsOpen && (
+        {ready && settingsOpen && (
           <SettingsDialog
             agent={live.agent}
             onClose={() => {

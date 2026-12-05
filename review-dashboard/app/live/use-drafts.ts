@@ -48,7 +48,7 @@ export const pollDelay = (
 const NO_CHECK: LedgerCheckStatus = { available: false, checking: false, item: null };
 /** A failed check is retried this soon; only a second consecutive failure means offline. */
 export const OFFLINE_RETRY_MS = 2000;
-export function useDrafts() {
+export function useDrafts(ready = true) {
   const [review, setReview] = useState<ReviewQueue>(),
     latestReview = useRef<ReviewQueue | undefined>(undefined);
   const [agent, setAgent] = useState<AgentStatus>({ state: "checking", reason: null });
@@ -206,6 +206,7 @@ export function useDrafts() {
     statements.some((s) => ["reading", "applying", "agent_waiting"].includes(s.state)) ||
     !!ledgerCheck?.checking;
   useEffect(() => {
+    if (!ready) return;
     let timer: ReturnType<typeof setTimeout>;
     let active = true,
       generation = 0;
@@ -259,7 +260,8 @@ export function useDrafts() {
       document.removeEventListener("visibilitychange", focus);
       window.removeEventListener("drafts-changed", focus);
     };
-  }, [refresh, running]);
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- A change in running work restarts the poll immediately.
+  }, [ready, refresh, running]);
   useEffect(() => {
     const restored = () => setDiscarded("");
     window.addEventListener("item-restored", restored);

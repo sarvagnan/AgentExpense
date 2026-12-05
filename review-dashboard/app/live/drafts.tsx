@@ -1025,6 +1025,7 @@ export function DraftDetail({
     </article>
   );
 }
+export const isCorrectionId = (id: string) => /^[a-f0-9]{16}$/.test(id);
 export default function Drafts({ live }: { live: LiveDrafts }) {
   const [reviewId, setReviewId] = useQueryState("review_issue_id", ""),
     [suggestionId] = useQueryState("review_suggestion_id", "");
@@ -1148,7 +1149,7 @@ export default function Drafts({ live }: { live: LiveDrafts }) {
       links[next]?.focus();
     }
   }
-  if (/^[a-f0-9]{16}$/.test(correct)) {
+  if (isCorrectionId(correct)) {
     const fallback = `${import.meta.env.BASE_URL}queue/`,
       target = new URL(back || fallback, location.origin);
     function returnToQueue(saved?: boolean) {

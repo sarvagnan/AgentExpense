@@ -3,13 +3,13 @@ import assert from "node:assert/strict";
 import * as jsx from "react/jsx-runtime";
 import * as editNavigation from "../scripts/edit-navigation.mjs";
 import { sidebarSearch } from "../scripts/sidebar-navigation.mjs";
-import { hookHarness } from "./hook-harness.mjs";
+import { deferred, hookHarness } from "./hook-harness.mjs";
 
 const base = "http://localhost/expenses/";
 
-function navigation(start) {
-  let app,
-    location = new URL(start, base);
+async function navigation(start) {
+  let location = new URL(start, base);
+  const mounted = deferred();
   const window = new EventTarget(),
     document = new EventTarget(),
     storage = new Map();
@@ -36,16 +36,17 @@ function navigation(start) {
     "../app/main.tsx",
     {
       "react/jsx-runtime": jsx,
+      "react-dom": { flushSync: (render) => render() },
       "react-dom/client": {
         createRoot: () => ({
           render: (root) => {
-            app = root.props.children.type;
+            if (root.props.children?.props?.Dashboard) mounted.resolve(root.props.children);
           },
         }),
       },
       "../scripts/edit-navigation.mjs": editNavigation,
       "./live/pending-actions": {},
-      "./dashboard": {},
+      "./dashboard": { __esModule: true, default: () => null },
       "./ui": {
         sessionRead: (key) => storage.get(key) ?? null,
         sessionWrite: (key, value) => storage.set(key, value),
@@ -67,7 +68,8 @@ function navigation(start) {
       HTMLAnchorElement: Anchor,
     },
   );
-  harness.render(() => app());
+  const { type: App, props } = await mounted.promise;
+  harness.render(() => App(props));
   const click = (path, area = ".sidebar") => {
     const event = new Event("click", { cancelable: true });
     Object.defineProperties(event, {
@@ -102,8 +104,8 @@ test("sidebar search ignores saved and link queries for live views", () => {
   );
 });
 
-test("sidebar returns to browsing context without replaying a one-time address", () => {
-  const { click, storage } = navigation(
+test("sidebar returns to browsing context without replaying a one-time address", async () => {
+  const { click, storage } = await navigation(
     "explorer/?q=lunch&entry=a1&edit_changed=2026-11&edited=1&edit_op=2&settings=1",
   );
   assert.equal(click("add/"), "");
@@ -122,8 +124,8 @@ test("sidebar returns to browsing context without replaying a one-time address",
   assert.equal(click("atlas/", "#phone-more-views"), "?month=2026-09");
 });
 
-test("sidebar opens live views plain while explicit links and history keep their address", () => {
-  const { click, storage, pop } = navigation("explorer/");
+test("sidebar opens live views plain while explicit links and history keep their address", async () => {
+  const { click, storage, pop } = await navigation("explorer/");
   storage.set("ledger-view:add", "?draft=a1&settings=1");
   storage.set("ledger-view:queue", "?correct=a1");
   storage.set("ledger-view:trash", "?item=a1");
