@@ -517,11 +517,17 @@ class BasePathTests(unittest.TestCase):
     def test_every_way_of_starting_the_server_uses_the_builds_base_path(self):
         vite = (APPLICATION / "review-dashboard/vite.config.ts").read_text()
         build_base = re.search(
-            r"""\bbase\s*:\s*command\s*===\s*(['"])build\1\s*\|\|\s*isPreview\s*\?\s*(['"])([^'"]+)\2""",
+            r"""\bbase\s*:\s*command\s*===\s*(['"])build\1\s*\|\|\s*isPreview\s*\?\s*(?:(['"])([^'"]+)\2|(\w+))""",
             vite,
         )
         assert build_base is not None, "Vite should declare the production base path"
         built = build_base.group(3)
+        if built is None:  # a named constant, e.g. const buildBase = "/expenses/"
+            constant = re.search(
+                rf"""\bconst\s+{build_base.group(4)}\s*=\s*(['"])([^'"]+)\1""", vite
+            )
+            assert constant is not None, "Vite's base path constant should be a literal"
+            built = constant.group(2)
         self.assertEqual(built, "/expenses/")
         # The server's own default, for a unit or command that sets no base path.
         settings = (APPLICATION / "review-dashboard/server/settings.py").read_text()
