@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 from datetime import datetime
 import json
 import os
@@ -15,22 +16,24 @@ from draft_time import saved_local
 from bookkeeping_policy import add_policy, personal_rules
 from copy import deepcopy
 from settings import APPLICATION
-from ledger_manifest import old_ledger_path
+from ledger_manifest import activated, old_ledger_path
 
 from jsonschema import validate
 import pypdfium2 as pdfium
 
 
-def schema_for(settings):
+def schema_for(settings, view=None):
     """The Add answer's wire schema for this ledger, generated from the answer model (store_models)."""
     from store import ledger_models
 
-    return ledger_models(settings.ledger).answer_schema()
+    return ledger_models(view or settings.ledger).answer_schema()
 
 
-def lookup_names(settings):
+def lookup_names(settings, view=None):
     names = {"search_entries", "entries_near", "list_accounts"}
-    if old_ledger_path(settings.ledger, fallback=settings.old_ledger):
+    if old_ledger_path(
+        settings.ledger, fallback=settings.old_ledger, manifest_root=view
+    ):
         names.add("search_old_ledger")
     if settings.role == "review":
         from review_lookup import NAMES
@@ -236,8 +239,10 @@ def guarded_json(path):
     return json.loads(path.read_text())
 
 
-def account_context(settings, kinds):
-    declared = guarded_json(settings.ledger / "data/accounts.json")["accounts"]
+def account_context(settings, kinds, view=None):
+    declared = guarded_json((view or settings.ledger) / "data/accounts.json")[
+        "accounts"
+    ]
     return [
         dict(
             account=account,
@@ -259,10 +264,12 @@ def json_text(value):
     return json.dumps(value, ensure_ascii=False)
 
 
-def asked_extensions(settings):
+def asked_extensions(settings, view=None):
     from store import ledger_models
 
-    return [item for item in ledger_models(settings.ledger).extensions if item.ask]
+    return [
+        item for item in ledger_models(view or settings.ledger).extensions if item.ask
+    ]
 
 
 def check_context(draft):
@@ -326,7 +333,7 @@ def now():
     return datetime.now().astimezone().isoformat()
 
 
-def prompt_for(settings, draft, folder, work, *, check=lambda: None):
+def prompt_for(settings, draft, folder, work, *, check=lambda: None, view=None):
     check()
     if draft.get("statement_reading"):
         from statement_reading import extract, prompt, safe_source
@@ -407,15 +414,15 @@ def prompt_for(settings, draft, folder, work, *, check=lambda: None):
             section("Earlier parser checks", json_text(errors) if errors else ""),
         ]
     else:
-        lookups = lookup_names(settings)
+        lookups = lookup_names(settings, view)
         instructions = PREFACE.format(lookup_names=", ".join(sorted(lookups)))
         if "search_old_ledger" in lookups:
             instructions += (
                 " Use search_old_ledger when current history has no precedent."
             )
-        fuel = any(item.name == "fuel" for item in asked_extensions(settings))
+        fuel = any(item.name == "fuel" for item in asked_extensions(settings, view))
         personal = personal_rules(settings, fuel=fuel)
-        payments = account_context(settings, PAYMENT_KINDS)
+        payments = account_context(settings, PAYMENT_KINDS, view)
         details = [f"Typed: {json_text(draft['text'])}", f"Saved: {saved_local(draft)}"]
         if draft.get("pieces"):
             details.append(
@@ -561,10 +568,11 @@ def command_for(settings, prompt, images, *, lookups=None):
         *(["--old-ledger", str(old)] if old else []),
     ]
     lookup_python = "python3"
-    if settings.role == "review":
+    if settings.role == "review" and lookups is None:
         from adapters.base import LookupTools
 
-        lookups = lookups or LookupTools.for_settings(settings, probe=True)
+        lookups = LookupTools.for_settings(settings, probe=True)
+    if lookups is not None:
         lookup_python, *lookup_args = lookups.command
     return [
         settings.codex,
@@ -665,9 +673,18 @@ def run(settings, draft, folder, *, cancel=None):
 
         get_gate(settings).require_ready()
         gate_passed = True
-        with tempfile.TemporaryDirectory(
-            dir=os.environ.get("EXPENSES_TEST_TMP", "/tmp"), prefix="expense-agent-"
-        ) as tmp:
+        with ExitStack() as stack:
+            view = None
+            if activated(settings.ledger):
+                from format3_store import pinned_export
+
+                view = stack.enter_context(pinned_export(settings.ledger))
+            tmp = stack.enter_context(
+                tempfile.TemporaryDirectory(
+                    dir=os.environ.get("EXPENSES_TEST_TMP", "/tmp"),
+                    prefix="expense-agent-",
+                )
+            )
             work = Path(tmp)
             from statement_reading import SCHEMA as CITED_STATEMENT_SCHEMA
 
@@ -678,6 +695,8 @@ def run(settings, draft, folder, *, cancel=None):
                 if draft.get("receipt_task")
                 else STATEMENT_SCHEMA
                 if draft.get("statement_task")
+                else schema_for(settings, view)
+                if view
                 else schema_for(settings)
             )
             from adapters import get_adapter
@@ -687,7 +706,9 @@ def run(settings, draft, folder, *, cancel=None):
             task = Task(
                 "",
                 (),
-                LookupTools.for_settings(settings),
+                LookupTools.for_settings(settings, view=view)
+                if view
+                else LookupTools.for_settings(settings),
                 schema,
                 time.monotonic() + settings.timeout,
                 cancel or threading.Event(),
@@ -698,7 +719,12 @@ def run(settings, draft, folder, *, cancel=None):
                 definition["name"] for definition in task.lookups.definitions
             }
             prompt, images = prompt_for(
-                settings, draft, folder, work, check=task.remaining
+                settings,
+                draft,
+                folder,
+                work,
+                check=task.remaining,
+                **({"view": view} if view else {}),
             )
             from dataclasses import replace
 

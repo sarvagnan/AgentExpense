@@ -17,11 +17,11 @@ from agent import prompt_for
 from draft_time import client_context, saved_local, server_zone
 from transactions import message_for, to_store
 from outcomes import draft_event
+from store import read_json
 from test_agent import pdf_bytes
 
 
 class ContextTests(unittest.TestCase):
-    @format2_only("r2-add")
     def test_browser_zone_alias_with_canonical_only_system_data(self):
         self.check_browser_alias("check_draft_requests")
 
@@ -99,7 +99,6 @@ class ContextTests(unittest.TestCase):
 
 
 class DraftTimeTests(Fixture):
-    @format2_only("r2-add")
     def test_editing_draft_create_and_autosave_record_valid_browser_context(self):
         original = dict(
             client_time="2000-01-01T23:30:00+01:00", client_zone="Europe/Paris"
@@ -133,7 +132,6 @@ class DraftTimeTests(Fixture):
             )
             self.assertEqual(len(client.app.state.drafts.all()), 1)
 
-    @format2_only("r2-add")
     def test_saved_lines_prompt_dates_and_audit_preserve_all_three_offsets(self):
         cases = [
             ("2000-01-01T23:45:09-05:00", "America/Chicago"),
@@ -151,11 +149,13 @@ class DraftTimeTests(Fixture):
                     self.assertEqual({k: draft[k] for k in context}, context)
                     expected = f"{local[:10]} {local[11:16]} {local[-6:]} {zone}"
                     self.assertEqual(saved_local(draft), expected)
+                    view = self.view
                     prompt, _ = prompt_for(
                         self.settings,
                         draft,
                         client.app.state.drafts.folder(identity),
                         self.base,
+                        view=view,
                     )
                     self.assertIn("Saved: " + expected, prompt)
                     for instruction in (
@@ -167,9 +167,16 @@ class DraftTimeTests(Fixture):
                         self.assertIn(instruction, " ".join(prompt.split()))
                     proposal = ready()
                     entry, _, _ = to_store(
-                        proposal, self.ledger, len(proposal["attachment-names"] or ())
+                        proposal, view, len(proposal["attachment-names"] or ())
                     )
-                    message = message_for(self.settings, draft, entry, [], proposal)
+                    message = message_for(
+                        self.settings,
+                        draft,
+                        entry,
+                        [],
+                        proposal,
+                        accounts=read_json(view / "data/accounts.json")["accounts"],
+                    )
                     self.assertIn("\nSaved: " + expected + "\n", message)
                     audit = draft_event(draft, "added")
                     self.assertEqual({k: audit[k] for k in context}, context)
@@ -178,7 +185,6 @@ class DraftTimeTests(Fixture):
                     retried = client.post(f"/api/drafts/{identity}/retry").json()
                     self.assertEqual({k: retried[k] for k in context}, context)
 
-    @format2_only("r2-add")
     def test_invalid_api_context_does_not_queue_or_change_draft(self):
         with self.client(worker=False) as client:
             identity = self.create(client, upload=False)
@@ -203,7 +209,6 @@ class DraftTimeTests(Fixture):
                         client.get(f"/api/drafts/{identity}").json(), before
                     )
 
-    @format2_only("r2-add")
     def test_nonbrowser_save_records_server_local_context(self):
         with (
             patch.dict(os.environ, TZ="Europe/Paris"),
@@ -223,7 +228,6 @@ class DraftTimeTests(Fixture):
                 1,
             )
 
-    @format2_only("r2-add")
     def test_legacy_failed_draft_loads_and_retries_using_original_instant(self):
         proposal = ready()
         proposal["attachment-names"] = []
@@ -252,12 +256,12 @@ class DraftTimeTests(Fixture):
             )
             self.assertIn(
                 "Saved: 1999-12-31 19:00 -06:00 America/Chicago",
-                self.jj("log", "-r", "@-", "--no-graph", "-T", "description"),
+                self.last_change(),
             )
             from audit import records
 
             self.assertEqual(
-                records(self.ledger)[0]["client_time"], loaded["client_time"]
+                records(self.view)[0]["client_time"], loaded["client_time"]
             )
 
     @format2_only("r6-statements")

@@ -41,7 +41,6 @@ def pdf_bytes(pages=1):
 
 
 class AgentInputTests(Fixture):
-    @format2_only("r2-add")
     def test_every_pdf_page_text_and_upload(self):
         source = self.base / "receipt.pdf"
         source.write_bytes(pdf_bytes(30))
@@ -120,7 +119,7 @@ class AgentInputTests(Fixture):
         text, _ = prompt_for(self.settings, draft, self.base, self.base)
         self.assertIn(personal, text)
 
-    @format2_only("r2-add")
+    @format2_only("format2-live-files")
     def test_runtime_policy_qa_prompt_exact_flags_and_stdin(self):
         with self.client(worker=False) as client:
             identity = self.create(client)

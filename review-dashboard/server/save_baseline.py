@@ -3,10 +3,11 @@
 Records a format 2 save baseline to compare one application tree with another.
 
 Runs `bench_save`'s representative saves (Add, Hand add, Edit, Delete, Restore, bill,
-statement Apply, review, rename) and time limits on a generated ledger in /tmp. It
+statement Apply, review, rename), Usual, receipt Continue, draft outcomes and
+time limits on a generated ledger in /tmp. It
 also runs first-run and settings saves on a fresh ledger. Both use the real server
 from the tree given by --app and fictional data only. The driver writes
-normalized commit messages, audit lines, store documents, save timing phase names,
+normalized commit messages, audit lines, store documents, save timing phase names, evidence bytes,
 the journal, four hledger reports and dashboard JSON (without meta.generatedAt).
 IDs and clock times are replaced by first-seen placeholders. Compare two runs with
 `diff -r`; run the same tree twice first to see that the run itself is stable.
@@ -19,6 +20,7 @@ Set EXPENSES_CORE=0 for the Python reference planners.
 import argparse
 from contextlib import ExitStack
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -70,12 +72,13 @@ def main(argv=None):
     original_run = bench.run
 
     def run_and_limit():
-        # Time limits that affect nothing, after the bench's own saves, through the same server.
+        # Exercise the remaining paths through the same server, after the bench saves.
         original_start = bench.start
 
         def start(stack):
             original_start(stack)
             stack.callback(time_limits)
+            stack.callback(add_saves, bench)
 
         bench.start = start
         original_run()
@@ -121,6 +124,99 @@ def main(argv=None):
     setup_saves(app, bench, args.out / "setup")
     subprocess.run(["rm", "-rf", str(root)], check=True)
     print(f"Format 2 saves recorded in {args.out}")
+
+
+def add_saves(bench):
+    from bench_save import answer
+    from rules_service import digest, typing_stamp
+    from support import png
+
+    def draft(text):
+        return bench.ok(bench.client.post("/api/drafts", json={"text": text}), 201)[
+            "id"
+        ]
+
+    rule = next(
+        r
+        for r in bench.documents()[bench.ledger / "data/forecast.json"]
+        if r["amount"] != "varies" and r["status"] == "confirmed"
+    )
+    identity = draft("Fictional usual payment")
+    since = len(bench.lines)
+    bench.ok(
+        bench.client.post(
+            f"/api/drafts/{identity}/usual",
+            json=dict(
+                rule_id=rule["id"],
+                date=rule["date"],
+                version=digest(rule),
+                stamp=typing_stamp(bench.ledger),
+            ),
+        )
+    )
+    saved = bench.wait_draft(identity, lambda d: d["state"] in ("added", "failed"))
+    if saved["state"] != "added":
+        raise RuntimeError(f"Usual ended {saved['state']}: {saved.get('error')}")
+    bench.record("usual", 0, {"usual"}, since)
+
+    proposal = answer("Fictional produce", "Expenses:Groceries", "30.00")
+    proposal["attachment-names"] = ["Fictional-Receipt"]
+    bench.config.write_text(json.dumps({"steps": [{"answer": proposal}]}))
+    identity = draft("Fictional produce 30 cash")
+    path = f"/api/drafts/{identity}"
+    bench.ok(
+        bench.client.post(
+            path + "/files", files={"files": ("produce.png", png(), "image/png")}
+        ),
+        201,
+    )
+    since = len(bench.lines)
+    continued = bench.ok(bench.client.post(path + "/continue", json={}))
+    if continued["blocked"] or continued["statements"] or not continued["drafts"]:
+        raise RuntimeError(f"Unexpected Continue result: {continued}")
+    saved = bench.wait_draft(
+        identity, lambda d: d["state"] in ("added", "failed", "question")
+    )
+    if saved["state"] != "added":
+        raise RuntimeError(f"Continue ended {saved['state']}: {saved.get('error')}")
+    bench.record("continue", 0, {"add"}, since)
+
+    proposal.update(
+        status="not_expense",
+        entry=None,
+        explanation="A note",
+        **{"attachment-names": []},
+    )
+    bench.config.write_text(json.dumps({"steps": [{"answer": proposal}]}))
+    identity = draft("Fictional note")
+    bench.ok(bench.client.post(f"/api/drafts/{identity}/save"))
+    saved = bench.wait_draft(identity, lambda d: d["state"] in ("added", "failed"))
+    if (saved.get("result") or {}).get("outcome") != "not_expense":
+        raise RuntimeError(f"Unexpected draft outcome: {saved}")
+    bench.wait_draft(identity, lambda d: not d.get("audit_pending"))
+
+    # An expired legacy Queue item records a discarded outcome without a retention save.
+    identity = draft("Fictional expired draft")
+    with bench.drafts.mutex:
+        expired = bench.drafts.get(identity)
+        expired["discarded_until"] = (
+            datetime.now(timezone.utc) - timedelta(days=1)
+        ).isoformat()
+        bench.drafts.put(expired)
+        bench.drafts.purge()
+    bench.client.app.state.worker.wake.set()
+    with bench.drafts.changed:
+        if not bench.drafts.changed.wait_for(
+            lambda: (
+                not bench.drafts.get(identity, include_discarded=True).get(
+                    "audit_pending"
+                )
+            ),
+            timeout=bench.timeout,
+        ):
+            raise RuntimeError("Discarded outcome was not recorded")
+    if not bench.data_refresh.wait_idle(bench.timeout):
+        raise RuntimeError("Outcome publication did not finish")
 
 
 def setup_saves(app, bench, out):
@@ -230,6 +326,10 @@ def capture(bench, start_change, out):
     )
     for path in sorted(ledger.rglob("*")):
         relative = path.relative_to(ledger)
+        if path.is_file() and relative.parts[0] == "Bills":
+            target = out / "evidence" / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(path.read_bytes())
         if (
             path.is_file()
             and relative.parts[0] not in (".jj", ".git", "drafts")

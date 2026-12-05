@@ -31,7 +31,6 @@ def timeout():
 
 
 class AttachmentTimeoutTests(Fixture):
-    @format2_only("r2-add")
     def test_two_timeouts_then_success_and_non_timeout_reset(self):
         original = agent.run
         attempts = []
@@ -103,7 +102,6 @@ class AttachmentTimeoutTests(Fixture):
             )
             self.assertEqual(response.json()["state"], "added")
 
-    @format2_only("r2-add")
     def test_shutdown_interrupts_without_incrementing_timeout_count(self):
         with self.client(worker=False) as client:
             worker = client.app.state.worker

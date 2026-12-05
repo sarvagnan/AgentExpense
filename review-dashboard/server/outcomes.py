@@ -65,6 +65,28 @@ class OutcomeTransaction(Transaction):
         self.marker = "Audit: " + record["id"]
         self.journal = drafts.folder(draft["id"]) / ("audit-" + record["id"] + ".json")
 
+    def apply_sqlite(self, session):
+        identity = self.record["id"]
+        if prior := session.prior(identity, identity):
+            return session.committed(prior)
+        return session.plan(
+            "review",
+            dict(
+                action="outcome",
+                draft=self.draft["id"],
+                outcome=self.record["outcome"],
+                record=self.record,
+            ),
+            lambda: dict(versions=session.versions("ledger"), documents={}, review={}),
+            lambda: dict(
+                time=self.record["time"],
+                actor="agent",
+                operation_id=identity,
+                audit_id=identity,
+            ),
+            key=identity,
+        )()
+
     def recover_record(self):
         if self.journal.exists():
             journal = __import__("json").loads(self.journal.read_text())

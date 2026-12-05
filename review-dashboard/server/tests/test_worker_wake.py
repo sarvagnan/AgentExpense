@@ -17,10 +17,8 @@ from app import create_app
 
 
 class WorkerWakeTests(Fixture):
-    @format2_only("r2-add")
+    @format2_only("format2-worker-loop")
     def test_pause_and_claim_expiry_resume_queued_work_when_the_deadline_fires(self):
-        from support import ready
-
         for kind, expected in [("pause", 5), ("claim", 3), ("claim-at-inspection", 0)]:
             with self.subTest(kind=kind), self.client(worker=False) as client:
                 answer = ready(new=False)
@@ -94,13 +92,15 @@ class WorkerWakeTests(Fixture):
             self.format3_files = ledger_files(self.ledger)
         with self.client() as client:
             worker, drafts = client.app.state.worker, client.app.state.drafts
-            draft = drafts.create("Fictional lunch")
+            draft = drafts.create("Fictional bill")
             draft.update(
-                state="queued", queued_at=draft["created_at"], proposal=ready(new=False)
+                state="queued",
+                queued_at=draft["created_at"],
+                bill_request={"rule_id": "f000000000000001"},
             )
             drafts.put(draft)
             worker.wake.set()
-            # A later supported action runs past the older Add, which Format 3 cannot save yet.
+            # A later supported action runs past the older, unsupported bill.
             response = client.post("/api/settings/name", json={"name": "River Ledger"})
             self.assertEqual(response.status_code, 200, response.text)
             self.assertEqual(drafts.get(draft["id"])["state"], "queued")

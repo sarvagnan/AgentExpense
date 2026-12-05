@@ -97,11 +97,11 @@ def replace_entry(
     return after
 
 
-def check_documents(documents, root, candidate=None):
+def check_documents(documents, root, candidate=None, *, manifest=None):
     """The models, then the JSON strict check; a failing confirmed balance is a structured refusal."""
-    validate(documents, root)
+    validate(documents, root, manifest=manifest)
     try:
-        strict_check(documents, root)
+        strict_check(documents, root, prices=manifest is None)
     except StrictCheckError as error:
         if error.refusal:
             raise_failure(

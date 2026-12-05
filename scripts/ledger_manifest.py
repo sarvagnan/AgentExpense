@@ -379,9 +379,15 @@ def old_ledger_path(root, *, fallback=None, manifest_root=None):
     """Only advertise readable history, resolving ledger-relative and home paths."""
     import os
 
-    value = module_settings(read_manifest(manifest_root or root))["history"][
-        "oldLedger"
-    ]
+    if manifest_root is None and activated(root):
+        from agentexpense_core import format3_committed_read
+
+        manifest = format3_committed_read(
+            Path(root) / SQLITE_DATABASE, ["ledger.json"], False, False, False
+        )[1]["ledger.json"]
+    else:
+        manifest = read_manifest(manifest_root or root)
+    value = module_settings(manifest)["history"]["oldLedger"]
     value = value or fallback or deprecated_old_ledger()
     if not value:
         return None

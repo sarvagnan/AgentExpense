@@ -4,10 +4,11 @@ Saves go through `ledger_writer` (one complete save on either format)."""
 
 from contextlib import contextmanager, nullcontext
 from dataclasses import replace
+from shutil import rmtree
 
 from format3_store import pinned_export
 from ledger_lock import ledger_lock
-from ledger_writer import retain, store as write_store
+from ledger_writer import receipt_result, retain, store as write_store
 
 
 def initialize(root, drafts, *, retain_handle=False):
@@ -16,6 +17,7 @@ def initialize(root, drafts, *, retain_handle=False):
         store.recover_evidence()
         store.validate()
         finish_drafts(store, drafts)
+        rmtree(drafts.root / "format3-stage", ignore_errors=True)
         if retain_handle:
             retain(root, store)
 
@@ -47,11 +49,24 @@ def after_commit(settings):
 def finish_drafts(store, drafts):
     """Replay only durable results suited to the draft or receipt being recovered."""
     for draft in drafts.all(include_discarded=True):
+        if pending := draft.get("audit_pending"):
+            unsettled = [
+                r
+                for r in pending
+                if not any(
+                    receipt["kind"] == "format3" and receipt["request_hash"] == r["id"]
+                    for receipt in store.receipts(r["id"])
+                )
+            ]
+            if unsettled != pending:
+                draft["audit_pending"] = unsettled
+                draft.pop("audit_error", None)
+                drafts.put(draft)
         if draft.get("trashed_at") or draft.get("intake_complete"):
             continue
         saved = next(
             (
-                (row, receipt["result"])
+                receipt_result(receipt)
                 for receipt in store.receipts(draft["id"])
                 if (
                     (row := receipt["audit"] or {}).get("kind") == "draft"
@@ -78,13 +93,7 @@ def finish_drafts(store, drafts):
         with drafts.mutex:
             latest = drafts.get(draft["id"], include_discarded=True)
             if saved is not None and latest["state"] != "added":
-                row, result = saved
-                if row.get("incarnation"):
-                    result = {
-                        **result,
-                        "commit_id": f"{row['incarnation']}-{row['change_number']:020}",
-                    }
-                drafts.completed(latest, result)
+                drafts.completed(latest, saved)
             if receipt and latest.get("receipt_reading", {}).get("state") in (
                 "reading",
                 "ready",

@@ -27,7 +27,6 @@ from agent import command_for, prompt_for, prepare
 from transactions import ledger_lock, Transaction, clean, jj
 
 
-@format2_only("r2-add")
 class LifecycleTests(Fixture):
     def test_add_compress_commit_refresh_and_purge(self):
         optimized = io.BytesIO()
@@ -47,7 +46,7 @@ class LifecycleTests(Fixture):
             self.assertIn("data_pending", result)
             self.assertTrue(client.app.state.data_refresh.wait_idle(30))
             self.assertFalse(client.app.state.data_refresh.status()["data_stale"])
-            entries = json.loads((self.ledger / "data/expenses/2026.json").read_text())
+            entries = json.loads((self.view / "data/expenses/2026.json").read_text())
             self.assertEqual(len(entries), 1)
             self.assertEqual(entries[0]["id"], result["entry_id"])
             self.assertEqual(entries[0]["postings"][0]["amount"], "100.00")
@@ -60,11 +59,9 @@ class LifecycleTests(Fixture):
                 )
             self.assertIn(
                 "Expenses:Food:Cafe",
-                json.loads((self.ledger / "data/accounts.json").read_text())[
-                    "accounts"
-                ],
+                json.loads((self.view / "data/accounts.json").read_text())["accounts"],
             )
-            message = self.jj("log", "-r", "@-", "--no-graph", "-T", "description")
+            message = self.last_change()
             self.assertTrue(
                 message.startswith("Add Cafe — lunch — cash via dashboard\n\nTyped: ")
             )
@@ -81,22 +78,23 @@ class LifecycleTests(Fixture):
                 self.assertIn(line, message)
             self.assertNotIn("Asked:", message)
             self.assertEqual(
-                self.jj("log", "-r", "main", "--no-graph", "-T", "commit_id"),
+                self.head(),
                 result["commit_id"],
             )
             from audit import records
 
-            audit_line = records(self.ledger)[0]
+            audit_line = records(self.view)[0]
             self.assertEqual(
                 (audit_line["outcome"], audit_line["entry_id"]),
                 ("added", result["entry_id"]),
             )
             self.assertEqual(audit_line["text"], 'lunch "100"; $(touch nope)')
-            self.assertIn(
-                "data/additions/" + audit_line["time"][:4] + ".jsonl",
-                self.jj("diff", "-r", "@-", "--name-only").splitlines(),
-            )
-            self.assertTrue(clean(self.ledger))
+            if not FORMAT3:
+                self.assertIn(
+                    "data/additions/" + audit_line["time"][:4] + ".jsonl",
+                    self.jj("diff", "-r", "@-", "--name-only").splitlines(),
+                )
+            self.assertTrue(self.ledger_clean())
             self.assertFalse((self.ledger / "drafts" / identity / "files").exists())
             self.assertEqual(client.get("/api/drafts").json(), [])
             self.assertEqual(
@@ -108,14 +106,15 @@ class LifecycleTests(Fixture):
                 ).read_bytes()
             )
             self.assertIn(result["entry_id"].encode(), dashboard)
-            check = subprocess.run(
-                ["make", "verify"],
-                cwd=self.application,
-                env={**os.environ, "LEDGER_DIR": str(self.ledger)},
-                capture_output=True,
-                text=True,
-            )
-            self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+            if not FORMAT3:
+                check = subprocess.run(
+                    ["make", "verify"],
+                    cwd=self.application,
+                    env={**os.environ, "LEDGER_DIR": str(self.ledger)},
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
             self.assertEqual(draft["runs"][0]["usage"]["input_tokens"], 123)
             self.assertEqual(draft["runs"][0]["lookups"][0]["tool"], "entries_near")
             app_drafts = client.app.state.drafts
@@ -144,7 +143,7 @@ class LifecycleTests(Fixture):
             self.assertIn("Cash", prompt)
             self.assertIn(
                 'Asked: "Which account paid?" Answered: "Cash"',
-                self.jj("log", "-r", "@-", "--no-graph", "-T", "description"),
+                self.last_change(),
             )
 
     def test_not_expense_record_only_commit_changes_only_audit(self):
@@ -155,30 +154,29 @@ class LifecycleTests(Fixture):
             explanation="A card statement; no single expense",
         )
         self.set_answers(answer)
-        before = self.jj("log", "-r", "@-", "--no-graph", "-T", "commit_id")
         with self.client() as client:
+            before = self.head()
             identity = self.create(client)
             self.save(client, identity)
             draft = self.wait(client, identity, "added")
             self.assertEqual(draft["result"]["outcome"], "not_expense")
             self.wait_condition(client, identity, lambda d: not d.get("audit_pending"))
             self.assertFalse(client.app.state.drafts.get(identity).get("audit_pending"))
-            self.assertNotEqual(
-                self.jj("log", "-r", "@-", "--no-graph", "-T", "commit_id"), before
-            )
+            self.assertNotEqual(self.head(), before)
             from audit import records
 
-            line = records(self.ledger)[0]
+            line = records(self.view)[0]
             self.assertEqual(
                 (line["kind"], line["outcome"], line["draft_id"]),
                 ("draft", "not_expense", identity),
             )
+            if not FORMAT3:
+                self.assertEqual(
+                    self.jj("diff", "-r", "@-", "--name-only").splitlines(),
+                    ["data/additions/" + line["time"][:4] + ".jsonl"],
+                )
             self.assertEqual(
-                self.jj("diff", "-r", "@-", "--name-only").splitlines(),
-                ["data/additions/" + line["time"][:4] + ".jsonl"],
-            )
-            self.assertEqual(
-                json.loads((self.ledger / "data/expenses/2026.json").read_text()), []
+                json.loads((self.view / "data/expenses/2026.json").read_text()), []
             )
 
     def test_failure_modes_retry_once_then_explicit_retry(self):
@@ -230,6 +228,7 @@ class LifecycleTests(Fixture):
                         client.app.state.drafts.get(identity).get("trashed_at")
                     )
 
+    @format2_only("format2-transaction")
     def test_server_checks_correct_once_then_fail(self):
         for defect in ("invisible", "unbalanced", "text_control", "missing_names"):
             with self.subTest(defect=defect):
@@ -440,7 +439,6 @@ class SafetyTests(Fixture):
         out, err = process.communicate(timeout=20)
         self.assertEqual(process.returncode, 0, out + err)
 
-    @format2_only("r2-add")
     def test_refresh_failure_keeps_commit(self):
         with self.client() as client:
             job = client.app.state.data_refresh
@@ -456,7 +454,7 @@ class SafetyTests(Fixture):
             self.assertTrue(draft["result"]["data_stale"])
             self.assertIn("injected refresh failure", draft["result"]["refresh_error"])
             self.assertEqual(
-                len(json.loads((self.ledger / "data/expenses/2026.json").read_text())),
+                len(json.loads((self.view / "data/expenses/2026.json").read_text())),
                 1,
             )
 
@@ -484,7 +482,6 @@ class SafetyTests(Fixture):
             self.jj("log", "-r", "@-", "--no-graph", "-T", "commit_id"), parent
         )
 
-    @format2_only("r2-add")
     def test_restart_resumes_queued_and_working(self):
         with self.client(worker=False) as client:
             first, second = self.create(client), self.create(client)
@@ -611,7 +608,6 @@ class SafetyTests(Fixture):
                     self.jj("log", "-r", "@-", "--no-graph", "-T", "description"),
                 )
 
-    @format2_only("r2-add")
     def test_committed_result_restart_does_not_duplicate(self):
         with self.client() as client:
             identity = self.create(client)
@@ -620,11 +616,12 @@ class SafetyTests(Fixture):
             drafts = client.app.state.drafts
             draft = drafts.get(identity)
             draft["state"] = "working"
+            draft.pop("result", None)
             drafts.put(draft)
         with self.client() as client:
             self.wait(client, identity, "added")
             self.assertEqual(
-                len(json.loads((self.ledger / "data/expenses/2026.json").read_text())),
+                len(json.loads((self.view / "data/expenses/2026.json").read_text())),
                 1,
             )
             self.assertEqual(len(self.calls()), 1)
@@ -951,7 +948,6 @@ class ApiTests(Fixture):
                 release.set()
             self.assertEqual(first.result(timeout=5).status_code, 200)
 
-    @format2_only("r2-add")
     def test_upload_types_names_remove_and_limits(self):
         with self.client(worker=False) as client:
             identity = self.create(client)
@@ -1005,7 +1001,7 @@ class ApiTests(Fixture):
             self.assertEqual(response.json()["detail"], "At most 50 files per item")
 
     def test_access_identity_origin_and_host(self):
-        accepted = 409 if FORMAT3 else 201
+        accepted = 201
         with self.client(
             worker=False,
             dev=False,

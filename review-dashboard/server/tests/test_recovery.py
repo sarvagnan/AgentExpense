@@ -1,6 +1,6 @@
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
-from support import Fixture, png, format2_only
+from support import FORMAT3, Fixture, png, format2_only
 
 
 class RecoveryTests(Fixture):
@@ -92,7 +92,6 @@ class RecoveryTests(Fixture):
                 "editing",
             )
 
-    @format2_only("r2-add")
     def test_unsent_answer_identity_and_send_cleanup(self):
         with self.client(worker=False) as client:
             identity = self.create(client, upload=False)
@@ -143,7 +142,6 @@ class RecoveryTests(Fixture):
                 response.json()["questions"][0]["answer"], "Savings Account"
             )
 
-    @format2_only("r2-add")
     def test_cancel_upload_before_and_after_arrival_and_duplicate_request(self):
         with self.client(worker=False) as client:
             identity = self.create(client, upload=False)
@@ -171,7 +169,6 @@ class RecoveryTests(Fixture):
                 client.delete(path + "/uploads/not-a-token").status_code, 422
             )
 
-    @format2_only("r2-add")
     def test_text_only_autosave_retains_revision_for_storage_denial_recovery(self):
         with self.client(worker=False) as client:
             response = client.post(
@@ -192,7 +189,6 @@ class RecoveryTests(Fixture):
                 (recovered["text"], recovered["client_updated_at"]), ("petrol 350", 200)
             )
 
-    @format2_only("r2-add")
     def test_record_only_commit_keeps_autosave_responsive(self):
         from concurrent.futures import ThreadPoolExecutor
         import threading
@@ -205,15 +201,16 @@ class RecoveryTests(Fixture):
         )
         self.set_answers(answer)
         entered, release = threading.Event(), threading.Event()
-        original = OutcomeTransaction.apply_record
+        apply = "apply_sqlite" if FORMAT3 else "apply_record"
+        original = getattr(OutcomeTransaction, apply)
 
-        def held(transaction, fd):
+        def held(transaction, writer):
             entered.set()
             release.wait()
-            return original(transaction, fd)
+            return original(transaction, writer)
 
         with (
-            patch.object(OutcomeTransaction, "apply_record", held),
+            patch.object(OutcomeTransaction, apply, held),
             self.client() as client,
         ):
             with ThreadPoolExecutor(max_workers=1) as requests:

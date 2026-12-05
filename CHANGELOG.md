@@ -12,6 +12,10 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+### Added
+
+- Activated format 3 ledgers save Add, Hand add, Usual payments, receipt-only Continue and draft outcomes.
+
 ### Fixed
 
 - Dashboard navigation and the page heading appear while the ledger snapshot loads.

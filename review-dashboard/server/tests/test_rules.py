@@ -410,7 +410,7 @@ class RuleTests(Fixture):
         self.assertNotEqual(draft["state"], "failed", draft.get("error"))
         return identity, draft
 
-    @format2_only("r2-add")
+    @format2_only("format2-reseed")
     def test_agent_link_waits_for_the_rule_choice(self):
         for choice, expected_amount, expected_due in (
             ("This payment only", "100.00", "2026-12-15"),
@@ -466,7 +466,6 @@ class RuleTests(Fixture):
                     )
                     self.assertEqual(result["result"]["next_due"], expected_due)
 
-    @format2_only("r2-add")
     def test_agent_rule_question_excludes_grace_dates_and_varying_amounts(self):
         for varies, date, amount in (
             (False, "2026-11-10", "100.00"),
@@ -607,7 +606,7 @@ class RuleTests(Fixture):
         self.assertEqual(removed["lifecycle"], "removed")
         self.assertEqual(self.op("backfill")["changed"], 0)
 
-    @format2_only("r2-add")
+    @format2_only("format2-reseed")
     def test_printed_billing_period_drives_the_saved_rule(self):
         answer = ready(new=False)
         answer["entry"].update(date="2026-10-15", description="Willow subscription")
@@ -826,7 +825,7 @@ class RuleTests(Fixture):
         self.assertEqual(self.bytes(), before)
         self.assertTrue(clean(self.ledger))
 
-    @format2_only("r2-add")
+    @format2_only("r5-rules")
     def test_api_reads_usual_fifo_place_and_access(self):
         self.seed()
         with self.client(worker=False) as client:
@@ -889,7 +888,7 @@ class RuleTests(Fixture):
         self.seed(rule, rows)
         return category
 
-    @format2_only("r2-add")
+    @format2_only("format2-live-files")
     def test_rules_cache_hit_date_settings_and_checked_save(self):
         category = self.seed_rules_projection()
         at = datetime(2026, 11, 15, 12, tzinfo=timezone.utc)
@@ -1991,7 +1990,7 @@ class RuleTests(Fixture):
             self.assertEqual(response.status_code, 200, response.text)
             self.assertNotIn("can_undo", response.json()["result"])
 
-    @format2_only("r2-add")
+    @format2_only("format2-transaction")
     def test_usual_evidence_retry_preserves_fifo(self):
         self.seed()
         with self.client(worker=False) as client:
@@ -2194,7 +2193,7 @@ class RuleTests(Fixture):
                     clock=clock,
                 )
 
-    @format2_only("r2-add")
+    @format2_only("format2-live-files")
     def test_declined_guess_is_only_an_editing_draft_choice(self):
         self.seed()
         with self.client() as client:

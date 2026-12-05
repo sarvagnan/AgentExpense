@@ -188,7 +188,6 @@ class FinishTests(Fixture):
         self.assertFalse(pause.blocked(gate))
         self.assertIsNone(pause.status())
 
-    @format2_only("r2-add")
     def test_claim_conflicts_renewal_restart_release_expiry_and_contents(self):
         clock = [datetime(2026, 11, 2, tzinfo=timezone.utc)]
         with self.client(worker=False) as client:
@@ -237,7 +236,6 @@ class FinishTests(Fixture):
             drafts.put(draft)
             self.assertEqual(client.post(url + "/claim", json={}).status_code, 409)
 
-    @format2_only("r2-add")
     def test_hand_finish_during_pause_commits_evidence_trailer_audit_and_consent(self):
         with self.client() as client:
             worker = client.app.state.worker
@@ -266,9 +264,9 @@ class FinishTests(Fixture):
             self.assertEqual(len(draft["result"]["sources"]), 1)
             self.assertIn(
                 "Added-by: user (finished by hand: usage limit)",
-                self.jj("log", "-r", "@-", "--no-graph", "-T", "description"),
+                self.last_change(),
             )
-            line = records(self.ledger)[0]
+            line = records(self.view)[0]
             self.assertEqual(
                 line["account_consent"]["proposal_hash"],
                 proposal_hash(line["proposal"]),
@@ -283,7 +281,38 @@ class FinishTests(Fixture):
             with self.assertRaises(ValueError):
                 validate_consent(tampered)
 
-    @format2_only("r2-add")
+    def test_hand_add_queues_corrected_amount_when_claimed_again(self):
+        with self.client(worker=False) as client:
+            identity = self.create(client, upload=False)
+            self.save(client, identity)
+            url = "/api/drafts/" + identity
+            for amount in ("100.00", "120.00"):
+                claimed = client.post(url + "/claim", json={})
+                self.assertEqual(claimed.status_code, 200, claimed.text)
+                token = claimed.json()["claim_token"]
+                form = ready(new=False)
+                form["attachment-names"] = []
+                form["entry"]["postings"][0]["amount"] = amount
+                form["entry"]["postings"][1]["amount"] = "-" + amount
+                checked = client.post(
+                    url + "/hand-form", json={"claim_token": token, "proposal": form}
+                ).json()
+                self.assertTrue(checked["ok"], checked)
+                response = client.post(
+                    url + "/hand-add",
+                    json={
+                        "claim_token": token,
+                        "proposal_hash": checked["proposal_hash"],
+                    },
+                )
+                self.assertEqual(response.status_code, 200, response.text)
+                queued = client.get(url).json()
+                self.assertEqual(queued["state"], "queued")
+                self.assertEqual(
+                    queued["proposal"]["entry"]["postings"][0]["amount"], amount
+                )
+                self.assertNotIn("claim", queued)
+
     def test_new_root_question_exact_approval_no_second_agent_and_free_text_clears(
         self,
     ):
@@ -339,7 +368,6 @@ class FinishTests(Fixture):
             self.assertNotIn("account_consent", draft)
             self.assertNotIn("account_question", draft)
 
-    @format2_only("r2-add")
     def test_usage_outage_preserves_queue_order_and_repair_allowance(self):
         error = {"kind": "provider_error", "error": {"message": "Usage limit reached"}}
         self.set_answers(error)
@@ -366,9 +394,8 @@ class FinishTests(Fixture):
                 self.assertEqual(draft["queued_at"], queued[i])
                 self.assertEqual(draft["check_errors"], [])
             self.assertIsNone(worker.pause.status())
-            self.assertEqual(len(records(self.ledger)), 3)
+            self.assertEqual(len(records(self.view)), 3)
 
-    @format2_only("r2-add")
     def test_redundant_original_amount_normalises_and_account_errors_ask(self):
         form = ready()
         form["entry"]["original-amount"] = {"amount": "100.00", "commodity": "INR"}
@@ -379,12 +406,11 @@ class FinishTests(Fixture):
             draft = self.wait(client, identity, "added")
             self.assertTrue(draft["runs"][0]["normalisations"])
             self.assertIsNone(
-                json.loads((self.ledger / "data/expenses/2026.json").read_text())[0][
+                json.loads((self.view / "data/expenses/2026.json").read_text())[0][
                     "original-amount"
                 ]
             )
 
-    @format2_only("r2-add")
     def test_three_fake_timeouts_fail_keep_files_and_advance_then_retry_resets(self):
         self.set_answers(
             {"kind": "timeout"}, {"kind": "timeout"}, {"kind": "timeout"}, ready()
@@ -415,7 +441,7 @@ class FinishTests(Fixture):
             self.assertIsNone(client.get("/api/health").json()["agent_pause"])
             self.wait(client, next_id, "added")
             self.wait_condition(client, identity, lambda d: not d.get("audit_pending"))
-            failures = [r for r in records(self.ledger) if r["outcome"] == "failed"]
+            failures = [r for r in records(self.view) if r["outcome"] == "failed"]
             self.assertEqual(len(failures), 1)
             self.assertEqual(failures[0]["error"], draft["error"])
             self.set_answers({"kind": "timeout"}, ready())
@@ -447,7 +473,6 @@ class FinishTests(Fixture):
             worker.wake.set()
             self.wait(client, identity, "added")
 
-    @format2_only("r2-add")
     def test_account_failure_becomes_question_without_repair(self):
         form = ready()
         form["entry"]["postings"][0]["account"] = "Unknown:Merchant"
@@ -502,7 +527,6 @@ class FinishTests(Fixture):
         self.assertEqual(sessions.get(session["id"])["state"], "found")
         self.assertEqual(len(self.calls()), 1)
 
-    @format2_only("r2-add")
     def test_invalid_hand_forms_persist_and_return_checks(self):
         with self.client(worker=False) as client:
             identity = self.create(client)
@@ -530,7 +554,7 @@ class FinishTests(Fixture):
                 json=dict(claim_token=token, proposal_hash=checked["proposal_hash"]),
             )
             self.assertEqual(submitted.status_code, 422)
-            self.assertEqual(records(self.ledger), [])
+            self.assertEqual(records(self.view), [])
 
     @format2_only("r7-review")
     def test_review_uses_the_same_fifo_during_pause(self):
@@ -550,7 +574,6 @@ class FinishTests(Fixture):
                 result.json(), dict(thread="expense-drafts", action="merge")
             )
 
-    @format2_only("r2-add")
     def test_a_self_check_failure_can_pass_again_without_a_version_change(self):
         self.config.write_text(
             json.dumps({"extra_tool": "forbidden", "steps": [{"answer": ready()}]})

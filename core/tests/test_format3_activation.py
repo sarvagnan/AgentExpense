@@ -655,9 +655,11 @@ class Activation(unittest.TestCase):
         drafts = Drafts(self.work)
         draft = drafts.create("Fictional queued payment")
         operation = "a" * 32
+        outcome = "b" * 32
         draft.update(
             state="working",
             receipt_reading={"state": "ready", "operation_id": operation},
+            audit_pending=[dict(id=outcome, outcome="discarded")],
         )
         drafts.put(draft)
         saved = {"entry_id": "1" * 16, "sources": []}
@@ -677,7 +679,11 @@ class Activation(unittest.TestCase):
                 incarnation=incarnation,
             )
 
-        rows = {draft["id"]: [native(payment)], operation: [native(receipt)]}
+        rows = {
+            draft["id"]: [native(payment)],
+            operation: [native(receipt)],
+            outcome: [dict(native(None), request_hash=outcome)],
+        }
         store = SimpleNamespace(receipts=lambda identity: rows.get(identity, []))
         finish_drafts(store, drafts)
         after = drafts.get(draft["id"])
@@ -685,6 +691,7 @@ class Activation(unittest.TestCase):
         self.assertEqual(after["result"]["commit_id"], f"{incarnation}-{2:020}")
         self.assertEqual(after["receipt_reading"]["state"], "done")
         self.assertEqual(after["receipt_reading"]["choice"], "keep")
+        self.assertEqual(after["audit_pending"], [])
         finish_drafts(store, drafts)
         self.assertEqual(drafts.get(draft["id"]), after)
 
@@ -700,6 +707,7 @@ class Activation(unittest.TestCase):
             ledger=root,
             dashboard_data=self.work / "views",
             state_dir=self.work / "state",
+            codex=str(self.work / "offline-agent"),
             dev=True,
         )
         with TestClient(create_app(settings)) as client:
@@ -733,12 +741,11 @@ class Activation(unittest.TestCase):
             )
             self.assertEqual(response.status_code, 200, response.text)
             self.assertEqual(client.get("/api/settings").json()["currency"], "USD")
-            self.assertEqual(
-                client.post(
-                    "/api/drafts", json={"text": "Fictional purchase"}
-                ).status_code,
-                409,
-            )
+            draft = client.post("/api/drafts", json={"text": "Fictional purchase"})
+            self.assertEqual(draft.status_code, 201, draft.text)
+            path = f"/api/drafts/{draft.json()['id']}"
+            self.assertEqual(client.post(path + "/bill", json={}).status_code, 409)
+            self.assertEqual(client.get(path).json()["state"], "editing")
             self.assertEqual(revision(root), response.json()["commit_id"])
             self.assertEqual(client.get("/api/review/weekly").status_code, 200)
             self.assertEqual(client.get("/api/statements").status_code, 200)

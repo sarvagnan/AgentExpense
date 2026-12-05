@@ -34,7 +34,7 @@ from ledger_lock import (
     remaining_wait,
     request_deadline,
 )
-from ledger_writer import supported
+from ledger_writer import LedgerWriter, StoreBusy, supported
 import route_timing
 import save_timing
 from save_progress import observe_lock
@@ -58,6 +58,8 @@ def draft_kind(draft):
     return (
         "ledger-fix"
         if draft.get("ledger_fix")
+        else "edit"
+        if draft.get("correction")
         else "bill"
         if draft.get("bill_request")
         else "usual"
@@ -411,7 +413,7 @@ class Worker:
             from agent_gate import get_gate
 
             self.pause.tick(get_gate(self.settings))
-            if not self.active_sqlite:
+            if supported("outcome", self.active_sqlite):
                 self.flush_audits()
             with self.drafts.mutex:
                 # Format 3 leaves items of unopened actions queued; they neither spin this loop nor block others.
@@ -638,21 +640,34 @@ class Worker:
 
     def flush_audits(self):
         self.flush_store_audits(self.drafts, self.drafts.all(include_discarded=True))
-        if statements := getattr(self, "statements", None):
+        if not self.active_sqlite and (statements := getattr(self, "statements", None)):
             self.flush_store_audits(statements, statements.all())
+
+    def writer(self):
+        from format3_server import after_commit
+
+        return LedgerWriter(
+            self.settings.ledger, post_commit=(after_commit(self.settings),)
+        )
 
     def flush_store_audits(self, store, items):
         for draft in items:
             if not draft.get("audit_pending"):
                 continue
             try:
-                with ledger_lock(self.settings.ledger) as fd:
-                    for record in draft["audit_pending"]:
-                        OutcomeTransaction(
-                            self.settings, store, draft, record
-                        ).recover_record()
-                    if not clean(self.settings.ledger):
-                        continue
+                lock = (
+                    self.writer().session()
+                    if self.active_sqlite
+                    else ledger_lock(self.settings.ledger)
+                )
+                with lock as held:
+                    if not self.active_sqlite:
+                        for record in draft["audit_pending"]:
+                            OutcomeTransaction(
+                                self.settings, store, draft, record
+                            ).recover_record()
+                        if not clean(self.settings.ledger):
+                            continue
                     while True:
                         with store.mutex:
                             current = store.get(draft["id"], include_discarded=True)
@@ -662,9 +677,13 @@ class Worker:
                         # Ledger verification/commit holds the ledger lock, but
                         # must not block autosave, answers or handover requests.
                         with save_timing.operation("audit-record"):
-                            OutcomeTransaction(
+                            outcome = OutcomeTransaction(
                                 self.settings, store, current, record
-                            ).apply_record(fd)
+                            )
+                            if self.active_sqlite:
+                                outcome.apply_sqlite(held)
+                            else:
+                                outcome.apply_record(held)
                         with store.mutex:
                             latest = store.get(draft["id"], include_discarded=True)
                             latest["audit_pending"] = [
@@ -692,11 +711,18 @@ class Worker:
 
             return propose(self, draft)
         transaction = Transaction(self.settings, self.drafts, draft)
-        with ledger_lock(self.settings.ledger):
-            recovered = transaction.recover(defer_cleanup=True)
+        writer = self.writer() if self.active_sqlite else None
+        if writer:
+            with writer.session() as session:
+                recovered = session.saved(draft["id"], draft["id"])
+                if recovered:
+                    recovered = session.committed(recovered)
+        else:
+            with ledger_lock(self.settings.ledger):
+                recovered = transaction.recover(defer_cleanup=True)
         result = draft.get("committed_result") or recovered
         if result:
-            self.drafts.completed(draft, refresh(self.settings, result))
+            self.complete_add(draft, result)
             return
         if (
             draft.get("usual_payment") or draft.get("bill_request")
@@ -872,10 +898,14 @@ class Worker:
                 )
                 return
             try:
-                with ledger_lock(self.settings.ledger) as fd:
-                    if transaction.clean():
+                lock = writer.session() if writer else ledger_lock(self.settings.ledger)
+                with lock as held:
+                    if writer or transaction.clean():
                         prepared = transaction.prepared_add(
-                            answer, person=not from_agent, consume=True
+                            answer,
+                            person=not from_agent,
+                            consume=True,
+                            documents=held.absolute_documents() if writer else None,
                         )
                         if prepared["new_roots"] and not draft.get("account_consent"):
                             draft.update(
@@ -910,7 +940,11 @@ class Worker:
                         draft["waiting"] = None
                         self.drafts.put(draft)
                         result = transaction.apply(
-                            answer, fd, person=not from_agent, prepared=prepared
+                            answer,
+                            held.fd if writer else held,
+                            person=not from_agent,
+                            prepared=prepared,
+                            **({"session": held} if writer else {}),
                         )
                     else:
                         result = None
@@ -921,6 +955,11 @@ class Worker:
                 if draft["waiting"]:
                     self.stop_event.wait(self.retry_interval)
                     continue
+            except StoreBusy:
+                draft["waiting"] = "Waiting for ledger evidence before saving"
+                self.drafts.put(draft)
+                self.stop_event.wait(self.retry_interval)
+                continue
             except BalanceRefusal as exc:
                 draft["refusal"] = exc.refusal
                 draft["check_errors"].append(str(exc))
@@ -929,14 +968,20 @@ class Worker:
                 raise
             except AccountError as exc:
                 draft.update(state="question", last_proposal=answer, proposal=None)
-                from store import load
                 from proposal_consent import proposal_hash
 
+                from read_cache import committed_inputs
+                from store import load
+
+                root = self.settings.ledger
+                documents = (
+                    committed_inputs(root, ["data/accounts.json"])[1]
+                    if writer
+                    else load(root)
+                )
                 roots = {
                     a.split(":")[0]
-                    for a in load(self.settings.ledger)[
-                        self.settings.ledger / "data/accounts.json"
-                    ]["accounts"]
+                    for a in documents[root / "data/accounts.json"]["accounts"]
                 }
                 new_roots = [
                     a for a in answer["new-accounts"] if a.split(":")[0] not in roots
@@ -968,5 +1013,17 @@ class Worker:
                     raise
                 answer = None
                 continue
+            self.complete_add(draft, result)
+            return
+
+    def complete_add(self, draft, result):
+        if not self.active_sqlite:
             self.drafts.completed(draft, refresh(self.settings, result))
             return
+        while not self.stop_event.is_set():
+            try:
+                self.drafts.completed(draft, result)
+                return
+            except Exception:
+                logging.exception("Saved Add needs its Queue completion retried")
+                self.stop_event.wait(0.5)

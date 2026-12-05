@@ -66,7 +66,11 @@ class Codex:
         started = time.monotonic()
         task.remaining()
         (task.work / "schema.json").write_text(json.dumps(task.schema))
-        config = {"lookups": task.lookups} if self.settings.role == "review" else {}
+        config = (
+            {"lookups": task.lookups}
+            if self.settings.role == "review" or agent.activated(self.settings.ledger)
+            else {}
+        )
         process = subprocess.Popen(
             agent.command_for(self.settings, task.prompt, task.images, **config),
             cwd=task.work,

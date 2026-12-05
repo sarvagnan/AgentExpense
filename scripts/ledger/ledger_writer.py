@@ -11,6 +11,7 @@ from contextlib import ExitStack, contextmanager
 from functools import cached_property
 import logging
 from pathlib import Path
+from shutil import rmtree
 from threading import local
 import time
 
@@ -28,18 +29,25 @@ def evidence_progress(stage):
 # Complete user actions that save on format 3. Every other action refuses in its route
 # before any side effect, and its queued items stay pending (`supported`).
 ACTIONS = frozenset(
-    {"rename", "time-limits", "first-run", "currency", "add-account", "weekly-schedule"}
+    {
+        "rename",
+        "time-limits",
+        "first-run",
+        "currency",
+        "add-account",
+        "weekly-schedule",
+        "add",
+        "hand-add",
+        "usual",
+        "continue",
+        "outcome",
+    }
 )
 # Every user action that saves. Activation waits until ACTIONS covers them all.
 ALL_ACTIONS = ACTIONS | frozenset(
     {
-        "add",
-        "hand-add",
-        "usual",
         "bill",
         "ledger-fix",
-        "continue",
-        "outcome",
         "edit",
         "receipt-details",
         "cancel-edit",
@@ -240,6 +248,29 @@ class Session:
             )
         return self._export
 
+    @contextmanager
+    def stage(self, operation, copies, file_upload, check_sources):
+        """Stage final bytes under the ledger lock. The working draft owns its uploads."""
+        from format3_store import Compatibility
+
+        folder = self.ledger / "drafts/format3-stage" / operation
+        try:
+            staged = []
+            for index, (source, target) in enumerate(copies):
+                path = folder / f"{index}{target.suffix}"
+                file_upload(source, path)
+                staged.append((path, target))
+            check_sources()
+
+            if staged:
+                self.pins.add(
+                    "evidence",
+                    lambda: [Compatibility.file_sha256(path) for path, _ in staged],
+                )
+            yield staged
+        finally:
+            rmtree(folder, ignore_errors=True)
+
     def prior(
         self,
         operation,
@@ -311,31 +342,21 @@ class Session:
 
     def validate_setup(self, documents):
         """Validate intermediate setup documents with the active store's manifest and models."""
-        import json
-        from store import _models, validate
+        from store import snapshot_models, validate
 
         manifest = self.documents("ledger.json")["ledger.json"]
         listed = manifest["extensions"]
-        definitions = self.store.extension_definitions() if listed else {}
-        if listed:
-            self._read_snapshot(
-                []
-            )  # Keep the definitions on the manifest's snapshot pin.
         try:
-            texts = tuple(
-                definitions[f"{'@' if name == 'fuel' else ''}extensions/{name}.json"]
-                for name in listed
-            )
+            models = snapshot_models(manifest, self.store)
         except KeyError as missing:
             raise ValueError(
                 f"The format 3 store is missing the extension definition {missing.args[0]}."
             ) from None
-        return validate(
-            documents,
-            self.ledger,
-            manifest=manifest,
-            models=_models(json.dumps(listed), texts),
-        )
+        if listed:
+            self._read_snapshot(
+                []
+            )  # Keep the definitions on the manifest's snapshot pin.
+        return validate(documents, self.ledger, manifest=manifest, models=models)
 
     def _plan(self, family, command, snapshot, context):
         from agentexpense_core import plan_write

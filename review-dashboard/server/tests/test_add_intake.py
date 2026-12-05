@@ -235,7 +235,7 @@ class AddIntake(Fixture):
             self.assertEqual(preview["account"], self.bank)
             self.assertEqual(preview["start"], "2026-01-01")
 
-    @format2_only("r2-add")
+    @format2_only("r6-statements")
     def test_pdf_decision_table_and_explicit_choices(self):
         writer = PdfWriter()
         writer.add_blank_page(width=200, height=200)
@@ -321,7 +321,7 @@ class AddIntake(Fixture):
             self.assertEqual(continued.json()["statements"], [])
             self.assertEqual(len(continued.json()["drafts"][0]["files"]), 2)
 
-    @format2_only("r2-add")
+    @format2_only("r5-rules")
     def test_usual_and_bill_validate_settled_file_kinds_and_replay_them(self):
         from test_rules import payment_rule
 
@@ -404,7 +404,29 @@ class AddIntake(Fixture):
         self.assertEqual(accepted.status_code, 200, accepted.text)
         return identity, file
 
-    @format2_only("r2-add")
+    def test_usual_files_evidence_and_advances_the_rule_in_one_save(self):
+        (_, rule), _ = self.seed_fast_rules()
+        receipt = png()
+        with self.client() as client:
+            identity, _ = self.accept_payment(
+                client, "usual", rule, ("Receipt.png", receipt, "image/png")
+            )
+            saved = self.wait(client, identity, "added")
+            result = saved["result"]
+            self.assertEqual(self.head(), result["commit_id"])
+            [filed] = result["sources"]
+            self.assertTrue((self.ledger / filed).is_file())
+            documents = load(self.view)
+            [entry] = documents[self.view / "data/expenses/2026.json"]
+            self.assertEqual(entry["rule"]["id"], rule["id"])
+            [advanced] = [
+                r
+                for r in documents[self.view / "data/forecast.json"]
+                if r["id"] == rule["id"]
+            ]
+            self.assertGreater(advanced["date"], rule["date"])
+
+    @format2_only("r5-rules")
     def test_legacy_payments_retry_and_pick_up_but_refuse_statement_evidence(self):
         routes = self.seed_fast_rules()
         receipt = (
@@ -452,7 +474,7 @@ class AddIntake(Fixture):
                         ):
                             client.app.state.worker.process(legacy)
 
-    @format2_only("r2-add")
+    @format2_only("r5-rules")
     def test_payment_rejects_replacement_between_pickup_and_pin_and_during_filing(self):
         from transactions import Transaction
         from shutil import copyfile
@@ -495,7 +517,7 @@ class AddIntake(Fixture):
                         self.assertEqual(self.bytes(), before)
                         self.assertEqual(source.read_bytes(), replacement)
 
-    @format2_only("r2-add")
+    @format2_only("r5-rules")
     def test_payment_acceptance_hashes_the_bytes_seen_by_the_reader(self):
         from hashlib import sha256
         from statement_readers import Reader
@@ -539,7 +561,7 @@ class AddIntake(Fixture):
                     with self.assertRaisesRegex(ValueError, "attachments changed"):
                         client.app.state.worker.process(draft)
 
-    @format2_only("r2-add")
+    @format2_only("r5-rules")
     def test_accepted_payment_rejects_a_replacement_at_pickup_and_retry(self):
         from test_rules import payment_rule
 
@@ -604,7 +626,7 @@ class AddIntake(Fixture):
                         self.assertEqual(result.status_code, 409, result.text)
                         self.assertIn("attachments changed", result.json()["detail"])
 
-    @format2_only("r2-add")
+    @format2_only("r5-rules")
     def test_fast_payments_refuse_recognised_statements_even_as_receipts(self):
         from test_rules import payment_rule
 
@@ -654,7 +676,6 @@ class AddIntake(Fixture):
                             self.assertIn("usual payment shortcut", detail)
                             self.assertIn("Continue and enter its password", detail)
 
-    @format2_only("r2-add")
     def test_locked_receipt_reaches_agent_and_files_only_encrypted_original(self):
         self.checkpoint("Fictional accounts")
         self.set_answers(ready(new=False))
@@ -672,11 +693,14 @@ class AddIntake(Fixture):
             saved = self.wait(client, identity, "added")
             self.assertEqual(len(self.calls()), 1)
             self.assertIn("Fictional lunch receipt", self.calls()[0]["stdin"])
+            if self.format3_files is not None:
+                self.assertTrue(
+                    any("/.format3/exports/" in arg for arg in self.calls()[0]["argv"])
+                )
             [source] = saved["result"]["sources"]
             self.assertEqual((self.ledger / source).read_bytes(), original)
             self.assertFalse(client.app.state.drafts.unlocked_folder(saved).exists())
 
-    @format2_only("r2-add")
     def test_unlocks_expire_and_retry_requests_password_then_cleans_handover(self):
         original = statement_pdf("Fictional lunch receipt", password="fictional-secret")
         with self.client(worker=False) as client:
@@ -723,7 +747,6 @@ class AddIntake(Fixture):
                 original,
             )
 
-    @format2_only("r2-add")
     def test_partial_unlock_retry_keeps_older_copies_and_hand_retry_uses_originals(
         self,
     ):
@@ -796,7 +819,7 @@ class AddIntake(Fixture):
             )
             self.assertEqual(self.calls(), [])
 
-    @format2_only("r2-add")
+    @format2_only("r4-retention")
     def test_unlocks_are_private_and_removed_when_dispatch_or_attachment_is_abandoned(
         self,
     ):
@@ -1123,7 +1146,7 @@ class AddIntake(Fixture):
                     for session in retried.json()["statements"]:
                         client.app.state.statements.discard(session["id"])
 
-    @format2_only("r2-add")
+    @format2_only("r6-statements")
     def test_continue_names_saved_accounts_if_the_next_declaration_is_busy(self):
         from currency_settings import create_account
         from ledger_lock import LedgerLockTimeout

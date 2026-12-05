@@ -580,10 +580,11 @@ and a build publishes only while its revision is still wanted).
   the seam looks the receipt up again: a receipt means the save committed.
 - **Busy evidence.** The evidence guard waits up to 10 seconds with the GIL released, so an
   export holding it can finish; a longer wait raises `StoreBusy` (a `LedgerBusy`), and the
-  route answers with a retry message. Worker retries for queued items arrive with Add (R2).
+  route answers with a retry message or the Add worker retries the same proposal.
 - **Open actions.** `ledger_writer.ACTIONS` lists the user actions format 3 can save: rename,
   time limits that move or remove nothing, first run without statement import, currencies,
-  account declarations and the weekly review schedule. Setup computes intermediate changes
+  account declarations, the weekly review schedule, Add, Hand add, Usual, Continue
+  without statement files and draft outcomes. Setup computes intermediate changes
   from the snapshot before committing the documents and one audit row. Other routes answer 409 before any change, and
   the worker leaves their queued drafts, receipt readings and statements pending without
   waking for them (`supported`). `upgrade_ledger --to 3` refuses until `ACTIONS` covers every

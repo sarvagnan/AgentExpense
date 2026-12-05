@@ -127,7 +127,6 @@ class PreparationReview(Fixture):
                     agent.prepare(source, work, 1, check=stopped)
             self.assertEqual(len(list(work.glob("*.png"))), 1)
 
-    @format2_only("r2-add")
     def test_server_stop_during_pdf_preparation_is_interrupted(self):
         with self.client(worker=False, ledger_check=False, timeout=20) as client:
             worker = client.app.state.worker

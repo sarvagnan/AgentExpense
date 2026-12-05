@@ -10,9 +10,9 @@ import { assertActionCoverage } from "./action-coverage.mjs";
 import { runDataDeparture } from "./data-departure.mjs";
 import { consumeInjected422 } from "./expected-errors.mjs";
 import { runDirectStates, runAccountCreate, runReviewCoverage } from "./direct-states.mjs";
-import { runImmediateLatency } from "./immediate-latency.mjs";
+import { runImmediateLatency, sample } from "./immediate-latency.mjs";
 import { observeDirectWrites } from "./direct-write-observer.mjs";
-import { runImmediateActions, runAccountCurrencyAction } from "./immediate-actions.mjs";
+import { runImmediateActions, runAccountCurrencyAction, holdWrite } from "./immediate-actions.mjs";
 import { benignConsole } from "./console-filter.mjs";
 import { runRetention } from "./retention.mjs";
 import { runViewCaptures } from "./capture.mjs";
@@ -976,8 +976,70 @@ export async function runSuite({
           record(
             "Format 3: Name, main currency, weekly schedule and Delete limit save and restore",
           );
+          if (persona === "asha") {
+            const measured = async (action, name, pending) => {
+              const button = page.getByRole("button", { name, exact: true });
+              await expect(button).toBeEnabled();
+              const held = await holdWrite(page, "**/api/drafts/*/" + action);
+              try {
+                console.log(
+                  "FORMAT3_ADD_LATENCY",
+                  action,
+                  await sample(page, button, held, pending),
+                );
+              } finally {
+                await held.release();
+              }
+            };
+            await control("gate", { state: "ready" });
+            await go("add/");
+            const words = page.locator("#expense-words");
+            await words.fill("Fictional pantry 12 cash");
+            await measured("save", "Continue", ".add-savebar button.primary:disabled");
+            await expect
+              .poll(
+                async () =>
+                  (await api("drafts")).find((item) => item.text === "Fictional pantry 12 cash")
+                    ?.state,
+              )
+              .toBe("question");
+            const handed = await control("finish", {});
+            await go("queue/?draft=" + handed.id);
+            await page.getByRole("button", { name: "Finish it yourself", exact: true }).click();
+            for (const [index, account, amount] of [
+              [1, "Expenses:Groceries", "12.00"],
+              [2, "Assets:Cash", "-12.00"],
+            ]) {
+              const posting = page.getByRole("group", { name: "Posting " + index, exact: true });
+              await posting.getByLabel("Account", { exact: true }).selectOption(account);
+              await posting.getByLabel("Amount", { exact: true }).fill(amount);
+            }
+            await measured("hand-add", "Save and add", ".hand-finish button[type=submit]:disabled");
+            await expect.poll(async () => (await api("drafts/" + handed.id)).state).toBe("added");
+            await control("finish", { clear: true });
+            await go("add/");
+            await words.fill("Paper Lantern subscription");
+            await expect(
+              page.getByRole("button", { name: "Add as usual", exact: true }),
+            ).toBeVisible();
+            await page.getByLabel("Payment date", { exact: true }).fill("2026-11-14");
+            const paymentOnly = page.getByRole("radio", { name: "This payment only", exact: true });
+            if (await paymentOnly.isVisible()) await paymentOnly.check();
+            await measured("usual", "Add as usual", ".rule-actions button.primary:disabled");
+            await expect
+              .poll(
+                async () =>
+                  (await api("drafts?include_added=true")).find(
+                    (item) => item.text === "Paper Lantern subscription",
+                  )?.state,
+              )
+              .toBe("added");
+            record(
+              "Format 3: Add, Hand add and Usual acknowledge within 100 ms and reach Queue results",
+            );
+          }
           console.log(
-            `  SKIP ${persona} ${engine} ${theme} ${width}: remaining suites require unopened format 3 saves (Add, Edit, statements, rules, review, Queue and Trash)`,
+            `  SKIP ${persona} ${engine} ${theme} ${width}: remaining suites require unopened format 3 saves (Edit, statements, rules, review, Queue and Trash)`,
           );
           await quiesce();
           await directObserver.close();

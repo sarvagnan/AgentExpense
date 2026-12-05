@@ -65,7 +65,6 @@ class WriteReview(Fixture):
             self.assertEqual(response.status_code, 200, response.text)
             self.assertEqual(response.json()["kind"], "statement")
 
-    @format2_only("r2-add")
     def test_public_hand_preview_translates_store_cross_field_cost_refusals(self):
         with self.client(worker=False) as client:
             identity = self.create(client)

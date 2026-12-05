@@ -218,9 +218,27 @@ def extensions_of(root: Path = ROOT) -> tuple[m.LedgerExtension, ...]:
 
 def ledger_models(root: Path = ROOT) -> m.LedgerModels:
     """The models of one ledger: the core composed with its listed extensions."""
+    if activated(root):
+        from ledger_writer import store
+
+        backend = store(root)
+        _, documents = backend.snapshot(["ledger.json"])
+        return snapshot_models(documents["ledger.json"], backend)
     extensions = extensions_of(root)
     listed = json.dumps({item.name: {"ask": item.ask} for item in extensions})
     return _models(listed, tuple(item.text for item in extensions))
+
+
+def snapshot_models(manifest, backend):
+    listed = manifest["extensions"]
+    definitions = backend.extension_definitions() if listed else {}
+    return _models(
+        json.dumps(listed),
+        tuple(
+            definitions[f"{'@' if name == 'fuel' else ''}extensions/{name}.json"]
+            for name in listed
+        ),
+    )
 
 
 def canonical_model(path: Path, root: Path | None = None):

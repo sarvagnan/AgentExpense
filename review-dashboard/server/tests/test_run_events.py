@@ -3,11 +3,10 @@ import json
 import time
 
 from run_events import MAX_ARGUMENTS, MAX_EVENTS, MAX_SNIPPET, RunEvents, read_events
-from support import Fixture, format2_only
+from support import Fixture
 
 
 class RunEventTests(Fixture):
-    @format2_only("r2-add")
     def test_cursor_reads_in_order_before_the_fake_run_finishes(self):
         answer = dict(
             status="question",
@@ -102,7 +101,6 @@ class RunEventTests(Fixture):
             ["start"],
         )
 
-    @format2_only("r2-add")
     def test_provider_errors_and_exits_keep_diagnostics_out_of_events(self):
         self.set_answers(
             dict(

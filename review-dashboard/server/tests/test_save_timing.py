@@ -213,7 +213,7 @@ commit.commit(Path(sys.argv[1]),'Crash before startup',actor='user')
             )
         self.assertIn("Change ledger name", self.last_change())
 
-    @format2_only("r2-add")
+    @format2_only("format2-transaction")
     def test_agent_add_logs_pickup_agent_and_prepare(self):
         from store import dump, read_json
 

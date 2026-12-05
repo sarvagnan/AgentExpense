@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { holdWrite } from "./immediate-actions.mjs";
-async function sample(page, button, held, selector) {
+export async function sample(page, button, held, selector) {
   await page.evaluate((selector) => {
     window.__immediate = {};
     document.addEventListener(

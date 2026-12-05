@@ -48,7 +48,7 @@ from recurring import (
 import format1
 from audit import records, append, event, audit_path
 from ledger_lock import ledger_lock
-from ledger_manifest import read_manifest
+from ledger_manifest import activated, read_manifest
 
 
 def digest(value):
@@ -655,10 +655,11 @@ def statement_effects(
     return changes
 
 
-def wire_proposal(rule, day, filenames, root, body):
+def wire_proposal(rule, day, filenames, root, body, *, accounts=None):
     """Full balanced rule postings -> the existing agent-neutral checked wire shape."""
     postings = deepcopy(rule["postings"])
-    accounts = load(root)[root / "data/accounts.json"]["accounts"]
+    if accounts is None:
+        accounts = load(root)[root / "data/accounts.json"]["accounts"]
     payer = paying(rule, accounts)
     if "account" in body or not payer:
         selected = body.get("account")
@@ -836,7 +837,14 @@ def queue_usual(settings, drafts, draft, body, *, attachments=None):
     policy(settings)
     tx = Transaction(settings, drafts, draft)
     stamp = tx.preview_stamp()
-    documents = load(settings.ledger)
+    root = settings.ledger
+    if activated(root):
+        from read_cache import committed_inputs
+
+        _, documents, lines, *_ = committed_inputs(root, audit=True)
+    else:
+        documents = load(root)
+        lines = None
     rules = documents[settings.ledger / "data/forecast.json"]
     rule = next((r for r in rules if r["id"] == body.get("rule_id")), None)
     if not rule or not active(rule) or rule["id"] in draft.get("declined_rules", []):
@@ -858,7 +866,7 @@ def queue_usual(settings, drafts, draft, body, *, attachments=None):
         raise ValueError("Choose a calendar payment date")
     effective = deepcopy(body)
     check = None
-    ignored = ignored_entries(records(settings.ledger))
+    ignored = ignored_entries(records(root) if lines is None else lines)
     actual = [e for e in entries(documents) if e["id"] not in ignored]
     accounts = documents[settings.ledger / "data/accounts.json"]["accounts"]
     with read_only_pass():
@@ -885,6 +893,7 @@ def queue_usual(settings, drafts, draft, body, *, attachments=None):
         [safe_name(f["original_name"].rsplit(".", 1)[0]) for f in draft["files"]],
         settings.ledger,
         effective,
+        accounts=accounts,
     )
     if check:
         proposal["doubts"].append(amount_doubt(check))

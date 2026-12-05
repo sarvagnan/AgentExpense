@@ -170,7 +170,6 @@ class ConfirmedBalanceTests(Fixture):
         Worker(self.settings, drafts).flush_audits()
         self.assertEqual(records(self.ledger)[-1]["refusal"], refused["refusal"])
 
-    @format2_only("r2-add")
     def test_agent_refusal_has_one_run_no_retry_no_pause_and_audited_reason(self):
         paid, close, proposal = self.seed()
         proposal["attachment-names"] = []
@@ -200,9 +199,8 @@ class ConfirmedBalanceTests(Fixture):
             )
             self.assertEqual(answer.json()["state"], "question")
         Worker(self.settings, drafts).flush_audits()
-        self.assertEqual(records(self.ledger)[-1]["refusal"], failed["refusal"])
+        self.assertEqual(records(self.view)[-1]["refusal"], failed["refusal"])
 
-    @format2_only("r2-add")
     def test_api_usual_reason_and_edit_recovery(self):
         paid, close, proposal = self.seed()
         rule = store_rule(

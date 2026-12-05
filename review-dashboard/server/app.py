@@ -58,7 +58,7 @@ from ledger_manifest import (
     read_manifest,
     sqlite_identity,
 )
-from worker import Worker
+from worker import Worker, draft_kind
 from transactions import BalanceRefusal, ledger_lock
 from ledger_lock import (
     LedgerLockTimeout,
@@ -279,7 +279,13 @@ FORMAT3_ROUTES = {
     "/api/setup/about": "first-run",
     "/api/setup/accounts": "first-run",
     "/api/setup/opening": "first-run",
+    "/api/drafts": "add",
 }
+FORMAT3_DRAFT_ROUTE = re.compile(
+    r"/api/drafts/([a-f0-9]{32})(?:/(save|hand-add|usual|continue|interpret|answer|"
+    r"unsent-answer|currency|approve-accounts|claim|hand-form|release|resolve-refusal|retry|"
+    r"files(?:/[^/]+)?|uploads/[^/]+))?"
+)
 FORMAT3_READS = frozenset(
     {
         "/api/data-refresh",
@@ -856,11 +862,30 @@ def create_app(
             retention_route = re.fullmatch(
                 r"/api/retention/operations/[a-f0-9]{32}", endpoint
             )
+            action = FORMAT3_ROUTES.get(endpoint)
+            if draft_route := FORMAT3_DRAFT_ROUTE.fullmatch(endpoint):
+                identity, suffix = draft_route.groups()
+                if suffix or request.method == "PATCH":
+                    action = (
+                        suffix if suffix in ("hand-add", "usual", "continue") else "add"
+                    )
+                    try:
+                        item = await run_in_threadpool(
+                            drafts.get,
+                            identity,
+                            include_discarded=True,
+                            release_expired_claim=False,
+                        )
+                    except FileNotFoundError:
+                        pass
+                    else:
+                        if not supported(draft_kind(item), True):
+                            action = None
             # `fixture_control` is set only by the disposable browser-test host, for its own controls.
             if not (
                 endpoint in FORMAT3_READS
                 or retention_route
-                or supported(FORMAT3_ROUTES.get(endpoint), True)
+                or supported(action, True)
                 or request.scope.get("fixture_control")
             ):
                 return JSONResponse({"detail": NEEDS_WRITER}, status_code=409)
@@ -2229,10 +2254,20 @@ def create_app(
                 draft = get(identity)
                 if draft.get("intake_result"):
                     return draft["intake_result"]
+                if (
+                    active_sqlite
+                    and "intake_receipts" in draft
+                    and draft["state"] != "editing"
+                ):
+                    return dict(blocked=False, statements=[], drafts=[public(draft)])
                 require(draft, "editing")
                 previews = interpret(
                     settings, drafts, draft, body.get("choices"), body.get("passwords")
                 )
+                if active_sqlite and any(
+                    f["kind"] == "statement" for f in previews["files"]
+                ):
+                    raise HTTPException(409, NEEDS_WRITER)
                 blocked = [
                     f
                     for f in previews["files"]
@@ -2423,6 +2458,8 @@ def create_app(
     def save(identity: str, body: SaveTime | None = None):
         with drafts.mutex:
             draft = get(identity)
+            if active_sqlite and draft["state"] in ("queued", "working", "added"):
+                return public(draft)
             require(draft, "editing")
             if any(
                 f.get("extension") in (".csv", ".xlsx", ".xls") for f in draft["files"]
@@ -2787,6 +2824,8 @@ def create_app(
         with drafts.mutex:
             draft = get(identity)
             if draft.get("receipt_reading", {}).get("state") == "failed":
+                if active_sqlite:
+                    raise HTTPException(409, NEEDS_WRITER)
                 draft["receipt_reading"].update(
                     state="queued",
                     queued_at=now(),

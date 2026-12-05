@@ -4,6 +4,7 @@ from copy import deepcopy
 from agent import now
 from transactions import Transaction, BalanceRefusal, safe_name
 from proposal_consent import proposal_hash
+from store import activated
 
 
 def prefill(settings, draft):
@@ -22,12 +23,18 @@ def prefill(settings, draft):
         return proposal
     fields = (draft.get("pieces") or {}).get("fields", {})
     value = lambda key: fields.get(key, {}).get("value", "")
-    currency = (
-        value("currency")
-        or __import__("ledger_manifest").read_manifest(settings.ledger)[
-            "defaultCurrency"
-        ]
-    )
+    currency = value("currency")
+    if not currency:
+        from ledger_manifest import read_manifest
+        from read_cache import committed_inputs
+
+        root = settings.ledger
+        manifest = (
+            committed_inputs(root, ["ledger.json"])[1][root / "ledger.json"]
+            if activated(root)
+            else read_manifest(root)
+        )
+        currency = manifest["defaultCurrency"]
     amount = value("amount") or ""
     from answers import to_form
 
@@ -83,7 +90,12 @@ def preview(settings, drafts, draft, form, *, submit=False):
         and cached
         and cached[0] == (stamp, proposal_hash(form), True, draft["files"])
     ):
-        documents = load(settings.ledger)
+        if activated(settings.ledger):
+            from read_cache import committed_inputs
+
+            documents = committed_inputs(settings.ledger)[1]
+        else:
+            documents = load(settings.ledger)
         existing = documents[settings.ledger / "data/accounts.json"]["accounts"]
         if (
             isinstance(form.get("entry"), dict)

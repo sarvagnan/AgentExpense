@@ -35,7 +35,7 @@ class LookupTools:
 
     @classmethod
     def for_settings(
-        cls, settings, *, grant=None, work=None, probe=False, prepared=None
+        cls, settings, *, grant=None, work=None, probe=False, prepared=None, view=None
     ):
         from lookups import LookupStore
         from ledger_manifest import old_ledger_path
@@ -43,18 +43,18 @@ class LookupTools:
         old = old_ledger_path(
             settings.ledger,
             fallback=settings.old_ledger,
-            manifest_root=Path(grant.snapshot) if grant else None,
+            manifest_root=Path(grant.snapshot) if grant else view,
         )
         # Preserve the approved Add command. Review needs the server interpreter.
         command = (
             "python3",
             str(Path(__file__).resolve().parents[1] / "lookup_server.py"),
             "--ledger",
-            str(settings.ledger),
+            str(view or settings.ledger),
             *(["--old-ledger", str(old)] if old else []),
         )
         if settings.role != "review":
-            store = LookupStore(settings.ledger, old)
+            store = LookupStore(view or settings.ledger, old)
             return cls(command, tuple(store.definitions()), store.call)
         from review_lookup import ReviewLookup, probe_grant
 

@@ -25,6 +25,7 @@ import save_timing
 sys.path.insert(0, str(APPLICATION / "scripts/ledger"))
 from confirmed_balances import BalanceRefusal
 from store import (
+    activated,
     commodities as declared_symbols,
     copy_settings,
     dump,
@@ -178,9 +179,8 @@ def to_store(answer, root, file_count, *, documents=None):
             for p in a["postings"]
         ],
     )
-    declared = (load(root) if documents is None else documents)[
-        root / "data/accounts.json"
-    ]
+    documents = load(root) if documents is None else documents
+    declared = documents[root / "data/accounts.json"]
     existing = set(declared["accounts"])
     new = sorted(set(answer["new-accounts"]) - existing)
     for account in new:
@@ -219,7 +219,9 @@ def to_store(answer, root, file_count, *, documents=None):
                 if explicit
                 else next(iter(currencies))
                 if len(currencies) == 1
-                else read_manifest(root)["defaultCurrency"],
+                else (documents.get(root / "ledger.json") or read_manifest(root))[
+                    "defaultCurrency"
+                ],
             }
         accounts[account] = metadata
     points = points_codes(accounts)
@@ -320,7 +322,10 @@ def check(entry, declarations, root, *, documents=None):
     )
     rows.insert(index, candidate)
     try:
-        check_documents(documents, root, candidate=candidate)
+        if manifest := documents.get(root / "ledger.json"):
+            check_documents(documents, root, candidate=candidate, manifest=manifest)
+        else:
+            check_documents(documents, root, candidate=candidate)
     except BalanceRefusal:
         raise
     except (ValueError, TypeError, KeyError) as exc:
@@ -845,6 +850,10 @@ class Transaction:
     def preview_stamp(self):
         from store import file_signature, store_signature
 
+        if activated(self.root):
+            from format3_store import revision
+
+            return revision(self.root)
         prices = self.root / "data/prices/mutual-funds.prices"
         try:
             return (
@@ -926,7 +935,13 @@ class Transaction:
             raise ProposalError(str(exc), field=exc.field) from None
         if checked["status"] != "ready" or not checked["entry"]:
             raise ProposalError("A complete ready entry is required")
-        documents = load(self.root) if documents is None else documents
+        if documents is None:
+            if activated(self.root):
+                from read_cache import committed_inputs
+
+                documents = committed_inputs(self.root)[1]
+            else:
+                documents = load(self.root)
         entry, declarations, new = to_store(
             checked, self.root, len(self.draft["files"]), documents=documents
         )
@@ -1016,12 +1031,12 @@ class Transaction:
             self.rollback(journal)
             raise
 
-    def apply(self, answer, lock_fd, *, person=None, prepared=None):
+    def apply(self, answer, lock_fd, *, person=None, prepared=None, session=None):
         if self.draft.get("correction"):
             raise ValueError(
                 "Save this form through the correction service to keep the entry identity"
             )
-        if self.inputs is None and not self.clean():
+        if session is None and self.inputs is None and not self.clean():
             raise LedgerBusy("Waiting for a clean ledger before adding this entry")
         from rules_service import policy
 
@@ -1068,7 +1083,7 @@ class Transaction:
             or consent["proposal_hash"] != prepared["proposal_hash"]
             or set(required) - set(consent["accounts"])
         ):
-            if not usual:
+            if not usual and session is None:
                 try:
                     # Consent is checked before evidence or rule effects are prepared.
                     plan_save(
@@ -1102,7 +1117,12 @@ class Transaction:
         from outcomes import draft_event
         from audit import records
 
-        audit_lines = records(self.root)
+        if session:
+            from read_cache import committed_inputs
+
+            audit_lines = committed_inputs(self.root, paths=[], audit=True)[2]
+        else:
+            audit_lines = records(self.root)
         audit_record = draft_event(self.draft, "added")
         from rules_commands import core_enabled
         from rules_service import addition_effects
@@ -1184,6 +1204,28 @@ class Transaction:
             }
 
         # A wheel built before the rule planner still supports the W1 saves.
+        if session:
+            from add_edit_commands import relative_documents
+
+            with session.stage(
+                self.draft["id"], copies, self.file_upload, self.check_inputs
+            ) as staged:
+                copies = staged
+                try:
+                    planned = session.plan(
+                        "add_edit",
+                        {"add": command},
+                        lambda: dict(
+                            versions=session.versions("ledger"),
+                            documents=relative_documents(self.root, plan_documents()),
+                            add_edit=state(),
+                        ),
+                        context,
+                        key=self.draft["id"],
+                    )
+                except WriteRefusal as refusal:
+                    raise ProposalError(str(refusal)) from None
+                return planned()
         if not usual or rust_rules:
             try:
                 planned = plan_save(
