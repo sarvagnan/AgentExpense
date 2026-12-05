@@ -83,7 +83,9 @@ def json_reason(message):
 def hledger_reason(stderr):
     """The reason an hledger failure names, from its own wording."""
     for text, reason in (
-        ("Automatic commodity conversion is not enabled", "implicit-conversion"),
+        # hledger 1.x says conversion "is not enabled"; 2.0 says it "is disabled by strict mode".
+        # Both name a multi-commodity transaction, as second_check.py matches.
+        ("multi-commodity transaction is unbalanced", "implicit-conversion"),
         ("transaction is unbalanced", "unbalanced"),
         ("Balance assertion failed", "assertion"),
         ("Strict account checking", "account"),

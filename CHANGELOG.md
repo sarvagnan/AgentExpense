@@ -21,6 +21,7 @@ that fails and keep its output.
 - Dashboard saves acknowledge the action immediately. Settings, Trash, Review and unpaid bills show their committed result while the viewing data refreshes.
 - The dashboard reads queued save results as soon as the worker finishes, with polling available during connection interruptions.
 - A save that has to wait shows "Waiting for the ledger" and then "Writing". The same progress request tells the page when refreshed views are published, replacing the 250 ms readiness checks.
+- With hledger 2.0, the Ledger check item again says how much an unbalanced entry is off by, and the strict-check agreement tests accept its wording.
 
 ### Upgrade notes
 

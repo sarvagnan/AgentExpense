@@ -163,7 +163,7 @@ def finding(output: str, journal_text: str = "", journal: str | None = None) -> 
             summary="An entry has amounts in different currencies and no cost that converts one into the other, so it doesn’t balance.",
         )
     elif re.search(r"transaction is unbalanced", text):
-        residue = re.search(r"sum should be 0 but is: (.+)", text)
+        residue = re.search(r"sum should be 0 but is:? (.+)", text)
         value.update(
             kind="unbalanced",
             title=TITLES["unbalanced"],
