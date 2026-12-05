@@ -9,7 +9,8 @@ a ledger operation. The checker's condition must never wait for either mutex.
 """
 
 from collections import Counter
-from contextlib import contextmanager
+from collections.abc import Callable
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 import fcntl
 import os
@@ -21,6 +22,9 @@ LOCK_FD_ENV = "EXPENSES_LEDGER_LOCK_FD"
 REQUEST_LOCK_WAIT = 3
 request_deadline: ContextVar[float | None] = ContextVar(
     "ledger_request_deadline", default=None
+)
+lock_progress: ContextVar[Callable[[str], None] | None] = ContextVar(
+    "ledger_lock_progress", default=None
 )
 _local_holders = Counter()
 _holders_mutex = Lock()
@@ -56,17 +60,31 @@ def acquire_flock(fd, mode, *, blocking=True):
     if not blocking:
         return fcntl.flock(fd, mode | fcntl.LOCK_NB)
     observer = wait_observer
+    progress = lock_progress.get() if mode == fcntl.LOCK_EX else None
+    waited = False
     started = time.perf_counter() if observer is not None else 0
     try:
-        if request_deadline.get() is None:
+        if request_deadline.get() is None and progress is None:
             return fcntl.flock(fd, mode)
         while True:
             try:
-                return fcntl.flock(fd, mode | fcntl.LOCK_NB)
+                fcntl.flock(fd, mode | fcntl.LOCK_NB)
+                break
             except BlockingIOError:
-                if not (remaining := remaining_wait()):
+                if progress and not waited:
+                    with suppress(Exception):
+                        progress("Waiting for the ledger")
+                    waited = True
+                remaining = remaining_wait()
+                if remaining is None:
+                    fcntl.flock(fd, mode)
+                    break
+                if not remaining:
                     raise LedgerLockTimeout from None
                 time.sleep(min(0.05, remaining))
+        if progress and waited:
+            with suppress(Exception):
+                progress("Writing")
     finally:
         if observer is not None:
             observer(time.perf_counter() - started)

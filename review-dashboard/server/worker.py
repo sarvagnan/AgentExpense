@@ -1,5 +1,6 @@
 """One durable FIFO worker per ledger, independent of HTTP request lifetimes."""
 
+from contextlib import suppress
 import fcntl
 import logging
 from pathlib import Path
@@ -29,12 +30,14 @@ from ledger_lock import (
     LedgerLockTimeout,
     REQUEST_LOCK_WAIT,
     ledger_contended,
+    lock_progress,
     remaining_wait,
     request_deadline,
 )
 from ledger_writer import supported
 import route_timing
 import save_timing
+from save_progress import observe_lock
 
 
 # FileNotFoundError passes through too: endpoints answer a missing item with their own 404 or 409.
@@ -141,6 +144,7 @@ class Worker:
             if self.stop_event.is_set():
                 raise ValueError("The server is stopping; retry this action")
             self.calls.append(job)
+            job["progress"] = lock_progress.get()
         self.wake.set()
         wait = remaining_wait()
         contended_once = False
@@ -152,6 +156,10 @@ class Worker:
                 if contended and contended_once:
                     self.calls.remove(job)
                     raise LedgerLockTimeout
+                if (notify := job["progress"]) and not job.get("waiting"):
+                    job["waiting"] = True
+                    with suppress(Exception):
+                        notify("Waiting for the earlier action.")
             contended_once = contended
             wait = 1 if contended else REQUEST_LOCK_WAIT
         done.wait()  # A picked-up operation reports its checked result.
@@ -503,7 +511,11 @@ class Worker:
                     time.monotonic() + REQUEST_LOCK_WAIT if job["request"] else None
                 )
                 route_token = route_timing.current.set(job["route_timing"])
+                progress_token = lock_progress.set(job["progress"])
                 try:
+                    if job.get("waiting") and (notify := lock_progress.get()):
+                        with suppress(Exception):
+                            notify("Saving…")
                     while not self.stop_event.is_set():
                         try:
                             with save_timing.operation(
@@ -529,6 +541,7 @@ class Worker:
                 except Exception as exc:
                     job["error"] = exc
                 finally:
+                    lock_progress.reset(progress_token)
                     route_timing.current.reset(route_token)
                     request_deadline.reset(token)
                     job["done"].set()
@@ -564,8 +577,12 @@ class Worker:
                 continue
             try:
                 kind = draft_kind(draft)
-                with save_timing.operation(
-                    kind, queued_at=draft.get("queued_at"), queue=timing
+                target = f"drafts/{draft['id']}@{draft.get('save_attempt') or draft['queued_at']}"
+                with (
+                    observe_lock(self.drafts.save_progress, target),
+                    save_timing.operation(
+                        kind, queued_at=draft.get("queued_at"), queue=timing
+                    ),
                 ):
                     self.process(draft)
             except Exception as exc:

@@ -42,7 +42,6 @@ from starlette.middleware.gzip import GZipMiddleware, GZipResponder, IdentityRes
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 import pypdfium2 as pdfium
 import route_timing
-from save_progress import SaveProgress
 
 from agent import now
 from draft_time import client_context
@@ -69,6 +68,7 @@ from ledger_lock import (
     request_deadline,
 )
 from ledger_writer import NEEDS_WRITER, supported
+from save_progress import SaveProgress, observe_lock
 from statements import Statements
 
 
@@ -370,8 +370,6 @@ def create_app(
     retention = Retention(settings, drafts, agent_clock)
     worker.retention = retention
     statements = Statements(settings)
-    progress = SaveProgress(drafts, statements)
-    drafts.save_progress = statements.save_progress = progress
     retention.statements = statements
     worker.statements = statements
     if agent_clock:
@@ -409,6 +407,9 @@ def create_app(
     from store import load, read_json, settings_paths, store_paths
 
     saves, data_refresh = SaveService(settings), DataRefresh(settings)
+    progress = SaveProgress(drafts, statements, data_refresh.status)
+    drafts.save_progress = statements.save_progress = progress
+    data_refresh.on_publication = lambda: progress.notify("data")
     rules_cache = ReadCache(settings.ledger, signature=ledger_signature)
     review_cache = ReadCache(
         settings.ledger,
@@ -580,6 +581,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app):
+        progress.loop = asyncio.get_running_loop()
         nonlocal closing
         from corrections import recover_pending
 
@@ -891,11 +893,16 @@ def create_app(
                         status_code=409,
                     )
                 return await ledger_busy(request, None)
-        token = request_deadline.set(deadline)
+        key = request.headers.get("x-save-attempt", "")
+        target = (
+            "write/" + key
+            if not reading and re.fullmatch(r"[a-f0-9]{32}", key)
+            else None
+        )
         try:
-            return await call_next(request)
+            with request_deadline.set(deadline), observe_lock(progress, target):
+                return await call_next(request)
         finally:
-            request_deadline.reset(token)
             api_slots.release()
 
     def get(identity, **kwargs):

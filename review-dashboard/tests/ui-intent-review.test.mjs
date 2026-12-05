@@ -394,6 +394,7 @@ test("Rule version refusals are final while uncertain writes retry the exact req
         Error,
         TypeError,
         fetch: async (url, options) => {
+          if (url.includes("/api/save-progress?")) return Response.json({}, { status: 404 });
           sent.push({ url, body: options.body });
           if (sent.length > 1) return Response.json({});
           if (final) return Response.json({ detail: failure }, { status: 409 });

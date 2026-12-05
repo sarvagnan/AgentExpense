@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
-import { forward, hold, withoutValidator } from "./held.mjs";
+import { forward, withoutValidator } from "./held.mjs";
+import { holdViewPublication } from "./view-timing.mjs";
 
 // Step 6g: one-line account rows, group headings that open a group view, the transfers
 // switch, mixed currencies, the phone picker, history and a data reload held open.
@@ -476,58 +477,24 @@ export async function runAccountGroups({
 
     // 7. A data reload landing while a group view is open keeps the view, its period and the switch.
     await go("account-summary/?account=Banks");
-    const drafts = base + "api/drafts?include_added=true&include_review=true",
-      failures = [];
-    const reload = await hold(page, "**/dashboard.json.gz", {
-      transform: (body) => {
-        const next = JSON.parse(gunzipSync(body));
+    const name = data.meta.ledger.name + " reloaded";
+    const reload = await holdViewPublication(
+      { page, control, refresh },
+      (next) => {
+        assert.equal(next.meta.ledger.name, name, "The held generation includes the foreign save");
         next.transactions.find((t) => t.description === "Rowan Card payment").description =
           "Rowan Card payment, reloaded";
-        return gzipSync(JSON.stringify(next));
       },
-    });
-    let added = false;
-    const forwarded = forward(
-      page,
-      async (response, route) => {
-        const value = await response.json();
-        return route.fulfill({
-          response,
-          headers: withoutValidator(response.headers()),
-          json: {
-            ...value,
-            drafts: [
-              {
-                id: "6".repeat(32),
-                state: "added",
-                text: "Rowan timing",
-                pieces: null,
-                created_at: new Date().toISOString(),
-                saved_at: null,
-                queued_at: null,
-                files: [],
-                runs: [],
-                questions: [],
-                error: null,
-                waiting: null,
-                result: { outcome: "added", entry_id: "6".repeat(16) },
-              },
-              ...value.drafts,
-            ],
-          },
+      async () => {
+        const response = await fetch(base + "api/settings/name", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name }),
         });
+        assert.ok(response.ok, await response.clone().text());
       },
-      { failures, fetch: (request) => ({ headers: withoutValidator(request.headers()) }) },
     );
-    const addition = (route) => {
-      if (added) return route.fallback();
-      added = true;
-      return forwarded(route);
-    };
-    await page.route(drafts, addition);
     try {
-      await refresh();
-      await reload.ready;
       const switchControl = view.getByRole("switch", { name: "Show transfers between Banks" });
       await view.getByLabel("Period").selectOption("all");
       await switchControl.check();
@@ -548,10 +515,8 @@ export async function runAccountGroups({
         );
       assert.match(page.url(), /period=all/);
       assert.match(page.url(), /transfers=shown/);
-      assert.deepEqual(failures, [], "The forwarded Queue read reached the server");
     } finally {
       await reload.release();
-      await page.unroute(drafts, addition);
     }
     record(
       "6g timing: a held data reload keeps the group view, its period and the transfers switch",

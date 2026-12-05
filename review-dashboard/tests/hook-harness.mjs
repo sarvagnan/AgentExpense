@@ -119,6 +119,7 @@ export function hookHarness(file, dependencies = {}, globals = {}) {
   vm.runInNewContext(source, {
     exports,
     AbortController,
+    Headers,
     DOMException,
     Event,
     CustomEvent,

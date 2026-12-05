@@ -40,9 +40,9 @@ function State({
             : item.state === "queued"
               ? "Accepted. Waiting for the earlier action."
               : item.state === "saving"
-                ? item.method === "DELETE"
-                  ? "Accepted. Moving to Trash…"
-                  : "Accepted. Saving…"
+                ? "Accepted. " +
+                  ((item.stage === "Writing" ? "Writing…" : item.stage) ||
+                    (item.method === "DELETE" ? "Moving to Trash…" : "Saving…"))
                 : item.state === "waiting"
                   ? "Still in Queue. Waiting for the result…"
                   : item.reason}

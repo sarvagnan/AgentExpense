@@ -252,6 +252,8 @@ becomes “Still in Queue” and fallback polling slows to once a second. This i
 not a failure and does not authorize another write. A refusal keeps its reason
 and recovery controls; an impossible replay does not offer Retry. A successful
 financial commit with stale views remains saved while data publication catches up.
+The same request carries lock waits, acquisitions and view publication or failure.
+During an interruption, the dashboard checks readiness on its usual timer.
 
 Statement busy state and late replies belong to their session: another statement stays usable while Apply waits. A confirmed Apply removes its own row from the held Queue snapshot immediately; a pending list refresh or newer detail focus cannot keep it in Needs you. Unrelated background rows still wait for interaction to end. A cancellation mark survives a lost Cancel response until the Apply job ends; cancellation is announced once. Confirmation remains known when another statement was shown, even if no announcement was made there. An already-filed refusal directs the person to the stored reconciliation in statement history.
 

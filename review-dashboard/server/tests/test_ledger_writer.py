@@ -25,7 +25,7 @@ from fastapi.testclient import TestClient
 from support import Fixture, entry, ledger_files, posting
 from app import create_app
 from audit import stamp
-from ledger_lock import LedgerBusy
+from ledger_lock import LedgerBusy, lock_progress
 from ledger_writer import (
     ACTIONS,
     LedgerWriter,
@@ -565,9 +565,12 @@ with sqlite3.connect(sys.argv[1]) as db:
         threading.Timer(0.4, release.set).start()
         self.file_evidence("0000000000000a02", "2026-10-30", "second.txt")
         started = time.monotonic()
-        self.checkpoint("File a copy while an export holds the evidence guard")
+        stages = []
+        with lock_progress.set(stages.append):
+            self.checkpoint("File a copy while an export holds the evidence guard")
         waited = time.monotonic() - started
         exporter.join(20)
+        self.assertEqual(stages, ["Waiting for the ledger", "Writing"])
         self.assertGreater(waited, 0.3)
         self.assertLess(waited, 9)
         self.assertTrue((self.view / "Bills/2026-10-30/second.txt").is_file())

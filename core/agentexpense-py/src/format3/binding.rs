@@ -114,6 +114,13 @@ impl Compatibility for Host {
             Ok(())
         })
     }
+
+    fn write_progress(&self, stage: &str) {
+        Python::with_gil(|py| {
+            let callbacks = self.callbacks.bind(py);
+            let _ = callbacks.call_method1("write_progress", (stage,));
+        });
+    }
 }
 
 fn store_error(error: agentexpense_store::sqlite::format3::Error) -> PyErr {

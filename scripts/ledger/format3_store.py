@@ -11,6 +11,7 @@ import shutil
 
 from ledger_manifest import ACTIVATION, SQLITE_DATABASE, read_manifest, sqlite_identity
 from ledger_lock import acquire_flock, LedgerLockTimeout
+from ledger_writer import evidence_progress
 from project_paths import APPLICATION_ROOT
 
 
@@ -18,6 +19,8 @@ GENERATION = re.compile(r"[0-9a-f-]{36}-[0-9]{20}")
 
 
 class Compatibility:
+    write_progress = staticmethod(evidence_progress)
+
     @staticmethod
     def forecast(rule):
         from generate_ledger import forecast_templates, period

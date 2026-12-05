@@ -143,10 +143,48 @@ export async function runImmediateActions({
   const track = (req) => {
     if (req.method() === "POST" && req.url().endsWith("/api/settings/name")) posted++;
   };
+  const progressPattern = "**/api/save-progress?**";
+  let showWaiting, showWriting;
+  const waitStage = new Promise((resolve) => (showWaiting = resolve)),
+    writeStage = new Promise((resolve) => (showWriting = resolve));
+  const progress = (route) => {
+    const query = new URL(route.request().url()).searchParams,
+      key = query.getAll("target").find((target) => target.startsWith("write/")),
+      cursor = query.get("cursor");
+    if (!key || cursor === "fixture-lock.2") return route.fallback();
+    return guard(route, async () => {
+      const writing = cursor === "fixture-lock.1";
+      await (writing ? writeStage : waitStage);
+      await route.fulfill({
+        json: {
+          cursor: writing ? "fixture-lock.2" : "fixture-lock.1",
+          ready: [],
+          stages: { [key]: writing ? "Writing" : "Waiting for the ledger" },
+        },
+      });
+    });
+  };
+  await page.route(progressPattern, progress);
   page.on("request", track);
   try {
-    await dialog.getByRole("button", { name: "Save changes", exact: true }).click();
+    const saveButton = dialog.locator(".dialog-footer button.primary[type=submit]"),
+      feedback = dialog.locator(".action-feedback"),
+      controls = [name, saveButton, feedback];
+    await expect(saveButton).toHaveText("Save changes");
+    await saveButton.click();
     await held.ready;
+    await expect(feedback).toContainText("Accepted.");
+    await expect(saveButton).toHaveText("Saving…");
+    await expect(saveButton).toBeDisabled();
+    const accepted = await coordinates(controls);
+    showWaiting();
+    await expect(feedback).toContainText("Waiting for the ledger");
+    still(accepted, await coordinates(controls));
+    showWriting();
+    await expect(feedback).toContainText("Writing");
+    still(accepted, await coordinates(controls));
+    record("Settings save progress keeps the input, submit button and feedback in place");
+    await page.unroute(progressPattern, progress);
     await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
     await words.fill("Second expense while a direct save waits");
     const continueButton = page.locator(".add-savebar button");
@@ -175,6 +213,9 @@ export async function runImmediateActions({
       "immediate FIFO: leave pending Settings, type, reopen and start another save; no overtaking, late close or input loss",
     );
   } finally {
+    showWaiting();
+    showWriting();
+    await page.unroute(progressPattern, progress);
     page.off("request", track);
     await held.release();
   }

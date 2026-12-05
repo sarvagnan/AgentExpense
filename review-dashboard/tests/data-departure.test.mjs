@@ -15,6 +15,7 @@ test("Data reads use keepalive and a retired document never decodes a late respo
       "../scripts/account-metadata.mjs": { setCurrentAccounts() {} },
       "./formatting": { setMoneySettings() {} },
       "./date-time": { setDateLocale() {} },
+      "./live/api": { waitForDataProgress: async () => undefined },
     },
     {
       Response,

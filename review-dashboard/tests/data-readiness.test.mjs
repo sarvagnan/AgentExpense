@@ -20,7 +20,10 @@ let timerId = 0,
   hold = null,
   reads = 0,
   failStatus = false,
-  statusHold = null;
+  statusHold = null,
+  progressHold = null,
+  statusReads = 0,
+  progressStarts = 0;
 const fileUrls = [];
 const value = (name) =>
   name === "dashboard"
@@ -50,9 +53,17 @@ vm.runInNewContext(source, {
         ? { setCurrentAccounts() {} }
         : name.includes("formatting")
           ? { setMoneySettings() {} }
-          : { setDateLocale() {} },
+          : name.includes("live/api")
+            ? {
+                waitForDataProgress: async () => {
+                  progressStarts++;
+                  return progressHold;
+                },
+              }
+            : { setDateLocale() {} },
   fetch: async (url) => {
     if (url.endsWith("data-status")) {
+      statusReads++;
       if (failStatus) throw new TypeError("fixture connection failure");
       const captured = status;
       if (statusHold) await statusHold;
@@ -146,6 +157,7 @@ assert.equal(exports.dashboard.meta.ledger.name, "New fixture");
 assert.equal(exports.dataStatus.data_stale, false);
 assert.equal(timers.size, 0);
 exports.observeDataStatus({ ...status, version: 6, data_stale: true, updating: true });
+await settle();
 assert.equal(timers.size, 1);
 failStatus = true;
 fire();
@@ -161,6 +173,7 @@ status = { ...status, version: 7, data_stale: true, updating: true };
 exports.observeDataStatus(status);
 let releaseStatus;
 statusHold = new Promise((resolve) => (releaseStatus = resolve));
+await settle();
 fire();
 await settle();
 assert.equal(pollTimers().length, 0, "A held readiness read never overlaps another poll");
@@ -175,6 +188,7 @@ assert.equal(timers.size, 1, "A superseded read still schedules the next readine
 // while a restarted server's replacement files are still held open.
 status = { ...status, version: 9, data_stale: false, updating: false };
 statusHold = new Promise((resolve) => (releaseStatus = resolve));
+await settle();
 fire();
 await settle();
 statusHold = null;
@@ -207,9 +221,13 @@ await settle();
 assert.equal(exports.dataStatus.data_stale, false);
 assert.equal(exports.dataStatus.generation, "restart-views");
 const beforeSave = exports.dashboard;
+const publishedStatus = status;
+status = { ...status, generation: "pre-receipt-read" };
 hold = new Promise((resolve) => (release = resolve));
 const oldSnapshot = exports.reloadData();
 await settle();
+assert.ok(fileUrls.at(-1).includes("/pre-receipt-read/"));
+status = publishedStatus;
 const beforeSaveHealth = exports.savedViewRevision();
 let failSavedRead;
 statusHold = new Promise((_, reject) => (failSavedRead = reject));
@@ -222,7 +240,7 @@ assert.equal(
 );
 assert.equal(exports.dashboard, beforeSave);
 exports.observeDataStatus({ ...status, generation: "before-save-health" }, true, beforeSaveHealth);
-assert.equal(exports.dataStatus.generation, "restart-views");
+assert.equal(exports.dataStatus.generation, "pre-receipt-read");
 assert.equal(
   exports.dataStatus.data_stale,
   true,
@@ -240,7 +258,9 @@ statusHold = null;
 await settle();
 assert.equal(exports.dashboard, beforeSave, "Refresh failure keeps the last complete view");
 assert.match(exports.dataStatus.refresh_error, /saved views could not load/i);
+const beforeReuse = reads;
 await exports.reloadData();
+assert.equal(reads, beforeReuse, "A ready receipt may reuse the already published generation");
 assert.equal(exports.dataStatus.data_stale, false);
 assert.equal(exports.savedViewsNote, "", "A fresh snapshot retires the save's note");
 statusHold = new Promise((resolve) => (releaseStatus = resolve));
@@ -254,6 +274,7 @@ status = { ...status, version: 2, data_stale: true, updating: true };
 exports.observeDataStatus(status);
 status = { ...status, version: 3, data_stale: false, updating: false };
 statusHold = new Promise((resolve) => (releaseStatus = resolve));
+await settle();
 fire();
 await settle();
 assert.equal(pollTimers().length, 0);
@@ -271,8 +292,54 @@ assert.equal(exports.dataStatus.data_stale, true, "Late status cannot publish af
 fire();
 await settle();
 assert.equal(exports.dataStatus.data_stale, false);
-status = { ...status, version: 4, data_stale: true, updating: true };
+let publish;
+progressHold = new Promise((resolve) => (publish = resolve));
+const pending = { ...status, version: 4, data_stale: true, updating: true };
+const beforeWait = progressStarts;
+exports.observeDataStatus(pending);
+exports.observeDataStatus({ ...pending });
+assert.equal(pollTimers().length, 0, "Healthy progress holds without a readiness timer");
+const beforePublication = statusReads;
+let published = exports.dashboard;
+let publications = 0;
+const unsubscribe = exports.subscribeData(() => {
+  if (published !== exports.dashboard) publications++;
+  published = exports.dashboard;
+});
+hold = new Promise((resolve) => (release = resolve));
+status = { ...status, version: 5, generation: "pushed" };
+publish(status);
+await settle();
+exports.observeDataStatus({ ...status });
+exports.observeDataStatus({ ...status });
+release();
+hold = null;
+await settle();
+unsubscribe();
+assert.deepEqual(
+  [
+    progressStarts - beforeWait,
+    fileUrls.filter((url) => url.includes("/pushed/")).length,
+    publications,
+  ],
+  [1, 2, 1],
+  "Health echoes share the held wait and publish one whole generation",
+);
+assert.equal(
+  statusReads,
+  beforePublication,
+  "A publication fetches the signalled generation directly",
+);
+assert.equal(exports.dataStatus.generation, "pushed");
+assert.equal(exports.dataStatus.data_stale, false);
+status = { ...status, version: 6, data_stale: true, updating: true };
+progressHold = Promise.resolve({ ...status, epoch: "fixture", version: 99, data_stale: false });
 exports.observeDataStatus(status);
+await settle();
+assert.equal(exports.dataStatus.epoch, "restarted", "Progress ignores a retired epoch");
+assert.equal(exports.dataStatus.data_stale, true);
+assert.equal(pollTimers()[0].delay, 250);
+progressHold = null;
 document.hidden = true;
 document.dispatchEvent(new Event("visibilitychange"));
 assert.equal(timers.size, 0);

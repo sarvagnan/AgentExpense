@@ -8,6 +8,7 @@ an unfinished build on its next start.
 
 from __future__ import annotations
 
+from contextlib import suppress
 import json
 import hashlib
 import logging
@@ -122,6 +123,7 @@ class DataRefresh:
         self.build_seconds = None
         self.stale = True
         self.runner = self.build
+        self.on_publication = lambda: None
         self.warm_rules = lambda: None
         self.inputs = {}
         self.provenance = {}
@@ -193,8 +195,14 @@ class DataRefresh:
             handle.flush()
             os.fsync(handle.fileno())
         temporary.replace(self.record)
+        self.changed()
+
+    def changed(self):
         self.version += 1
         self.condition.notify_all()
+        if not self.stale or self.error:
+            with suppress(Exception):
+                self.on_publication()
 
     def status(self):
         with self.condition:
@@ -612,8 +620,7 @@ class DataRefresh:
             self.write()
         except Exception:
             LOG.exception("Dashboard refresh status could not be persisted")
-            self.version += 1
-            self.condition.notify_all()
+            self.changed()
 
     def start_builder(self):
         # Caller owns the condition. Eligibility is specific to the candidate;

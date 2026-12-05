@@ -241,6 +241,75 @@ test("Healthy save progress holds one wait for concurrent accepted saves and rea
   assert.equal(calls.at(-1), "drafts/first");
 });
 
+test("A synchronous save reports only its own stages and keeps the request pending", async () => {
+  const { api } = fixture(),
+    post = deferred(),
+    replies = [];
+  let key;
+  const h = hookHarness(
+    "../app/live/api.ts",
+    { "./direct-writes": api, "../date-time": {} },
+    {
+      fetch: async (url, init) => {
+        if (init.method === "POST") {
+          key = "write/" + init.headers.get("X-Save-Attempt");
+          assert.equal(init.body, '{"name":"Fictional"}');
+          return post.promise;
+        }
+        assert.match(url, /\/save-progress\?/);
+        const hold = deferred();
+        replies.push(hold);
+        return hold.promise;
+      },
+    },
+  );
+  const save = h.exports.request("settings/name", options({ name: "Fictional" }));
+  assert.equal(api.writeSnapshot()[0].state, "queued");
+  await h.advance(1000);
+  assert.match(key, /^write\/[a-f0-9]{32}$/);
+  const reply = async (version, stages) => {
+    replies.shift().resolve(Response.json({ cursor: "fixture." + version, ready: [], stages }));
+    await h.settle();
+  };
+  await reply(0, { ["write/" + "a".repeat(32)]: "Writing" });
+  assert.equal(api.writeSnapshot()[0].stage, undefined);
+  await reply(1, { [key]: "Waiting for the ledger" });
+  assert.equal(api.writeSnapshot()[0].stage, "Waiting for the ledger");
+  await reply(2, { [key]: "Writing" });
+  await reply(1, { [key]: "Waiting for the ledger" });
+  assert.equal(api.writeSnapshot()[0].stage, "Writing");
+  assert.equal(api.writeSnapshot()[0].state, "saving");
+  post.resolve(Response.json({ commit_id: "fictional" }));
+  await save;
+  assert.equal(api.writeSnapshot()[0].state, "saved");
+  h.close();
+});
+
+test("Receipt choice sends an attempt header and returns its receipt result", async () => {
+  const { api } = fixture();
+  const h = hookHarness(
+    "../app/live/api.ts",
+    { "./direct-writes": api, "../date-time": {} },
+    {
+      fetch: async (_url, init) => {
+        if (!init.method) return Response.json({ cursor: "fixture.1", ready: [] });
+        assert.match(init.headers?.get("X-Save-Attempt") ?? "", /^[a-f0-9]{32}$/);
+        assert.equal(init.body, '{"choice":"use","version":"fixture"}');
+        return Response.json({
+          receipt_reading: { state: "done", result: { commit_id: "fixture" } },
+        });
+      },
+    },
+  );
+  const result = await h.exports.request(
+    "drafts/item/receipt-choice",
+    options({ choice: "use", version: "fixture" }),
+  );
+  assert.equal(result.receipt_reading.result.commit_id, "fixture");
+  assert.equal(api.writeSnapshot()[0].state, "saved");
+  h.close();
+});
+
 test("Progress reconnect backs off while result polling keeps an accepted save alive", async () => {
   const { api } = fixture(),
     reconnect = deferred();

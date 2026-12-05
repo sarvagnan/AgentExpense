@@ -76,6 +76,7 @@ pub trait Compatibility {
     fn sha256(&self, data: &[u8]) -> Result<String>;
     fn file_sha256(&self, path: &Path) -> Result<String>;
     fn render(&self, projection: &Path) -> Result<Vec<u8>>;
+    fn write_progress(&self, _stage: &str) {}
     fn fault(&self, _point: &str) -> Result<()> {
         Ok(())
     }
@@ -314,7 +315,7 @@ impl<H: Compatibility> Format3<H> {
     }
 
     pub fn recover_evidence(&self) -> Result<()> {
-        let _guard = evidence::guard(&self.root)?;
+        let _guard = evidence::write_guard(&self.root, |stage| self.host.write_progress(stage))?;
         writable(&self.root, &self.database)?;
         evidence::recover(&self.db, &self.schema_version, &self.root, &self.host, None)
     }
@@ -511,7 +512,8 @@ impl<H: Compatibility> Format3<H> {
 
             let mut prepared = None;
             if !plan.evidence.is_empty() {
-                let guard = evidence::guard(&self.root)?;
+                let guard =
+                    evidence::write_guard(&self.root, |stage| self.host.write_progress(stage))?;
                 writable(&self.root, &self.database)?;
                 evidence_guard = Some(guard);
                 evidence::recover(

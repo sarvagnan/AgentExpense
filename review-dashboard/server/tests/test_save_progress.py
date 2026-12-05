@@ -3,6 +3,7 @@
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -10,6 +11,106 @@ from support import Fixture
 
 
 class SaveProgressTests(Fixture):
+    def test_scheduler_error_does_not_abort_a_contended_save(self):
+        from ledger_lock import ledger_lock
+
+        scheduling = Event()
+
+        def broken_schedule(*_):
+            scheduling.set()
+            raise OSError("Fictional scheduler failure")
+
+        with self.client(worker=False) as client, ThreadPoolExecutor(1) as threads:
+            progress = client.app.state.drafts.save_progress
+            with (
+                patch.object(
+                    progress,
+                    "loop",
+                    SimpleNamespace(call_soon_threadsafe=broken_schedule),
+                ),
+                ledger_lock(self.ledger),
+            ):
+                saved = threads.submit(
+                    client.post,
+                    "/api/settings/name",
+                    headers={"X-Save-Attempt": "a" * 32},
+                    json={"name": "Fictional Scheduler Test"},
+                )
+                self.assertTrue(scheduling.wait(3))
+            self.assertEqual(saved.result(10).status_code, 200)
+            self.assertEqual(
+                client.get("/api/settings").json()["name"], "Fictional Scheduler Test"
+            )
+
+    def test_lock_progress_is_correlated_and_only_reports_contention(self):
+        from ledger_lock import ledger_lock
+
+        with self.client(worker=False) as client, ThreadPoolExecutor(1) as threads:
+            target = "write/" + "a" * 32
+            other = "write/" + "b" * 32
+
+            def rename(key, name):
+                return client.post(
+                    "/api/settings/name",
+                    headers={"X-Save-Attempt": key.split("/")[1]},
+                    json={"name": name},
+                )
+
+            def snapshot(*targets, cursor=""):
+                result = client.get(
+                    "/api/save-progress", params={"target": targets, "cursor": cursor}
+                )
+                self.assertEqual(result.status_code, 200, result.text)
+                return result.json()
+
+            self.assertEqual(rename(other, "Uncontended Ledger").status_code, 200)
+            initial = snapshot(target, other)
+            self.assertFalse(initial.get("stages"))
+            with ledger_lock(self.ledger):
+                saved = threads.submit(rename, target, "Contended Ledger")
+                waiting = snapshot(target, other, cursor=initial["cursor"])
+                self.assertEqual(waiting["stages"], {target: "Waiting for the ledger"})
+                self.assertFalse(saved.done())
+            self.assertEqual(saved.result(10).status_code, 200)
+            acquired = snapshot(target, other, cursor=waiting["cursor"])
+            self.assertEqual(acquired["stages"], {target: "Writing"})
+
+    def test_publication_wakes_for_completed_and_failed_builds(self):
+        with self.client(worker=False) as client:
+            job = client.app.state.data_refresh
+            self.assertTrue(job.wait_idle())
+            original = job.runner
+            for error in (None, "Fictional build failure"):
+                with self.subTest(error=error), ThreadPoolExecutor(1) as threads:
+
+                    def build(candidate, error=error):
+                        if error:
+                            raise ValueError(error)
+                        original(candidate)
+
+                    before = job.status()
+                    target = f"data@{before['epoch']}.{before['version']}"
+                    attach = client.get("/api/save-progress", params={"target": target})
+                    self.assertFalse(attach.json()["ready"])
+                    with patch.object(job, "runner", build):
+                        waiting = threads.submit(
+                            client.get,
+                            "/api/save-progress",
+                            params={
+                                "target": target,
+                                "cursor": attach.json()["cursor"],
+                            },
+                        )
+                        job.retry()
+                        reply = waiting.result(20)
+                    self.assertEqual(reply.status_code, 200, reply.text)
+                    status = reply.json()["data"]
+                    self.assertEqual(status["epoch"], before["epoch"])
+                    self.assertGreater(status["version"], before["version"])
+                    self.assertEqual(status["refresh_error"], error)
+                    self.assertEqual(status["data_stale"], bool(error))
+                    self.assertTrue(job.wait_idle())
+
     def test_attaching_to_a_completed_draft_returns_immediately(self):
         with self.client(worker=False) as client:
             drafts = client.app.state.drafts
@@ -72,7 +173,7 @@ class WaiterTests(unittest.IsolatedAsyncioTestCase):
     async def test_snapshot_race_timeout_disconnect_shutdown_and_cap(self):
         from save_progress import SaveProgress
 
-        progress = SaveProgress(None, None)
+        progress = SaveProgress(None, None, lambda: None)
         target = "drafts/" + "a" * 32
         incoming = asyncio.Queue()
         sampled = asyncio.Event()
@@ -88,7 +189,7 @@ class WaiterTests(unittest.IsolatedAsyncioTestCase):
             loop.call_soon_threadsafe(sampled.set)
             if not release.wait(3):
                 raise AssertionError("Snapshot did not resume")
-            return value
+            return value, None
 
         with (
             patch.object(progress, "snapshot", snapshot),

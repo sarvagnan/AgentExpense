@@ -30,12 +30,17 @@ export type DirectWrite = {
   label: string;
   scope: string;
   state: WriteState;
+  stage?: string;
   reason: string;
   href: string;
   attempts: number;
 };
 type Job = DirectWrite & {
-  send: (retry?: boolean, accepted?: () => void, waiting?: () => void) => Promise<unknown>;
+  send: (
+    retry?: boolean,
+    accepted?: () => void,
+    waiting?: (stage?: string) => void,
+  ) => Promise<unknown>;
   promise?: Promise<unknown>;
 };
 let jobs: Job[] = [],
@@ -131,6 +136,7 @@ function start(job: Job) {
     previousReason = job.reason;
   if (retry) jobs = [...jobs.filter((item) => item !== job), job];
   job.state = "queued";
+  job.stage = undefined;
   job.reason = "";
   job.retryable = true;
   publish();
@@ -145,8 +151,9 @@ function start(job: Job) {
       job.state = "saving";
       publish();
       try {
-        const result = await job.send(retry, release, () => {
-          job.state = "waiting";
+        const result = await job.send(retry, release, (stage) => {
+          if (stage) job.stage = stage;
+          else job.state = "waiting";
           publish();
         });
         const outcome = result as
@@ -251,7 +258,7 @@ function start(job: Job) {
 export function enqueueWrite<T>(
   path: string,
   options: WriteOptions,
-  send: (retry?: boolean, accepted?: () => void, waiting?: () => void) => Promise<T>,
+  send: (...args: Parameters<Job["send"]>) => Promise<T>,
 ): Promise<T> {
   const method = (options.method || "GET").toUpperCase(),
     body = typeof options.body === "string" ? options.body : "",
@@ -359,7 +366,7 @@ export function recoverWrites(
     path: string,
     options: RequestInit,
     accepted?: () => void,
-    waiting?: () => void,
+    waiting?: (stage?: string) => void,
   ) => Promise<unknown>,
 ) {
   const key = `ledger-direct-writes-${ledger}`;
@@ -436,7 +443,7 @@ type WorkerResult = {
 };
 export async function committedResult<T>(
   path: string,
-  send: () => Promise<T>,
+  send: (direct?: boolean) => Promise<T>,
   read: (path: string) => Promise<unknown>,
   pause: (slow?: boolean) => Promise<void>,
   refuse?: (failure: WorkerResult) => Error,
@@ -494,7 +501,7 @@ export async function committedResult<T>(
     /^(drafts\/[^/]+)\/(hand-add|usual|bill|approve-accounts|receipt-choice)$|^(statements\/[^/]+)\/apply$/,
   );
   const importing = path === "setup/import";
-  if (!importing && !match) return send();
+  if (!importing && !match) return send(true);
   const source = match?.[1] || match?.[3] || "",
     apply = !!match?.[3],
     receipt = match?.[2] === "receipt-choice";
@@ -521,7 +528,7 @@ export async function committedResult<T>(
   };
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const result = await inspect(send);
+    const result = await inspect(() => send(receipt));
     if (!apply) accepted?.();
     let items = importing
       ? (result as { sessions: (WorkerResult & { id: string })[] }).sessions

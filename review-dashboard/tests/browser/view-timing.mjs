@@ -3,11 +3,10 @@ import { gunzipSync, gzipSync } from "node:zlib";
 import { holdResponse as hold } from "./retention-timing.mjs";
 import { hold as holdShared } from "./held.mjs";
 
-// A Queue poll that sees a new addition (from Add, another device or a receipt) reloads
-// the dashboard while the person reads, types, navigates or saves elsewhere. Each case
-// holds that reload open, acts during it, releases it and checks that nothing was lost.
-function holdData(page, base, change = () => {}) {
-  return holdShared(page, "**/dashboard.json.gz", {
+function holdData(page, change = () => {}, previous) {
+  return holdShared(page, previous ? "**/api/data/*/dashboard.json.gz" : "**/dashboard.json.gz", {
+    accept: (_body, response) =>
+      !previous || !response.url().includes("/api/data/" + previous + "/"),
     transform: (body) => {
       const data = JSON.parse(gunzipSync(body));
       change(data);
@@ -15,21 +14,27 @@ function holdData(page, base, change = () => {}) {
     },
   });
 }
-// The added row copies a real one, so every screen reading Queue rows can render it.
-const addition = (id) => (rows) => {
-  const real = rows.find((d) => d.state === "added");
-  assert.ok(real, "The fixture has an added row");
-  return [
-    {
-      ...real,
-      id: id.repeat(32),
-      created_at: new Date().toISOString(),
-      receipt_reading: null,
-      result: { ...real.result, entry_id: id.repeat(16) },
-    },
-    ...rows,
-  ];
-};
+// The mounted page discovers a real publication through its normal health refresh.
+export async function holdViewPublication(
+  { page, control, refresh },
+  change,
+  publish = () => control("data-refresh", { mode: "retry" }),
+) {
+  const { generation } = await control("data-refresh", { mode: "wait" });
+  assert.ok(generation, "The fixture already published its initial views");
+  const data = await holdData(page, change, generation);
+  try {
+    await publish();
+    const current = await control("data-refresh", { mode: "wait" });
+    assert.notEqual(current.generation, generation, "The publication creates a new generation");
+    await refresh();
+    await data.ready;
+    return data;
+  } catch (error) {
+    await data.release();
+    throw error;
+  }
+}
 const renamed = (id, description) => (data) => {
   const row = data.transactions.find((t) => t.id === id || t.storeId === id);
   assert.ok(row, "The seeded entry is in the data");
@@ -41,12 +46,12 @@ async function initialLoadDeadline({ page, base, expect, record, snap }) {
   const time = new Date("2026-11-01T12:00:00Z");
   await fresh.clock.install({ time });
   await fresh.clock.pauseAt(new Date(+time + 1000));
-  const first = await holdData(fresh, base);
+  const first = await holdData(fresh);
   let second;
   try {
     await fresh.goto(base + "explorer/", { waitUntil: "domcontentloaded" });
     await first.ready;
-    second = await holdData(fresh, base);
+    second = await holdData(fresh);
     const loading = fresh.locator(".loading-state");
     await fresh.clock.runFor(11999);
     await expect(loading).toContainText("Loading ledger data…");
@@ -108,7 +113,7 @@ export async function runViewTiming({
     const failure = page.locator(".load-failure");
     await expect(failure).toContainText("Ledger unavailable");
     const retry = failure.getByRole("button", { name: "Retry", exact: true }),
-      held = await holdData(page, base);
+      held = await holdData(page);
     await retry.click();
     await held.ready;
     await expect(page.locator(".loading-state")).toContainText("Loading ledger data…");
@@ -122,21 +127,7 @@ export async function runViewTiming({
   record(
     "views timing: a held Retry after an unreadable first load lands once and focuses the view",
   );
-  // Reload while the poll's addition is held, so each case controls when the new snapshot lands.
-  async function reloadHeld(id, change) {
-    const data = await holdData(page, base, change),
-      poll = await hold(
-        page,
-        base + "api/drafts?include_added=true&include_review=true",
-        "GET",
-        (value) => ({ ...value, drafts: addition(id)(value.drafts) }),
-      );
-    await refresh();
-    await poll.ready;
-    await poll.release();
-    await data.ready;
-    return data;
-  }
+  const reloadHeld = (change) => holdViewPublication({ page, control, refresh }, change);
 
   await go("explorer/?month=2026-11&entry=" + seed.plain);
   const inspector = page.locator("#transaction-inspector"),
@@ -156,7 +147,7 @@ export async function runViewTiming({
         w.__editMissing++;
     }).observe(document.body, { subtree: true, childList: true });
   });
-  let data = await reloadHeld("a", renamed(seed.plain, "Willow lunch, reloaded"));
+  let data = await reloadHeld(renamed(seed.plain, "Willow lunch, reloaded"));
   try {
     await edit.focus();
     await edit.hover();
@@ -185,7 +176,7 @@ export async function runViewTiming({
   const search = page.locator("#explorer-search");
   await search.click();
   await page.keyboard.type("Wil");
-  data = await reloadHeld("b", renamed(seed.plain, "Willow lunch, searched"));
+  data = await reloadHeld(renamed(seed.plain, "Willow lunch, searched"));
   try {
     await expect(search).toBeFocused();
     await data.release();
@@ -200,7 +191,7 @@ export async function runViewTiming({
   }
   record("views timing: Explorer search keeps focus and typing through a held data reload");
 
-  data = await reloadHeld("c", renamed(seed.plain, "Willow lunch, navigated"));
+  data = await reloadHeld(renamed(seed.plain, "Willow lunch, navigated"));
   try {
     // Back and forward during the reload: the newer view keeps its place and focus.
     await page.evaluate(
@@ -228,7 +219,7 @@ export async function runViewTiming({
     done = details.getByRole("button", { name: "Done", exact: true });
   await expect(done).toBeVisible();
   await done.focus();
-  data = await reloadHeld("d", renamed(seed.plain, "Willow lunch, in Accounts"));
+  data = await reloadHeld(renamed(seed.plain, "Willow lunch, in Accounts"));
   try {
     await data.release();
     await expect(page.locator(".accounts-container")).toContainText("Willow lunch, in Accounts");
@@ -250,7 +241,7 @@ export async function runViewTiming({
   await expect(name).toBeFocused();
   const original = await name.inputValue();
   await settings.getByRole("button", { name: "Cancel", exact: true }).click();
-  data = await reloadHeld("e");
+  data = await reloadHeld();
   try {
     await identity.click();
     await name.fill(original + " Timing");

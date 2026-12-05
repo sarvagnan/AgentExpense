@@ -14,10 +14,16 @@ from pathlib import Path
 from threading import local
 import time
 
-from ledger_lock import LedgerBusy, ledger_lock
+from ledger_lock import LedgerBusy, ledger_lock, lock_progress
 from ledger_manifest import ACTIVATION, sqlite_identity
 from step_timings import commit_observer
 from write_format2 import WriteRefusal, plan_format2
+
+
+def evidence_progress(stage):
+    if progress := lock_progress.get():
+        progress(stage)
+
 
 # Complete user actions that save on format 3. Every other action refuses in its route
 # before any side effect, and its queued items stay pending (`supported`).

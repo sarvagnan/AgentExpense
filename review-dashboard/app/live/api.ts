@@ -262,27 +262,50 @@ if (typeof window !== "undefined") {
 }
 // Ordinary requests have time for a slow connection while keeping failures actionable.
 const REQUEST_TIMEOUT_MS = 12000;
-type Progress = { cursor: string; ready: string[] };
+type Progress = {
+  cursor: string;
+  ready: string[];
+  stages?: Record<string, string>;
+  data?: import("../data").DataStatus;
+};
 const PROGRESS_TARGET_LIMIT = 64;
-const progressWaiters = new Set<{ targets: string[]; resolve: (ready?: string[]) => void }>();
+const progressWaiters = new Map<string[], (result?: Progress) => void>();
 let progressPoll: AbortController | undefined,
   retryProgressAt = 0,
   progressBackoff = 1000;
-function waitForSaveProgress(targets: string[]) {
-  const active = [...progressWaiters].flatMap((waiter) => waiter.targets);
+function waitForSaveProgress(
+  targets: string[],
+  stage?: (text: string) => void,
+  signal?: AbortSignal,
+) {
+  const active = [...progressWaiters.keys()].flat();
   if (Date.now() < retryProgressAt || new Set([...active, ...targets]).size > PROGRESS_TARGET_LIMIT)
     return Promise.resolve(undefined);
-  return new Promise<string[] | undefined>((resolve) => {
-    progressWaiters.add({ targets, resolve });
+  return new Promise<Progress | undefined>((resolve) => {
+    progressWaiters.set(targets, (result) => {
+      const text = targets.map((target) => result?.stages?.[target]).find(Boolean);
+      if (text) stage?.(text);
+      if (!result || targets.some((target) => result.ready.includes(target))) {
+        progressWaiters.delete(targets);
+        resolve(result);
+      }
+    });
+    const cancel = () => {
+      if (progressWaiters.delete(targets) && !progressWaiters.size) progressPoll?.abort();
+      resolve(undefined);
+    };
+    signal?.addEventListener("abort", cancel, { once: true });
     if (progressPoll) progressPoll.abort();
     else void pollSaveProgress();
   });
 }
+export const waitForDataProgress = async (key: string, signal: AbortSignal) =>
+  (await waitForSaveProgress(["data@" + key], undefined, signal))?.data;
 async function pollSaveProgress() {
   let cursor = "";
   while (progressWaiters.size) {
     const poll = (progressPoll = new AbortController()),
-      targets = new Set([...progressWaiters].flatMap((waiter) => waiter.targets)),
+      targets = new Set([...progressWaiters.keys()].flat()),
       query = [...targets].map((target) => "&target=" + encodeURIComponent(target)).join("");
     const started = Date.now();
     try {
@@ -295,19 +318,18 @@ async function pollSaveProgress() {
       if (poll.signal.aborted) throw new DOMException("Request cancelled", "AbortError");
       if (typeof result.cursor !== "string" || !result.cursor || !Array.isArray(result.ready))
         throw new Error("Save progress is unavailable");
+      const [epoch, version] = result.cursor.split("."),
+        [prior, after] = cursor.split(".");
+      if (epoch === prior && Number(version) < Number(after))
+        throw new Error("Old progress cursor");
       // Attach may answer immediately, but only a held or terminal reply resets backoff.
       const held = Date.now() - started >= 20000;
-      if (!result.ready.length && cursor && !held)
+      const advanced = result.cursor !== cursor && Object.keys(result.stages ?? {}).length;
+      if (!result.ready.length && !advanced && cursor && !held)
         throw new Error("Save progress ended before the hold");
       if (held || result.ready.length) progressBackoff = 1000;
       cursor = result.cursor;
-      for (const waiter of progressWaiters) {
-        const ready = waiter.targets.filter((target) => result.ready.includes(target));
-        if (ready.length) {
-          progressWaiters.delete(waiter);
-          waiter.resolve(ready);
-        }
-      }
+      for (const notify of progressWaiters.values()) notify(result);
     } catch {
       if (poll.signal.aborted && !departing) {
         cursor = "";
@@ -315,8 +337,7 @@ async function pollSaveProgress() {
       }
       retryProgressAt = Date.now() + progressBackoff;
       progressBackoff = Math.min(8000, progressBackoff * 2);
-      for (const waiter of progressWaiters) waiter.resolve();
-      progressWaiters.clear();
+      for (const notify of progressWaiters.values()) notify();
     }
   }
   progressPoll = undefined;
@@ -338,7 +359,7 @@ export async function resumeWrite<T>(
   timeout = 120000,
   recover = false,
   accepted?: () => void,
-  waiting?: () => void,
+  waiting?: (stage?: string) => void,
 ): Promise<T> {
   if (recover && ["accounts", "setup/accounts"].includes(path)) {
     const body = JSON.parse(String(options.body || "{}")) as {
@@ -417,7 +438,7 @@ export async function resumeWrite<T>(
   if (cancellation) markApplyCancellation(cancellation[1]);
   const result = await committedResult(
     path,
-    async () => {
+    async (direct) => {
       if (recover && path === "setup/import") {
         const body = JSON.parse(String(options.body || "{}")) as { sessions: string[] };
         const sessions = await Promise.all(
@@ -451,7 +472,13 @@ export async function resumeWrite<T>(
             (action === "approve-accounts" && value.state === "queued" && !value.account_question);
         if (sent) return value as T;
       }
-      return transport<T>(path, options, timeout);
+      if (!direct || !waiting) return transport<T>(path, options, timeout);
+      const key = crypto.randomUUID().replaceAll("-", ""),
+        controller = new AbortController();
+      const headers = new Headers(options.headers);
+      headers.set("X-Save-Attempt", key);
+      void waitForSaveProgress(["write/" + key], waiting, controller.signal);
+      return transport<T>(path, { ...options, headers }, timeout).finally(() => controller.abort());
     },
     (source) => transport(source, {}, timeout),
     (slow) => new Promise((resolve) => setTimeout(resolve, slow ? 1000 : 250)),
@@ -463,7 +490,7 @@ export async function resumeWrite<T>(
       ),
     accepted,
     waiting,
-    waitForSaveProgress,
+    async (targets) => (await waitForSaveProgress(targets, waiting))?.ready,
   );
   completeWrite(path, options, result);
   return result;

@@ -25,6 +25,7 @@ from settings import APPLICATION
 from transactions import Transaction, jj, refresh
 from write_format2 import WriteInputs
 from ledger_lock import ledger_lock, LOCK_FD_ENV
+from save_progress import observe_lock
 from store import (
     commodities,
     load,
@@ -1695,7 +1696,9 @@ class Statements:
             else:
                 from save_timing import operation
 
+                target = f"statements/{s['id']}@{s['queued_at']}"
                 with (
+                    observe_lock(self.save_progress, target),
                     operation("statement-apply", queued_at=s.get("queued_at")),
                     ledger_lock(self.ledger) as fd,
                 ):

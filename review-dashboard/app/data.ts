@@ -2,6 +2,7 @@ import { hasExtension } from "../scripts/ledger-modules.mjs";
 import { setCurrentAccounts } from "../scripts/account-metadata.mjs";
 import { setMoneySettings } from "./formatting";
 import { setDateLocale } from "./date-time";
+import { waitForDataProgress } from "./live/api";
 // Ledger data is fetched at runtime from public/data/*.json.gz, outside the JS bundle.
 import type { DashboardData, ReviewData, FuelData } from "./data-types";
 export type { DashboardData, ReviewData, FuelData, Provenance } from "./data-types";
@@ -101,6 +102,8 @@ export async function retryDataRefresh() {
   }
 }
 let readyTimer: ReturnType<typeof setTimeout> | undefined,
+  readiness: AbortController | undefined,
+  watching = "",
   statusReading = false,
   leaving = false;
 const validStatus = (value: unknown): value is DataStatus =>
@@ -115,14 +118,41 @@ const notifyStatus = () => {
   version++;
   listeners.forEach((listener) => listener());
 };
+async function fetchDataStatus(signal: AbortSignal, visit: number, allowStatic = false) {
+  const response = await fetch(`${import.meta.env.BASE_URL}api/data-status`, {
+    cache: "no-store",
+    keepalive: true,
+    signal,
+  });
+  fence(visit, signal);
+  if (!response.ok && !(allowStatic && response.status === 404))
+    throw new Error(`data-status: HTTP ${response.status}`);
+  const value: unknown = response.ok ? await response.json().catch(() => null) : null;
+  fence(visit, signal);
+  if (validStatus(value)) return value;
+  if (!allowStatic || backendStatus)
+    throw new Error("The saved views are temporarily unavailable.");
+}
 function pollReadiness(delay = 250) {
+  const status = backendStatus,
+    revision = saveRevision;
+  const active = !leaving && status?.data_stale && !status.refresh_error && !document.hidden;
+  const key = active && status.epoch && delay === 250 ? status.epoch + "." + status.version : "";
+  if (key && watching === key + "/" + revision) return;
   clearTimeout(readyTimer);
-  readyTimer = undefined;
-  if (!leaving && backendStatus?.data_stale && !backendStatus.refresh_error && !document.hidden)
-    readyTimer = setTimeout(() => {
-      readyTimer = undefined;
-      void checkDataReady();
-    }, delay);
+  readiness?.abort();
+  watching = "";
+  if (!active) return;
+  const later = () => (readyTimer = setTimeout(checkDataReady, delay));
+  if (!key) return void later();
+  watching = key + "/" + revision;
+  const controller = (readiness = new AbortController());
+  void waitForDataProgress(key, controller.signal).then((next) => {
+    if (controller.signal.aborted) return;
+    watching = "";
+    if (validStatus(next) && observeDataStatus(next, true, revision)) return;
+    later();
+  });
 }
 /** Saves answer at commit. Keep the last complete views, visibly stale, until ready. */
 export function observeDataStatus(status?: DataStatus, refresh = true, revision = saveRevision) {
@@ -150,21 +180,9 @@ export function observeDataStatus(status?: DataStatus, refresh = true, revision 
     previous?.updating !== status.updating
   )
     notifyStatus();
-  clearTimeout(readyTimer);
-  readyTimer = undefined;
-  if (status.data_stale && !status.refresh_error && !document.hidden && !statusReading)
-    pollReadiness();
-  else if (refresh && !status.data_stale && dataStatus.data_stale)
-    void reloadData().catch(() => {
-      if (!leaving && revision === saveRevision && dataStatus?.data_stale) {
-        dataStatus = {
-          ...dataStatus,
-          data_stale: true,
-          refresh_error: "The saved views could not load.",
-        };
-        notifyStatus();
-      }
-    });
+  if (!statusReading) pollReadiness();
+  if (refresh && !status.data_stale && dataStatus.data_stale) loadSavedViews(status);
+  return true;
 }
 async function checkDataReady() {
   if (statusReading || leaving) return;
@@ -173,19 +191,7 @@ async function checkDataReady() {
   const visit = departure,
     revision = saveRevision;
   try {
-    const next = await withDataDeadline(async (signal) => {
-      const response = await fetch(`${import.meta.env.BASE_URL}api/data-status`, {
-        cache: "no-store",
-        keepalive: true,
-        signal,
-      });
-      fence(visit, signal);
-      if (!response.ok) throw new Error("Data status unavailable");
-      const value: unknown = await response.json();
-      fence(visit, signal);
-      return value;
-    });
-    if (!validStatus(next)) throw new Error("Invalid data status");
+    const next = await withDataDeadline((signal) => fetchDataStatus(signal, visit));
     observeDataStatus(next, true, revision);
   } catch {
     failed = true;
@@ -198,18 +204,15 @@ if (typeof window !== "undefined") {
   window.addEventListener("pagehide", () => {
     leaving = true;
     departure++;
-    clearTimeout(readyTimer);
-    readyTimer = undefined;
+    pollReadiness();
   });
   window.addEventListener("pageshow", () => {
     leaving = false;
     if (dataStatus?.data_stale) void checkDataReady();
   });
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) {
-      clearTimeout(readyTimer);
-      readyTimer = undefined;
-    } else if (dataStatus?.data_stale) void checkDataReady();
+    if (document.hidden) pollReadiness();
+    else if (dataStatus?.data_stale) void checkDataReady();
   });
 }
 
@@ -257,6 +260,8 @@ export async function fetchGzipJson<T>(
   return JSON.parse(text) as T;
 }
 
+const building = (status?: DataStatus | null) =>
+  status?.data_stale && status.updating && !status.refresh_error;
 function waitForInitialReady(signal: AbortSignal) {
   signal.throwIfAborted();
   return new Promise<void>((resolve, reject) => {
@@ -270,11 +275,7 @@ function waitForInitialReady(signal: AbortSignal) {
       reject(signal.reason);
     };
     const check = () => {
-      if (
-        leaving ||
-        (backendStatus?.data_stale && backendStatus.updating && !backendStatus.refresh_error)
-      )
-        return;
+      if (leaving || building(backendStatus)) return;
       clean();
       resolve();
     };
@@ -288,9 +289,10 @@ function waitForInitialReady(signal: AbortSignal) {
 export async function loadData({
   signal,
   onRetry,
-}: { signal?: AbortSignal; onRetry?: () => void } = {}) {
+  status,
+}: { signal?: AbortSignal; onRetry?: () => void; status?: DataStatus } = {}) {
   try {
-    await withDataDeadline(readData, signal);
+    await withDataDeadline((readSignal) => readData(readSignal, status), signal);
   } catch (error) {
     if (!(error instanceof DataTimeout)) throw error;
     signal?.throwIfAborted();
@@ -299,42 +301,29 @@ export async function loadData({
   }
 }
 
-async function readData(signal: AbortSignal) {
+async function readData(signal: AbortSignal, known?: DataStatus) {
   for (;;) {
-    if (leaving) {
-      if (dashboard) return;
-      await waitForInitialReady(signal);
-      continue;
-    }
     const visit = departure,
       revision = saveRevision;
     try {
-      let status: DataStatus | null = null;
-      const response = await fetch(`${import.meta.env.BASE_URL}api/data-status`, {
-        cache: "no-store",
-        keepalive: true,
-        signal,
-      });
       fence(visit, signal);
-      if (!response.ok && response.status !== 404)
-        throw new Error(`data-status: HTTP ${response.status}`);
-      const value: unknown = response.ok ? await response.json().catch(() => null) : null;
-      fence(visit, signal);
+      // oxlint-disable-next-line no-await-in-loop -- Initial loading waits for a complete generation.
+      const status = known === backendStatus ? known : await fetchDataStatus(signal, visit, true);
+      known = undefined;
       if (revision !== saveRevision) return;
-      if (leaving) {
-        if (dashboard) return;
-        await waitForInitialReady(signal);
-        continue;
-      }
-      if (validStatus(value)) status = value;
-      else if (backendStatus) throw new Error("The saved views are temporarily unavailable.");
-      if (status) observeDataStatus(status, false);
+      observeDataStatus(status, false);
       if (status?.data_stale && dashboard) return;
-      if (status?.data_stale && status.updating && !status.refresh_error) {
+      if (building(status)) {
         await waitForInitialReady(signal);
         continue;
       }
       const generation = status?.generation;
+      if (generation && generation === publishedGeneration && status === backendStatus) {
+        publishedSaveRevision = revision;
+        savedViewsNote = "";
+        observeDataStatus(status, false);
+        return;
+      }
       const [loadedDashboard, review] = await Promise.all([
         fetchGzipJson<DashboardData>("dashboard", generation, signal),
         fetchGzipJson<ReviewData>("pending-transactions", generation, signal),
@@ -347,18 +336,11 @@ async function readData(signal: AbortSignal) {
       if (hasExtension(loadedDashboard.meta.ledger, "fuel")) await import("./styles/fuel.css");
       fence(visit, signal);
       if (revision !== saveRevision) return;
-      if (leaving) {
-        if (dashboard) return;
-        await waitForInitialReady(signal);
-        continue;
-      }
-      const pending =
-        backendStatus?.data_stale && backendStatus.updating && !backendStatus.refresh_error;
       if (
         status &&
         backendStatus &&
         (backendStatus.generation !== generation ||
-          (backendStatus.data_stale && (!!dashboard || pending)))
+          (backendStatus.data_stale && (!!dashboard || building(backendStatus))))
       ) {
         if (dashboard) return;
         await waitForInitialReady(signal);
@@ -383,17 +365,24 @@ async function readData(signal: AbortSignal) {
 // begun before a write can hold the previous ledger, so every caller gets a snapshot
 // whose read began after its call: callers during a read share one follow-up read.
 let reading: Promise<void> | null = null,
+  readingKey = "",
   following: Promise<void> | null = null;
-export function reloadData(): Promise<void> {
-  if (!reading)
-    return (reading = loadData().finally(() => {
+export function reloadData(status?: DataStatus): Promise<void> {
+  const key = status?.generation
+    ? `${status.epoch}/${status.generation}/${saveRevision}/${departure}`
+    : "";
+  if (reading && key && readingKey === key) return reading;
+  if (!reading) {
+    readingKey = key;
+    return (reading = loadData({ status }).finally(() => {
       reading = null;
     }));
+  }
   following ??= reading
     .catch(() => undefined)
     .then(() => {
       following = null;
-      return reading ?? reloadData();
+      return reading ?? reloadData(status);
     });
   return following;
 }
@@ -407,10 +396,13 @@ export function refreshSavedViews(result?: SavedViews, note = "") {
     dataStatus = { ...dataStatus, data_stale: true, refresh_error: null };
     notifyStatus();
   }
+  loadSavedViews();
+}
+function loadSavedViews(status?: DataStatus) {
   const visit = departure,
     revision = saveRevision,
     generation = publishedGeneration;
-  void reloadData().catch(() => {
+  void reloadData(status).catch(() => {
     if (
       leaving ||
       visit !== departure ||

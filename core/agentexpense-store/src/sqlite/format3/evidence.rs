@@ -70,12 +70,16 @@ impl std::error::Error for EvidenceBusy {}
 const GUARD_WAIT: Duration = Duration::from_secs(10);
 
 pub(super) fn guard(root: &Path) -> Result<File> {
-    guard_within(root, GUARD_WAIT)
+    guard_within(root, GUARD_WAIT, |_| {})
+}
+
+pub(super) fn write_guard(root: &Path, progress: impl Fn(&str)) -> Result<File> {
+    guard_within(root, GUARD_WAIT, progress)
 }
 
 /// Wait with a capped backoff. Callers that hold the Python GIL release it first,
 /// because an export holding the guard needs the GIL for its digest callbacks.
-pub(super) fn guard_within(root: &Path, wait: Duration) -> Result<File> {
+fn guard_within(root: &Path, wait: Duration, progress: impl Fn(&str)) -> Result<File> {
     let path = checked_path(root, &format!("{PRIVATE}/lock"))?;
     dirs(path.parent().expect("lock has a parent"))?;
     let file = OpenOptions::new()
@@ -87,15 +91,28 @@ pub(super) fn guard_within(root: &Path, wait: Duration) -> Result<File> {
         .open(path)?;
     let deadline = Instant::now() + wait;
     let mut pause = Duration::from_millis(5);
+    let mut waited = false;
     loop {
+        if waited && Instant::now() >= deadline {
+            return Err(Box::new(EvidenceBusy));
+        }
         match file.try_lock() {
-            Ok(()) => return Ok(file),
+            Ok(()) => {
+                if waited {
+                    progress("Writing");
+                }
+                return Ok(file);
+            }
             Err(TryLockError::WouldBlock) => {
                 let now = Instant::now();
                 if now >= deadline {
                     return Err(Box::new(EvidenceBusy));
                 }
-                std::thread::sleep(pause.min(deadline - now));
+                if !waited {
+                    progress("Waiting for the ledger");
+                    waited = true;
+                }
+                std::thread::sleep(pause.min(deadline.saturating_duration_since(Instant::now())));
                 pause = (pause * 2).min(Duration::from_millis(200));
             }
             Err(TryLockError::Error(error)) => return Err(error.into()),
@@ -778,12 +795,34 @@ mod tests {
             drop(held);
         });
         let started = Instant::now();
-        let second = guard(&root).unwrap();
+        let stages = std::cell::RefCell::new(Vec::new());
+        let progress = |stage: &str| stages.borrow_mut().push(stage.to_owned());
+        let second = write_guard(&root, progress).unwrap();
         assert!(started.elapsed() >= Duration::from_millis(250));
+        assert_eq!(*stages.borrow(), ["Waiting for the ledger", "Writing"]);
         release.join().unwrap();
-        let error = guard_within(&root, Duration::from_millis(50)).unwrap_err();
+        stages.borrow_mut().clear();
+        let error = guard_within(&root, Duration::from_millis(50), progress).unwrap_err();
         assert!(error.downcast_ref::<EvidenceBusy>().is_some());
+        assert_eq!(*stages.borrow(), ["Waiting for the ledger"]);
         drop(second);
+        stages.borrow_mut().clear();
+        drop(write_guard(&root, progress).unwrap());
+        assert!(stages.borrow().is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn guard_refuses_when_a_wait_callback_spends_the_deadline() {
+        let root = std::env::temp_dir().join(format!("ae-guard-callback-{}", std::process::id()));
+        let held = std::cell::RefCell::new(Some(guard(&root).unwrap()));
+        let timeout = Duration::from_millis(100);
+        let result = guard_within(&root, timeout, |stage| {
+            assert_eq!(stage, "Waiting for the ledger");
+            std::thread::sleep(timeout);
+            drop(held.borrow_mut().take());
+        });
+        assert!(result.unwrap_err().downcast_ref::<EvidenceBusy>().is_some());
         fs::remove_dir_all(root).unwrap();
     }
 
