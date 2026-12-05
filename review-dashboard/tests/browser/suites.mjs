@@ -129,16 +129,23 @@ export async function runSuite({
       stage.activeCase = `${engine}-${theme}-${width}`;
       const page = await context.newPage(),
         errors = [];
-      page.on("pageerror", (error) => errors.push(error.message));
+      // ae-3zy: WebKit logs a harmless save-progress request cancelled by page departure.
+      const cancelledSaveProgress = (text) =>
+        engine === "webkit" &&
+        text.includes("/api/save-progress?") &&
+        text.endsWith("due to access control checks.");
+      page.on("pageerror", (error) => {
+        if (!cancelledSaveProgress(error.message)) errors.push(error.message);
+      });
       page.on("console", (message) => {
+        const text = message.text();
         if (
           message.type() === "error" &&
           !consumeInjected422(page, message) &&
-          !benignConsole(message.text())
+          !benignConsole(text) &&
+          !cancelledSaveProgress(text)
         )
-          errors.push(
-            message.text() + (message.location()?.url ? ` (${message.location().url})` : ""),
-          );
+          errors.push(text + (message.location()?.url ? ` (${message.location().url})` : ""));
       });
       // A failed resource names no URL in its console text; log every 404 with its request.
       page.on("response", (response) => {
