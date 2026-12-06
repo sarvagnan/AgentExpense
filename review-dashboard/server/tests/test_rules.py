@@ -27,7 +27,8 @@ from store import dump, entries, load, read_json
 from audit import append, event, records
 from drafts import Drafts
 from ledger_lock import ledger_lock
-from rules_service import operate, queue_usual, snapshot
+from rules_service import digest, queue_usual, snapshot
+from support import operate
 from transactions import Transaction, clean
 from time import monotonic, sleep
 from contextlib import nullcontext
@@ -805,8 +806,9 @@ class RuleTests(Fixture):
             self.skipTest("requires format 3 publication")
         self.seed()
         path = "/api/rules/operations/" + secrets.token_hex(16)
-        body = dict(action="paused", rule_id="f000000000000001")
         with self.client(worker=False) as client:
+            version = self.rule_card(client, "f000000000000001")["version"]
+            body = dict(action="paused", rule_id="f000000000000001", version=version)
             refresh = client.app.state.data_refresh
             self.assertTrue(refresh.wait_idle())
             before = self.head()
@@ -826,6 +828,53 @@ class RuleTests(Fixture):
                 self.assertTrue(replay.json()["replayed"])
                 self.assertEqual(replay.json()["commit_id"], revision)
                 request.assert_called_once_with(revision)
+
+    def test_existing_rule_actions_require_the_version_the_owner_saw(self):
+        self.seed()
+        rule_id = "f000000000000001"
+        forms = dict(edited=dict(rule=dict(date="2026-12-15")))
+        with self.client(worker=False) as client:
+            version = self.rule_card(client, rule_id)["version"]
+
+            def post(action, **body):
+                return client.post(
+                    "/api/rules/operations/" + secrets.token_hex(16),
+                    json=dict(
+                        action=action, rule_id=rule_id, **forms.get(action, {}), **body
+                    ),
+                )
+
+            before, audit = self.head(), len(records(self.view))
+            for action in (
+                "edited",
+                "paused",
+                "resumed",
+                "ended",
+                "restored",
+                "removed",
+                "kept",
+                "catch-up",
+                "bill-saved",
+                "bill-removed",
+            ):
+                with self.subTest(action=action):
+                    missing = post(action)
+                    self.assertEqual(missing.status_code, 409, missing.text)
+                    self.assertEqual(
+                        missing.json()["detail"],
+                        "The rule version is missing; reload it",
+                    )
+            # The Add receipt's actions with a version the owner no longer sees.
+            for action in ("edited", "resumed", "removed", "kept", "bill-removed"):
+                with self.subTest(stale=action):
+                    stale = post(action, version="0" * 64)
+                    self.assertEqual(stale.status_code, 409, stale.text)
+                    self.assertEqual(
+                        stale.json()["detail"], "The rule changed; reload it"
+                    )
+            self.assertEqual((self.head(), len(records(self.view))), (before, audit))
+            saved = post("paused", version=version)
+            self.assertEqual(saved.status_code, 200, saved.text)
 
     def test_catch_up_no_op_replays_after_the_rule_becomes_stale(self):
         current = payment_rule(day="2026-11-15")
@@ -856,6 +905,7 @@ class RuleTests(Fixture):
 
         self.seed()
         with self.client(worker=False) as client:
+            version = self.rule_card(client, "f000000000000001")["version"]
             before = self.head(), self.bytes()
             validator = (
                 "store.validate"
@@ -875,6 +925,7 @@ class RuleTests(Fixture):
                             json=dict(
                                 action="edited",
                                 rule_id="f000000000000001",
+                                version=version,
                                 rule=dict(description="Willow club revised"),
                             ),
                         )
@@ -1059,12 +1110,18 @@ class RuleTests(Fixture):
 
         with self.client(worker=False) as client:
             before = self.head()
+            card = self.rule_card(client, "f000000000000001")
             with (
                 patch.object(threading.Thread, "start", refuse_warmer),
                 self.assertLogs("app", level="ERROR") as errors,
             ):
                 saved = client.post(
-                    route, json=dict(action="paused", rule_id="f000000000000001")
+                    route,
+                    json=dict(
+                        action="paused",
+                        rule_id=card["rule_id"],
+                        version=card["version"],
+                    ),
                 )
             self.assertEqual(saved.status_code, 200, saved.text)
             self.assertIn("Fictional thread-start failure", "\n".join(errors.output))
@@ -1943,6 +2000,15 @@ class RuleTests(Fixture):
         forecast = self.ledger / "data/forecast.json"
         before = load(self.ledger)[forecast]
         head = self.jj("log", "-r", "@-", "--no-graph", "-T", "commit_id")
+        with self.client(worker=False) as client:
+            paused = dict(
+                action="paused",
+                **{
+                    k: v
+                    for k, v in self.rule_card(client, before[0]["id"]).items()
+                    if k != "stamp"
+                },
+            )
         failures = [
             (
                 RuntimeError(
@@ -1981,7 +2047,7 @@ class RuleTests(Fixture):
                     ):
                         response = client.post(
                             "/api/rules/operations/" + secrets.token_hex(16),
-                            json=dict(action="paused", rule_id="f000000000000001"),
+                            json=paused,
                         )
                     self.assertEqual(response.status_code, 409, response.text)
                     self.assertEqual(
@@ -1999,7 +2065,7 @@ class RuleTests(Fixture):
         with self.client(worker=True) as client:
             response = client.post(
                 "/api/rules/operations/" + secrets.token_hex(16),
-                json=dict(action="paused", rule_id="f000000000000001"),
+                json=paused,
             )
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(load(self.ledger)[forecast][0]["lifecycle"], "paused")
@@ -2051,10 +2117,21 @@ class RuleTests(Fixture):
         self.assertEqual((weak["rule_id"], weak["matches"]), (None, []))
         self.assertEqual([m["id"] for m in weak["suggestions"]], ["f000000000000001"])
         payload = self.base / "operation.json"
-        payload.write_text(
-            json.dumps(dict(action="paused", rule_id="f000000000000001"))
+        body = dict(action="paused", rule_id="f000000000000001")
+        payload.write_text(json.dumps(body))
+        refused = subprocess.run(
+            [__import__("sys").executable, str(script), "--root", str(self.ledger)]
+            + ["operations", str(payload)],
+            env={**os.environ, "LEDGER_DIR": str(self.ledger)},
+            capture_output=True,
+            text=True,
         )
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn("The rule version is missing; reload it", refused.stderr)
+        body["version"] = cli("list")["rules"][0]["version"]
+        payload.write_text(json.dumps(body))
         self.assertEqual(cli("operations", str(payload))["action"], "paused")
+        # The bulk commands carry no rule ID and act on the current rules.
         self.assertEqual(cli("backfill")["changed"], 0)
         self.assertEqual(cli("catch-up")["changed"], 0)
 
@@ -2347,7 +2424,12 @@ class RuleTests(Fixture):
             dict(
                 action="made", rule={**rule, "id": "f000000000000002", "notes": [note]}
             ),
-            dict(action="edited", rule_id=rule["id"], rule={"notes": [note]}),
+            dict(
+                action="edited",
+                rule_id=rule["id"],
+                version=digest(rule),
+                rule={"notes": [note]},
+            ),
             dict(action="made", entry_id=entry["id"]),
         )
         with self.client(worker=False) as client:

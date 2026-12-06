@@ -1,8 +1,8 @@
 import { sortRules } from "../scripts/rule-sort.mjs";
-import { enqueueWrite, retryWrite, writeSnapshot, type DirectWrite } from "./live/direct-writes";
+import { retryWrite, writeSnapshot, type DirectWrite } from "./live/direct-writes";
 import { useActionGuard, useInteractionSnapshot } from "./live/interaction";
 import { ActionFeedback } from "./live/pending-actions";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useState } from "react";
 import { dashboard } from "./data";
 import { localDate } from "./date-time";
 import { dayLabel, Icon, money, PageHeader, useQueryState } from "./ui";
@@ -17,7 +17,7 @@ import {
 } from "../scripts/recurring-ui.mjs";
 import { RuleEditor } from "./rule-editor";
 import { accountFieldLabel } from "./account-labels";
-import type { Rule, RuleData, RulePosting } from "./live/rules-api";
+import type { Rule, RulePosting } from "./live/rules-api";
 import { useRules, useRuleOperation } from "./live/rules-api";
 /** A rule's row (and its saved bill) on Forecast › Rules. */
 export const ruleHref = (id: string) =>
@@ -80,24 +80,9 @@ export function RuleSummary({ rule }: { rule: Rule }) {
 }
 const scheduleLabel = (rule: Rule) =>
   `${cadenceLabel(rule.schedule)} · day ${rule.schedule["anchor-day"] || Number(rule.date.slice(8))}`;
-let pending: string[] = [],
-  latest: RuleData | undefined;
-const listeners = new Set<() => void>();
-const getPending = () => pending;
-function subscribePending(listener: () => void) {
-  listeners.add(listener);
-  return () => listeners.delete(listener);
-}
-function setPending(ids: string[]) {
-  pending = ids;
-  listeners.forEach((listener) => listener());
-}
-function rememberRules(value: RuleData) {
-  if ((value.projection ?? 0) >= (latest?.projection ?? 0)) latest = value;
-}
 export default function Rules({ online }: { online: boolean | null }) {
-  const settling = useSyncExternalStore(subscribePending, getPending, getPending);
-  const { data: liveData, error, ready, refresh } = useRules(online, rememberRules),
+  const { data: liveData, error, ready, refresh } = useRules(online),
+    [settling, setSettling] = useState<string[]>([]),
     [editing, setEditing] = useState<Rule | true | null>(null),
     [dismissed, setDismissed] = useState<string[]>([]);
   const [data, interaction, release] = useInteractionSnapshot(liveData, ready),
@@ -117,36 +102,14 @@ export default function Rules({ online }: { online: boolean | null }) {
     if (!ok || guard.unchanged(ticket)) release();
     return ok;
   };
+  // The server checks the row's version; a refusal shows its message on the row and reloads.
   const settle = async (rule: Rule, action: string, proposal?: string) => {
-    if (pending.includes(rule.id)) return;
-    setPending([...pending, rule.id]);
-    const href = ruleHref(rule.id);
+    setSettling((ids) => [...ids, rule.id]);
     const body = { action, rule_id: rule.id, version: rule.version, review_proposal_id: proposal };
     try {
-      const fresh = catchingUp || op.error ? await refresh(true) : liveData;
-      const newest =
-        (latest?.projection ?? 0) >= (fresh?.projection ?? 0) ? (latest ?? fresh) : fresh;
-      const checked = fresh && newest?.fresh !== false && newest;
-      const current = checked ? checked.rules.find((row) => row.id === rule.id) : undefined;
-      if (
-        current &&
-        current.version === rule.version &&
-        (rule.review?.rule_verdict !== "propose-removal" || current.review?.id === rule.review.id)
-      )
-        return await operate(body, href);
-      release();
-      const reason = checked
-        ? "This rule changed; check it and try again"
-        : "Rules are still catching up. Try again shortly.";
-      if (guard.mounted()) op.setError(reason);
-      else
-        await enqueueWrite(
-          "rules/operations/" + crypto.randomUUID().replaceAll("-", ""),
-          { method: "POST", body: JSON.stringify(body), writeOwner: op.owner, writeHref: href },
-          async () => ({ refused: true, reason }),
-        );
+      if (!(await operate(body, ruleHref(rule.id)))) void refresh();
     } finally {
-      setPending(pending.filter((id) => id !== rule.id));
+      setSettling((ids) => ids.filter((id) => id !== rule.id));
     }
   };
   const retry = async (item: DirectWrite) => {

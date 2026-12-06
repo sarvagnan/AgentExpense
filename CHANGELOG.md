@@ -28,12 +28,14 @@ that fails and keep its output.
 - Rules refreshes in the background after commits and local date changes. While an update is in progress, the previous view stays available and the page retries automatically.
 - Dashboard saves acknowledge the action immediately. Settings, Trash, Review and unpaid bills show their committed result while the viewing data refreshes.
 - The dashboard reads queued save results as soon as the worker finishes, with polling available during connection interruptions.
+- Every change to an existing rule applies only to the version you saw. The Add receipt's rule card waits for the current rule before enabling its buttons, and a refused change shows the reason and reloads the rule.
 - A save that has to wait shows "Waiting for the ledger" and then "Writing". The same progress request tells the page when refreshed views are published, replacing the 250 ms readiness checks.
 - With hledger 2.0, the Ledger check item again says how much an unbalanced entry is off by, and the strict-check agreement tests accept its wording.
 
 ### Upgrade notes
 
 1. If you run a format 3 ledger from a development checkout, run `make core` before starting the server.
+2. If you keep JSON files for `make rules ARGS='operations …'` or scripts that call `/api/rules/operations/`, add the rule's current `version` (from `make rules ARGS='list'`) to every operation with a `rule_id`. `make rules-backfill` and `make rules-catch-up` need no change. A receipt-card Resume sent from a page opened before the update and retried afterwards is refused with "The rule version is missing; reload it"; reload the page, which shows whether the change was saved.
 
 ## [0.2.12] - 2026-12-03
 

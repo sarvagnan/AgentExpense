@@ -99,56 +99,43 @@ export const rulesApi = {
       { signal },
     ),
 };
-export function useRules(online: boolean | null, onAccepted?: (value: RuleData) => void) {
+export function useRules(online: boolean | null) {
   const [data, setData] = useState<RuleData>({ rules: [], suggestions: [] }),
     [error, setError] = useState(""),
     [ready, setReady] = useState(false);
   const receivedLive = useRef(false),
-    connection = useRef<{
-      started: number;
-      published: number;
-      freshAfter: number;
-      controller: AbortController;
-      value?: RuleData;
-    } | null>(null);
-  const refresh = useCallback(
-    async (keepAlive = false) => {
-      const live = connection.current;
-      if (!live) return;
-      const signal = keepAlive ? undefined : live.controller.signal;
-      let sent = 0;
-      try {
-        const value = await rulesApi.list(signal, async () => {
-          sent = ++live.started;
-          const answer = await request<RuleData>("rules", { signal });
-          if (signal?.aborted) return answer;
-          // Newer projections win. Send order breaks ties, including retries and rollbacks.
-          const projection = (answer.projection ?? 0) - (live.value?.projection ?? 0);
-          const after = answer.fresh === false ? live.published : live.freshAfter;
-          if (projection > 0 || (projection === 0 && sent > after)) {
-            live.freshAfter = answer.fresh === false ? live.started : sent;
-            live.published = sent;
-            live.value = answer;
-            if (connection.current === live) {
-              onAccepted?.(answer);
-              receivedLive.current = true;
-              setData(answer);
-              setReady(true);
-              setError("");
-            }
+    connection = useRef<{ started: number; controller: AbortController; value?: RuleData } | null>(
+      null,
+    );
+  const refresh = useCallback(async () => {
+    const live = connection.current;
+    if (!live) return;
+    const signal = live.controller.signal;
+    let sent = 0;
+    try {
+      const value = await rulesApi.list(signal, async () => {
+        sent = ++live.started;
+        const answer = await request<RuleData>("rules", { signal });
+        // The higher projection wins: a late reply never replaces a newer projection.
+        if (!signal.aborted && (answer.projection ?? 0) >= (live.value?.projection ?? 0)) {
+          live.value = answer;
+          if (connection.current === live) {
+            receivedLive.current = true;
+            setData(answer);
+            setReady(true);
+            setError("");
           }
-          return live.value ?? answer;
-        });
-        if (!signal?.aborted) return value;
-      } catch (e) {
-        if (connection.current === live && sent === live.started) {
-          setError((e as Error).message);
-          setReady(false);
         }
+        return answer;
+      });
+      if (!signal.aborted) return live.value ?? value;
+    } catch (e) {
+      if (connection.current === live && sent === live.started) {
+        setError((e as Error).message);
+        setReady(false);
       }
-    },
-    [onAccepted],
-  );
+    }
+  }, []);
   // The built snapshot belongs to this mount; connection changes refresh only live data.
   useEffect(() => {
     let alive = true;
@@ -169,7 +156,7 @@ export function useRules(online: boolean | null, onAccepted?: (value: RuleData) 
       return;
     }
     const controller = new AbortController();
-    connection.current = { started: 0, published: 0, freshAfter: 0, controller };
+    connection.current = { started: 0, controller };
     const run = () => void refresh();
     run();
     window.addEventListener("drafts-changed", run);

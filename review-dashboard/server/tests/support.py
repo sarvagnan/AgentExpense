@@ -311,6 +311,26 @@ def rule(identity, day, description, postings, **fields):
     return value
 
 
+SEEN_VERSIONS = {}
+
+
+def operate(settings, op_id, body, **options):
+    """rules_service.operate, sending the version the owner sees of an existing rule
+    when a test leaves it out; a repeated request repeats its first version."""
+    import rules_service
+
+    if body.get("rule_id") and body.get("action") != "made" and "version" not in body:
+        key = (str(settings.ledger), op_id, json.dumps(body, sort_keys=True))
+        if key not in SEEN_VERSIONS:
+            documents, _ = rules_service.snapshot_inputs(settings)
+            rules = documents[settings.ledger / "data/forecast.json"]
+            current = [r for r in rules if r["id"] == body["rule_id"]]
+            SEEN_VERSIONS[key] = current and rules_service.digest(current[0])
+        if SEEN_VERSIONS[key]:
+            body = {**body, "version": SEEN_VERSIONS[key]}
+    return rules_service.operate(settings, op_id, body, **options)
+
+
 def metadata(account, **values):
     """Account metadata written in full."""
     from account_metadata import complete

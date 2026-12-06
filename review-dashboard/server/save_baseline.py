@@ -142,6 +142,12 @@ def rule_saves(bench):
     from support import png
 
     def operate(action, *, identity=None, **fields):
+        if "rule_id" in fields and "version" not in fields:
+            # Send the version the owner sees, as the dashboard does.
+            current = bench.documents()[bench.ledger / "data/forecast.json"]
+            fields["version"] = digest(
+                next(r for r in current if r["id"] == fields["rule_id"])
+            )
         since = len(bench.lines)
         result = bench.ok(
             bench.client.post(

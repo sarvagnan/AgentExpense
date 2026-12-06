@@ -74,8 +74,8 @@ test("The first stale Rules list has one notice and usable controls", () => {
   }
 });
 
-test("Versioned Rules actions wait for fresh data and serialize proposal clicks", async () => {
-  const old = {
+test("Rules actions show pending at once, send the row's version and reload after a refusal", async () => {
+  const proposed = {
       id: "dues",
       description: "Willow membership",
       date: "2026-11-15",
@@ -83,20 +83,11 @@ test("Versioned Rules actions wait for fresh data and serialize proposal clicks"
       schedule: { every: "month", from: "2026-11-15" },
       review: { id: "proposal", rule_verdict: "propose-removal", reason: "No recent payments" },
     },
-    snapshot = (rule, projection = 1) => ({
-      rules: [rule],
-      suggestions: [],
-      stamp: "same",
-      projection,
-    }),
     deps = stubImports("../app/rules.tsx"),
     writes = [],
-    held = hookHarness("../app/live/interaction.ts");
-  let live = { ...snapshot(old), fresh: false },
-    wait = deferred(),
-    error = "",
-    refreshes = 0,
-    saveSucceeds = true;
+    replies = [];
+  let live = { rules: [proposed], suggestions: [], projection: 1, fresh: false },
+    refreshes = 0;
   const element = (type, props) => ({ type, props });
   Object.assign(deps, {
     "react/jsx-runtime": { jsx: element, jsxs: element, Fragment: "fragment" },
@@ -104,27 +95,19 @@ test("Versioned Rules actions wait for fresh data and serialize proposal clicks"
     "../scripts/recurring-ui.mjs": recurringUI,
     "./date-time": { localDate: () => "2026-11-15" },
     "./live/interaction": {
-      useInteractionSnapshot: (...args) => held.render((m) => m.useInteractionSnapshot(...args)),
-      useActionGuard: () => ({ begin: () => 0, unchanged: () => true, mounted: () => true }),
+      useInteractionSnapshot: (value) => [value, {}, () => {}],
+      useActionGuard: () => ({ begin: () => 0, unchanged: () => true }),
     },
     "./data": { dashboard: { meta: { accounts: {} } } },
     "./ui": { PageHeader: "page-header", useQueryState: (_, value) => [value], dayLabel: (x) => x },
     "./live/rules-api": {
-      useRules: () => ({
-        data: live,
-        ready: true,
-        refresh: () => {
-          refreshes++;
-          return wait.promise;
-        },
-      }),
+      useRules: () => ({ data: live, ready: true, refresh: () => refreshes++ }),
       useRuleOperation: () => ({
-        error,
-        setError: (value) => (error = value),
-        operate: async (body) => {
+        operate: (body) => {
           writes.push(body);
-          error = saveSucceeds ? "" : "The rule changed; reload it";
-          return saveSucceeds;
+          const reply = deferred();
+          replies.push(reply);
+          return reply.promise;
         },
       }),
     },
@@ -137,239 +120,141 @@ test("Versioned Rules actions wait for fresh data and serialize proposal clicks"
     );
   try {
     h.render((m) => m.default({ online: true }));
-    assert.equal(button("Keep").props.disabled, false);
-    const keep = button("Keep"),
-      remove = button("Remove");
-    keep.props.onClick();
-    remove.props.onClick();
-    await h.settle();
+    // A catching-up list does not hold the click: the server checks the version.
+    button("Keep").props.onClick();
     h.render();
     assert.equal(button("Keep").props.disabled, true);
     assert.equal(button("Remove").props.disabled, true);
     assert.ok(nodes(h.exports.RuleRow(row().props)).some((n) => n.props?.role === "status"));
-    assert.equal(refreshes, 1);
-    assert.equal(writes.length, 0, "Keep must wait while the rebuild is held");
-    wait.resolve((live = snapshot(old, 2)));
-    await h.settle();
-    assert.equal(writes.length, 1);
-    assert.equal(writes[0].action, "kept");
-    assert.equal(writes[0].version, "old");
-    assert.equal(writes[0].review_proposal_id, "proposal");
-
-    const replacement = { ...old, review: { ...old.review, id: "replacement" } };
-    for (const changed of [replacement, { ...replacement, version: "edited" }]) {
-      h.render();
-      const clicked = row().props.rule;
-      h.current.props.onPointerEnter();
-      live = snapshot(changed, live.projection + 1);
-      h.render();
-      assert.equal(row().props.rule, clicked);
-      assert.equal(
-        nodes(h.current).find((n) => n.type === "page-header").props.subtitle,
-        "Rules are catching up.",
-      );
-      wait = deferred();
-      const calls = refreshes;
-      button(changed === replacement ? "End" : "Remove").props.onClick();
-      await h.settle();
-      assert.equal(refreshes, calls + 1);
-      assert.equal(writes.length, 1, "The held proposal cannot be sent");
-      wait.resolve(live);
-      await h.settle();
-      h.render();
-      assert.equal(error, "This rule changed; check it and try again");
-      assert.equal(row().props.rule, changed);
-      assert.equal(writes.length, 1);
-    }
-
-    error = "";
-    h.current.props.onPointerEnter();
-    h.render();
-    saveSucceeds = false;
-    button("Keep").props.onClick();
-    // Simulate a commit landing after the click and the server refusing that operation.
-    live = snapshot({ ...live.rules[0], version: "new" }, live.projection + 1);
+    assert.deepEqual(JSON.parse(JSON.stringify(writes)), [
+      { action: "kept", rule_id: "dues", version: "old", review_proposal_id: "proposal" },
+    ]);
+    replies[0].resolve(false);
     await h.settle();
     h.render();
-    assert.equal(row().props.rule.version, "new");
-    saveSucceeds = true;
-    wait = deferred();
-    button("Keep").props.onClick();
-    assert.equal(writes.length, 2, "A rejected save gets a fresh read before another write");
-    wait.resolve(live);
-    await h.settle();
-    assert.equal(writes.at(-1).version, "new");
-
-    const current = { ...live.rules[0], review: null };
-    live = { ...snapshot(current, live.projection + 1), fresh: false };
+    assert.equal(refreshes, 1, "A refusal reloads the rules");
+    assert.equal(writes.length, 1, "A refusal is not retried");
+    assert.equal(button("Keep").props.disabled, false);
+    live = {
+      rules: [{ ...proposed, version: "new", review: null }],
+      suggestions: [],
+      projection: 2,
+    };
     h.render();
-    wait = deferred();
     button("End").props.onClick();
+    replies[1].resolve(true);
     await h.settle();
-    assert.equal(writes.length, 3, "End waits for a fresh version");
-    wait.resolve((live = snapshot(current, live.projection + 1)));
-    await h.settle();
-    assert.equal(writes.at(-1).action, "ended");
-    assert.equal(writes.at(-1).version, current.version);
-    assert.equal(writes.at(-1).review_proposal_id, undefined);
-
-    const rolledBack = snapshot(current, live.projection);
-    live = { ...rolledBack, fresh: false };
-    h.render();
-    h.current.props.onPointerEnter();
-    h.render();
-    live = rolledBack;
-    h.render();
-    assert.equal(button("End").props.disabled, false);
-    assert.equal(
-      nodes(h.current).find((n) => n.type === "page-header").props.subtitle,
-      "Regular payments, on your terms.",
-      "A held row can recover when the same projection becomes fresh after rollback",
-    );
+    assert.deepEqual(JSON.parse(JSON.stringify(writes[1])), {
+      action: "ended",
+      rule_id: "dues",
+      version: "new",
+    });
+    assert.equal(refreshes, 1);
   } finally {
-    held.close();
     h.close();
   }
 });
 
-test("An End click stays pending across Rules mounts and checks the newest accepted version", async () => {
-  for (const outcome of ["same", "detached changed", "remounted changed"]) {
-    let remember;
-    const reads = [],
-      posts = [],
-      postReply = deferred(),
-      queue = hookHarness("../app/live/direct-writes.ts"),
-      guard = hookHarness("../app/live/interaction.ts"),
-      api = hookHarness("../app/live/rules-api.ts", {
-        "../data": { reloadData: async () => {}, fetchGzipJson: async () => ({ rules: [] }) },
-        "../date-time": { clientTime: () => ({}) },
-        "./use-drafts": { draftsChanged() {} },
-        "./api": {
-          request(path, options) {
-            if (options.method === "POST")
-              return queue.exports.enqueueWrite(path, options, async () => {
-                posts.push(JSON.parse(options.body));
-                return postReply.promise;
+test("A stale rule version shows the server's refusal on that rule's row", async () => {
+  const reads = [],
+    posts = [],
+    queue = hookHarness("../app/live/direct-writes.ts", {}, { Error }),
+    api = hookHarness("../app/live/rules-api.ts", {
+      "../data": { reloadData: async () => {}, fetchGzipJson: async () => ({ rules: [] }) },
+      "../date-time": { clientTime: () => ({}) },
+      "./use-drafts": { draftsChanged() {} },
+      "./pending-actions": { useWriteOwner: (key) => ({ id: "owner", key }) },
+      "./api": {
+        request(path, options) {
+          if (options.method === "POST")
+            return queue.exports.enqueueWrite(path, options, async () => {
+              posts.push(JSON.parse(options.body));
+              // ApiError marks a stale rule version final (see the next test).
+              throw Object.assign(new Error("The rule changed; reload it"), {
+                status: 409,
+                retryable: false,
               });
-            const hold = deferred();
-            reads.push({ ...hold, signal: options.signal });
-            return hold.promise;
-          },
+            });
+          const hold = deferred();
+          reads.push(hold);
+          return hold.promise;
         },
-      }),
-      element = (type, props) => ({ type, props }),
-      page = hookHarness(
-        "../app/rules.tsx",
-        {
-          ...stubImports("../app/rules.tsx"),
-          "react/jsx-runtime": { jsx: element, jsxs: element, Fragment: "fragment" },
-          "../scripts/rule-sort.mjs": { sortRules: (rules) => rules },
-          "../scripts/recurring-ui.mjs": recurringUI,
-          "./date-time": { localDate: () => "2026-11-15" },
-          "./data": { dashboard: { meta: { accounts: {} } } },
-          "./ui": {
-            PageHeader: "page-header",
-            useQueryState: (_, value) => [value],
-            dayLabel: (x) => x,
-          },
-          "./live/direct-writes": queue.exports,
-          "./live/interaction": {
-            useInteractionSnapshot: (value) => [value, {}, () => {}],
-            useActionGuard: () => guard.render((m) => m.useActionGuard()),
-          },
-          "./live/rules-api": {
-            useRules: (_online, onAccepted) => {
-              remember = onAccepted;
-              return api.current.view;
-            },
-            useRuleOperation: () => api.current.op,
-          },
+      },
+    }),
+    element = (type, props) => ({ type, props }),
+    page = hookHarness(
+      "../app/rules.tsx",
+      {
+        ...stubImports("../app/rules.tsx"),
+        "react/jsx-runtime": { jsx: element, jsxs: element, Fragment: "fragment" },
+        "../scripts/rule-sort.mjs": { sortRules: (rules) => rules },
+        "../scripts/recurring-ui.mjs": recurringUI,
+        "./date-time": { localDate: () => "2026-11-15" },
+        "./data": { dashboard: { meta: { accounts: {} } } },
+        "./ui": {
+          PageHeader: "page-header",
+          useQueryState: (_, value) => [value],
+          dayLabel: (x) => x,
         },
-        { location: { hash: "" } },
-      );
-    const rule = {
-      id: "dues",
-      description: "Willow membership",
-      date: "2026-11-15",
-      version: "v1",
-      schedule: { every: "month", from: "2026-11-15" },
-    };
-    const accepted = (value) => remember?.(value);
-    const open = () =>
-      api.render((m) => {
-        const view = m.useRules(true, accepted);
-        return { view, op: m.useRuleOperation(view.refresh) };
-      });
-    const endButton = () => {
-      const row = nodes(page.current).find((n) => n.type === page.exports.RuleRow);
-      return nodes(page.exports.RuleRow(row.props)).find(
-        (n) => n.type === "button" && n.props.children === "End",
-      );
-    };
-    try {
-      open();
-      reads[0].resolve({ rules: [rule], suggestions: [], projection: 1, fresh: false });
-      await api.settle();
-      page.render((m) => m.default({ online: true }));
-      const ending = endButton().props.onClick();
-      assert.equal(reads.length, 2);
-      assert.equal(posts.length, 0);
-      page.close();
-      guard.close();
-      api.close();
-      assert.ok(!reads[1].signal?.aborted);
-      if (outcome !== "detached changed") {
-        open();
-        reads[2].resolve({
-          rules: [{ ...rule, version: outcome === "remounted changed" ? "v2" : "v1" }],
-          suggestions: [],
-          projection: 3,
-        });
-        await api.settle();
-        page.render((m) => m.default({ online: true }));
-        assert.equal(endButton().props.disabled, true, "The new mount shows the pending End");
-        void endButton().props.onClick();
-        await api.settle();
-        assert.equal(posts.length, 0);
-      }
-      reads[1].resolve({
-        rules: [{ ...rule, version: outcome === "detached changed" ? "v2" : "v1" }],
-        suggestions: [],
-        projection: 2,
-      });
-      if (outcome === "same") {
-        await api.settle();
-        page.render();
-        assert.equal(endButton().props.disabled, true, "End stays pending while the POST is held");
-      }
-      postReply.resolve({});
-      await ending;
-      const [item] = queue.exports.writeSnapshot();
-      assert.equal(queue.exports.writeSnapshot().length, 1);
-      assert.equal(item.href, "/expenses/forecast/?section=rules#rule-dues");
-      if (outcome !== "same") {
-        assert.deepEqual(posts, []);
-        assert.equal(item.state, "failed");
-        assert.equal(item.reason, "This rule changed; check it and try again");
-        assert.equal(item.retryable, false);
-      } else {
-        assert.deepEqual(posts, [{ action: "ended", rule_id: "dues", version: "v1" }]);
-        assert.equal(item.state, "saved");
-        page.render();
-        assert.equal(endButton().props.disabled, false);
-      }
-    } finally {
-      page.close();
-      guard.close();
-      api.close();
-      queue.close();
-    }
+        "./live/direct-writes": queue.exports,
+        "./live/interaction": {
+          useInteractionSnapshot: (value) => [value, {}, () => {}],
+          useActionGuard: () => ({ begin: () => 0, unchanged: () => true }),
+        },
+        "./live/rules-api": {
+          useRules: () => api.current.view,
+          useRuleOperation: () => api.current.op,
+        },
+      },
+      { location: { hash: "" } },
+    );
+  const rule = {
+    id: "dues",
+    description: "Willow membership",
+    date: "2026-11-15",
+    version: "v1",
+    schedule: { every: "month", from: "2026-11-15" },
+  };
+  const rowNodes = () => {
+    const row = nodes(page.current).find((n) => n.type === page.exports.RuleRow);
+    return nodes(page.exports.RuleRow(row.props));
+  };
+  try {
+    api.render((m) => {
+      const view = m.useRules(true);
+      return { view, op: m.useRuleOperation(view.refresh) };
+    });
+    reads[0].resolve({ rules: [rule], suggestions: [], projection: 1 });
+    await api.settle();
+    page.render((m) => m.default({ online: true }));
+    rowNodes()
+      .find((n) => n.type === "button" && n.props.children === "End")
+      .props.onClick();
+    await api.settle();
+    await page.settle();
+    assert.deepEqual(posts, [{ action: "ended", rule_id: "dues", version: "v1" }]);
+    const [item] = queue.exports.writeSnapshot();
+    assert.equal(item.state, "failed");
+    assert.equal(item.reason, "The rule changed; reload it");
+    assert.equal(item.retryable, false, "No retry for a refused version");
+    assert.equal(item.href, "/expenses/forecast/?section=rules#rule-dues");
+    assert.equal(reads.length, 2, "The refusal reloads the rules");
+    page.render();
+    const feedback = rowNodes().find((n) => n.props?.scope === "rules");
+    assert.equal(feedback.props.resource, "dues");
+    assert.equal(feedback.props.owner.id, item.owner.id, "The row shows this refusal");
+    assert.equal(api.current.op.error, "The rule changed; reload it");
+  } finally {
+    page.close();
+    api.close();
+    queue.close();
   }
 });
 
 test("Rule version refusals are final while uncertain writes retry the exact request", async () => {
   for (const failure of [
     "The rule changed; reload it",
+    "The rule version is missing; reload it",
     "The rule removal proposal changed; reload rules",
     new TypeError("Fictional connection failure"),
     new DOMException("Fictional timeout", "AbortError"),

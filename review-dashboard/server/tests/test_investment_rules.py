@@ -9,7 +9,8 @@ from unittest.mock import patch
 from support import Fixture, ready, meta, posting, entry as store_entry
 from test_rules import payment_rule
 from store import load, dump, entries, read_json
-from rules_service import queue_usual, operate, snapshot
+from rules_service import queue_usual, snapshot
+from support import operate
 from audit import records
 from drafts import Drafts
 from ledger_lock import ledger_lock

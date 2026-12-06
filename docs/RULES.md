@@ -107,16 +107,21 @@ Operation bodies:
   A missing rule ID is allocated. Owner creation is explicit.
 - `{"action":"edited","rule_id":"…","version":"…","rule":{…}}` patches
   description, postings, schedule, date or status. A schedule sets date to `from`;
-  date alone updates `schedule.from`. Optional `version` rejects stale editing.
-- `paused`, `resumed`, `ended`, `restored`, `removed`, `kept`: `rule_id` and optional
+  date alone updates `schedule.from`.
+- `paused`, `resumed`, `ended`, `restored`, `removed`, `kept`: `rule_id` and
   `version`. Paused resumes; ended/removed restores. Removing retains all actuals
   and records every covered payment as suppression evidence. Keep records the
   owner's separate answer and settles the latest review proposal.
-- `{"action":"catch-up","rule_id":"…"}` moves one stale rule past its latest
-  payment. Omit `rule_id` to catch up all rules in one commit.
+- `{"action":"catch-up","rule_id":"…","version":"…"}` moves one stale rule past its latest
+  payment. Omit `rule_id` (and `version`) to catch up all rules in one commit.
 - `{"action":"backfill"}` makes all qualifying historical rules in one commit
   with `origin.kind: history-pass`. Suggestions remain proposals. A no-op writes
   and commits nothing.
+
+Every operation with a `rule_id` except `made` (bills included) requires the
+`version` the owner saw: a missing one is refused with HTTP 409 "The rule version
+is missing; reload it" and a stale one with "The rule changed; reload it", before
+anything changes.
 
 Page operations may carry `client_time` and `client_zone`; their local calendar
 date supplies creation/removal dates. Browserless commands use the server date.
@@ -139,6 +144,8 @@ The underlying entry point is `scripts/ledger/rules.py`, with `list`, `match`,
 `operations`, `backfill`, `catch-up`. All return JSON. Write commands accept
 `--op-id` for durable retry. They never invoke an adapter or model. The 0 → 1
 upgrade prints the stale-rule count and catch-up command but changes no rule.
+`backfill` and `catch-up` take no rule ID or version: they act on the current rules under the ledger lock.
+An `operations` file is a raw body and needs `version` like the API.
 
 ## Audit and format
 
@@ -247,7 +254,7 @@ payloads are refused. Completed bill items expire like
 other completed drafts, without expiring the stored bill.
 
 The CLI uses the same `operations` command with `action: bill-saved`, `rule_id`,
-`bill`, optional `text`, `amount_anyway` and local context; sources must already
+`version`, `bill`, optional `text`, `amount_anyway` and local context; sources must already
 exist in the ledger. `action: bill-removed` removes a saved bill and retains its
 filed evidence. `edited` accepts `amount: varies` or `amount: null` (fixed);
 remove an existing bill before switching to fixed or changing its occurrence.

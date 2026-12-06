@@ -1433,6 +1433,9 @@ def operate(settings, op_id, body, *, clock=None):
         raise ValueError("Unknown rule operation field")
     if "amount_anyway" in body and type(body["amount_anyway"]) is not bool:
         raise ValueError("amount_anyway must be boolean")
+    # A change to an existing rule applies only to the version the owner saw.
+    if body.get("rule_id") and body.get("action") != "made" and not body.get("version"):
+        raise ValueError("The rule version is missing; reload it")
     from draft_time import client_context
     from format3_server import after_commit
 

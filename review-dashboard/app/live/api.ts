@@ -183,6 +183,7 @@ export const apiUrl = (path: string, base = import.meta.env.BASE_URL) =>
 const staleRuleCardMessages = new Set([
   "This rule changed. Check the suggestion again.",
   "The rule changed; reload it",
+  "The rule version is missing; reload it",
   "The rule removal proposal changed; reload rules",
   "Choose an active rule that has not been declined",
   "Choose an active varying rule without a saved bill",

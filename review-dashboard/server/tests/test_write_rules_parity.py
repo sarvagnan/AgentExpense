@@ -13,13 +13,12 @@ from replacements import entry_hash
 from rules_service import (
     AmountCheck,
     RuleRecords,
-    operate,
     queue_bill,
     queue_usual,
     statement_effects,
 )
 from store import dump, empty_entry, load, posting
-from support import rule
+from support import operate, rule
 from transactions import Transaction, clean
 from worker import Worker
 from write_parity import CLIENT, NOW, OPERATION, WriteParity, files
@@ -241,7 +240,11 @@ class RuleCases:
                 dict(action="edited", rule={"extra": True}),
             ),
             ("fixed_rule", "Bills need a varying rule", dict(action="bill-removed")),
-            ("unknown_rule", "Unknown rule", dict(action="edited", rule_id="f0" * 8)),
+            (
+                "ValueError",
+                "The rule version is missing; reload it",
+                dict(action="edited", rule_id="f0" * 8),
+            ),
             (
                 "rule_id_exists",
                 "Rule id already exists",
@@ -260,7 +263,7 @@ class RuleCases:
                     lambda settings: operate(
                         settings, OPERATION, body, clock=lambda: NOW
                     ),
-                    plans=0 if "review_proposal_id" in body else 1,
+                    plans=0 if code == "ValueError" else 1,
                     refusals={message: code},
                 )
                 self.assertEqual(observed["refusal"], (code, message, None))

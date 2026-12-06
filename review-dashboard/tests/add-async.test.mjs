@@ -413,17 +413,17 @@ test("Live rule refresh waits 30s and rejects an older held snapshot after a new
     });
   try {
     h.render((m) => m.useRules(true));
-    requests[0].resolve({ rules: [{ id: "first" }] });
+    requests[0].resolve({ rules: [{ id: "first" }], projection: 1 });
     await h.settle();
     await h.advance(29999);
     assert.equal(requests.length, 1);
     await h.advance(1);
     assert.equal(requests.length, 2);
     const next = h.current.refresh();
-    requests[2].resolve({ rules: [{ id: "new" }] });
+    requests[2].resolve({ rules: [{ id: "new" }], projection: 3 });
     await next;
     await h.settle();
-    requests[1].resolve({ rules: [{ id: "old" }] });
+    requests[1].resolve({ rules: [{ id: "old" }], projection: 2 });
     await h.settle();
     assert.equal(h.current.data.rules[0].id, "new", "A poll cannot undo a newer rule action");
     const disconnected = h.current.refresh();
@@ -431,9 +431,9 @@ test("Live rule refresh waits 30s and rejects an older held snapshot after a new
     await h.settle();
     assert.equal(h.current.ready, false);
     h.render((m) => m.useRules(true));
-    requests[4].resolve({ rules: [{ id: "reconnected" }] });
+    requests[4].resolve({ rules: [{ id: "reconnected" }], projection: 3 });
     await h.settle();
-    requests[3].resolve({ rules: [{ id: "old connection" }] });
+    requests[3].resolve({ rules: [{ id: "old connection" }], projection: 4 });
     await disconnected;
     await h.settle();
     assert.equal(
@@ -505,136 +505,6 @@ test("Successful rule operation publishes the saved rule before a later held rea
       "Hawthorn annual dues",
       "A late pre-commit read cannot bring the old card back",
     );
-  } finally {
-    h.close();
-  }
-});
-
-test("A newer stale poll cannot supersede an earlier fresh Save refresh", async () => {
-  const reads = [];
-  const h = hookHarness("../app/live/rules-api.ts", {
-    "../data": { fetchGzipJson: async () => ({ rules: [] }) },
-    "../date-time": {},
-    "./use-drafts": {},
-    "./api": {
-      request() {
-        const hold = deferred();
-        reads.push(hold);
-        return hold.promise;
-      },
-    },
-  });
-  try {
-    h.render((m) => m.useRules(true));
-    const before = { rules: [{ id: "before" }], projection: 2 };
-    reads[0].resolve({ ...before, fresh: false });
-    await h.settle();
-    assert.equal(h.current.ready, true, "The first stale list has usable controls");
-    void h.current.refresh();
-    const saveRefresh = h.current.refresh();
-    h.events.dispatchEvent(new Event("drafts-changed"));
-    reads[3].resolve({ ...before, fresh: false });
-    await h.settle();
-    reads[1].resolve(before);
-    await h.settle();
-    assert.equal(h.current.data.fresh, false, "A delayed reply cannot clear the invalidation");
-    reads[2].resolve({ rules: [{ id: "saved" }], stamp: "saved", projection: 3 });
-    assert.equal((await saveRefresh)?.stamp, "saved");
-    await h.settle();
-    assert.equal(h.current.data.rules[0].id, "saved");
-    assert.equal(h.current.data.fresh, undefined);
-  } finally {
-    h.close();
-  }
-});
-
-test("Rules preserves a newer invalidation and gives a superseded click the accepted snapshot", async () => {
-  const reads = [];
-  const h = hookHarness("../app/live/rules-api.ts", {
-    "../data": { fetchGzipJson: async () => ({ rules: [] }) },
-    "../date-time": {},
-    "./use-drafts": {},
-    "./api": {
-      request: () => {
-        const hold = deferred();
-        reads.push(hold);
-        return hold.promise;
-      },
-    },
-  });
-  try {
-    h.render((m) => m.useRules(true));
-    const before = { rules: [{ id: "rule" }], projection: 2 };
-    const newer = { ...before, projection: 3 };
-    const refresh = h.current.refresh();
-    reads[0].resolve(before);
-    await h.settle();
-    reads[1].resolve({ ...before, fresh: false });
-    await h.settle();
-    assert.equal(
-      h.current.data.fresh,
-      false,
-      "Republishing the same projection cannot mask a stale reply",
-    );
-    const click = h.current.refresh();
-    const poll = h.current.refresh();
-    reads[3].resolve(newer);
-    await poll;
-    reads[2].resolve({ ...before, fresh: false });
-    assert.equal(await click, newer);
-    await h.advance(400);
-    reads[4].resolve(newer);
-    assert.equal(await refresh, newer);
-  } finally {
-    h.close();
-  }
-});
-
-test("Rules orders retry GETs and accepts the same projection after rollback", async () => {
-  const reads = [];
-  const h = hookHarness("../app/live/rules-api.ts", {
-    "../data": { fetchGzipJson: async () => ({ rules: [] }) },
-    "../date-time": {},
-    "./use-drafts": {},
-    "./api": {
-      request() {
-        const hold = deferred();
-        reads.push(hold);
-        return hold.promise;
-      },
-    },
-  });
-  try {
-    h.render((m) => m.useRules(true));
-    const first = { rules: [{ id: "rule" }], projection: 1 },
-      second = { ...first, projection: 2 };
-    reads[0].resolve({ ...first, fresh: false });
-    await h.settle();
-    const poll = h.current.refresh();
-    reads[1].resolve(second);
-    assert.equal(await poll, second);
-    void h.current.refresh(); // A GET sent before the retry's invalidation, answered late.
-    await h.advance(400);
-    assert.equal(reads.length, 4);
-    void h.current.refresh(); // Sent after the stale GET, before its invalidation arrives.
-    reads[3].resolve({ ...second, fresh: false });
-    await h.settle();
-    assert.equal(h.current.data.fresh, false, "A retry has its own place in GET order");
-    reads[2].resolve(second);
-    await h.settle();
-    assert.equal(h.current.data.fresh, false, "An older GET cannot undo the invalidation");
-    reads[4].resolve(second);
-    await h.settle();
-    assert.equal(
-      h.current.data.fresh,
-      false,
-      "A later-sent but in-flight GET cannot undo it either",
-    );
-    await h.advance(400);
-    reads[5].resolve(second);
-    await h.settle();
-    assert.equal(h.current.data, second, "The exact same projection can recover after rollback");
-    assert.equal(h.current.ready, true);
   } finally {
     h.close();
   }

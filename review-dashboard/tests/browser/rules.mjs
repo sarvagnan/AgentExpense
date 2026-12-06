@@ -177,10 +177,16 @@ async function checkRules({
   await expect(addUsual()).toBeEnabled();
   const rename = async (description) => {
     const operation = crypto.randomUUID().replaceAll("-", "");
+    let rules = await (await fetch(base + "api/rules")).json();
+    for (let i = 0; rules.fresh === false && i < 50; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      rules = await (await fetch(base + "api/rules")).json();
+    }
+    const { id, version } = rules.rules.find((rule) => rule.id === seed.rules[0].id);
     const response = await fetch(base + "api/rules/operations/" + operation, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "edited", rule_id: seed.rules[0].id, rule: { description } }),
+      body: JSON.stringify({ action: "edited", rule_id: id, version, rule: { description } }),
     });
     assert.ok(response.ok, await response.text());
     await page.evaluate(() => window.dispatchEvent(new Event("drafts-changed")));

@@ -2502,6 +2502,99 @@ test("A stale saved rule shows the receipt due date and Keep paused sends the vi
   }
 });
 
+test("The receipt rule card sends each rule's version, waits for unversioned rules and reloads after a refusal", async () => {
+  const writes = [],
+    reloads = [],
+    answers = [true, true, false],
+    made = { id: "a".repeat(16), description: "Reed Hall", version: "1".repeat(64) },
+    paused = { id: "b".repeat(16), description: "Willow Studio", version: "2".repeat(64) },
+    built = { id: "c".repeat(16), description: "Fern Rooms" };
+  const element = (type, props) => ({ type, props });
+  const nodes = (node) =>
+    !node || typeof node !== "object"
+      ? []
+      : Array.isArray(node)
+        ? node.flatMap(nodes)
+        : [node, ...nodes(node.props?.children)];
+  const h = hookHarness("../app/live/rule-saved.tsx", {
+    "./pending-actions": { ActionFeedback: "feedback" },
+    "../../scripts/recurring-ui.mjs": { cadenceLabel: () => "" },
+    "../ui": { dayLabel: (x) => x },
+    "../rule-editor": { RuleEditor: "editor" },
+    "./rules-api": {
+      useRules: () => ({
+        data: {
+          rules: [
+            { ...made, lifecycle: "active" },
+            { ...paused, lifecycle: "paused" },
+            { ...built, lifecycle: "paused" },
+          ],
+        },
+        ready: true,
+        refresh: () => reloads.push("rules"),
+      }),
+      useRuleOperation: () => ({
+        operate: async (body) => {
+          writes.push(body);
+          return answers.shift();
+        },
+      }),
+    },
+    "react/jsx-runtime": { jsx: element, jsxs: element, Fragment: "fragment" },
+  });
+  const show = () =>
+    h.render((m) =>
+      m.RuleSaved({
+        draft: {
+          result: {
+            audit_id: "receipt",
+            outcome: "added",
+            made_rules: [made.id],
+            resume_rules: [{ id: paused.id }, { id: built.id }],
+          },
+        },
+        online: true,
+      }),
+    );
+  const buttons = (label) =>
+    nodes(show()).filter((node) => node.type === "button" && node.props.children === label);
+  try {
+    // A rule read from the built snapshot has no version: its controls wait with a reason.
+    assert.deepEqual(
+      buttons("Resume").map((button) => button.props.disabled),
+      [false, true],
+    );
+    assert.equal(buttons("Keep paused")[1].props.disabled, true);
+    assert.ok(
+      nodes(show()).some(
+        (node) => node.type === "p" && node.props.children === "Waiting for the current rule.",
+      ),
+    );
+    buttons("Resume")[0].props.onClick();
+    await h.settle();
+    buttons("Don’t make a rule")[0].props.onClick();
+    await h.settle();
+    assert.deepEqual(reloads, []);
+    buttons("Keep paused")[0].props.onClick();
+    await h.settle();
+    assert.deepEqual(JSON.parse(JSON.stringify(writes)), [
+      { action: "resumed", rule_id: paused.id, version: paused.version },
+      { action: "removed", rule_id: made.id, version: made.version },
+      { action: "kept", rule_id: paused.id, version: paused.version },
+    ]);
+    // The refused Keep paused reloads the rules; the server's message stays on the card.
+    assert.deepEqual(reloads, ["rules"]);
+    buttons("Edit rule")[0].props.onClick();
+    await h.settle();
+    assert.equal(
+      nodes(show()).find((node) => node.type === "editor").props.rule.version,
+      made.version,
+    );
+  } finally {
+    h.close();
+  }
+});
+
 test("Working to Added shows the receipt date until the post-commit Rules list arrives", async () => {
   const element = (type, props) => ({ type, props });
   const requests = [],

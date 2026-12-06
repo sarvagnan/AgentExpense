@@ -21,6 +21,13 @@ export function RuleSaved({
     [more, setMore] = useState(false);
   const op = useRuleOperation(refresh),
     r = draft.result;
+  // A refusal keeps the server's message on the card and reloads the rules.
+  const act = async (body: object) => {
+    const ok = await op.operate(body);
+    if (!ok) void refresh();
+    return ok;
+  };
+  const locked = (rule: Rule) => op.busy || online !== true || !rule.version;
   if (!r?.audit_id || r.outcome === "bill") return null;
   const dueRule =
     ready && data.fresh !== false && data.rules.find((rule) => rule.id === r.rule?.id);
@@ -55,18 +62,14 @@ export function RuleSaved({
             <strong>Made a rule for {rule.description}.</strong> {cadenceLabel(rule.schedule)}
           </p>
           <div className="rule-actions">
-            <button
-              className="button"
-              disabled={op.busy || online !== true}
-              onClick={() => setEditing(rule)}
-            >
+            <button className="button" disabled={locked(rule)} onClick={() => setEditing(rule)}>
               Edit rule
             </button>
             <button
               className="button"
-              disabled={op.busy || online !== true}
+              disabled={locked(rule)}
               onClick={() =>
-                void op.operate({ action: "removed", rule_id: rule.id, version: rule.version })
+                void act({ action: "removed", rule_id: rule.id, version: rule.version })
               }
             >
               Don’t make a rule
@@ -82,26 +85,26 @@ export function RuleSaved({
           <div className="rule-actions">
             <button
               className="button"
-              disabled={op.busy || online !== true}
-              onClick={() => void op.operate({ action: "resumed", rule_id: rule.id })}
+              disabled={locked(rule)}
+              onClick={() =>
+                void act({ action: "resumed", rule_id: rule.id, version: rule.version })
+              }
             >
               Resume
             </button>
             <button
               className="button"
-              disabled={op.busy || online !== true}
+              disabled={locked(rule)}
               onClick={() => {
-                void op
-                  .operate({
-                    action: "kept",
-                    rule_id: rule.id,
-                    version: rule.version,
-                    review_proposal_id:
-                      rule.review?.rule_verdict === "propose-removal" ? rule.review.id : undefined,
-                  })
-                  .then((ok) => {
-                    if (ok) setKeptPaused((xs) => [...xs, rule.id]);
-                  });
+                void act({
+                  action: "kept",
+                  rule_id: rule.id,
+                  version: rule.version,
+                  review_proposal_id:
+                    rule.review?.rule_verdict === "propose-removal" ? rule.review.id : undefined,
+                }).then((ok) => {
+                  if (ok) setKeptPaused((xs) => [...xs, rule.id]);
+                });
               }}
             >
               Keep paused
@@ -109,6 +112,9 @@ export function RuleSaved({
           </div>
         </section>
       ))}
+      {online === true && [...made, ...resumes].some((rule) => !rule.version) && (
+        <p className="live-hint">Waiting for the current rule.</p>
+      )}
       {!compact && draft.receipt_reading && (
         <p className="live-hint">
           {draft.receipt_reading.state === "question"
@@ -140,7 +146,14 @@ export function RuleSaved({
         />
       )}
       {editing && (
-        <RuleEditor rule={editing} onClose={() => setEditing(null)} onSaved={() => refresh()} />
+        <RuleEditor
+          rule={editing}
+          onClose={() => {
+            setEditing(null);
+            void refresh();
+          }}
+          onSaved={() => refresh()}
+        />
       )}
     </article>
   );
