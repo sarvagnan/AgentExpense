@@ -191,7 +191,6 @@ class PreparationReview(Fixture):
 
 
 class LifecycleReview(Fixture):
-    @format2_only("r3-corrections")
     def test_receipt_dismiss_retry_audits_and_history_bound(self):
         from receipts import read
         from test_attachment_timeouts import timeout
@@ -215,9 +214,10 @@ class LifecycleReview(Fixture):
                 ),
             )
             drafts.put(draft)
+            before_folder = self.view / "data/expenses"
             before = {
-                p: p.read_bytes()
-                for p in (self.ledger / "data/expenses").rglob("*")
+                p.relative_to(before_folder): p.read_bytes()
+                for p in before_folder.rglob("*")
                 if p.is_file()
             }
             with patch("agent.run", side_effect=timeout()):
@@ -251,11 +251,12 @@ class LifecycleReview(Fixture):
                 )
                 self.assertEqual(response.json()["state"], "added")
                 self.assertTrue(path.exists())
+                after_folder = self.view / "data/expenses"
                 self.assertEqual(
                     before,
                     {
-                        p: p.read_bytes()
-                        for p in (self.ledger / "data/expenses").rglob("*")
+                        p.relative_to(after_folder): p.read_bytes()
+                        for p in after_folder.rglob("*")
                         if p.is_file()
                     },
                 )
@@ -310,7 +311,7 @@ class LifecycleReview(Fixture):
             self.assertEqual(drafts.get(fix["id"])["state"], "question")
             self.assertEqual(drafts.get(completed["id"])["state"], "added")
 
-    @format2_only("r3-corrections")
+    @format2_only("ledger-fix")
     def test_resolved_ledger_fix_refuses_retry(self):
         with self.client(worker=False) as client:
             drafts = client.app.state.drafts

@@ -13,7 +13,6 @@ from support import (
     posting,
     meta,
     rule as store_rule,
-    format2_only,
 )
 from store import dump, load, entries
 from add_entry import add_entry
@@ -271,7 +270,6 @@ class ConfirmedBalanceTests(Fixture):
         after = next(e for e in entries(load(self.ledger)) if e["id"] == paid["id"])
         self.assertEqual(after["postings"][1], paid["postings"][1])
 
-    @format2_only("r3-corrections")
     def test_new_date_into_confirmed_period_and_receipt_choice_return_reason(self):
         paid, close, proposal = self.seed()
         extra = deepcopy(paid)

@@ -12,6 +12,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 from app import create_app
 from support import (
+    FORMAT3,
     Fixture,
     png,
     entry as store_entry,
@@ -127,7 +128,6 @@ class CorrectionTests(Fixture):
             self.jj("log", "-r", "main", "--no-graph", "-T", "description"),
         )
 
-    @format2_only("r3-corrections")
     def test_reload_can_reclaim_with_the_token_kept_before_a_lost_claim_reply(self):
         e = self.seed()
         with self.client(worker=False) as client:
@@ -144,7 +144,6 @@ class CorrectionTests(Fixture):
             self.assertEqual(second.status_code, 200, second.text)
             self.assertEqual(second.json()["claim_token"], token)
 
-    @format2_only("r3-corrections")
     def test_new_editor_rotates_claim_and_obsolete_or_foreign_writes_are_refused(self):
         e = self.seed()
         with self.client(worker=False) as client:
@@ -206,7 +205,6 @@ class CorrectionTests(Fixture):
                 200,
             )
 
-    @format2_only("r3-corrections")
     def test_cancel_refuses_a_save_already_accepted_by_the_fifo(self):
         import threading
         from concurrent.futures import ThreadPoolExecutor
@@ -245,6 +243,53 @@ class CorrectionTests(Fixture):
                 finally:
                     release.set()
                 self.assertEqual(saving.result().status_code, 409)
+
+    def test_correction_retry_settles_after_the_first_refusal_clears_the_marker(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+
+        from ledger_writer import StoreBusy
+
+        entry = self.seed()
+        with self.client(worker=False) as client:
+            url = f"/api/entries/{entry['id']}"
+            draft_id = client.post(url + "/correction-form").json()["id"]
+            url += f"/corrections/{draft_id}"
+            body = {**self.body(entry), "draft_id": draft_id}
+            body["proposal"]["entry"]["description"] = "Saved on retry"
+            drafts = client.app.state.drafts
+            worker = client.app.state.worker
+            call = worker.call
+            started, enqueued, release = Event(), Event(), Event()
+
+            def held(*args, **kwargs):
+                if not started.is_set():
+                    started.set()
+                    self.assertTrue(enqueued.wait(10))
+                    raise StoreBusy("Evidence is temporarily busy")
+                enqueued.set()
+                self.assertTrue(release.wait(10))
+                return call(*args, **kwargs)
+
+            with (
+                patch.object(worker, "call", side_effect=held),
+                ThreadPoolExecutor() as pool,
+            ):
+                try:
+                    first = pool.submit(client.post, url, json=body)
+                    self.assertTrue(started.wait(10))
+                    retry = pool.submit(client.post, url, json=body)
+                    refused = first.result(timeout=10)
+                    self.assertEqual(refused.status_code, 409, refused.text)
+                    self.assertIn("temporarily busy", refused.text)
+                    self.assertNotIn("correction_save", drafts.get(draft_id))
+                finally:
+                    release.set()
+                saved = retry.result(timeout=30)
+            self.assertEqual(saved.status_code, 200, saved.text)
+            self.assertEqual(saved.json()["description"], "Saved on retry")
+            self.assertEqual(drafts.get(draft_id)["state"], "added")
+            self.assertEqual(len(records(self.view)), 1)
 
     @format2_only("format2-transaction")
     def test_cancel_waits_for_an_applying_save_then_refuses_its_committed_draft(self):
@@ -294,7 +339,6 @@ class CorrectionTests(Fixture):
                 self.assertEqual(cancelling.result(timeout=120).status_code, 409)
                 self.assertEqual(drafts.get(d["id"])["state"], "added")
 
-    @format2_only("r3-corrections")
     def test_correction_after_cancel_reports_a_plain_conflict(self):
         e = self.seed()
         with self.client(worker=False) as client:
@@ -387,12 +431,11 @@ class CorrectionTests(Fixture):
                     {d["id"], old["id"]} <= {r["id"] for r in response.json()}
                 )
 
-    @format2_only("r3-corrections")
     def test_cancel_reclaims_an_expired_edit_and_actually_discards_its_changes(self):
         e = self.seed()
         drafts = Drafts(self.ledger)
         with self.client(worker=False) as client:
-            for fix in (True, False):
+            for fix in (False,) if FORMAT3 else (True, False):
                 with self.subTest(fix=fix):
                     d = open_form(self.settings, drafts, e["id"])
                     if fix:
@@ -420,7 +463,6 @@ class CorrectionTests(Fixture):
                     else:
                         self.assertFalse(drafts.folder(d["id"]).exists())
 
-    @format2_only("r3-corrections")
     def test_cancel_refuses_another_live_editor_without_touching_its_form(self):
         e = self.seed()
         with self.client(worker=False) as client:
@@ -440,10 +482,17 @@ class CorrectionTests(Fixture):
                 Drafts(self.ledger).get(d["id"])["claim"]["token"], "b" * 64
             )
 
-    @format2_only("r3-corrections")
     def test_startup_clears_uncommitted_save_marker_and_completes_a_committed_one(self):
+        class Interrupted(BaseException):
+            pass
+
         e = self.seed()
+        self.activate_format3()
         drafts = Drafts(self.ledger)
+        added = drafts.create("Previously added")
+        drafts.completed(
+            added, dict(outcome="ready", entry_id=e["id"], description=e["description"])
+        )
         pending = open_form(self.settings, drafts, e["id"])
         pending["correction_save"] = secrets.token_hex(16)
         drafts.put(pending)
@@ -453,15 +502,17 @@ class CorrectionTests(Fixture):
         drafts.put(saved)
         body = {**self.body(e), "draft_id": saved["id"]}
         body["proposal"]["entry"]["description"] = "Committed before restart"
-        with patch.object(
-            drafts,
-            "completed",
-            side_effect=RuntimeError("Simulated crash after commit"),
+        with (
+            (
+                patch("format3_server.settle_correction", side_effect=Interrupted)
+                if FORMAT3
+                else patch.object(drafts, "completed", side_effect=Interrupted)
+            ),
+            self.assertRaises(Interrupted),
         ):
-            with self.assertRaisesRegex(RuntimeError, "Simulated crash"):
-                apply(self.settings, e["id"], op, body, drafts=drafts)
-        commit = self.jj("log", "-r", "@-", "--no-graph", "-T", "commit_id")
-        audit = records(self.ledger)
+            apply(self.settings, e["id"], op, body, drafts=drafts)
+        commit = self.head()
+        audit = records(self.view)
         with self.client(worker=False) as client:
             current = drafts.get(pending["id"])
             self.assertNotIn("correction_save", current)
@@ -469,6 +520,11 @@ class CorrectionTests(Fixture):
             self.assertEqual(completed["state"], "added")
             self.assertNotIn("correction_save", completed)
             self.assertEqual(completed["result"]["entry_id"], e["id"])
+            if FORMAT3:
+                self.assertEqual(
+                    drafts.get(added["id"])["result"]["description"],
+                    "Committed before restart",
+                )
             token = client.post(
                 "/api/drafts/" + pending["id"] + "/claim", json={}
             ).json()["claim_token"]
@@ -479,12 +535,10 @@ class CorrectionTests(Fixture):
                 ).status_code,
                 200,
             )
-            self.assertEqual(records(self.ledger), audit)
-            self.assertEqual(
-                self.jj("log", "-r", "@-", "--no-graph", "-T", "commit_id"), commit
-            )
+            self.assertEqual(records(self.view), audit)
+            self.assertEqual(self.head(), commit)
 
-    @format2_only("r3-corrections")
+    @format2_only("format2-legacy-correction")
     def test_imported_correction_without_result_is_history_during_recovery_and_replay(
         self,
     ):
@@ -622,7 +676,7 @@ class CorrectionTests(Fixture):
                 self.assertNotIn("correction_save", drafts.get(healthy["id"]))
         self.assertTrue(any(op in message for message in logs.output), logs.output)
 
-    @format2_only("r3-corrections")
+    @format2_only("ledger-fix")
     def test_a_timed_out_fix_can_be_checked_saved_once_and_replayed(self):
         e = self.seed()
         drafts = Drafts(self.ledger)
@@ -701,7 +755,7 @@ class CorrectionTests(Fixture):
             self.assertEqual(refused.status_code, 409, refused.text)
             self.assertIn("This correction draft cannot be used", refused.text)
 
-    @format2_only("r3-corrections")
+    @format2_only("ledger-fix")
     def test_retry_requires_confirmation_before_replacing_kept_fix_edits(self):
         e = self.seed()
         drafts = Drafts(self.ledger)
@@ -835,14 +889,13 @@ class CorrectionTests(Fixture):
             self.assertTrue(saved["trashed_at"])
             self.assertFalse({"claim", "account_consent", "hand_checks"} & saved.keys())
 
-    @format2_only("r3-corrections")
     def test_cancel_removes_temporary_edit_without_commit_trash_or_audit(self):
         e = self.seed()
         with self.client(worker=False) as client:
             draft = client.post("/api/entries/" + e["id"] + "/correction-form").json()
             claim = client.post("/api/drafts/" + draft["id"] + "/claim", json={}).json()
-            before = self.jj("log", "-r", "@-", "--no-graph", "-T", "commit_id")
-            audit = records(self.ledger)
+            before = self.head()
+            audit = records(self.view)
             response = client.post(
                 "/api/drafts/" + draft["id"] + "/cancel-edit",
                 json={"claim_token": claim["claim_token"]},
@@ -857,12 +910,10 @@ class CorrectionTests(Fixture):
                 200,
             )
             self.assertEqual(client.get("/api/trash").json()["items"], [])
-            self.assertEqual(records(self.ledger), audit)
-            self.assertEqual(
-                self.jj("log", "-r", "@-", "--no-graph", "-T", "commit_id"), before
-            )
+            self.assertEqual(records(self.view), audit)
+            self.assertEqual(self.head(), before)
 
-    @format2_only("r3-corrections")
+    @format2_only("ledger-fix")
     def test_cancel_fix_preserves_proposal_and_releases_claim(self):
         e = self.seed()
         draft = open_form(self.settings, Drafts(self.ledger), e["id"])
@@ -1067,13 +1118,14 @@ class CorrectionTests(Fixture):
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertEqual(records(self.ledger)[-1]["actor"], "user")
 
-    @format2_only("r3-corrections")
     def test_http_form_claim_checks_attachments_and_save(self):
         e = self.seed()
         with self.client(worker=False) as client:
-            opened = client.post(f"/api/entries/{e['id']}/correction-form")
+            url = f"/api/entries/{e['id']}"
+            opened = client.post(url + "/correction-form")
             self.assertEqual(opened.status_code, 200, opened.text)
             draft = opened.json()
+            stale = client.post(url + "/correction-form").json()
             claimed = client.post(f"/api/drafts/{draft['id']}/claim", json={}).json()
             form = claimed["form"]
             token = claimed["claim_token"]
@@ -1118,13 +1170,35 @@ class CorrectionTests(Fixture):
                 approved_accounts=[],
                 draft_id=draft["id"],
             )
-            result = client.post(
-                f"/api/entries/{e['id']}/corrections/{secrets.token_hex(16)}", json=body
-            )
+            operation = f"{url}/corrections/{secrets.token_hex(16)}"
+            result = client.post(operation, json=body)
             self.assertEqual(result.status_code, 200, result.text)
-            self.assertEqual(len(entries(load(self.ledger))[0]["evidence"]), 2)
+            self.assertEqual(len(entries(load(self.view))[0]["evidence"]), 2)
+            committed = self.head()
+            replay = client.post(operation, json=body)
+            self.assertEqual(replay.status_code, 200, replay.text)
+            self.assertTrue(replay.json()["replayed"])
+            refusal = client.post(operation, json={**body, "reason": "Changed retry"})
+            self.assertEqual(refusal.status_code, 409, refusal.text)
+            self.assertIn("Open the saved entry", refusal.text)
+            self.assertTrue(
+                client.get(f"/api/drafts/{stale['id']}/edit-status").json()["changed"]
+            )
+            old = self.body(e)
+            old["proposal"]["entry"]["description"] = "Unseen version"
+            refusal = client.post(
+                f"{url}/corrections/{secrets.token_hex(16)}", json=old
+            )
+            self.assertEqual(refusal.status_code, 409, refusal.text)
+            self.assertIn("changed since the form opened", refusal.text)
+            if FORMAT3:
+                shutil.rmtree(self.ledger / "drafts" / draft["id"])
+                replay = client.post(operation, json=body)
+                self.assertEqual(replay.status_code, 200, replay.text)
+                self.assertTrue(replay.json()["replayed"])
+            self.assertEqual(self.head(), committed)
 
-    @format2_only("r3-corrections")
+    @format2_only("format2-direct-writer")
     def test_typed_date_declines_monotonic_and_no_rule_effects(self):
         e = self.seed(rule=True, evidence=False)
         rule = load(self.ledger)[self.ledger / "data/forecast.json"][0]
@@ -1648,9 +1722,9 @@ class ReceiptTests(Fixture):
                 self.assertEqual(answer["date"], "2026-03-07")
                 self.assertEqual(answer["payment_datetime"], timestamp)
 
-    @format2_only("r3-corrections")
     def test_receipt_choice_asks_again_after_edit_and_corrects_the_current_entry(self):
         entry = self.seed()
+        self.activate_format3()
         _, draft, _ = self.receipt(entry, amount="120.00")
         version = draft["receipt_reading"]["version"]
         body = self.body(entry)
@@ -1659,7 +1733,7 @@ class ReceiptTests(Fixture):
         for row, amount in zip(edited["postings"], ("110.00", "-110.00")):
             row["amount"] = amount
         self.save(entry, body)
-        current = entries(load(self.ledger))[0]
+        current = entries(load(self.view))[0]
         self.assertEqual(draft["receipt_reading"]["state"], "question")
         self.assertEqual(
             draft["receipt_reading"]["entry_totals"], {self.currency: "100.00"}
@@ -1678,9 +1752,9 @@ class ReceiptTests(Fixture):
             self.assertEqual(
                 reading["reask"], "The entry changed. Check the updated details."
             )
-            self.assertEqual(entries(load(self.ledger))[0], current)
+            self.assertEqual(entries(load(self.view))[0], current)
             self.assertTrue((self.ledger / entry["evidence"][0]).is_file())
-            self.assertEqual(len(records(self.ledger)), 1)
+            self.assertEqual(len(records(self.view)), 1)
 
             repeated = client.post(url, json=old_choice)
             self.assertEqual(repeated.status_code, 200, repeated.text)
@@ -1691,7 +1765,7 @@ class ReceiptTests(Fixture):
             self.assertEqual(response.status_code, 200, response.text)
             self.assertEqual(response.json()["receipt_reading"]["state"], "done")
 
-        owner_edit, receipt_edit = records(self.ledger)
+        owner_edit, receipt_edit = records(self.view)
         self.assertEqual(owner_edit["after"], current)
         self.assertEqual(receipt_edit["before"], current)
         self.assertEqual(
@@ -1701,6 +1775,37 @@ class ReceiptTests(Fixture):
         self.assertIn("Owner checked the payment", receipt_edit["after"]["notes"])
         self.assertIn("Printed receipt detail", receipt_edit["after"]["notes"])
         self.assertEqual(receipt_edit["after"]["evidence"], entry["evidence"])
+
+    def test_restart_after_receipt_commit_recovers_the_choice_without_saving_twice(
+        self,
+    ):
+        class Interrupted(BaseException):
+            pass
+
+        entry = self.seed()
+        self.activate_format3()
+        drafts, draft, _ = self.receipt(entry, amount="120.00")
+        with (
+            patch("receipts.finish_reading", side_effect=Interrupted),
+            self.assertRaises(Interrupted),
+        ):
+            choose(self.settings, drafts, draft, "use")
+        self.assertEqual(
+            drafts.get(draft["id"])["receipt_reading"]["state"], "question"
+        )
+        head = self.head()
+        if FORMAT3:
+            with self.client(worker=False):
+                self.assertEqual(
+                    drafts.get(draft["id"])["receipt_reading"]["state"], "done"
+                )
+        done = choose(self.settings, drafts, draft, "use")
+        self.assertEqual(done["receipt_reading"]["state"], "done")
+        with self.assertRaisesRegex(ValueError, "already answered"):
+            choose(self.settings, drafts, draft, "keep")
+        self.assertEqual(self.head(), head)
+        self.assertEqual(len(records(self.view)), 1)
+        self.assertEqual(entries(load(self.view))[0]["postings"][0]["amount"], "120.00")
 
     def test_receipt_choice_finishes_if_the_edit_settled_the_disagreement(self):
         entry = self.seed()
@@ -1812,7 +1917,6 @@ class ReceiptTests(Fixture):
         )
         self.assertEqual(entries(load(self.ledger))[0]["postings"], entry["postings"])
 
-    @format2_only("r3-corrections")
     def test_active_receipt_cannot_be_discarded_and_missing_record_keeps_worker_alive(
         self,
     ):

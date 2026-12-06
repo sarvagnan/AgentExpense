@@ -299,7 +299,18 @@ async function staging(persona) {
     `Fixture server did not become healthy within ${startupTimeout} ms:\n` +
       (await readFile(join(root, "server.log"), "utf8")),
   );
-  return { root, app, dash, ledger, env, base, persona, activated, format3: ledgerFormat === "3" };
+  return {
+    root,
+    app,
+    dash,
+    ledger,
+    env,
+    base,
+    persona,
+    activated,
+    format3: ledgerFormat === "3",
+    filedEvidence: [],
+  };
 }
 async function launch(engine, root) {
   const downloadsPath = join(root, "downloads", engine);
@@ -468,8 +479,11 @@ try {
     }
     await stop(activeServer);
     activeServer = null;
+    // SQLite owns the filed receipt. The rest of the legacy working copy stays frozen.
+    const filed = stage.filedEvidence.map((path) => `root-file:${JSON.stringify(path)}`);
+    const paths = filed.length ? [`~(${filed.join(" | ")})`] : [];
     assert.equal(
-      execFileSync("jj", ["-R", stage.ledger, "diff", "--summary"], {
+      execFileSync("jj", ["-R", stage.ledger, "diff", "--summary", ...paths], {
         env: stage.env,
         encoding: "utf8",
       }).trim(),

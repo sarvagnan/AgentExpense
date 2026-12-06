@@ -3,7 +3,8 @@
 Records a format 2 save baseline to compare one application tree with another.
 
 Runs `bench_save`'s representative saves (Add, Hand add, Edit, Delete, Restore, bill,
-statement Apply, review, rename), Usual, receipt Continue, draft outcomes and
+statement Apply, review, rename), Usual, receipt Continue, corrected amounts, accounts
+and evidence, receipt choices, Cancel edit, draft outcomes and
 time limits on a generated ledger in /tmp. It
 also runs first-run and settings saves on a fresh ledger. Both use the real server
 from the tree given by --app and fictional data only. The driver writes
@@ -180,6 +181,7 @@ def add_saves(bench):
     if saved["state"] != "added":
         raise RuntimeError(f"Continue ended {saved['state']}: {saved.get('error')}")
     bench.record("continue", 0, {"add"}, since)
+    edit_saves(bench, saved)
 
     proposal.update(
         status="not_expense",
@@ -217,6 +219,107 @@ def add_saves(bench):
             raise RuntimeError("Discarded outcome was not recorded")
     if not bench.data_refresh.wait_idle(bench.timeout):
         raise RuntimeError("Outcome publication did not finish")
+
+
+def edit_saves(bench, saved):
+    from agent import now
+    from support import png
+
+    entry_id = saved["result"]["entry_id"]
+    url = f"/api/entries/{entry_id}"
+
+    def open_edit():
+        draft = bench.ok(bench.client.post(url + "/correction-form"))
+        path = f"/api/drafts/{draft['id']}"
+        claim = bench.ok(bench.client.post(path + "/claim", json={}))
+        return draft, path, claim
+
+    def save(draft, form, name):
+        since = len(bench.lines)
+        bench.ok(
+            bench.client.post(
+                f"{url}/corrections/{secrets.token_hex(16)}",
+                json=dict(
+                    version=draft["correction"]["version"],
+                    sources=draft["correction"]["sources"],
+                    approved_accounts=[],
+                    draft_id=draft["id"],
+                    proposal=form,
+                ),
+            )
+        )
+        bench.record(name, 0, {"edit"}, since)
+
+    draft, _, claim = open_edit()
+    form = claim["form"]
+    expense, payer = form["entry"]["postings"]
+    expense.update(account="Expenses:Household", amount="32.00")
+    payer["amount"] = "-32.00"
+    save(draft, form, "edit-amount-and-account")
+
+    draft, path, claim = open_edit()
+    bench.ok(
+        bench.client.post(
+            path + "/files",
+            data=dict(claim_token=claim["claim_token"]),
+            files={"files": ("extra.png", png(), "image/png")},
+        ),
+        201,
+    )
+    claim["form"]["attachment-names"] = ["Fictional-Extra"]
+    save(draft, claim["form"], "edit-add-evidence")
+
+    for amount, choice in (("34.00", "use"), ("36.00", "keep")):
+        entry = next(e for e in bench.actual() if e["id"] == entry_id)
+        answer = dict(
+            read_ok=True,
+            references=[f"Fictional reference {choice}"],
+            payment_datetime=None,
+            payee=None,
+            date=entry["date"],
+            amount=amount,
+            currency=entry["postings"][0]["commodity"],
+            paying_account="Assets:Cash",
+            notes=[f"Fictional receipt choice {choice}"],
+        )
+        bench.config.write_text(json.dumps({"steps": [{"answer": answer}]}))
+        with bench.drafts.mutex:
+            current = bench.drafts.get(saved["id"])
+            current["receipt_reading"] = dict(
+                state="queued",
+                queued_at=now(),
+                entry_id=entry_id,
+                sources=entry["evidence"],
+            )
+            bench.drafts.put(current)
+        bench.client.app.state.worker.wake.set()
+        questioned = bench.wait_draft(
+            saved["id"],
+            lambda d: (
+                d["receipt_reading"]["state"] in ("question", "unreadable", "failed")
+            ),
+        )["receipt_reading"]
+        if questioned["state"] != "question":
+            raise RuntimeError(f"Unexpected receipt reading: {questioned}")
+        since = len(bench.lines)
+        chosen = bench.ok(
+            bench.client.post(
+                f"/api/drafts/{saved['id']}/receipt-choice",
+                json=dict(choice=choice, version=questioned["version"]),
+            )
+        )
+        if chosen["receipt_reading"]["state"] != "done":
+            raise RuntimeError(f"Unexpected receipt choice: {chosen}")
+        bench.record(f"receipt-{choice}", 0, {"receipt-choice"}, since)
+
+    _, path, claim = open_edit()
+    cancelled = bench.ok(
+        bench.client.post(
+            path + "/cancel-edit", json=dict(claim_token=claim["claim_token"])
+        )
+    )
+    if not cancelled["cancelled"]:
+        raise RuntimeError(f"Unexpected Cancel edit result: {cancelled}")
 
 
 def setup_saves(app, bench, out):

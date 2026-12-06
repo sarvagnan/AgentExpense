@@ -46,8 +46,24 @@ def after_commit(settings):
     return committed
 
 
+def settle_correction(drafts, draft_id, result, fields):
+    with drafts.mutex:
+        for draft in drafts.all():
+            saved = draft.get("result") or {}
+            if saved.get("entry_id") == result["entry_id"]:
+                saved.update(fields)
+                drafts.put(draft)
+            if draft["id"] == draft_id and draft["state"] != "added":
+                drafts.release_claim(draft)
+                drafts.completed(draft, {**result, **fields, "outcome": "ready"})
+
+
 def finish_drafts(store, drafts):
     """Replay only durable results suited to the draft or receipt being recovered."""
+    from corrections import projection
+    from receipts import finish_reading
+
+    current = None
     for draft in drafts.all(include_discarded=True):
         if pending := draft.get("audit_pending"):
             unsettled = [
@@ -61,6 +77,24 @@ def finish_drafts(store, drafts):
             if unsettled != pending:
                 draft["audit_pending"] = unsettled
                 draft.pop("audit_error", None)
+                drafts.put(draft)
+        if operation := draft.get("correction_save"):
+            correction = next(
+                (
+                    receipt_result(row)
+                    for row in store.receipts(operation)
+                    if (row["audit"] or {}).get("kind") == "correction"
+                    and not row["audit"].get("receipt")
+                    and row["audit"]["entry_id"]
+                    == draft.get("correction", {}).get("entry_id")
+                ),
+                None,
+            )
+            if correction:
+                drafts.release_claim(draft)
+                drafts.completed(draft, {**correction, "outcome": "ready"})
+            else:
+                draft.pop("correction_save")
                 drafts.put(draft)
         if draft.get("trashed_at") or draft.get("intake_complete"):
             continue
@@ -80,10 +114,11 @@ def finish_drafts(store, drafts):
         receipt = (
             next(
                 (
-                    (receipt["audit"]["receipt"], receipt["result"])
+                    (receipt["audit"]["receipt"], receipt_result(receipt))
                     for receipt in store.receipts(reading["operation_id"])
                     if (receipt["audit"] or {}).get("kind") == "correction"
                     and receipt["audit"].get("receipt")
+                    and receipt["audit"]["entry_id"] == reading.get("entry_id")
                 ),
                 None,
             )
@@ -94,6 +129,21 @@ def finish_drafts(store, drafts):
             latest = drafts.get(draft["id"], include_discarded=True)
             if saved is not None and latest["state"] != "added":
                 drafts.completed(latest, saved)
+            if entry_id := (latest.get("result") or {}).get("entry_id"):
+                if current is None:
+                    _, documents = store.snapshot()
+                    accounts = documents["data/accounts.json"]["accounts"]
+                    current = {
+                        entry["id"]: entry
+                        for path, rows in documents.items()
+                        if path.startswith("data/expenses/")
+                        for entry in rows
+                    }
+                if entry := current.get(entry_id):
+                    fields = projection(entry, accounts)
+                    if any(latest["result"].get(k) != v for k, v in fields.items()):
+                        latest["result"].update(fields)
+                        drafts.put(latest)
             if receipt and latest.get("receipt_reading", {}).get("state") in (
                 "reading",
                 "ready",
@@ -101,15 +151,7 @@ def finish_drafts(store, drafts):
                 "queued",
             ):
                 details, result = receipt
-                choice = details["choice"]
-                latest["receipt_reading"].update(
-                    state="done",
-                    choice=choice,
-                    result=result,
-                    message="Entry kept. Receipt notes saved."
-                    if choice == "keep"
-                    else "Receipt details saved.",
-                )
+                finish_reading(latest, details["choice"], result)
                 drafts.put(latest)
 
 

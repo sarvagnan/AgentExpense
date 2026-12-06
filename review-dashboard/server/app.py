@@ -284,7 +284,11 @@ FORMAT3_ROUTES = {
 FORMAT3_DRAFT_ROUTE = re.compile(
     r"/api/drafts/([a-f0-9]{32})(?:/(save|hand-add|usual|continue|interpret|answer|"
     r"unsent-answer|currency|approve-accounts|claim|hand-form|release|resolve-refusal|retry|"
+    r"cancel-edit|receipt-choice|receipt-dismiss|"
     r"files(?:/[^/]+)?|uploads/[^/]+))?"
+)
+FORMAT3_EDIT_ROUTE = re.compile(
+    r"/api/entries/[a-f0-9]{16}/(?:correction-form|corrections/[a-f0-9]{32})"
 )
 FORMAT3_READS = frozenset(
     {
@@ -863,11 +867,17 @@ def create_app(
                 r"/api/retention/operations/[a-f0-9]{32}", endpoint
             )
             action = FORMAT3_ROUTES.get(endpoint)
+            if FORMAT3_EDIT_ROUTE.fullmatch(endpoint):
+                action = "edit"
             if draft_route := FORMAT3_DRAFT_ROUTE.fullmatch(endpoint):
                 identity, suffix = draft_route.groups()
                 if suffix or request.method == "PATCH":
                     action = (
-                        suffix if suffix in ("hand-add", "usual", "continue") else "add"
+                        "receipt-details"
+                        if suffix in ("receipt-choice", "receipt-dismiss")
+                        else suffix
+                        if suffix in ("hand-add", "usual", "continue", "cancel-edit")
+                        else "add"
                     )
                     try:
                         item = await run_in_threadpool(
@@ -1285,18 +1295,35 @@ def create_app(
         from ledger_lock import ledger_lock
 
         identity = body.get("draft_id")
+        marked = False
         if identity:
             with ledger_lock(settings.ledger), drafts.mutex:
                 try:
                     draft = drafts.get(identity)
                 except FileNotFoundError:
-                    raise HTTPException(
-                        409,
-                        "This edit was cancelled; open the saved entry to start again",
-                    )
-                if draft["state"] != "added":
-                    draft["correction_save"] = operation_id
-                    drafts.put(draft)
+                    if not active_sqlite:
+                        raise HTTPException(
+                            409,
+                            "This edit was cancelled; open the saved entry to start again",
+                        )
+                    # A format 3 receipt can outlive the edit draft.
+                else:
+                    if active_sqlite and (
+                        draft.get("ledger_fix")
+                        or {"review_issue_id", "review_suggestion_id", "review_direct"}
+                        & body.keys()
+                    ):
+                        raise HTTPException(409, NEEDS_WRITER)
+                    if active_sqlite and (pending := draft.get("correction_save")):
+                        if pending != operation_id:
+                            raise HTTPException(
+                                409,
+                                "Save has started; check its result before saving again",
+                            )
+                    elif draft["state"] != "added":
+                        draft["correction_save"] = operation_id
+                        drafts.put(draft)
+                        marked = True
         projections = []
         defer = projections.append if worker.thread else None
         try:
@@ -1315,7 +1342,7 @@ def create_app(
             FileNotFoundError,
             LedgerLockTimeout,
         ) as exc:
-            if identity:
+            if identity and (marked or not active_sqlite):
                 with drafts.mutex:
                     try:
                         draft = drafts.get(identity)
@@ -2688,11 +2715,12 @@ def create_app(
         entry_id = info["entry_id"]
 
         def current_entry():
-            with committed_reader() as reader:
-                return next(
-                    (e for e in entries(load(reader.ledger)) if e["id"] == entry_id),
-                    None,
-                )
+            documents = (
+                committed_inputs(settings.ledger)[1]
+                if active_sqlite
+                else load(settings.ledger)
+            )
+            return next((e for e in entries(documents) if e["id"] == entry_id), None)
 
         current = (
             current_entry()
@@ -2810,6 +2838,8 @@ def create_app(
     def check_fix_retry(identity: str):
         from hand_finish import retry_check
 
+        if active_sqlite and not supported("ledger-fix", True):
+            raise HTTPException(409, NEEDS_WRITER)
         with drafts.mutex:
             draft = get(identity)
             require(draft, "failed")
@@ -2824,7 +2854,7 @@ def create_app(
         with drafts.mutex:
             draft = get(identity)
             if draft.get("receipt_reading", {}).get("state") == "failed":
-                if active_sqlite:
+                if not supported("receipt-details", active_sqlite):
                     raise HTTPException(409, NEEDS_WRITER)
                 draft["receipt_reading"].update(
                     state="queued",

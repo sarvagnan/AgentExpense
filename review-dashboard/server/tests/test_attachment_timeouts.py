@@ -4,7 +4,7 @@ from copy import deepcopy
 from unittest.mock import patch
 import threading
 
-from support import Fixture, png, format2_only
+from support import Fixture, png
 import agent
 import agent_timeouts
 from audit import records
@@ -59,7 +59,6 @@ class AttachmentTimeoutTests(Fixture):
             "This took too long to read (three tries of 10 minutes). Nothing was saved. Try fewer pages or files.",
         )
 
-    @format2_only("r3-corrections")
     def test_receipt_three_timeouts_retains_saved_payment_and_retry_resets(self):
         from receipts import read
 

@@ -656,18 +656,23 @@ class Activation(unittest.TestCase):
         draft = drafts.create("Fictional queued payment")
         operation = "a" * 32
         outcome = "b" * 32
+        entry_id = "1" * 16
         draft.update(
             state="working",
-            receipt_reading={"state": "ready", "operation_id": operation},
+            receipt_reading={
+                "state": "ready",
+                "operation_id": operation,
+                "entry_id": entry_id,
+            },
             audit_pending=[dict(id=outcome, outcome="discarded")],
         )
         drafts.put(draft)
-        saved = {"entry_id": "1" * 16, "sources": []}
+        saved = {"entry_id": entry_id, "sources": []}
         incarnation = "00000000-0000-4000-8000-000000000001"
         payment = dict(
             kind="draft", outcome="added", incarnation=incarnation, change_number=2
         )
-        receipt = dict(kind="correction", receipt={"choice": "keep"})
+        receipt = dict(kind="correction", entry_id=entry_id, receipt={"choice": "keep"})
 
         def native(audit):
             return dict(
@@ -684,11 +689,23 @@ class Activation(unittest.TestCase):
             operation: [native(receipt)],
             outcome: [dict(native(None), request_hash=outcome)],
         }
-        store = SimpleNamespace(receipts=lambda identity: rows.get(identity, []))
+        documents = {
+            "data/accounts.json": {"accounts": {}},
+            "data/expenses/2026.json": [
+                dict(
+                    id=entry_id, description="Checked payment", evidence=[], postings=[]
+                )
+            ],
+        }
+        store = SimpleNamespace(
+            receipts=lambda identity: rows.get(identity, []),
+            snapshot=lambda: ({}, documents),
+        )
         finish_drafts(store, drafts)
         after = drafts.get(draft["id"])
         self.assertEqual(after["state"], "added")
         self.assertEqual(after["result"]["commit_id"], f"{incarnation}-{2:020}")
+        self.assertEqual(after["result"]["description"], "Checked payment")
         self.assertEqual(after["receipt_reading"]["state"], "done")
         self.assertEqual(after["receipt_reading"]["choice"], "keep")
         self.assertEqual(after["audit_pending"], [])

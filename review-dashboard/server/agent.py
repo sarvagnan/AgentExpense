@@ -387,7 +387,7 @@ def prompt_for(settings, draft, folder, work, *, check=lambda: None, view=None):
             "only when the receipt establishes which declared account paid. Report a currency only when it is clear from "
             "the receipt. Use an ISO calendar date for a known payment date."
         )
-        accounts = account_context(settings, RECEIPT_KINDS)
+        accounts = account_context(settings, RECEIPT_KINDS, view)
         sections = [
             instructions,
             section("Payment accounts", json_text(accounts) if accounts else ""),

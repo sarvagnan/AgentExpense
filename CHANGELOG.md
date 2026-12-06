@@ -15,6 +15,7 @@ that fails and keep its output.
 ### Added
 
 - Activated format 3 ledgers save Add, Hand add, Usual payments, receipt-only Continue and draft outcomes.
+- Activated format 3 ledgers support Save correction, Cancel edit, and receipt readings and choices.
 
 ### Fixed
 

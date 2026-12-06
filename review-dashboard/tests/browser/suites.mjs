@@ -977,10 +977,10 @@ export async function runSuite({
             "Format 3: Name, main currency, weekly schedule and Delete limit save and restore",
           );
           if (persona === "asha") {
-            const measured = async (action, name, pending) => {
+            const measured = async (action, name, pending, path = "**/api/drafts/*/" + action) => {
               const button = page.getByRole("button", { name, exact: true });
               await expect(button).toBeEnabled();
-              const held = await holdWrite(page, "**/api/drafts/*/" + action);
+              const held = await holdWrite(page, path);
               try {
                 console.log(
                   "FORMAT3_ADD_LATENCY",
@@ -1016,6 +1016,28 @@ export async function runSuite({
             }
             await measured("hand-add", "Save and add", ".hand-finish button[type=submit]:disabled");
             await expect.poll(async () => (await api("drafts/" + handed.id)).state).toBe("added");
+            const handEntry = (await api("drafts/" + handed.id)).result.entry_id;
+            await go("queue/?correct=" + handEntry);
+            const editor = page.getByRole("article", { name: "Edit entry", exact: true });
+            const edited = "Fictional pantry, checked";
+            await editor.getByLabel("Description", { exact: true }).fill(edited);
+            await measured(
+              "edit",
+              "Save",
+              ".hand-finish button[type=submit]:disabled",
+              "**/api/entries/" + handEntry + "/corrections/*",
+            );
+            await expect(page.getByText("Correction saved", { exact: true })).toBeVisible();
+            await expect
+              .poll(async () => (await api("drafts/" + handed.id)).result.description)
+              .toBe(edited);
+            await page.getByRole("button", { name: "Back to Queue", exact: true }).click();
+            await go("queue/?correct=" + handEntry);
+            await editor.getByLabel("Description", { exact: true }).fill("Discard these words");
+            await editor.getByRole("button", { name: "Cancel", exact: true }).click();
+            await page.getByRole("button", { name: "Discard changes", exact: true }).click();
+            await expect(editor).toHaveCount(0);
+            assert.equal((await api("drafts/" + handed.id)).result.description, edited);
             await control("finish", { clear: true });
             await go("add/");
             await words.fill("Paper Lantern subscription");
@@ -1023,23 +1045,52 @@ export async function runSuite({
               page.getByRole("button", { name: "Add as usual", exact: true }),
             ).toBeVisible();
             await page.getByLabel("Payment date", { exact: true }).fill("2026-11-14");
+            await control("receipt-answer", {
+              date: "2026-11-14",
+              amount: "120.00",
+              currency: before.currency,
+            });
+            const picture = await fetch(base + "__test/receipt", { method: "POST" });
+            await page.getByLabel("Upload files", { exact: true }).setInputFiles({
+              name: "Fictional-receipt.png",
+              mimeType: "image/png",
+              buffer: Buffer.from(await picture.arrayBuffer()),
+            });
+            await expect(page.locator(".pending-upload")).toHaveCount(0);
             const paymentOnly = page.getByRole("radio", { name: "This payment only", exact: true });
             if (await paymentOnly.isVisible()) await paymentOnly.check();
             await measured("usual", "Add as usual", ".rule-actions button.primary:disabled");
+            let usual;
             await expect
               .poll(
-                async () =>
-                  (await api("drafts?include_added=true")).find(
+                async () => {
+                  usual = (await api("drafts?include_added=true")).find(
                     (item) => item.text === "Paper Lantern subscription",
-                  )?.state,
+                  );
+                  return usual?.receipt_reading?.state;
+                },
+                { timeout: 180000 },
               )
-              .toBe("added");
+              .toBe("question");
+            await go("add/?draft=" + usual.id);
+            await measured(
+              "receipt-choice",
+              "Keep the entry",
+              ".receipt-inline .detail-footer button:disabled",
+            );
+            await expect(
+              page.getByText("Entry kept. Receipt notes saved.", { exact: true }),
+            ).toBeVisible();
+            for (const path of usual.result.sources) {
+              assert.ok((await readFile(join(stage.ledger, path))).length > 0);
+              stage.filedEvidence.push(path);
+            }
             record(
-              "Format 3: Add, Hand add and Usual acknowledge within 100 ms and reach Queue results",
+              "Format 3: Add, Hand add, Edit, Usual and receipt choice acknowledge within 100 ms and reach Queue results. Cancel edit leaves the saved entry intact",
             );
           }
           console.log(
-            `  SKIP ${persona} ${engine} ${theme} ${width}: remaining suites require unopened format 3 saves (Edit, statements, rules, review, Queue and Trash)`,
+            `  SKIP ${persona} ${engine} ${theme} ${width}: remaining suites require unopened format 3 saves (statements, rules, review, Queue and Trash)`,
           );
           await quiesce();
           await directObserver.close();

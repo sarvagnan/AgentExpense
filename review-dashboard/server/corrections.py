@@ -5,7 +5,14 @@ import json
 import logging
 import re
 
-from transactions import Transaction, LedgerBusy, ProposalError, refresh, evidence_paths
+from transactions import (
+    Transaction,
+    LedgerBusy,
+    ProposalError,
+    refresh,
+    evidence_paths,
+    payment,
+)
 from add_edit_commands import copy_facts, evidence_for, plan_save, relative_documents
 from replacements import (
     entry_hash,
@@ -21,8 +28,19 @@ from replacements import (
 from currency_settings import SettingsRecords
 from rules_service import policy, digest, rule_changes
 from ledger_lock import ledger_lock
+from ledger_writer import LedgerWriter, NEEDS_WRITER
 from store import load, entries
 from audit import event, records
+
+REPLAY_REFUSAL = "An earlier correction may already be saved. Open the saved entry and compare it before saving newer edits."
+
+
+def projection(entry, accounts):
+    return dict(
+        description=entry["description"],
+        sources=entry["evidence"],
+        **payment(entry, accounts),
+    )
 
 
 def correction_message(
@@ -190,14 +208,18 @@ def wire_entry(settings, entry):
 
 
 def open_form(settings, drafts, entry_id, *, review=None):
-    with ledger_lock(settings.ledger):
+    with LedgerWriter(settings.ledger).session() as session:
         if review:
+            if session.format3:
+                raise ValueError(NEEDS_WRITER)
             from review_decisions import open_suggestion
 
             suggestion = open_suggestion(
                 settings, review, kind="entry", target=entry_id
             )
-        documents = load(settings.ledger)
+        documents = (
+            session.absolute_documents() if session.format3 else load(settings.ledger)
+        )
         entry = next((e for e in entries(documents) if e["id"] == entry_id), None)
         if not entry:
             raise ValueError("Unknown entry")
@@ -306,7 +328,9 @@ def prepare_replacement(
     )
     after = replace_entry(documents, root, before, after, expected=info["version"])
     rule_result = correction_rules(documents, root, before, after)
-    check_documents(documents, root, candidate=after)
+    check_documents(
+        documents, root, candidate=after, manifest=documents.get(root / "ledger.json")
+    )
     return documents, before, after, rule_result
 
 
@@ -349,17 +373,74 @@ def apply(
 
     reject_invisible(body.get("reason", ""), "reason", allow=TEXT, strict_lines=True)
     root = settings.ledger
-    store = CorrectionRecords(root)
+    from format3_server import after_commit, settle_correction
+
+    def settle(result, _revision):
+        if drafts:
+            settle_correction(drafts, body.get("draft_id"), result, fields)
+        return result
+
+    writer = LedgerWriter(root, post_commit=(settle, after_commit(settings)))
     draft = dict(id=op_id, files=[])
-    tx = Transaction(settings, store, draft)
-    with ledger_lock(root) as fd:
+    with writer.session() as session:
+        fd = session.fd
         policy(settings)
-        for folder in store.root.iterdir():
-            if (folder / "transaction.json").exists():
-                record = json.loads((folder / "record.json").read_text())
-                Transaction(settings, store, record).recover()
-        ready = tx.clean()
-        lines = records(root)
+        accounts_path = root / "data/accounts.json"
+        ready, lines = True, []
+        if session.format3:
+            if {
+                "review_issue_id",
+                "review_suggestion_id",
+                "review_direct",
+            } & body.keys():
+                raise ValueError(NEEDS_WRITER)
+            choice = body["receipt"]["choice"] if prepare_receipt else None
+            key = (
+                digest([entry_id, choice])
+                if choice
+                else digest(dict(entry_id=entry_id, body=body))
+            )
+
+            def imported_match(row):
+                audit = row["audit"] or {}
+                return (
+                    row["kind"] == "correction"
+                    and audit.get("entry_id") == entry_id
+                    and (audit.get("receipt") or {}).get("choice") == choice
+                )
+
+            prior = session.prior(
+                op_id,
+                key,
+                mismatch=REPLAY_REFUSAL,
+                imported_match=imported_match if prepare_receipt else None,
+            )
+            if prior is not None:
+                documents = session.absolute_documents()
+                current = next(
+                    (e for e in entries(documents) if e["id"] == entry_id), None
+                )
+                fields = (
+                    projection(current, documents[accounts_path]["accounts"])
+                    if current
+                    else {}
+                )
+                return session.committed({**prior, "replayed": True})
+            tx = Transaction(
+                settings,
+                drafts,
+                draft,
+                journal=root / "drafts" / op_id / "transaction.json",
+            )
+        else:
+            store = CorrectionRecords(root)
+            tx = Transaction(settings, store, draft)
+            for folder in store.root.iterdir():
+                if (folder / "transaction.json").exists():
+                    record = json.loads((folder / "record.json").read_text())
+                    Transaction(settings, store, record).recover()
+            ready = tx.clean()
+            lines = records(root)
         prior = next(
             (
                 r
@@ -380,13 +461,11 @@ def apply(
                     dict(entry_id=entry_id, body=body)
                 )
             if not matches or "result" not in prior:
-                raise ValueError(
-                    "An earlier correction may already be saved. Open the saved entry and compare it before saving newer edits."
-                )
+                raise ValueError(REPLAY_REFUSAL)
             return {**prior["result"], "audit_id": prior["id"], "replayed": True}
         if not ready:
             raise LedgerBusy("Waiting for a clean ledger before correcting this entry")
-        documents = load(root)
+        documents = session.absolute_documents() if session.format3 else load(root)
         before = next((e for e in entries(documents) if e["id"] == entry_id), None)
         if prepare_receipt and before is not None:
             # Compare and build the receipt correction under the same lock as the write.
@@ -460,6 +539,8 @@ def apply(
             )
         }
         if set(approved_accounts) != set(new_accounts):
+            if session.format3:
+                raise ValueError("Tick every new account before correcting")
             from write_format2 import WriteRefusal
 
             try:
@@ -556,16 +637,41 @@ def apply(
                 for entry in (before, after)
             ),
         }
+
+        def changes():
+            return {
+                path: value if path.parent.name != "expenses" else None
+                for path, value in docs.items()
+                if path in affected
+            }
+
+        if session.format3:
+            if prepare_receipt and receipt:
+                key = digest([entry_id, receipt["choice"]])
+            fields = projection(after, docs[accounts_path]["accounts"])
+            with session.stage(
+                op_id, copies, tx.file_upload, tx.check_inputs
+            ) as staged:
+                copies = staged
+                return session.plan(
+                    "add_edit",
+                    command,
+                    lambda: dict(
+                        versions=session.versions("ledger"),
+                        documents=relative_documents(root, changes()),
+                        add_edit=state(),
+                    ),
+                    context,
+                    key=key,
+                    checks=(lambda _: tx.check_inputs(),),
+                )()
+
         planned = plan_save(
             tx,
             command,
             context,
             state=state,
-            documents=lambda: {
-                path: value if path.parent.name != "expenses" else None
-                for path, value in docs.items()
-                if path in affected
-            },
+            documents=changes,
         )
         if planned:
 
@@ -668,18 +774,13 @@ def apply(
             uploaded = drafts.get(body["draft_id"])
             drafts.completed(uploaded, dict(outcome="ready", **result))
     if drafts:
-        from transactions import payment
 
         def project():
-            fields = dict(
-                description=after["description"],
-                sources=after["evidence"],
-                **payment(after, docs[root / "data/accounts.json"]["accounts"]),
-            )
+            updated = projection(after, docs[accounts_path]["accounts"])
             with drafts.mutex:
                 for saved in drafts.all():
                     if (saved.get("result") or {}).get("entry_id") == entry_id:
-                        saved["result"].update(fields)
+                        saved["result"].update(updated)
                         drafts.put(saved)
 
         if defer is None:

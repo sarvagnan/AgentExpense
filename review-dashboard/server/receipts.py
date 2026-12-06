@@ -5,12 +5,13 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 import secrets
 import re
+import logging
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import agent
 from corrections import apply, wire_entry
 from replacements import entry_hash, safe_evidence
-from store import load, entries
+from store import activated, load, entries
 from ledger_lock import ledger_lock
 from transactions import payment_value, reject_invisible
 
@@ -313,7 +314,12 @@ def read(worker, draft):
         worker.drafts.put(draft)
         return
     with ledger_lock(settings.ledger):
-        documents = load(settings.ledger)
+        if activated(settings.ledger):
+            from read_cache import committed_inputs
+
+            documents = committed_inputs(settings.ledger)[1]
+        else:
+            documents = load(settings.ledger)
         entry = next(
             (e for e in entries(documents) if e["id"] == reading["entry_id"]), None
         )
@@ -368,6 +374,7 @@ def choose(settings, drafts, draft, choice, version=None):
 
     entry_id = reading["entry_id"]
     body = dict(version=reading["version"], receipt=dict(choice=choice))
+    format3 = activated(settings.ledger)
     result = apply(
         settings,
         entry_id,
@@ -381,7 +388,22 @@ def choose(settings, drafts, draft, choice, version=None):
     if result is None:
         return draft
     # Fetch the latest draft so a failed response cannot erase a retained answer.
+    if format3:
+        try:
+            draft = drafts.get(draft["id"], include_discarded=True)
+            finish_reading(draft, choice, result)
+            drafts.put(draft)
+        except Exception:
+            logging.getLogger(__name__).exception("Receipt reading completion deferred")
+            finish_reading(draft, choice, result)
+        return draft
     draft = drafts.get(draft["id"], include_discarded=True)
+    finish_reading(draft, choice, result)
+    drafts.put(draft)
+    return draft
+
+
+def finish_reading(draft, choice, result):
     draft["receipt_reading"].pop("refusal", None)
     draft["receipt_reading"].update(
         state="done",
@@ -392,8 +414,6 @@ def choose(settings, drafts, draft, choice, version=None):
         else "Entry kept. Receipt notes saved.",
     )
     draft["waiting"] = None
-    drafts.put(draft)
-    return draft
 
 
 class ReceiptEditRequired(ValueError):

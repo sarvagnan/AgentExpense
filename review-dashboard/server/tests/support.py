@@ -39,15 +39,17 @@ if FORMAT3:
 
 # Why a test runs only on format 2. Anything a user can do in the app runs in both modes.
 FORMAT2_ONLY = {
+    "format2-direct-writer": "calls the format 2 transaction without a SQLite writer session",
     "format2-history": "checks the jj/git history that format 2 saves write",
     "format2-live-files": "checks raw format 2 working-copy files or file-based cache invalidation",
+    "format2-legacy-correction": "checks historical format 2 correction audit without a saved result",
     "format2-reseed": "resets the same test ledger between scenarios by overwriting its format 2 working-copy files",
     "format2-tooling": "make commit, verify-data, the price job, backups or the Mac sync on format 2",
     "format2-transaction": "injects faults into format 2's save transaction (files, journal, jj commit, clean working copy)",
     "format2-worker-loop": "runs the worker loop directly with a controlled clock and event, bypassing SQLite startup",
     "migration": "format markers, migrations or upgrades of a format 2 ledger",
     "parity": "compares format 2 writers on format 2 copies (format 3 writer parity is in core/tests)",
-    "r3-corrections": "requires Edit, Cancel edit, ledger-fix Retry or receipt reading and choices (R3)",
+    "ledger-fix": "requires a ledger-check fix, which format 3 still gates",
     "r4-retention": "requires a retention mutation or time-limit cleanup (R4)",
     "r5-rules": "requires a rules or bills mutation (R5)",
     "r6-statements": "requires statement intake or Apply (R6)",

@@ -41,6 +41,9 @@ ACTIONS = frozenset(
         "usual",
         "continue",
         "outcome",
+        "edit",
+        "receipt-details",
+        "cancel-edit",
     }
 )
 # Every user action that saves. Activation waits until ACTIONS covers them all.
@@ -48,9 +51,6 @@ ALL_ACTIONS = ACTIONS | frozenset(
     {
         "bill",
         "ledger-fix",
-        "edit",
-        "receipt-details",
-        "cancel-edit",
         "delete",
         "restore",
         "remove",
@@ -162,6 +162,8 @@ def receipt_result(row):
     result = dict(row["result"])
     if row["kind"] == "format3":
         result["commit_id"] = f"{row['incarnation']}-{row['change_number']:020}"
+    elif row["kind"] == "correction":
+        result["audit_id"] = row["audit"]["id"]
     return result
 
 
@@ -277,6 +279,7 @@ class Session:
         key,
         *,
         mismatch="This operation id was used for a different action",
+        imported_match=None,
     ):
         """Format 3's one replay predicate: the saved result for (operation, key), None, or a refusal.
 
@@ -284,7 +287,9 @@ class Session:
         which is the same body digest for the families that use one."""
         rows = self.store.receipts(operation)
         for row in rows:
-            if key is not None and row["request_hash"] == key:
+            if (key is not None and row["request_hash"] == key) or (
+                row["kind"] != "format3" and imported_match and imported_match(row)
+            ):
                 return receipt_result(row)
         if rows:
             raise ValueError(mismatch)

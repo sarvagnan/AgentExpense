@@ -204,9 +204,25 @@ class Worker:
         except BaseException:
             self.lease.close()
             raise
+        if not self.active_sqlite:
+            self.recover_queue()
+        self.sqlite_ready = threading.Event() if self.active_sqlite else None
+        self.sqlite_error = None
+        self.thread = threading.Thread(
+            target=self.loop, name="expense-drafts", daemon=True
+        )
+        self.thread.start()
+        if self.sqlite_ready:
+            self.sqlite_ready.wait()
+            if self.sqlite_error:
+                self.thread.join()
+                self.lease.close()
+                raise self.sqlite_error
+
+    def recover_queue(self):
         self.drafts.purge()
-        if not self.active_sqlite and getattr(self, "statements", None):
-            self.statements.recover_work()
+        if not self.active_sqlite and (statements := getattr(self, "statements", None)):
+            statements.recover_work()
         for draft in self.drafts.all():
             if draft.pop("discard_requested", None):
                 self.drafts.put(draft)
@@ -238,18 +254,6 @@ class Worker:
                         )
                         agent_timeouts.reset(draft)
                 self.drafts.put(draft)
-        self.sqlite_ready = threading.Event() if self.active_sqlite else None
-        self.sqlite_error = None
-        self.thread = threading.Thread(
-            target=self.loop, name="expense-drafts", daemon=True
-        )
-        self.thread.start()
-        if self.sqlite_ready:
-            self.sqlite_ready.wait()
-            if self.sqlite_error:
-                self.thread.join()
-                self.lease.close()
-                raise self.sqlite_error
 
     def close(self):
         self.stop_event.set()
@@ -363,6 +367,7 @@ class Worker:
                 from format3_server import initialize
 
                 initialize(self.settings.ledger, self.drafts, retain_handle=True)
+                self.recover_queue()
             except BaseException as exc:
                 self.sqlite_error = exc
                 return

@@ -584,9 +584,11 @@ and a build publishes only while its revision is still wanted).
 - **Open actions.** `ledger_writer.ACTIONS` lists the user actions format 3 can save: rename,
   time limits that move or remove nothing, first run without statement import, currencies,
   account declarations, the weekly review schedule, Add, Hand add, Usual, Continue
-  without statement files and draft outcomes. Setup computes intermediate changes
+  without statement files, draft outcomes, Edit, Cancel edit and receipt readings
+  and choices. A correction's operation marker and a receipt reading's operation ID
+  let startup finish their Queue results from durable receipts. Setup computes intermediate changes
   from the snapshot before committing the documents and one audit row. Other routes answer 409 before any change, and
-  the worker leaves their queued drafts, receipt readings and statements pending without
+  the worker leaves their queued drafts and statements pending without
   waking for them (`supported`). `upgrade_ledger --to 3` refuses until `ACTIONS` covers every
   action, except with `--disposable` on a disposable copy.
 - **Frozen files.** After activation `store.read_json`, `store.read_bytes` and `audit.records`
