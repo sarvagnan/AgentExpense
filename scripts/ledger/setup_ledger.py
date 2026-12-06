@@ -201,7 +201,7 @@ def account_changes(
             def checked(plan):
                 changes = documents_at(root, plan)
                 if session:
-                    session.validate_setup(documents | changes)
+                    session.validate_documents(documents | changes)
                 else:
                     validate(documents | changes, root)
                 return changes, plan["receipt"]["result"]
@@ -356,7 +356,7 @@ def opening_changes(
             def checked(plan):
                 changes = documents_at(root, plan)
                 if session:
-                    session.validate_setup(documents | changes)
+                    session.validate_documents(documents | changes)
                 else:
                     validate(documents | changes, root)
                 return changes

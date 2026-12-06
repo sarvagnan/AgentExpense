@@ -60,6 +60,7 @@ OPERATIONS = (
     "edit",
     "delete",
     "restore",
+    "rule-edit",
     "bill",
     "statement-apply",
     "review",
@@ -251,8 +252,13 @@ class Bench:
 
     # --- helpers ---------------------------------------------------------
     def documents(self):
+        from ledger_manifest import activated
         from store import load
 
+        if activated(self.ledger):
+            from read_cache import committed_inputs
+
+            return committed_inputs(self.ledger)[1]
         return load(self.ledger)
 
     def actual(self):
@@ -302,9 +308,19 @@ class Bench:
                 )
             return self.sessions.get(identity, include_discarded=True)
 
-    def record(self, operation, response, kinds, since, pickup=None):
+    def record(self, operation, response, kinds, since, pickup=None, *, revision=None):
         sample = Sample(operation, response, self.take_line(kinds, since), pickup)
         sample.line = dict(sample.line, done=round(time.time() - self.epoch, 3))
+        if revision is not None:
+            refresh = self.data_refresh
+            with refresh.condition:
+                refresh.condition.wait_for(
+                    lambda: refresh.ready == revision or refresh.error, self.timeout
+                )
+                if refresh.ready != revision:
+                    raise RuntimeError(
+                        f"Dashboard did not publish {revision}: {refresh.status()}"
+                    )
         if not self.data_refresh.wait_idle(self.timeout):
             raise RuntimeError("Background data build did not finish")
         if self.data_refresh.status()["data_stale"]:
@@ -442,6 +458,30 @@ class Bench:
             "restore", time.perf_counter() - started, {"retention-restore"}, since
         )
 
+    def rule_edit(self, rule, **changes):
+        from rules_service import digest
+
+        since = len(self.lines)
+        started = time.perf_counter()
+        saved = self.ok(
+            self.client.post(
+                f"/api/rules/operations/{secrets.token_hex(16)}",
+                json=dict(
+                    action="edited",
+                    rule_id=rule["id"],
+                    version=digest(rule),
+                    rule=changes,
+                ),
+            )
+        )
+        self.record(
+            "rule-edit",
+            time.perf_counter() - started,
+            {"rule-edited"},
+            since,
+            revision=saved["commit_id"],
+        )
+
     def bill(self, rule):
         from read_cache import typing_stamp
         from rules_service import digest
@@ -472,7 +512,13 @@ class Bench:
         draft = self.wait_draft(identity, lambda d: d["state"] in ("added", "failed"))
         if draft["state"] != "added":
             raise RuntimeError(f"Bill ended {draft['state']}: {draft.get('error')}")
-        self.record("bill", time.perf_counter() - started, {"bill"}, since)
+        self.record(
+            "bill",
+            time.perf_counter() - started,
+            {"bill"},
+            since,
+            revision=draft["result"]["commit_id"],
+        )
 
     def statement(self):
         """Apply the next unfiled card statement period, built from the ledger's own rows."""

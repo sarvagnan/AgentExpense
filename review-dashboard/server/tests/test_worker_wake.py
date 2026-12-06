@@ -92,15 +92,15 @@ class WorkerWakeTests(Fixture):
             self.format3_files = ledger_files(self.ledger)
         with self.client() as client:
             worker, drafts = client.app.state.worker, client.app.state.drafts
-            draft = drafts.create("Fictional bill")
+            draft = drafts.create("Fictional ledger fix")
             draft.update(
                 state="queued",
                 queued_at=draft["created_at"],
-                bill_request={"rule_id": "f000000000000001"},
+                ledger_fix={"state": "queued"},
             )
             drafts.put(draft)
             worker.wake.set()
-            # A later supported action runs past the older, unsupported bill.
+            # A later supported action runs past the older, unsupported ledger fix.
             response = client.post("/api/settings/name", json={"name": "River Ledger"})
             self.assertEqual(response.status_code, 200, response.text)
             self.assertEqual(drafts.get(draft["id"])["state"], "queued")

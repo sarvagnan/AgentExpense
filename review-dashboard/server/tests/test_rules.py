@@ -488,7 +488,6 @@ class RuleTests(Fixture):
                         self.assertEqual(draft["state"], "added")
                         self.assertEqual(draft["questions"], [])
 
-    @format2_only("r5-rules")
     def test_stale_agent_rule_answer_prompts_again_before_saving(self):
         rule = payment_rule(day="2026-11-15")
         self.seed(rule, [])
@@ -505,7 +504,7 @@ class RuleTests(Fixture):
             self.assertEqual(current["state"], "question")
             self.assertIn("2026-11-17", current["questions"][-1]["question"])
             self.assertEqual(client.post(path, json=body).status_code, 409)
-            self.assertEqual(list(entries(load(self.ledger))), [])
+            self.assertEqual(list(entries(load(self.view))), [])
             body.update(
                 answer="This payment only", rule_choice=current["rule_question"]["id"]
             )
@@ -662,7 +661,7 @@ class RuleTests(Fixture):
         self.assertTrue(clean(self.ledger))
         self.assertEqual(len(records(self.ledger)), 4)
 
-    @format2_only("r5-rules")
+    @format2_only("format2-transaction")
     def test_agent_and_hand_additions_link_and_advance_and_paused_offer(self):
         r = payment_rule(day="2026-10-01")
         r["description"] = "Cafe"
@@ -700,8 +699,9 @@ class RuleTests(Fixture):
             read_json(self.ledger / "data/forecast.json")[0]["lifecycle"], "paused"
         )
 
-    def test_each_operation_idempotency_changed_payload_stale_and_review_answer(self):
+    def test_each_operation_idempotency_and_changed_payload_and_version(self):
         self.seed()
+        self.activate_format3()
         identity = "f000000000000001"
         for action in (
             "paused",
@@ -718,12 +718,17 @@ class RuleTests(Fixture):
                 body["rule"] = {"description": "Willow club revised"}
             op_id = secrets.token_hex(16)
             result = operate(self.settings, op_id, body)
+            self.assertEqual(result["action"], action)
             self.assertTrue(operate(self.settings, op_id, body)["replayed"])
-            self.assertEqual(records(self.ledger)[-1]["rule_action"], action)
+            self.assertEqual(records(self.view)[-1]["rule_action"], action)
             with self.assertRaisesRegex(ValueError, "different payload"):
                 operate(self.settings, op_id, {**body, "entry_id": "1" * 16})
         with self.assertRaisesRegex(ValueError, "changed"):
             self.op("paused", rule_id=identity, version="old")
+
+    def test_owner_kept_settles_rule_review(self):
+        self.seed()
+        identity = "f000000000000001"
         with ledger_lock(self.ledger):
             append(
                 self.ledger,
@@ -793,6 +798,91 @@ class RuleTests(Fixture):
         )
         self.assertEqual(self.op("catch-up")["changed"], 0)
 
+    def test_http_rule_save_and_native_replay_request_publication_without_a_tick(self):
+        from support import FORMAT3
+
+        if not FORMAT3:
+            self.skipTest("requires format 3 publication")
+        self.seed()
+        path = "/api/rules/operations/" + secrets.token_hex(16)
+        body = dict(action="paused", rule_id="f000000000000001")
+        with self.client(worker=False) as client:
+            refresh = client.app.state.data_refresh
+            self.assertTrue(refresh.wait_idle())
+            before = self.head()
+            with patch.object(refresh, "request", wraps=refresh.request) as request:
+                saved = client.post(path, json=body)
+                self.assertEqual(saved.status_code, 200, saved.text)
+                revision = saved.json()["commit_id"]
+                self.assertEqual(revision, self.head())
+                self.assertNotEqual(revision, before)
+                request.assert_called_once_with(revision)
+                self.assertEqual(
+                    client.get("/api/data-status").json()["commit"], revision
+                )
+                request.reset_mock()
+                replay = client.post(path, json=body)
+                self.assertEqual(replay.status_code, 200, replay.text)
+                self.assertTrue(replay.json()["replayed"])
+                self.assertEqual(replay.json()["commit_id"], revision)
+                request.assert_called_once_with(revision)
+
+    def test_catch_up_no_op_replays_after_the_rule_becomes_stale(self):
+        current = payment_rule(day="2026-11-15")
+        self.seed(
+            current, [as_entry(current, id="0000000000000001", date="2026-10-15")]
+        )
+        operation = secrets.token_hex(16)
+        body = dict(action="catch-up", rule_id=current["id"])
+        with self.client(worker=False):
+            before = self.head()
+            original = operate(self.settings, operation, body)
+            self.assertEqual(original, dict(changed=0, changes=[]))
+            self.assertEqual(self.head(), before)
+        with self.client(worker=False):
+            self.op("edited", rule_id=current["id"], rule=dict(date="2026-10-15"))
+            independent = self.head()
+            self.assertEqual(
+                operate(self.settings, operation, body), {**original, "replayed": True}
+            )
+            self.assertEqual(self.head(), independent)
+            with self.assertRaisesRegex(ValueError, "different payload"):
+                operate(self.settings, operation, {"action": "backfill"})
+            self.assertEqual(self.op("catch-up", rule_id=current["id"])["changed"], 1)
+
+    def test_rule_apply_checks_refuse_without_changing_the_ledger(self):
+        from rules_commands import core_enabled
+        from rules_service import RuleRecords
+
+        self.seed()
+        with self.client(worker=False) as client:
+            before = self.head(), self.bytes()
+            validator = (
+                "store.validate"
+                if self.format3_files is not None
+                else "rules_commands.validate"
+                if core_enabled()
+                else "rules_service.validate"
+            )
+            for check in (validator, "strict_check.check_forecast"):
+                with self.subTest(check=check):
+                    identity = secrets.token_hex(16)
+                    with patch(
+                        check, side_effect=ValueError("Fictional check refusal")
+                    ):
+                        response = client.post(
+                            "/api/rules/operations/" + identity,
+                            json=dict(
+                                action="edited",
+                                rule_id="f000000000000001",
+                                rule=dict(description="Willow club revised"),
+                            ),
+                        )
+                    self.assertEqual(response.status_code, 409, response.text)
+                    self.assertIn("Fictional check refusal", response.json()["detail"])
+                    self.assertEqual((self.head(), self.bytes()), before)
+                    self.assertFalse(RuleRecords(self.ledger).folder(identity).exists())
+
     def test_atomic_rollback_rule_edits_and_stale_queued_rule(self):
         self.seed()
         before = self.bytes()
@@ -825,7 +915,6 @@ class RuleTests(Fixture):
         self.assertEqual(self.bytes(), before)
         self.assertTrue(clean(self.ledger))
 
-    @format2_only("r5-rules")
     def test_api_reads_usual_fifo_place_and_access(self):
         self.seed()
         with self.client(worker=False) as client:
@@ -957,7 +1046,7 @@ class RuleTests(Fixture):
                 )
                 self.assertEqual(build.call_count, 1)
 
-    @format2_only("r5-rules")
+    @format2_only("format2-live-files")
     def test_warmup_thread_start_failure_preserves_rule_save(self):
         self.seed()
         route = "/api/rules/operations/" + secrets.token_hex(16)
@@ -1443,8 +1532,9 @@ class RuleTests(Fixture):
             finally:
                 pending.unlink()
 
-    @format2_only("r5-rules")
     def test_rule_card_guards_bill_version_and_usual_stamp(self):
+        from support import FORMAT3
+
         refusals = read_json(Path(__file__).parent / "fixtures/rule-card-refusals.json")
         self.seed({**payment_rule(), "amount": "varies"})
         with self.client(worker=False) as client:
@@ -1456,31 +1546,36 @@ class RuleTests(Fixture):
                 self.assertTrue(release.wait(10))
                 return snapshot(*args, **kwargs)
 
-            with patch("rules_service.snapshot", side_effect=held_snapshot):
+            with (
+                nullcontext()
+                if FORMAT3
+                else patch("rules_service.snapshot", side_effect=held_snapshot)
+            ):
                 try:
                     self.op(
                         "edited",
                         rule_id=identity,
                         rule=dict(description="Willow club revised"),
                     )
-                    self.assertEqual(
-                        client.get("/api/rules").json(), {**before, "fresh": False}
-                    )
-                    for action in ("bill", "usual"):
-                        draft = self.create(client, upload=False)
-                        response = client.post(
-                            f"/api/drafts/{draft}/{action}",
-                            json=dict(
-                                rule_id=identity,
-                                amount="100.00",
-                                version=before["rules"][0]["version"],
-                                stamp=before["stamp"],
-                            ),
-                        )
-                        self.assertEqual(response.status_code, 409)
+                    if not FORMAT3:
                         self.assertEqual(
-                            response.json(), {"detail": refusals["changed"]}
+                            client.get("/api/rules").json(), {**before, "fresh": False}
                         )
+                        for action in ("bill", "usual"):
+                            draft = self.create(client, upload=False)
+                            response = client.post(
+                                f"/api/drafts/{draft}/{action}",
+                                json=dict(
+                                    rule_id=identity,
+                                    amount="100.00",
+                                    version=before["rules"][0]["version"],
+                                    stamp=before["stamp"],
+                                ),
+                            )
+                            self.assertEqual(response.status_code, 409)
+                            self.assertEqual(
+                                response.json(), {"detail": refusals["changed"]}
+                            )
                 finally:
                     release.set()
             after = self.fresh_rules(client)
@@ -1515,7 +1610,6 @@ class RuleTests(Fixture):
                 self.assertEqual(response.status_code, 409)
                 self.assertEqual(response.json(), {"detail": refusals[action]})
 
-    @format2_only("r5-rules")
     def test_old_rule_card_requests_keep_draft_and_can_only_replay_if_accepted(self):
         from rules_service import queue_bill
 
@@ -1666,7 +1760,7 @@ class RuleTests(Fixture):
                     "overdue",
                 )
 
-    @format2_only("r5-rules")
+    @format2_only("format2-live-files")
     def test_typing_returns_the_previous_hint_during_a_forecast_change(self):
         from recurring import match_index
 
@@ -2225,32 +2319,30 @@ class RuleTests(Fixture):
 
     def test_new_owner_rule_allocates_an_id_and_rejects_only_real_collisions(self):
         self.seed(False, [])
+        self.activate_format3()
         proposed = payment_rule()
         proposed["id"] = None
         operation = secrets.token_hex(16)
         body = dict(action="made", rule=proposed)
         result = operate(self.settings, operation, body)
-        saved = read_json(self.ledger / "data/forecast.json")[0]
+        saved = read_json(self.view / "data/forecast.json")[0]
         self.assertRegex(saved["id"], r"^[0-9a-f]{16}$")
         self.assertEqual(saved["description"], proposed["description"])
         self.assertEqual(len(result["changes"]), 1)
         self.assertTrue(operate(self.settings, operation, body)["replayed"])
-        self.assertEqual(read_json(self.ledger / "data/forecast.json"), [saved])
-        self.assertTrue(clean(self.ledger))
+        self.assertEqual(read_json(self.view / "data/forecast.json"), [saved])
+        self.assertTrue(self.ledger_clean())
         with self.assertRaisesRegex(ValueError, "already exists"):
             operate(
                 self.settings, secrets.token_hex(16), dict(action="made", rule=saved)
             )
-        self.assertEqual(len(records(self.ledger)), 1)
+        self.assertEqual(len(records(self.view)), 1)
 
-    @format2_only("r5-rules")
     def test_schedule_notes_are_refused_on_rule_writes(self):
         rule = payment_rule()
         note = "Next payment 17 Dec"
         entry = as_entry(rule, id="a000000000000001", notes=[note])
         self.seed(rule, [entry])
-        path = self.ledger / "data/forecast.json"
-        before = path.read_bytes()
         operations = (
             dict(
                 action="made", rule={**rule, "id": "f000000000000002", "notes": [note]}
@@ -2259,6 +2351,7 @@ class RuleTests(Fixture):
             dict(action="made", entry_id=entry["id"]),
         )
         with self.client(worker=False) as client:
+            before = self.head(), self.bytes()
             for body in operations:
                 with self.subTest(body=body):
                     response = client.post(
@@ -2267,9 +2360,9 @@ class RuleTests(Fixture):
                     self.assertEqual(response.status_code, 409, response.text)
                     self.assertIn(f'"{note}"', response.json()["detail"])
                     self.assertIn(rule["description"], response.json()["detail"])
-                    self.assertEqual(path.read_bytes(), before)
-                    self.assertEqual(records(self.ledger), [])
-        self.assertTrue(clean(self.ledger))
+                    self.assertEqual((self.head(), self.bytes()), before)
+                    self.assertEqual(records(self.view), [])
+        self.assertTrue(self.ledger_clean())
 
     def test_rule_edits_save_notes_about_other_dates(self):
         rule = payment_rule()

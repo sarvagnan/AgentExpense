@@ -1182,9 +1182,37 @@ export async function runSuite({
             record(
               "Format 3: Delete, Restore, Remove for good and Queue discard and restore acknowledge within 100 ms",
             );
+            await go("forecast/?section=rules");
+            await page
+              .getByRole("article", { name: "Willow Energy", exact: true })
+              .getByRole("button", { name: "Edit rule", exact: true })
+              .click();
+            const ruleEdit = page.getByRole("dialog", { name: "Edit rule", exact: true });
+            await ruleEdit
+              .getByLabel("Description", { exact: true })
+              .fill("Willow Energy utilities");
+            await measured(
+              "rule-edit",
+              "Save rule",
+              ".rule-editor button.primary:disabled",
+              "**/api/rules/operations/*",
+            );
+            await expect(ruleEdit).toHaveCount(0);
+            const editedRule = async () =>
+              (await api("rules")).rules.find(
+                (rule) => rule.description === "Willow Energy utilities",
+              );
+            await expect.poll(async () => !!(await editedRule())).toBe(true);
+            await go("add/");
+            await words.fill("Willow Energy utilities 650 " + before.currency);
+            await page.getByLabel("Bill only. Not paid yet", { exact: true }).check();
+            await measured("bill", "Save bill", ".rule-actions button.primary:disabled");
+            await expect(page.locator(".just-added-row").first()).toContainText("Bill saved");
+            await expect.poll(async () => (await editedRule())?.bill?.amount).toBe("650.00");
+            record("Format 3: rule edit and bill intake acknowledge within 100 ms and save");
           }
           console.log(
-            `  SKIP ${persona} ${engine} ${theme} ${width}: remaining suites require unopened format 3 saves (statements, rules and review)`,
+            `  SKIP ${persona} ${engine} ${theme} ${width}: remaining suites include unopened format 3 saves (statements and review)`,
           );
           await quiesce();
           await directObserver.close();

@@ -51,14 +51,14 @@ ACTIONS = frozenset(
         "queue-restore",
         "retention-sweep",
         "time-limits-cleanup",
+        "rules",
+        "bill",
     }
 )
 # Every user action that saves. Activation waits until ACTIONS covers them all.
 ALL_ACTIONS = ACTIONS | frozenset(
     {
-        "bill",
         "ledger-fix",
-        "rules",
         "statement-apply",
         "review-action",
         "keep",
@@ -296,14 +296,26 @@ class Session:
         return None
 
     def plan(
-        self, family, command, snapshot, context, *, key, read_versions=None, checks=()
+        self,
+        family,
+        command,
+        snapshot,
+        context,
+        *,
+        key,
+        read_versions=None,
+        checks=(),
+        no_op=None,
     ):
         """Plan eagerly (a refusal raises WriteRefusal here) and return the apply callable.
 
-        Format 3 calls `apply()`; format 2 passes its checked persist callback as today."""
+        Format 3 calls `apply()`; a plan with no message may save its own sidecar.
+        Format 2 passes its checked persist callback as today."""
         if not self.format3:
             return plan_format2(family, command, snapshot, context, read_versions)
         plan, operation = self._plan(family, command, snapshot(), context())
+        if no_op is not None and (inspected := plan.inspect())["message"] is None:
+            return lambda: no_op(inspected)
         data_version = self._data_version
 
         def before_apply(inspected):
@@ -345,8 +357,8 @@ class Session:
         plan, _ = self._plan(family, command, snapshot(), context())
         return plan.inspect()
 
-    def validate_setup(self, documents):
-        """Validate intermediate setup documents with the active store's manifest and models."""
+    def validate_documents(self, documents):
+        """Validate candidate documents with the active store's manifest and models."""
         from store import snapshot_models, validate
 
         manifest = self.documents("ledger.json")["ledger.json"]

@@ -3,7 +3,7 @@
 Records a format 2 save baseline to compare one application tree with another.
 
 Runs `bench_save`'s representative saves (Add, Hand add, Edit, Delete, Restore, bill,
-statement Apply, review, rename), Usual, receipt Continue, corrected amounts, accounts
+statement Apply, review, rename), rule operations and bills, Usual, receipt Continue, corrected amounts, accounts
 and evidence, receipt choices, Cancel edit, draft outcomes, Queue and Trash
 retention, and time limits on a generated ledger in /tmp. It
 also runs first-run and settings saves on a fresh ledger. Both use the real server
@@ -81,6 +81,7 @@ def main(argv=None):
             original_start(stack)
             stack.callback(time_limits)
             stack.callback(add_saves, bench, trash_evidence)
+            stack.callback(rule_saves, bench)
 
         bench.start = start
         original_run()
@@ -130,8 +131,101 @@ def main(argv=None):
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
     setup_saves(app, bench, args.out / "setup")
+    print(f"Removing baseline scratch: {root}", flush=True)
     subprocess.run(["rm", "-rf", str(root)], check=True)
     print(f"Format 2 saves recorded in {args.out}")
+
+
+def rule_saves(bench):
+    from copy import deepcopy
+    from rules_service import digest, typing_stamp
+    from support import png
+
+    def operate(action, *, identity=None, **fields):
+        since = len(bench.lines)
+        result = bench.ok(
+            bench.client.post(
+                f"/api/rules/operations/{identity or secrets.token_hex(16)}",
+                json=dict(action=action, **fields),
+            )
+        )
+        if result.get("commit_id"):
+            bench.record(f"rule-{action}", 0, {f"rule-{action}"}, since)
+        return result
+
+    rules = bench.documents()[bench.ledger / "data/forecast.json"]
+    existing = next(r for r in rules if r["amount"] != "varies")
+    new = deepcopy(existing)
+    new.update(description="Fictional monthly supplies")
+    new.pop("id")
+    created = operate("made", rule=new)["changes"][0]["after"]
+    postings = deepcopy(created["postings"])
+    postings[0].update(account="Expenses:Household", amount="28.00")
+    postings[1]["amount"] = "-28.00"
+    operate(
+        "edited",
+        rule_id=created["id"],
+        version=digest(created),
+        rule=dict(postings=postings),
+    )
+    for action in ("paused", "resumed", "removed"):
+        operate(action, rule_id=created["id"])
+
+    paid = max(
+        e["date"]
+        for e in bench.actual()
+        if (e["rule"] or {}).get("id") == existing["id"]
+    )
+    operate("edited", rule_id=existing["id"], rule=dict(date=paid))
+    assert operate("catch-up", rule_id=existing["id"])["changed"] == 1
+    no_op = secrets.token_hex(16)
+    assert operate("catch-up", identity=no_op, rule_id=existing["id"])["changed"] == 0
+    assert operate("catch-up", identity=no_op, rule_id=existing["id"])["replayed"]
+
+    direct, queued = [r for r in rules if r["amount"] == "varies" and not r["bill"]][:2]
+    result = operate(
+        "bill-saved",
+        rule_id=direct["id"],
+        bill={
+            "amount": "1.00",
+            "received": "2026-11-01",
+            "pay-by": None,
+            "occurrence": direct["date"],
+            "evidence": [],
+        },
+        text="Fictional low bill",
+        amount_anyway=True,
+    )
+    assert result["outcome"] == "bill"
+    identity = bench.ok(
+        bench.client.post("/api/drafts", json={"text": "Fictional Queue bill"}), 201
+    )["id"]
+    path = f"/api/drafts/{identity}"
+    bench.ok(
+        bench.client.post(
+            path + "/files", files={"files": ("bill.png", png(), "image/png")}
+        ),
+        201,
+    )
+    draft = bench.ok(bench.client.get(path))
+    since = len(bench.lines)
+    bench.ok(
+        bench.client.post(
+            path + "/bill",
+            json=dict(
+                rule_id=queued["id"],
+                version=digest(queued),
+                stamp=typing_stamp(bench.ledger),
+                amount=queued["postings"][0]["amount"],
+                date="2026-11-01",
+                file_kinds={file["id"]: "receipt" for file in draft["files"]},
+            ),
+        )
+    )
+    saved = bench.wait_draft(identity, lambda d: d["state"] in ("added", "failed"))
+    assert saved["state"] == "added", saved.get("error")
+    assert saved["result"]["sources"]
+    bench.record("queue-bill", 0, {"bill"}, since)
 
 
 def add_saves(bench, trash_evidence):

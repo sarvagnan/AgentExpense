@@ -282,7 +282,7 @@ FORMAT3_ROUTES = {
     "/api/drafts": "add",
 }
 FORMAT3_DRAFT_ROUTE = re.compile(
-    r"/api/drafts/([a-f0-9]{32})(?:/(save|hand-add|usual|continue|interpret|answer|"
+    r"/api/drafts/([a-f0-9]{32})(?:/(save|hand-add|usual|bill|continue|interpret|answer|"
     r"unsent-answer|currency|approve-accounts|claim|hand-form|release|resolve-refusal|retry|"
     r"cancel-edit|receipt-choice|receipt-dismiss|"
     r"files(?:/[^/]+)?|uploads/[^/]+))?"
@@ -862,6 +862,8 @@ def create_app(
                 r"/api/retention/operations/[a-f0-9]{32}", endpoint
             )
             action = FORMAT3_ROUTES.get(endpoint)
+            if re.fullmatch(r"/api/rules/operations/[a-f0-9]{32}", endpoint):
+                action = "rules"
             if FORMAT3_EDIT_ROUTE.fullmatch(endpoint):
                 action = "edit"
             queue_route = QUEUE_RETENTION_ROUTE.fullmatch(endpoint)
@@ -876,7 +878,8 @@ def create_app(
                         "receipt-details"
                         if suffix in ("receipt-choice", "receipt-dismiss")
                         else suffix
-                        if suffix in ("hand-add", "usual", "continue", "cancel-edit")
+                        if suffix
+                        in ("hand-add", "usual", "bill", "continue", "cancel-edit")
                         else "add"
                     )
                     try:

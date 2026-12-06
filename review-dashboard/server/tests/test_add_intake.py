@@ -321,7 +321,6 @@ class AddIntake(Fixture):
             self.assertEqual(continued.json()["statements"], [])
             self.assertEqual(len(continued.json()["drafts"][0]["files"]), 2)
 
-    @format2_only("r5-rules")
     def test_usual_and_bill_validate_settled_file_kinds_and_replay_them(self):
         from test_rules import payment_rule
 
@@ -426,7 +425,6 @@ class AddIntake(Fixture):
             ]
             self.assertGreater(advanced["date"], rule["date"])
 
-    @format2_only("r5-rules")
     def test_legacy_payments_retry_and_pick_up_but_refuse_statement_evidence(self):
         routes = self.seed_fast_rules()
         receipt = (
@@ -474,7 +472,6 @@ class AddIntake(Fixture):
                         ):
                             client.app.state.worker.process(legacy)
 
-    @format2_only("r5-rules")
     def test_payment_rejects_replacement_between_pickup_and_pin_and_during_filing(self):
         from transactions import Transaction
         from shutil import copyfile
@@ -517,7 +514,6 @@ class AddIntake(Fixture):
                         self.assertEqual(self.bytes(), before)
                         self.assertEqual(source.read_bytes(), replacement)
 
-    @format2_only("r5-rules")
     def test_payment_acceptance_hashes_the_bytes_seen_by_the_reader(self):
         from hashlib import sha256
         from statement_readers import Reader
@@ -561,7 +557,6 @@ class AddIntake(Fixture):
                     with self.assertRaisesRegex(ValueError, "attachments changed"):
                         client.app.state.worker.process(draft)
 
-    @format2_only("r5-rules")
     def test_accepted_payment_rejects_a_replacement_at_pickup_and_retry(self):
         from test_rules import payment_rule
 
@@ -626,7 +621,6 @@ class AddIntake(Fixture):
                         self.assertEqual(result.status_code, 409, result.text)
                         self.assertIn("attachments changed", result.json()["detail"])
 
-    @format2_only("r5-rules")
     def test_fast_payments_refuse_recognised_statements_even_as_receipts(self):
         from test_rules import payment_rule
 

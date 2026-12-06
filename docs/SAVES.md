@@ -585,7 +585,8 @@ and a build publishes only while its revision is still wanted).
   time limits with Queue and Trash cleanup, first run without statement import, currencies,
   account declarations, the weekly review schedule, Add, Hand add, Usual, Continue
   without statement files, draft outcomes, Edit, Cancel edit, receipt readings
-  and choices, Delete, Restore, permanent removal, and Queue discard and restore.
+  and choices, Delete, Restore, permanent removal, Queue discard and restore,
+  recurring rule changes, and unpaid bills.
   A correction's operation marker and a receipt reading's operation ID
   let startup finish their Queue results from durable receipts. Setup computes intermediate changes
   from the snapshot before committing the documents and one audit row. Other routes answer 409 before any change, and
@@ -598,6 +599,10 @@ and a build publishes only while its revision is still wanted).
   save receipt before applying each change. Startup settles pending intents before
   purging drafts or resetting worker state. Once the time limits commit, a failed
   cleanup can continue on retry or at the next sweep.
+- **Rules and bills.** Standalone rule operations replay by their request digest.
+  A no-op catch-up or backfill keeps its receipt in `drafts/rules/` without a new
+  ledger revision. A queued bill uses its draft ID, stages its compressed evidence,
+  and completes from the saved receipt on restart.
 - **Frozen files.** After activation `store.read_json`, `store.read_bytes` and `audit.records`
   refuse `ledger.json`, `data/` (except Trash files) and `extensions/` under the root, also
   through a symbolic link, and the jj wrappers

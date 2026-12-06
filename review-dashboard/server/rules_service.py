@@ -1,4 +1,4 @@
-"""Recurring-rule services; all financial writes use Transaction and the ledger lock."""
+"""Recurring-rule services and checked saves under the ledger lock."""
 
 from copy import deepcopy
 from datetime import date, datetime, timedelta, timezone
@@ -13,6 +13,7 @@ from currency_settings import SettingsRecords
 from store import (
     check_document,
     load,
+    ledger_models,
     entries,
     dump,
     read_json,
@@ -47,8 +48,8 @@ from recurring import (
 )
 import format1
 from audit import records, append, event, audit_path
-from ledger_lock import ledger_lock
 from ledger_manifest import activated, read_manifest
+from ledger_writer import LedgerWriter, NEEDS_WRITER
 
 
 def digest(value):
@@ -984,7 +985,8 @@ def queue_bill(settings, drafts, draft, body, *, attachments=None):
     context = client_context(body.get("client_time"), body.get("client_zone"))
     policy(settings)
     root = settings.ledger
-    documents = load(root)
+    sqlite = activated(root)
+    documents, lines = snapshot_inputs(settings) if sqlite else (load(root), None)
     rule = next(
         (
             r
@@ -1010,8 +1012,16 @@ def queue_bill(settings, drafts, draft, body, *, attachments=None):
         "evidence": [],
     }
     rule["bill"] = bill
-    validate(documents, root)
-    ignored = ignored_entries(records(root))
+    if sqlite:
+        validate(
+            documents,
+            root,
+            manifest=documents[root / "ledger.json"],
+            models=ledger_models(root),
+        )
+    else:
+        validate(documents, root)
+    ignored = ignored_entries(records(root) if lines is None else lines)
     actual = [e for e in entries(documents) if e["id"] not in ignored]
     check = checked_amount(root, documents, rule, bill["amount"], actual)
     if check and not body.get("amount_anyway"):
@@ -1084,6 +1094,11 @@ def review_proposals(lines):
 
 def snapshot_inputs(settings):
     root = settings.ledger
+    if activated(root):
+        from read_cache import committed_inputs
+
+        _, documents, lines, *_ = committed_inputs(root, audit=True)
+        return documents, lines
     return load(root), records(root)
 
 
@@ -1191,8 +1206,9 @@ def match(text, day=None, currency=None, *, inputs, index=None):
     )
 
 
-def from_entry(settings, identity):
-    documents = load(settings.ledger)
+def from_entry(settings, identity, *, documents=None):
+    if documents is None:
+        documents = load(settings.ledger)
     entry = next((e for e in entries(documents) if e["id"] == identity), None)
     if not entry:
         raise ValueError("Unknown entry")
@@ -1305,6 +1321,7 @@ def prepare_bill(
     *,
     facts=None,
     pin_payment_uploads=lambda *_: None,
+    session=None,
 ):
     bill = deepcopy(body.get("bill"))
     if not isinstance(bill, dict):
@@ -1313,7 +1330,10 @@ def prepare_bill(
     # Validate the candidate before arithmetic or filing.
     rule["bill"] = bill
     try:
-        validate(documents, root)
+        if session:
+            session.validate_documents(documents)
+        else:
+            validate(documents, root)
     finally:
         rule["bill"] = None
     check = checked_amount(root, documents, rule, bill["amount"], actual, facts=facts)
@@ -1390,6 +1410,12 @@ def operate(settings, op_id, body, *, clock=None):
         raise ValueError("Use a unique 32-hex operation id")
     if not isinstance(body, dict):
         raise ValueError("Supply an operation object")
+    review_fields = {
+        "review_issue_id",
+        "review_suggestion_id",
+        "review_proposal_id",
+        "review_direct",
+    }
     allowed = {
         "action",
         "rule_id",
@@ -1402,16 +1428,13 @@ def operate(settings, op_id, body, *, clock=None):
         "text",
         "draft_id",
         "amount_anyway",
-        "review_issue_id",
-        "review_suggestion_id",
-        "review_proposal_id",
-        "review_direct",
     }
-    if set(body) - allowed:
+    if set(body) - allowed - review_fields:
         raise ValueError("Unknown rule operation field")
     if "amount_anyway" in body and type(body["amount_anyway"]) is not bool:
         raise ValueError("amount_anyway must be boolean")
     from draft_time import client_context
+    from format3_server import after_commit
 
     context = (
         client_context(body.get("client_time"), body.get("client_zone"))
@@ -1420,16 +1443,38 @@ def operate(settings, op_id, body, *, clock=None):
     )
     action_day = context["client_time"][:10] if context else today(clock)
     root = settings.ledger
-    store = RuleRecords(root)
+    writer = LedgerWriter(root, post_commit=(after_commit(settings),))
+    if writer.format3 and review_fields & body.keys():
+        raise ValueError(NEEDS_WRITER)
     request_hash = digest(body)
-    with ledger_lock(root) as fd:
+    bill_draft_id = body.get("draft_id") if body.get("action") == "bill-saved" else None
+    key = op_id if bill_draft_id else request_hash
+    with writer.session() as session:
+        fd = session.fd
+        if session.format3:
+            if bill_draft_id and bill_draft_id != op_id:
+                raise ValueError("A queued bill uses its draft id as the operation id")
+            saved = session.prior(
+                op_id,
+                key,
+                mismatch="This operation id was used for a different payload",
+                imported_match=lambda row: (
+                    bool(bill_draft_id)
+                    and row["kind"] == "rule"
+                    and row["request_hash"] == request_hash
+                ),
+            )
+            if saved is not None:
+                return session.committed({**saved, "replayed": True})
+        store = RuleRecords(root)
         policy(settings)
-        for folder in store.root.iterdir():
-            if (folder / "transaction.json").exists():
-                draft = json.loads((folder / "record.json").read_text())
-                tx = Transaction(settings, store, draft)
-                tx.marker = draft.get("marker", "Rule operation: " + draft["id"])
-                tx.recover()
+        if not session.format3:
+            for folder in store.root.iterdir():
+                if (folder / "transaction.json").exists():
+                    draft = json.loads((folder / "record.json").read_text())
+                    tx = Transaction(settings, store, draft)
+                    tx.marker = draft.get("marker", "Rule operation: " + draft["id"])
+                    tx.recover()
         draft = dict(
             id=op_id,
             request_hash=request_hash,
@@ -1440,8 +1485,16 @@ def operate(settings, op_id, body, *, clock=None):
         )
         tx = Transaction(settings, store, draft)
         tx.marker = draft["marker"]
-        ready = tx.clean()
-        lines = records(root)
+        if session.format3:
+            from read_cache import committed_inputs
+
+            ready = True
+            documents = session.absolute_documents()
+            _, _, lines, *_ = committed_inputs(root, [], audit=True)
+        else:
+            ready = tx.clean()
+            documents = None
+            lines = records(root)
         prior = next((r for r in lines if r.get("request_id") == op_id), None)
         if prior:
             if prior["request_hash"] != request_hash:
@@ -1454,7 +1507,9 @@ def operate(settings, op_id, body, *, clock=None):
                     if c["id"] == prior["rule_id"]
                 )
                 bill = format1.bill(prior["bill"])
-                accounts = load(root)[root / "data/accounts.json"]["accounts"]
+                accounts = (load(root) if documents is None else documents)[
+                    root / "data/accounts.json"
+                ]["accounts"]
                 result.update(
                     outcome="bill",
                     rule_id=prior["rule_id"],
@@ -1474,7 +1529,8 @@ def operate(settings, op_id, body, *, clock=None):
 
         if not ready:
             raise LedgerBusy("Waiting for a clean ledger before changing rules")
-        documents = load(root)
+        if documents is None:
+            documents = load(root)
         rules = documents[root / "data/forecast.json"]
         before = deepcopy(rules)
         ignored = ignored_entries(lines)
@@ -1522,8 +1578,12 @@ def operate(settings, op_id, body, *, clock=None):
             link,
             fd,
             clock=clock,
+            session=session,
+            key=key,
         )
         if planned is not None:
+            if session.format3:
+                return planned
             result = planned
         else:
             if body.get("version") and (not rule or digest(rule) != body["version"]):

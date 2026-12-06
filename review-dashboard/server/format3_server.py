@@ -117,6 +117,12 @@ def finish_drafts(store, drafts):
                     and row.get("outcome") == "added"
                 )
                 or (row.get("kind") == "rule" and receipt["result"].get("entry_id"))
+                or (
+                    draft.get("bill_request")
+                    and receipt["kind"] == "format3"
+                    and receipt["request_hash"] == draft["id"]
+                    and receipt["result"].get("outcome") == "bill"
+                )
             ),
             None,
         )

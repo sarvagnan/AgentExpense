@@ -771,12 +771,15 @@ class Worker:
                     self.drafts.put(draft)
                     self.stop_event.wait(self.retry_interval)
                     continue
-                self.drafts.completed(
-                    draft,
-                    refresh(self.settings, result)
-                    if result.get("replayed")
-                    else result,
-                )
+                if self.active_sqlite:
+                    self.complete_add(draft, result)
+                else:
+                    self.drafts.completed(
+                        draft,
+                        refresh(self.settings, result)
+                        if result.get("replayed")
+                        else result,
+                    )
                 return
             return
         if not draft.get("proposal"):
@@ -1040,5 +1043,5 @@ class Worker:
                 self.drafts.completed(draft, result)
                 return
             except Exception:
-                logging.exception("Saved Add needs its Queue completion retried")
+                logging.exception("Saved item needs its Queue completion retried")
                 self.stop_event.wait(0.5)

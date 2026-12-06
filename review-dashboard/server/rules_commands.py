@@ -1,9 +1,9 @@
-"""Project locked recurring inputs and route the checked format 2 write."""
+"""Project locked recurring inputs onto the checked writer."""
 
 import os
 import secrets
 
-from add_edit_commands import copy_facts, evidence_for, plan_save
+from add_edit_commands import copy_facts, evidence_for, plan_save, relative_documents
 from store import entries, new_id, validate
 from write_format2 import WriteRefusal, log
 
@@ -203,9 +203,21 @@ def correction(root, documents, before, after, lines):
 
 
 def operate(
-    tx, documents, actual, rule, body, action_day, client, review, lock_fd, *, clock
+    tx,
+    documents,
+    actual,
+    rule,
+    body,
+    action_day,
+    client,
+    review,
+    lock_fd,
+    *,
+    clock,
+    session,
+    key,
 ):
-    if not core_enabled():
+    if not session.format3 and not core_enabled():
         return None
     from audit import event
     from draft_time import client_context, saved_local
@@ -225,7 +237,11 @@ def operate(
     form = body.get("rule")
     if not stale and action == "made" and not form:
         form = (
-            from_entry(settings, body["entry_id"])["rule"]
+            from_entry(
+                settings,
+                body["entry_id"],
+                documents=documents if session.format3 else None,
+            )["rule"]
             if body.get("entry_id")
             else None
         )
@@ -266,6 +282,8 @@ def operate(
                 raise ValueError("The suggestion evidence changed; reload rules")
         detected = effect({"detect": today(clock)}, facts)
         if detected is None:
+            if session.format3:
+                raise ValueError("Could not plan the recurring rule change")
             return None
         if action == "backfill":
             backfilled = detected["result"]["rules"]
@@ -298,6 +316,11 @@ def operate(
                 body,
                 facts=facts,
                 pin_payment_uploads=tx.pin_payment_uploads,
+                session=session if session.format3 else None,
+            )
+        if session.format3 and copies:
+            copies = session.leases.enter_context(
+                session.stage(op_id, copies, tx.file_upload, tx.check_inputs)
             )
         bill = dict(
             value=value,
@@ -335,48 +358,18 @@ def operate(
             new_ids={"rule": allocated},
         )
 
-    try:
-        planned = plan_save(
-            tx,
-            {
-                "operate": dict(
-                    action=action or "",
-                    rule_id=rule_id,
-                    request_hash=request_hash,
-                    day=action_day,
-                    stale=stale,
-                )
-            },
-            context,
-            state=lambda: dict(
-                ledger=facts,
-                form=form,
-                suggestion=suggestion,
-                backfilled=backfilled,
-                used_ids=sorted(used),
-                context_fields=client,
-                review=review,
-                bill=bill,
-            ),
-            documents=lambda: documents,
-            family="rules",
-        )
-    except WriteRefusal as refusal:
-        if refusal.code == "amount_check":
-            raise AmountCheck(refusal.details) from None
-        raise
-    if not planned:
-        return None
-
-    def publish(plan):
+    def save_no_op(plan):
         result = plan["receipt"]["result"]
-        if plan["message"] is None:
-            store.put(
-                dict(id=op_id, request_hash=request_hash, committed_result=result)
-            )
-            return result
+        store.put(dict(id=op_id, request_hash=request_hash, committed_result=result))
+        return result
+
+    def checked_documents(plan):
         updated = {root / path: value for path, value in plan["documents"].items()}
-        validate(updated, root)
+        if session.format3:
+            tx.check_inputs()
+            session.validate_documents(updated)
+        else:
+            validate(updated, root)
         if action == "edited":
             from store import commodities
             from strict_check import check_forecast
@@ -388,9 +381,73 @@ def operate(
                 if item["id"] == rule_id
             )
             check_forecast([changed], set(accounts["accounts"]), commodities(accounts))
+        return updated
+
+    def publish(plan):
+        if plan["message"] is None:
+            return save_no_op(plan)
+        updated = checked_documents(plan)
         copies, _ = evidence_for(root, plan)
         return publish_operation(
-            tx, updated, plan["audit"][0], result, plan["message"], copies, lock_fd
+            tx,
+            updated,
+            plan["audit"][0],
+            plan["receipt"]["result"],
+            plan["message"],
+            copies,
+            lock_fd,
         )
 
-    return planned(publish)
+    command = dict(
+        operate=dict(
+            action=action or "",
+            rule_id=rule_id,
+            request_hash=request_hash,
+            day=action_day,
+            stale=stale,
+        )
+    )
+
+    def state():
+        return dict(
+            ledger=facts,
+            form=form,
+            suggestion=suggestion,
+            backfilled=backfilled,
+            used_ids=sorted(used),
+            context_fields=client,
+            review=review,
+            bill=bill,
+        )
+
+    try:
+        if session.format3:
+            planned = session.plan(
+                "rules",
+                command,
+                lambda: dict(
+                    versions=session.versions("ledger"),
+                    documents=relative_documents(root, documents),
+                    rules=state(),
+                ),
+                context,
+                key=key,
+                checks=(checked_documents,),
+                no_op=save_no_op if action in ("backfill", "catch-up") else None,
+            )
+        else:
+            planned = plan_save(
+                tx,
+                command,
+                context,
+                state=state,
+                documents=lambda: documents,
+                family="rules",
+            )
+    except WriteRefusal as refusal:
+        if refusal.code == "amount_check":
+            raise AmountCheck(refusal.details) from None
+        raise
+    if session.format3:
+        return planned()
+    return planned(publish) if planned else None

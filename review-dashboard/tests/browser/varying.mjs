@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { holdWrite } from "./immediate-actions.mjs";
+import { sample } from "./immediate-latency.mjs";
 
 export async function runVarying({
   page,
@@ -34,12 +36,25 @@ export async function runVarying({
     await expect(guess()).toBeVisible();
     await expect(guess()).toContainText("Hearth Energy");
   };
-  const clickSave = async (name, endpoint) => {
+  const acknowledge = async (button, path, pending) => {
+    if (persona !== "asha" || process.env.ENGINES !== "chromium") return button.click();
+    await expect(button).toBeEnabled();
+    const held = await holdWrite(page, path);
+    try {
+      console.log("FORMAT2_RULE_LATENCY", path, await sample(page, button, held, pending));
+    } finally {
+      await held.release();
+    }
+  };
+  const clickSave = async (name, endpoint, measure = false) => {
+    const button = guess().getByRole("button", { name, exact: true });
     const [response] = await Promise.all([
       page.waitForResponse(
         (r) => r.url().endsWith("/" + endpoint) && r.request().method() === "POST",
       ),
-      guess().getByRole("button", { name, exact: true }).click(),
+      measure
+        ? acknowledge(button, "**/api/drafts/*/bill", ".rule-actions button.primary:disabled")
+        : button.click(),
     ]);
     assert.ok(response.ok(), await response.text());
     const draft = await response.json();
@@ -57,7 +72,7 @@ export async function runVarying({
         (r) => r.url().includes("/api/rules/operations/") && r.request().method() === "POST",
         { timeout: 180000 },
       ),
-      button.click(),
+      acknowledge(button, "**/api/rules/operations/*", ".rule-editor button.primary:disabled"),
     ]);
     assert.ok(r.ok(), await r.text());
     await page.waitForLoadState("networkidle");
@@ -94,7 +109,7 @@ export async function runVarying({
   await expect(guess().getByRole("button", { name: "Save bill", exact: true })).toBeEnabled();
   await snap("varying-bill-only");
   const countBefore = (await get("rules")).rules[0].varying.history.length;
-  const saved = await clickSave("Save bill", "bill");
+  const saved = await clickSave("Save bill", "bill", true);
   assert.equal(saved.result.outcome, "bill");
   assert.equal(saved.result.can_undo, undefined);
   assert.equal((await rule()).varying.history.length, countBefore);

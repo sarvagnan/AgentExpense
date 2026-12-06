@@ -4,8 +4,9 @@ from copy import deepcopy
 from decimal import Decimal
 import json
 import secrets
+from unittest import skipUnless
 from unittest.mock import patch
-from support import Fixture, entry as store_entry, posting, format2_only
+from support import FORMAT3, Fixture, entry as store_entry, posting, format2_only
 from test_rules import payment_rule
 from store import load, dump, entries, read_json, validate
 from audit import records
@@ -51,7 +52,7 @@ class VaryingTests(Fixture):
         return r
 
     def rule(self):
-        return read_json(self.ledger / "data/forecast.json")[0]
+        return read_json(self.view / "data/forecast.json")[0]
 
     def usual(self, **body):
         drafts = Drafts(self.ledger)
@@ -96,7 +97,6 @@ class VaryingTests(Fixture):
             "130.00",
         )
 
-    @format2_only("r5-rules")
     def test_bill_save_retry_remove_and_no_expense_or_undo(self):
         r = self.seed()
         with self.client(worker=False) as client:
@@ -111,23 +111,23 @@ class VaryingTests(Fixture):
                     for f in client.get(f"/api/drafts/{identity}").json()["files"]
                 },
             )
-            before = len(entries(load(self.ledger)))
+            before = len(entries(load(self.view)))
             response = client.post(f"/api/drafts/{identity}/bill", json=body)
             self.assertEqual(response.status_code, 200, response.text)
             client.app.state.worker.process(client.app.state.drafts.get(identity))
             draft = client.get("/api/drafts/" + identity).json()
             self.assertEqual(draft["result"]["outcome"], "bill")
             self.assertNotIn("can_undo", draft["result"])
-            self.assertEqual(len(entries(load(self.ledger))), before)
+            self.assertEqual(len(entries(load(self.view))), before)
             self.assertEqual(self.rule()["date"], r["date"])
             self.assertTrue(self.rule()["bill"]["evidence"])
             for source in self.rule()["bill"]["evidence"]:
                 self.assertTrue((self.ledger / source).is_file())
-            count = len(records(self.ledger))
+            count = len(records(self.view))
             replay = client.post(f"/api/drafts/{identity}/bill", json=body)
             self.assertEqual(replay.status_code, 200, replay.text)
-            self.assertEqual(len(records(self.ledger)), count)
-            message = self.jj("log", "-r", "@-", "--no-graph", "-T", "description")
+            self.assertEqual(len(records(self.view)), count)
+            message = self.last_change()
             self.assertIn("Record Willow Energy bill via dashboard", message)
             self.assertIn("Added-by: user (bill, rule " + r["id"] + ")", message)
             op = secrets.token_hex(16)
@@ -135,8 +135,8 @@ class VaryingTests(Fixture):
             operate(self.settings, op, payload)
             self.assertTrue(operate(self.settings, op, payload)["replayed"])
             self.assertIsNone(self.rule()["bill"])
-            self.assertEqual(records(self.ledger)[-1]["rule_action"], "bill-removed")
-            self.assertTrue(clean(self.ledger))
+            self.assertEqual(records(self.view)[-1]["rule_action"], "bill-removed")
+            self.assertTrue(self.ledger_clean())
             self.assertEqual(self.calls(), [])
 
     def test_paying_bill_attaches_sources_clears_links_advances_and_audits(self):
@@ -253,7 +253,6 @@ class VaryingTests(Fixture):
             validate(docs, self.ledger)
         self.assertEqual(self.bytes(), before)
 
-    @format2_only("r5-rules")
     def test_bill_retry_after_completion_receipt_loss_and_after_payment(self):
         r = self.seed()
         with self.client(worker=False) as client:
@@ -264,19 +263,27 @@ class VaryingTests(Fixture):
             response = client.post(f"/api/drafts/{identity}/bill", json=body)
             self.assertEqual(response.status_code, 200, response.text)
             client.app.state.worker.process(client.app.state.drafts.get(identity))
-            self.usual()
-            count = len(records(self.ledger))
+            payment = self.create(client, upload=False)
+            self.assertEqual(
+                client.post(
+                    f"/api/drafts/{payment}/usual",
+                    json=dict(self.rule_card(client, r["id"]), date="2026-11-15"),
+                ).status_code,
+                200,
+            )
+            client.app.state.worker.process(client.app.state.drafts.get(payment))
+            count = len(records(self.view))
             # A retry uses the frozen operation even though the rule has advanced.
             again = client.post(f"/api/drafts/{identity}/bill", json=body)
             self.assertEqual(again.status_code, 200, again.text)
-            self.assertEqual(len(records(self.ledger)), count)
+            self.assertEqual(len(records(self.view)), count)
             self.assertIsNone(self.rule()["bill"])
             changed = client.post(
                 f"/api/drafts/{identity}/bill", json={**body, "amount": "126.00"}
             )
             self.assertEqual(changed.status_code, 409)
 
-    @format2_only("r5-rules")
+    @format2_only("format2-live-files")
     def test_fifo_bill_waits_for_clean_ledger_and_runs_while_agent_is_paused(self):
         r = self.seed()
         with self.client() as client:
@@ -304,7 +311,71 @@ class VaryingTests(Fixture):
             self.assertEqual(self.calls(), [])
             self.assertTrue(clean(self.ledger))
 
-    @format2_only("r5-rules")
+    @skipUnless(FORMAT3, "requires format 3 publication")
+    def test_queued_bill_requests_publication_without_a_tick(self):
+        rule = self.seed()
+        with self.client(worker=False) as client:
+            refresh = client.app.state.data_refresh
+            self.assertTrue(refresh.wait_idle())
+            before = self.head()
+            identity = self.create(client, upload=False)
+            path = f"/api/drafts/{identity}"
+            body = dict(self.rule_card(client, rule["id"]), amount="125.00")
+            queued = client.post(path + "/bill", json=body)
+            self.assertEqual(queued.status_code, 200, queued.text)
+            with patch.object(refresh, "request", wraps=refresh.request) as request:
+                worker = client.app.state.worker
+                worker.process(client.app.state.drafts.get(identity))
+                saved = client.get(path).json()["result"]
+                revision = saved["commit_id"]
+                self.assertEqual(revision, self.head())
+                self.assertNotEqual(revision, before)
+                request.assert_called_once_with(revision)
+                self.assertEqual(
+                    client.get("/api/data-status").json()["commit"], revision
+                )
+
+    @skipUnless(FORMAT3, "requires format 3's durable bill receipt")
+    def test_bill_receipt_finishes_queue_after_restart_without_a_second_write(self):
+        r = self.seed()
+        with self.client(worker=False) as client:
+            identity = self.create(client, upload=False)
+            path = f"/api/drafts/{identity}"
+            body = dict(
+                self.rule_card(client, r["id"]), amount="1.00", date="2026-11-01"
+            )
+            stale = client.post(path + "/bill", json={**body, "version": "old"})
+            self.assertEqual(stale.status_code, 409, stale.text)
+            self.assertIn("rule changed", stale.json()["detail"])
+            refused = client.post(path + "/bill", json=body)
+            self.assertEqual(refused.status_code, 409, refused.text)
+            self.assertEqual(refused.json()["detail"]["kind"], "amount_check")
+            accepted_body = {**body, "amount_anyway": True}
+            accepted = client.post(path + "/bill", json=accepted_body)
+            self.assertEqual(accepted.status_code, 200, accepted.text)
+            worker = client.app.state.worker
+            with (
+                patch.object(Drafts, "completed", side_effect=SystemExit),
+                self.assertRaises(SystemExit),
+            ):
+                worker.process(client.app.state.drafts.get(identity))
+            self.assertEqual(client.get(path).json()["state"], "queued")
+            revision = self.head()
+            audit = records(self.view)
+            self.assertEqual(len(audit), 1)
+            self.assertTrue(audit[0]["doubts"])
+        with self.client(worker=False) as client:
+            saved = client.get(path).json()
+            self.assertEqual(saved["state"], "added")
+            self.assertEqual(saved["result"]["outcome"], "bill")
+            self.assertEqual(saved["result"]["commit_id"], revision)
+            replay = client.post(path + "/bill", json=accepted_body)
+            self.assertEqual(replay.status_code, 200, replay.text)
+            self.assertEqual(replay.json()["result"], saved["result"])
+            self.assertEqual(self.head(), revision)
+            self.assertEqual(records(self.view), audit)
+
+    @format2_only("format2-transaction")
     def test_bill_operation_survives_crash_after_commit_and_recovers_without_duplicate(
         self,
     ):
