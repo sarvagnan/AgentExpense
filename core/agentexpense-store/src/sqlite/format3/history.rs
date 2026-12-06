@@ -54,6 +54,20 @@ pub(super) fn review_source(
     revision: &str,
     path: &str,
 ) -> Result<Option<Vec<u8>>> {
+    // A native revision token '<incarnation>-<number>' (20 digits); legacy revisions are commit IDs.
+    if let Some((incarnation, number)) = revision
+        .rsplit_once('-')
+        .filter(|(_, number)| number.len() == 20)
+        .and_then(|(incarnation, number)| Some((incarnation, number.parse::<i64>().ok()?)))
+    {
+        let known = db
+            .query_row("SELECT incarnation=? FROM changes WHERE number=?", params![incarnation, number], |r| r.get::<_, bool>(0))
+            .optional()?;
+        if known != Some(true) {
+            return Err(invalid("invalid_revision"));
+        }
+        return evidence::native_source(db, root, path, number);
+    }
     let row = db.query_row(
         "SELECT e.status,o.sha256,o.byte_size FROM review_evidence e LEFT JOIN review_objects o USING(sha256)
          WHERE e.revision=? AND e.path=?",
@@ -70,15 +84,49 @@ pub(super) fn review_source(
     }
 }
 
-pub(super) fn legacy_revisions(db: &Connection, unrecorded: bool) -> Result<Vec<String>> {
-    let sql = if unrecorded {
-        "SELECT commit_id FROM unrecorded_revisions ORDER BY commit_id"
-    } else {
-        "SELECT commit_id FROM legacy_revisions ORDER BY position"
-    };
+pub(super) fn legacy_revisions(db: &Connection) -> Result<Vec<String>> {
     Ok(db
-        .prepare_cached(sql)?
+        .prepare_cached("SELECT commit_id FROM legacy_revisions ORDER BY position")?
         .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+pub(super) fn change(db: &Connection, number: i64) -> Result<Option<Value>> {
+    let Some(mut change) = db
+        .query_row(
+            "SELECT json_object('number',number,'incarnation',incarnation,'time',time,'local_time',local_time,
+                 'local_zone',local_zone,'actor',actor,'kind',kind,'message',message,'operation_id',operation_id,
+                 'checkpoint',checkpoint) FROM changes WHERE number=?",
+            [number],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?
+        .map(|row| serde_json::from_str::<Value>(&row))
+        .transpose()?
+    else {
+        return Ok(None);
+    };
+    let items = db
+        .prepare_cached(
+            "SELECT json_object('kind',object_kind,'id',object_id,'path',path,'before',json(before),'after',json(after))
+             FROM change_items WHERE change_number=? ORDER BY position",
+        )?
+        .query_map([number], |r| r.get::<_, String>(0))?
+        .map(|row| Ok(serde_json::from_str::<Value>(&row?)?))
+        .collect::<Result<Vec<_>>>()?;
+    change["items"] = Value::Array(items);
+    Ok(Some(change))
+}
+
+/// Legacy commits without an actor and not attributed since: (commit, change ID, message).
+pub(super) fn unattributed(db: &Connection) -> Result<Vec<(String, Option<String>, String)>> {
+    Ok(db
+        .prepare_cached(
+            "SELECT u.commit_id,r.change_id,r.message FROM unrecorded_revisions u JOIN legacy_revisions r USING(commit_id)
+             WHERE NOT EXISTS (SELECT 1 FROM audit_events a WHERE a.kind='change' AND a.resolved_revision=u.commit_id)
+             ORDER BY r.position",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
@@ -216,7 +264,8 @@ impl<'a> Change<'a> {
             .as_object_mut()
             .ok_or_else(|| invalid("Expected an audit object"))?;
         fields.shift_remove("change_id");
-        fields.shift_remove("commit");
+        // An attributed legacy commit keeps its link in the row's resolved_revision column.
+        let commit = fields.shift_remove("commit");
         fields.insert("incarnation".into(), json!(self.incarnation));
         fields.insert("change_number".into(), json!(self.number));
         let raw = host.audit_line(&row)?;
@@ -237,10 +286,12 @@ impl<'a> Change<'a> {
         }
         db.execute("INSERT OR IGNORE INTO legacy_audit VALUES (?)", [year])?;
         db.execute(
-            "INSERT INTO audit_events(id,legacy_year,legacy_position,raw,body,change_number)
-             SELECT ?1,?2,coalesce(max(legacy_position)+1,0),?3,?4,?5
+            "INSERT INTO audit_events(id,legacy_year,legacy_position,raw,body,change_number,resolved_revision)
+             SELECT ?1,?2,coalesce(max(legacy_position)+1,0),?3,?4,?5,
+                 (SELECT commit_id FROM unrecorded_revisions WHERE commit_id=?6 AND ?7='change')
              FROM audit_events WHERE legacy_year=?2",
-            params![id, year, raw, row.to_string(), self.number],
+            params![id, year, raw, row.to_string(), self.number,
+                    commit.as_ref().and_then(Value::as_str), row["kind"].as_str()],
         )?;
         if row["kind"] == "statement" {
             let statement = &row["statement"];

@@ -4,7 +4,7 @@ from secrets import token_hex
 from unittest.mock import Mock, patch
 import json
 
-from support import Fixture, posting, rule, format2_only
+from support import Fixture, posting, rule
 import audit
 from adapters.base import Result
 from store import dump, read_json
@@ -74,7 +74,6 @@ class WeeklyReviewReportTests(Fixture):
         ]
         self.assertEqual(carry_answers(dict(carry=kept), items), kept)
 
-    @format2_only("r7-review")
     def test_carry_over_uses_same_issue_and_partial_answer(self):
         entry_id = test_review.ReviewTests.seed(self)[0]["id"]
         manifest = self.ledger / "ledger.json"
@@ -105,7 +104,7 @@ class WeeklyReviewReportTests(Fixture):
 
             def invoke(task):
                 if "fine" in task.schema["properties"]:
-                    rows = audit.records(self.ledger)
+                    rows = audit.records(self.view)
                     (carry,) = [
                         row for row in rows if row["kind"] == "review-carry-over"
                     ]
@@ -124,7 +123,7 @@ class WeeklyReviewReportTests(Fixture):
                 )
                 (file,) = next(
                     row["message_evidence"]
-                    for row in audit.records(self.ledger)
+                    for row in audit.records(self.view)
                     if row["id"] == answer_id
                 )
                 from rules_service import digest
@@ -145,7 +144,7 @@ class WeeklyReviewReportTests(Fixture):
                 "adapters.get_adapter", return_value=Mock(run=Mock(side_effect=invoke))
             ):
                 self.drain(weekly)
-            rows = audit.records(self.ledger)
+            rows = audit.records(self.view)
             (carry,) = [row for row in rows if row["kind"] == "review-carry-over"]
             self.assertEqual(
                 (carry["run_id"], carry["review_issue_id"], carry["decide"]),
@@ -258,7 +257,7 @@ class WeeklyReviewReportTests(Fixture):
             self.assertEqual(reply.status_code, 200, reply.text)
             row = next(
                 r
-                for r in audit.records(self.ledger)
+                for r in audit.records(self.view)
                 if r["id"] == reply.json()["audit_id"]
             )
             self.assertEqual(row["reply_to"], carry_id)
@@ -275,7 +274,6 @@ class WeeklyReviewReportTests(Fixture):
                 self.drain(weekly)
                 adapter.return_value.run.assert_called_once()
 
-    @format2_only("r7-review")
     def test_summary_checks_ids_counts_and_resumes_without_reviewing_again(self):
         recurring = rule(
             "3" * 16,
@@ -394,7 +392,7 @@ class WeeklyReviewReportTests(Fixture):
             self.assertFalse(
                 any(
                     row["kind"] == "weekly-review-summary"
-                    for row in audit.records(self.ledger)
+                    for row in audit.records(self.view)
                 )
             )
 
@@ -443,4 +441,4 @@ class WeeklyReviewReportTests(Fixture):
             (change,) = client.get("/api/review/details").json()["weekly_history"]
             self.assertEqual(change["source_href"], resolved["resolution_href"])
             self.assertEqual(unchanged_proposal, proposal)
-            self.assertFalse(audit.unreviewed(audit.records(self.ledger)))
+            self.assertFalse(audit.unreviewed(audit.records(self.view)))

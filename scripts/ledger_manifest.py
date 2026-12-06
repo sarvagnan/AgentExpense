@@ -11,7 +11,12 @@ from project_paths import APPLICATION_ROOT, ledger_root
 CURRENT_FORMAT = 2
 SQLITE_DATABASE = "ledger.sqlite3"
 SQLITE_APPLICATION_ID = 0x41455833
-SQLITE_SCHEMA_VERSION = 2
+SQLITE_SCHEMA_VERSION = 3
+# Schema 2 stores are refused, not migrated (docs/STORE.md); the message names the rebuild.
+OLD_SCHEMA = (
+    "This format 3 ledger uses SQLite schema 2 and this release needs schema 3. Activate a fresh "
+    'disposable copy of its format 2 source again: make upgrade-ledger ARGS="--to 3 --disposable"'
+)
 ACTIVATION = ".format3"
 REVIEW_OBJECTS = ACTIVATION + "/review-evidence"
 
@@ -76,6 +81,8 @@ def sqlite_identity(
                     db.execute(f"PRAGMA {key}").fetchone()[0]
                     for key in ("application_id", "user_version", "journal_mode")
                 )
+                if header[:2] == (SQLITE_APPLICATION_ID, 2):
+                    raise ValueError(OLD_SCHEMA)
                 if header != (SQLITE_APPLICATION_ID, SQLITE_SCHEMA_VERSION, "wal"):
                     raise ValueError("Invalid SQLite header")
                 state = db.execute(
@@ -96,6 +103,8 @@ def sqlite_identity(
     except ImportError as exc:
         raise ValueError("Format 3 needs the native store. Run make core.") from exc
     except (OSError, ValueError, sqlite3.Error) as exc:
+        if "SQLite schema 2" in str(exc):
+            raise ValueError(OLD_SCHEMA) from exc
         raise ValueError(
             "The ledger format marker and SQLite database disagree."
         ) from exc

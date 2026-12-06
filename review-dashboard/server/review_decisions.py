@@ -169,10 +169,13 @@ def current_suggestion(rows, link, *, kind=None, target=None):
     return suggestion
 
 
-def open_suggestion(settings, link, *, kind=None, target=None):
+def open_suggestion(settings, link, *, kind=None, target=None, export=False):
+    """`export`: settings name a format 3 committed export, read as it is."""
     root = settings.ledger
     suggestion = current_suggestion(
-        published(root, identity(root, "main")["commit"]),
+        audit.records(root)
+        if export
+        else published(root, identity(root, "main")["commit"]),
         link,
         kind=kind,
         target=target,
@@ -307,9 +310,16 @@ def preview(settings, kind, target, form, *, check_source=safe_evidence):
 
 
 def frozen_preview(settings, review, suggestion, form):
+    from format3_review import activated
     from review_lookup import evidence_path, git
 
     def committed_source(root, path):
+        if activated(review.root):  # Format 3: the grant's export, no git trees.
+            try:
+                review.source(path, None)
+            except (OSError, ValueError):
+                raise ValueError("A saved evidence file is unavailable") from None
+            return
         row = git(
             review.root,
             "ls-tree",
@@ -653,8 +663,29 @@ def keep(settings, issue_id, operation_id, note):
         raise ValueError("Supply an operation ID and a note of up to 2,000 characters")
     reject_invisible(note, allow="\n")
     note = note.strip()
+    from review_write import audit_key, plan_review, save_format3
+
+    writer = review_writer(settings)
+    if writer.format3:
+        with writer.session() as session:
+            rows = audit.records(session.export())
+            return save_format3(
+                session,
+                dict(action="keep", issue=issue_id, note=note),
+                key=digest([issue_id, note]),
+                operation=operation_id,
+                row=audit.event("review-resolution"),
+                actor="user",
+                state=lambda: dict(open=issue_id in open_issues(rows)),
+                imported=lambda row: (
+                    (
+                        (row["audit"] or {}).get("review_issue_id"),
+                        (row["audit"] or {}).get("note", ""),
+                    )
+                    == (issue_id, note)
+                ),
+            )
     tx = owner_transaction(settings)
-    from review_write import audit_key, plan_review
 
     with ledger_lock(settings.ledger) as fd:
         rows = owner_records(tx)
@@ -701,6 +732,9 @@ def attribute(settings, commit, actor):
     stale = "This commit is no longer waiting for attribution"
     if not re.fullmatch("[0-9a-f]{40}", commit) or actor not in ("user", "agent"):
         raise ValueError(stale)
+    writer = review_writer(settings)
+    if writer.format3:
+        return attribute_format3(writer, commit, actor, stale)
     tx = owner_transaction(settings)
     with ledger_lock(tx.root) as fd:
         rows = owner_records(tx)
@@ -721,3 +755,42 @@ def attribute(settings, commit, actor):
             inputs=tx.inputs,
         )
         return dict(audit_id=audit_id, actor=actor)
+
+
+def review_writer(settings):
+    from format3_server import after_commit
+    from ledger_writer import LedgerWriter
+
+    return LedgerWriter(settings.ledger, post_commit=(after_commit(settings),))
+
+
+def attribute_format3(writer, commit, actor, stale):
+    """Legacy facts come from the recovery checkpoint; the store links the row to its commit."""
+    from audit_changes import change_fields
+    from ledger_manifest import ACTIVATION
+    from review_write import audit_key, save_format3
+
+    key = digest(["attribute", commit])[:32]
+    with writer.session() as session:
+        for row in session.store.receipts(key):
+            if row["request_hash"] == key:
+                done = dict(audit_id=row["audit"]["id"], actor=row["audit"]["actor"])
+                return dict(session.committed(done), replayed=True)
+        if commit not in {row[0] for row in session.store.unattributed()}:
+            raise ValueError(stale)
+        fields = change_fields(
+            writer.root / ACTIVATION / "recovery", commit, actor, recorded=True
+        )
+        row = audit.event("change")
+        result = save_format3(
+            session,
+            dict(
+                action="record",
+                changes=[dict(key=audit_key(row), position=0, **fields)],
+            ),
+            key=key,
+            operation=key,
+            row=row,
+            actor=actor,
+        )
+        return dict(audit_id=result["audit_ids"][0], actor=actor)

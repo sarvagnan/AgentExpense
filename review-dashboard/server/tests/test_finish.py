@@ -13,7 +13,7 @@ from adapters.base import AdapterError
 from adapters.codex import Codex
 from agent_pause import AgentPause
 from drafts import Drafts
-from support import Fixture, ready, meta, format2_only
+from support import Fixture, ready, meta
 from proposal_consent import proposal_hash
 from audit import records
 
@@ -556,7 +556,6 @@ class FinishTests(Fixture):
             self.assertEqual(submitted.status_code, 422)
             self.assertEqual(records(self.view), [])
 
-    @format2_only("r7-review")
     def test_review_uses_the_same_fifo_during_pause(self):
         with self.client() as client:
             worker = client.app.state.worker

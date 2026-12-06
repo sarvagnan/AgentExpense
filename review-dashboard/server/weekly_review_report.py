@@ -233,11 +233,7 @@ def report_input(run_id, rows, root, revision):
         if row.get("rule_verdict") == "propose-removal"
         and proposals.get(row["rule_id"]) == row
     }
-    rules = (
-        json.loads(git(root, "show", f"{revision}:data/forecast.json"))
-        if candidates
-        else []
-    )
+    rules = forecast_at(root, revision) if candidates else []
     open_proposals = {
         candidates[r["id"]]
         for r in rules
@@ -435,3 +431,14 @@ def display_report(report, rows, base):
         ]
         number += len(report[key])
     return report
+
+
+def forecast_at(root, revision):
+    from store import activated
+
+    if activated(root):
+        from format3_store import pinned_export
+
+        with pinned_export(root, revision) as sealed:
+            return json.loads((sealed / "data/forecast.json").read_bytes())
+    return json.loads(git(root, "show", f"{revision}:data/forecast.json"))

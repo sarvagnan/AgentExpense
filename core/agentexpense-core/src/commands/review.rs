@@ -78,6 +78,14 @@ pub enum Command {
         outcome: Outcome,
         record: Map<String, Value>,
     },
+    /// Format 3: a Review decision the Python service computed and checked (pending
+    /// confirmations have no native planner). The store still verifies the documents.
+    Decided {
+        documents: Map<String, Value>,
+        record: Map<String, Value>,
+        message: String,
+        result: Value,
+    },
 }
 
 #[derive(Debug, Deserialize)]
@@ -420,6 +428,16 @@ pub(super) fn plan(
             let audit: Vec<_> = changes.into_iter().map(record_change).collect();
             result = json!({"audit_ids": audit.iter().map(|r| &r["id"]).collect::<Vec<_>>()});
             (audit, "Record earlier hand changes in the audit log".into())
+        }
+        Command::Decided {
+            documents: decided,
+            record,
+            message,
+            result: decided_result,
+        } => {
+            documents = decided;
+            result = decided_result;
+            (vec![Value::Object(record)], message)
         }
         Command::Outcome {
             draft,

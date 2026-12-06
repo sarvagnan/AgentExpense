@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from secrets import token_hex
 from unittest.mock import Mock, patch
 
-from support import Fixture, entry, png, posting, rule, format2_only
+from support import Fixture, entry, png, posting, rule
 
 import audit
 from adapters.base import Result
@@ -36,7 +36,15 @@ class WeeklyReviewBatchTests(Fixture):
         )
         self.clock += timedelta(seconds=1)
         row.update(time=self.clock.isoformat(), entry_id=entry_id)
-        audit.append(self.ledger, row)
+        # After format 3 activation the line waits in the root file for checkpoint() to seed it.
+        frozen = self.format3_files is not None
+        if frozen:
+            self.freeze(0o644)
+        try:
+            audit.append(self.ledger, row, lines=[] if frozen else None)
+        finally:
+            if frozen:
+                self.freeze(0)
         return row["id"]
 
     def reviewer(self, answer, *, inspect=True):
@@ -294,7 +302,6 @@ class WeeklyReviewBatchTests(Fixture):
         self.assertEqual(statement["label"], "Cedar Current statement · row 2")
         self.assertIn("statement_row=1", statement["href"])
 
-    @format2_only("r7-review")
     def test_review_links_two_verdicts_to_one_expense_issue(self):
         from weekly_review_batch import freeze_run
 
@@ -349,11 +356,9 @@ class WeeklyReviewBatchTests(Fixture):
         self.assertEqual(
             (committed["marker"]["checked"], committed["marker"]["issues"]), (2, 1)
         )
-        (issue,) = [
-            r for r in audit.records(self.ledger) if r.get("verdict") == "issue"
-        ]
+        (issue,) = [r for r in audit.records(self.view) if r.get("verdict") == "issue"]
         (covered,) = [
-            r for r in audit.records(self.ledger) if r.get("verdict") == "covered"
+            r for r in audit.records(self.view) if r.get("verdict") == "covered"
         ]
         self.assertEqual(
             (covered["line_id"], covered["review_issue_id"]), (edit, issue["id"])
@@ -389,7 +394,7 @@ class WeeklyReviewBatchTests(Fixture):
             with patch("adapters.get_adapter", return_value=adapter):
                 self.assertTrue(weekly.tick())
                 self.assertTrue(weekly.tick())
-            reply = audit.records(self.ledger)[-1]
+            reply = audit.records(self.view)[-1]
             self.assertEqual(
                 (reply["kind"], reply["actor"], reply["review_issue_id"]),
                 ("review-message", "reviewer", issue["id"]),
@@ -524,7 +529,7 @@ class WeeklyReviewBatchTests(Fixture):
 
         old = read_json(self.ledger / "ledger.json")["name"]
         renamed = update_name(self.settings, "River Ledger")["commit_id"]
-        line = audit.records(self.ledger)[-1]["id"]
+        line = audit.records(self.view)[-1]["id"]
         update_name(self.settings, "Hill Ledger")
 
         def inspect(task):
@@ -670,7 +675,7 @@ class WeeklyReviewBatchTests(Fixture):
                 )
                 self.assertEqual(adapter.run.call_count, 3)
                 self.assertEqual(
-                    set(r["id"] for r in audit.unreviewed(audit.records(self.ledger))),
+                    set(r["id"] for r in audit.unreviewed(audit.records(self.view))),
                     {first, second},
                 )
 
@@ -694,7 +699,7 @@ class WeeklyReviewBatchTests(Fixture):
             "committed",
         )
         self.assertEqual(
-            [r["line_id"] for r in audit.records(self.ledger) if r["kind"] == "review"],
+            [r["line_id"] for r in audit.records(self.view) if r["kind"] == "review"],
             [first, second],
         )
 
@@ -748,7 +753,7 @@ class WeeklyReviewBatchTests(Fixture):
         adapter.run.side_effect = issue
         self.assertEqual(self.run_batch(path, adapter)["status"], "committed")
         verdict = next(
-            row for row in audit.records(self.ledger) if row["kind"] == "review"
+            row for row in audit.records(self.view) if row["kind"] == "review"
         )
         self.assertEqual(verdict["decide"], "Can you supply the receipt?")
 
@@ -1026,7 +1031,7 @@ class WeeklyReviewBatchTests(Fixture):
                 self.assertEqual(adapter.run.call_count, 1 if count == 12 else 2)
                 verdicts = [
                     r["verdict"]
-                    for r in audit.records(self.ledger)
+                    for r in audit.records(self.view)
                     if r.get("line_id") == line
                 ]
                 self.assertEqual(verdicts, ["ok"] if count == 12 else ["issue"])
@@ -1052,7 +1057,7 @@ class WeeklyReviewBatchTests(Fixture):
                 self.run_batch(path, adapter)
             self.assertEqual(self.run_batch(path, adapter)["status"], "committed")
             self.assertEqual(adapter.run.call_count, 1)
-            rows = audit.records(self.ledger)
+            rows = audit.records(self.view)
             self.assertEqual(sum(r.get("line_id") == line for r in rows), 1)
             self.assertEqual(
                 sum(

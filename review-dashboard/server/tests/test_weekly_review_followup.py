@@ -5,7 +5,7 @@ import json
 from datetime import date, timedelta
 from unittest.mock import Mock, patch
 
-from support import Fixture, entry, png, posting, format2_only
+from support import FORMAT3, Fixture, entry, png, posting
 import audit
 from adapters.base import Result
 from corrections import wire_entry
@@ -23,9 +23,7 @@ class WeeklyReviewFollowupTests(Fixture):
         Decisions.review_suggestions,
     )
 
-    @format2_only("r7-review")
     def test_precedent_returns_owner_answers_and_readonly_period_checks(self):
-        from audit_changes import identity
         from lookups import LookupStore
         from review_lookup import ReviewLookup, issue_grant
         from store import dump
@@ -63,13 +61,14 @@ class WeeklyReviewFollowupTests(Fixture):
             )
 
         selected = self.add(entry_id=second)
-        sessions[0]["postings"] = [
-            postings[0],
-            {**postings[1], "assert": {"amount": "0.00", "commodity": "INR"}},
-        ]
-        dump(path, sessions)
+        if not FORMAT3:  # Format 3 refuses to save a failing assertion.
+            sessions[0]["postings"] = [
+                postings[0],
+                {**postings[1], "assert": {"amount": "0.00", "commodity": "INR"}},
+            ]
+            dump(path, sessions)
         self.checkpoint("Fictional outside-period imbalance")
-        revision = identity(self.ledger, "main")["commit"]
+        revision = self.head()
         grant = issue_grant(self.ledger, self.base, revision, [selected])
         lookups = LookupStore(self.ledger, review=ReviewLookup(self.ledger, grant))
         before = self.bytes()
@@ -89,21 +88,21 @@ class WeeklyReviewFollowupTests(Fixture):
         )
         report = lookup("review_period_checks")
         self.assertEqual(report["suspected_duplicates"][0]["entries"], [first, second])
-        self.assertIn(
-            "assertions",
-            [
+        self.assertEqual(
+            "assertions"
+            in [
                 r["check"]
                 for r in report["mismatches"]
                 if r["scope"] == "outside_period"
             ],
+            not FORMAT3,
         )
         self.assertEqual(self.bytes(), before)
 
-    @format2_only("r7-review")
     def test_review_followup_files_and_reply_are_scoped_and_durable(self):
         entry = test_review.ReviewTests.seed(self)[0]
-        financial = self.ledger / "data/expenses/2026.json"
-        saved = financial.read_bytes()
+        financial = "data/expenses/2026.json"
+        saved = (self.ledger / financial).read_bytes()
         line = self.add(entry_id=entry["id"])
         issue = self.review_suggestions((line, {"kind": "question-only"}))[line]["id"]
         operation = token_hex(16)
@@ -120,7 +119,7 @@ class WeeklyReviewFollowupTests(Fixture):
                 client.post(url, json={**body, "text": "Different answer"}).status_code,
                 409,
             )
-            row = next(r for r in audit.records(self.ledger) if r["id"] == message)
+            row = next(r for r in audit.records(self.view) if r["id"] == message)
             self.assertEqual(
                 (row["kind"], row["actor"], row["reply_to"]),
                 ("review-message", "user", issue),
@@ -139,7 +138,7 @@ class WeeklyReviewFollowupTests(Fixture):
                 ]["id"],
                 issue,
             )
-            self.assertNotIn(row, audit.unreviewed(audit.records(self.ledger)))
+            self.assertNotIn(row, audit.unreviewed(audit.records(self.view)))
 
             weekly = client.app.state.worker.weekly
             weekly.gate = Mock()
@@ -192,7 +191,7 @@ class WeeklyReviewFollowupTests(Fixture):
                 len(
                     [
                         r
-                        for r in audit.records(self.ledger)
+                        for r in audit.records(self.view)
                         if r["kind"] == "review-message"
                     ]
                 ),
@@ -215,7 +214,7 @@ class WeeklyReviewFollowupTests(Fixture):
             replacement = history["items"][1]["suggestion"]["id"]
             ref = client.get(f"/api/review/issues/{issue}/suggestion/{replacement}")
             self.assertEqual(ref.json()["form"], proposal)
-            self.assertEqual(financial.read_bytes(), saved)
+            self.assertEqual((self.view / financial).read_bytes(), saved)
             adapter.run.assert_called_once()
 
             weekly = client.app.state.worker.weekly
@@ -256,7 +255,7 @@ class WeeklyReviewFollowupTests(Fixture):
                 weekly.tick()
                 newest = send("A newer answer")
                 finish()
-                rows = audit.records(self.ledger)
+                rows = audit.records(self.view)
                 self.assertFalse(
                     any(
                         r["actor"] == "reviewer" and r["reply_to"] == discarded
@@ -289,12 +288,11 @@ class WeeklyReviewFollowupTests(Fixture):
                 self.assertEqual(
                     sum(
                         r["kind"] == "review-message" and r["actor"] == "reviewer"
-                        for r in audit.records(self.ledger)
+                        for r in audit.records(self.view)
                     ),
                     10,
                 )
 
-    @format2_only("r7-review")
     def test_review_attachment_rollback_retains_temporary_upload(self):
         from transactions import Transaction
 
@@ -303,17 +301,19 @@ class WeeklyReviewFollowupTests(Fixture):
         with self.client(worker=False) as client:
             draft = self.create(client, text="")
             url = f"/api/review/issues/{issue}/answer/{token_hex(16)}"
-            with patch.object(
-                Transaction,
-                "verified_commit",
-                side_effect=ValueError("Fictional verification refusal"),
+            # Format 3 refuses just before the write, after staging the upload.
+            refusal = ValueError("Fictional verification refusal")
+            with (
+                patch("ledger_writer.Pins.check", side_effect=refusal)
+                if FORMAT3
+                else patch.object(Transaction, "verified_commit", side_effect=refusal)
             ):
                 self.assertEqual(
                     client.post(url, json={"draft_id": draft}).status_code, 409
                 )
-            self.assertFalse((self.ledger / "Bills/Reviews").exists())
+            self.assertFalse((self.view / "Bills/Reviews").exists())
             self.assertFalse(
-                any(r["kind"] == "review-message" for r in audit.records(self.ledger))
+                any(r["kind"] == "review-message" for r in audit.records(self.view))
             )
             self.assertEqual(
                 client.get(f"/api/drafts/{draft}").json()["state"], "editing"
@@ -322,7 +322,6 @@ class WeeklyReviewFollowupTests(Fixture):
                 client.post(url, json={"draft_id": draft}).status_code, 200
             )
 
-    @format2_only("r7-review")
     def test_review_answer_replay_completes_draft_left_open_by_a_hard_stop(self):
         import drafts as drafts_module
 
@@ -342,7 +341,7 @@ class WeeklyReviewFollowupTests(Fixture):
                     stopped = None
                 self.assertNotEqual(stopped, 200)
             self.assertTrue(
-                any(r["kind"] == "review-message" for r in audit.records(self.ledger))
+                any(r["kind"] == "review-message" for r in audit.records(self.view))
             )
             self.assertEqual(
                 client.get(f"/api/drafts/{draft}").json()["state"], "editing"
@@ -354,7 +353,6 @@ class WeeklyReviewFollowupTests(Fixture):
                 client.get(f"/api/drafts/{draft}").json()["state"], "added"
             )
 
-    @format2_only("r7-review")
     def test_review_followup_retry_keeps_reply_identity(self):
         line = self.add()
         issue = self.review_suggestions((line, {"kind": "question-only"}))[line]["id"]
@@ -367,7 +365,7 @@ class WeeklyReviewFollowupTests(Fixture):
                 json={"text": owner_text},
             )
             self.assertEqual(response.status_code, 200, response.text)
-            self.assertEqual(audit.records(self.ledger)[-1]["text"], owner_text)
+            self.assertEqual(audit.records(self.view)[-1]["text"], owner_text)
             weekly.folder.rename(weekly.folder.with_name("old-review-drafts"))
             private = "Fictional reply content that must stay out of feedback"
             adapter = Mock(
@@ -430,8 +428,8 @@ class WeeklyReviewFollowupTests(Fixture):
                 weekly.tick()
                 weekly.tick()
                 self.assertNotIn("followup", finding())
-                self.assertEqual(audit.records(self.ledger)[-1]["id"], reply_id)
+                self.assertEqual(audit.records(self.view)[-1]["id"], reply_id)
                 self.assertEqual(
-                    audit.records(self.ledger)[-1]["text"],
+                    audit.records(self.view)[-1]["text"],
                     "Please check the filed reference.\n\nThen compare it.",
                 )

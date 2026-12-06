@@ -17,7 +17,9 @@ from daily_refresh import local_today
 from ledger_lock import ledger_lock
 from ledger_manifest import module_settings, read_manifest
 from review_lookup import committed_snapshot
-from review_write import audit_key, plan_review
+from ledger_writer import revision as committed_revision
+from review_write import audit_key, plan_review, save_format3
+from rules_service import digest
 from store import activated, read_json
 from transactions import Transaction, clean
 from weekly_review_batch import freeze_run, period, run_batch, save
@@ -336,8 +338,10 @@ class WeeklyReview:
     def recover(self):
         """Clear an owned interrupted append before foreground writers inspect the ledger."""
         state = self.state()
-        if not (run := state["active"]):
-            return True
+        if not (run := state["active"]) or activated(self.root):
+            return (
+                True  # Format 3 has no journals: a receipt or marker replays the save.
+            )
         for finish in (False, True):
             tx = self.transaction(run, finish=finish)
             if not tx.journal.exists():
@@ -386,12 +390,8 @@ class WeeklyReview:
             if reviewed
             else "empty"
         )
-        with ledger_lock(self.root, blocking=False) as fd:
-            tx = self.transaction(run, finish=True)
-            if not tx.clean() or tx.baseline["parents"] != [revision]:
-                self.waiting = WAITING
-                return False
-            tx.journal.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+
+        def finish_command():
             fields = {
                 key: run[key]
                 for key in ("run_id", "trigger", "slot", "started", *self.reviewer)
@@ -419,6 +419,27 @@ class WeeklyReview:
                 if events
                 else None,
             )
+            return marker, events, command
+
+        if activated(self.root):
+            # Replayed by (run, finish): a crash before state.json finds the receipt or the marker.
+            from review_decisions import review_writer
+
+            key = digest([run["run_id"], "finish"])[:32]
+            with review_writer(self.settings).session(blocking=False) as session:
+                if session.revision != revision and not session.prior(key, key):
+                    self.waiting = WAITING
+                    return False
+                marker, _, command = finish_command()
+                save_format3(session, command, key=key, operation=key, row=marker)
+            return True
+        with ledger_lock(self.root, blocking=False) as fd:
+            tx = self.transaction(run, finish=True)
+            if not tx.clean() or tx.baseline["parents"] != [revision]:
+                self.waiting = WAITING
+                return False
+            tx.journal.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            marker, events, command = finish_command()
             if planned := plan_review(
                 command,
                 inputs=tx.inputs,
@@ -506,8 +527,11 @@ class WeeklyReview:
         from review_decisions import published
 
         run = state["active"]
-        if (self.root / ".jj").is_dir() and (self.root / "data/additions").is_dir():
-            pinned = identity(self.root, "main")["commit"]
+        format3 = activated(self.root)
+        if format3 or (
+            (self.root / ".jj").is_dir() and (self.root / "data/additions").is_dir()
+        ):
+            pinned = committed_revision(self.root, format3)
             audit_rows = published(self.root, pinned)
             ready = [
                 row
@@ -525,9 +549,13 @@ class WeeklyReview:
                 <= datetime.fromisoformat(run.get("queued_at", run["started"]))
             ):
                 return turn(self, state, pinned, audit_rows, owner)
-        if not run and (
-            not (self.root / "ledger.json").is_file()
-            or not read_manifest(self.root)["modules"]["weeklyReview"]
+        if (
+            not run
+            and not format3
+            and (
+                not (self.root / "ledger.json").is_file()
+                or not read_manifest(self.root)["modules"]["weeklyReview"]
+            )
         ):
             return False
         revision, modules, rows = self.published()
@@ -588,7 +616,9 @@ class WeeklyReview:
         if not path.exists():
             with ledger_lock(self.root, blocking=False):
                 if (
-                    not clean(self.root)
+                    committed_revision(self.root, True) != revision
+                    if format3
+                    else not clean(self.root)
                     or identity(self.root, "@-")["commit"] != revision
                 ):
                     self.waiting = WAITING

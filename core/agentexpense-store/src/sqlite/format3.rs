@@ -2,7 +2,11 @@
 
 /// Identifies a format 3 database independently of its SQLite schema version.
 pub const APPLICATION_ID: i64 = 0x4145_5833;
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
+/// Schema 2 stores (before evidence change ranges) are refused, not migrated: no real ledger is
+/// activated yet, and disposable copies are activated again from their format 2 source.
+pub const OLD_SCHEMA: &str = "This format 3 ledger uses SQLite schema 2 and this release needs schema 3. \
+    Activate a fresh disposable copy of its format 2 source again: make upgrade-ledger ARGS=\"--to 3 --disposable\"";
 pub const CREATE_SCHEMA: &str = include_str!("schema_v3.sql");
 
 mod evidence;
@@ -162,6 +166,9 @@ fn check_schema(db: &Connection) -> Result<()> {
 
 fn check_header(db: &Connection) -> Result<()> {
     let number = |name| db.pragma_query_value(None, name, |r| r.get::<_, i64>(0));
+    if number("application_id")? == APPLICATION_ID && number("user_version")? == 2 {
+        return Err(invalid(OLD_SCHEMA));
+    }
     if number("application_id")? != APPLICATION_ID
         || number("user_version")? != SCHEMA_VERSION
         || db.pragma_query_value(None, "journal_mode", |r| r.get::<_, String>(0))? != "wal"
@@ -182,7 +189,7 @@ type CommittedRead = (
     String,
     Map<String, Value>,
     Vec<String>,
-    Vec<String>,
+    Vec<(String, Option<String>, String)>,
     Vec<(String, bool, Option<String>)>,
 );
 
@@ -212,7 +219,7 @@ pub fn committed_read(
         Vec::new()
     };
     let unrecorded = if cutover {
-        history::legacy_revisions(&read, true)?
+        history::unattributed(&read)?
     } else {
         Vec::new()
     };
@@ -439,8 +446,17 @@ impl<H: Compatibility> Format3<H> {
         history::review_source(&self.db, &self.root, revision, path)
     }
 
-    pub fn legacy_revisions(&self, unrecorded: bool) -> Result<Vec<String>> {
-        history::legacy_revisions(&self.db, unrecorded)
+    pub fn legacy_revisions(&self) -> Result<Vec<String>> {
+        history::legacy_revisions(&self.db)
+    }
+
+    pub fn unattributed(&self) -> Result<Vec<(String, Option<String>, String)>> {
+        history::unattributed(&self.db)
+    }
+
+    /// One numbered change with its items, for inspection (`format3_review.py history --change N`).
+    pub fn change(&self, number: i64) -> Result<Option<Value>> {
+        history::change(&self.db, number)
     }
 }
 
@@ -586,7 +602,7 @@ impl<H: Compatibility> Format3<H> {
             let mut changed_objects = false;
             let mut changed_extensions = false;
             if let Some(prepared) = &prepared {
-                prepared.destinations(&tx)?;
+                prepared.destinations(&tx, change.number)?;
             }
             for (path, body) in &plan.documents {
                 match path.as_str() {
@@ -835,7 +851,7 @@ mod tests {
     fn schema_text_is_pinned_to_the_version() {
         // SQLite stores CREATE text verbatim. Change it only with a schema version bump and migration.
         let expected = match SCHEMA_VERSION {
-            2 => "1dc4b5194bacba8c6daa7ce6cf2d3220b0891799bfa4ce002bad9292709c3398",
+            3 => "5401046dbcdf002e00868e654492be7d7f2ac25f005f469400969cf5309b724d",
             _ => panic!("Pin the new format 3 schema hash after adding its migration"),
         };
         assert_eq!(format!("{:x}", Sha256::digest(CREATE_SCHEMA)), expected);

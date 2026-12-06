@@ -103,6 +103,15 @@ def finish_drafts(store, drafts):
                 draft["audit_pending"] = unsettled
                 draft.pop("audit_error", None)
                 drafts.put(draft)
+        if operation := draft.pop("reserved_op", None):
+            # An owner-message attachment: its message saved (complete the draft) or never did.
+            message = next(
+                (r for r in store.receipts(operation) if r["kind"] == "format3"), None
+            )
+            if message:
+                drafts.completed(draft, dict(audit_id=message["audit"]["id"]))
+            else:
+                drafts.put(draft)
         if operation := draft.get("correction_save"):
             correction = next(
                 (

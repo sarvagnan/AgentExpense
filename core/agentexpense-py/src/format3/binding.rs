@@ -336,7 +336,17 @@ impl SqliteCandidate {
             .map(|bytes| PyBytes::new(py, &bytes)))
     }
 
-    fn legacy_revisions(&self, unrecorded: bool) -> PyResult<Vec<String>> {
-        self.0.legacy_revisions(unrecorded).map_err(value_error)
+    fn legacy_revisions(&self) -> PyResult<Vec<String>> {
+        self.0.legacy_revisions().map_err(value_error)
+    }
+
+    /// Legacy commits still waiting for attribution: (commit, change ID, message).
+    fn unattributed(&self) -> PyResult<Vec<(String, Option<String>, String)>> {
+        self.0.unattributed().map_err(value_error)
+    }
+
+    /// One numbered change and its items, or None.
+    fn change<'py>(&self, py: Python<'py>, number: i64) -> PyResult<Bound<'py, PyAny>> {
+        to_python(py, &self.0.change(number).map_err(value_error)?)
     }
 }

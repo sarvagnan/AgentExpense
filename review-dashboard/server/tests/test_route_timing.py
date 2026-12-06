@@ -569,7 +569,7 @@ class CommittedReadTests(Fixture):
         from ledger_manifest import read_manifest
         from retention_service import limits
         from review import timed_snapshot
-        from format3_review import revisions
+        from format3_review import unattributed
         from review_decisions import queue_projection
         from review_followup import queue
         from statement_readers import Registry
@@ -614,8 +614,8 @@ class CommittedReadTests(Fixture):
             rows = records(exported)
             review, _, _ = timed_snapshot(exported, at, base=self.settings.base_path)
             history = [
-                dict(commit=commit, reason="No audit record at cutover")
-                for commit in revisions(self.ledger, unrecorded=True)
+                dict(commit=commit, message=message)
+                for commit, _, message in unattributed(self.ledger)
             ]
             committed = queue_projection(
                 self.settings, exported.name, exported, documents, rows, history

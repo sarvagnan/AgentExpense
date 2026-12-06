@@ -1,6 +1,6 @@
--- Format 3, SQLite schema version 2. Imports use a private database and one transaction.
+-- Format 3, SQLite schema version 3. Imports use a private database and one transaction.
 PRAGMA application_id = 0x41455833; -- AEX3
-PRAGMA user_version = 2;
+PRAGMA user_version = 3;
 
 CREATE TABLE changes (
     number INTEGER PRIMARY KEY CHECK (number > 0),
@@ -12,7 +12,7 @@ CREATE TABLE changes (
 CREATE TABLE ledger_state (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     uuid TEXT NOT NULL, incarnation TEXT NOT NULL, format INTEGER NOT NULL CHECK (format = 3),
-    schema_version INTEGER NOT NULL CHECK (schema_version = 2),
+    schema_version INTEGER NOT NULL CHECK (schema_version = 3),
     change_number INTEGER NOT NULL REFERENCES changes
 ) STRICT;
 CREATE TABLE domain_versions (
@@ -283,7 +283,10 @@ CREATE TABLE evidence_files (
     id INTEGER PRIMARY KEY, path TEXT NOT NULL,
     sha256 TEXT NOT NULL CHECK (length(sha256) = 64 AND sha256 NOT GLOB '*[^0-9a-f]*'),
     byte_size INTEGER NOT NULL CHECK (byte_size >= 0),
-    lifecycle TEXT NOT NULL CHECK (lifecycle IN ('live','trash','retired'))
+    lifecycle TEXT NOT NULL CHECK (lifecycle IN ('live','trash','retired')),
+    -- A revision token '<incarnation>-<number>' sees the rows live in [created_change, retired_change).
+    created_change INTEGER NOT NULL REFERENCES changes, retired_change INTEGER REFERENCES changes,
+    CHECK ((lifecycle = 'retired') = (retired_change IS NOT NULL))
 ) STRICT;
 CREATE UNIQUE INDEX evidence_current_path ON evidence_files(path) WHERE lifecycle!='retired';
 -- Each citation has exactly one typed owner. Source keeps the literal label.

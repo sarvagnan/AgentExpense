@@ -586,7 +586,10 @@ and a build publishes only while its revision is still wanted).
   account declarations, the weekly review schedule, Add, Hand add, Usual, Continue
   (with statement files), draft outcomes, Edit, Cancel edit, receipt readings
   and choices, Delete, Restore, permanent removal, Queue discard and restore,
-  recurring rule changes, unpaid bills, and card and bank statement Apply.
+  recurring rule changes, unpaid bills, card and bank statement Apply, Review decisions,
+  Keep as is, owner messages and Retry, reviewer replies, weekly review batches and finishes,
+  and missing-actor attributions. Ledger-check fixes and suggestion-linked Edit or rule
+  saves still refuse.
   A correction's operation marker and a receipt reading's operation ID
   let startup finish their Queue results from durable receipts. Setup computes intermediate changes
   from the snapshot before committing the documents and one audit row. Other routes answer 409 before any change, and
@@ -611,6 +614,13 @@ and a build publishes only while its revision is still wanted).
   session queued and waiting. Startup completes an Apply from its receipt and files other
   attempts at the same period. Continue writes `intake_account_pending` before creating an
   account (operation ID from the draft and file), and startup records it from the receipt.
+- **Review.** A Review decision is computed on the session's export and commits the changed
+  documents (`decided`), validated again before the write. Keep, owner messages, reviewer
+  replies, weekly batches (key: run and batch, with the verdict `seen` guard) and finishes
+  (run) replay by their intake key; a crash before `state.json` is updated finds the receipt
+  or the run marker. An owner-message attachment draft carries `reserved_op` while its message
+  saves: its file, patch and discard routes refuse, and startup completes it from the receipt
+  or releases it. Draft and statement `audit_pending` outcomes flush through the seam.
 - **Frozen files.** After activation `store.read_json`, `store.read_bytes` and `audit.records`
   refuse `ledger.json`, `data/` (except Trash files) and `extensions/` under the root, also
   through a symbolic link, and the jj wrappers

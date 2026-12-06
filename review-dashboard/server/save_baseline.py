@@ -81,6 +81,7 @@ def main(argv=None):
 
         def start(stack):
             original_start(stack)
+            stack.callback(review_saves, bench)
             stack.callback(time_limits)
             stack.callback(add_saves, bench, trash_evidence)
             stack.callback(rule_saves, bench)
@@ -235,6 +236,192 @@ def rule_saves(bench):
     assert saved["state"] == "added", saved.get("error")
     assert saved["result"]["sources"]
     bench.record("queue-bill", 0, {"bill"}, since)
+
+
+def review_saves(bench):
+    """A single-entry Review confirmation, a weekly batch and finish with an issue verdict,
+    an owner message whose reviewer turn fails twice and succeeds after Retry, Keep, and
+    attributing an unrecorded hand commit. The reviewer is an offline fake."""
+    import time
+    from unittest.mock import Mock, patch
+
+    import audit
+    from adapters.base import Result
+    from audit_changes import identity
+    from commit import commit
+    from ledger_lock import ledger_lock
+    from store import dump, read_json
+
+    worker = bench.client.app.state.worker
+    weekly = worker.weekly
+    with ledger_lock(bench.ledger) as fd:
+        path, rows = max(
+            (p, rows)
+            for p, rows in bench.documents().items()
+            if p.parent.name == "expenses"
+        )
+        entry = next(
+            e
+            for e in reversed(rows)
+            if not (e["statement"] or {}).get("end")
+            and not e.get("rule")
+            and len(e["postings"]) == 2
+            and any(p["account"] == "Assets:Cash" for p in e["postings"])
+        )
+        entry["status"] = "pending"
+        dump(path, rows)
+        commit(bench.ledger, "Seed a fictional pending entry", lock_fd=fd, actor="user")
+    state = bench.ok(bench.client.get("/api/review/details"))
+    item = next(i for i in state["items"] if i["id"] == entry["id"])
+    since = len(bench.lines)
+    bench.ok(
+        bench.client.post(
+            "/api/review/actions",
+            json=dict(
+                action="confirm-pending",
+                request_id=secrets.token_hex(16),
+                entry_id=item["id"],
+                entry_ids=[item["id"]],
+                versions={item["id"]: state["entries"][item["id"]]["version"]},
+                decision=dict(
+                    account="Expenses:Household",
+                    label="",
+                    notes="",
+                    updatedAt="2026-11-07T10:00:00+05:30",
+                ),
+            ),
+        )
+    )
+    bench.record("review-confirm", 0, {"review-confirm-pending"}, since)
+
+    replies = []
+
+    def review(task):
+        call = task.lookups.call
+        properties = task.schema["properties"]
+        if "text" in properties:
+            replies.append(task)
+            text = "" if len(replies) <= 2 else "The fictional receipt matches."
+            return Result(dict(text=text, suggestion=None))
+        pending = call("review_pending", {})
+        lines = []
+        for row in pending["items"]:
+            data = json.loads(call("review_audit_line", {"line_id": row["id"]})["data"])
+            for required in row.get("required", []):
+                call(required["tool"], required["arguments"])
+            if lines:
+                lines.append(dict(line=row["id"], verdict="ok", note="Checked"))
+                continue
+            lines.append(
+                dict(
+                    line=row["id"],
+                    verdict="issue",
+                    title="Check the fictional details",
+                    points=["Check the fictional details"],
+                    decide="Should the fictional details change?",
+                    evidence=list(data["evidence"]),
+                    suggestion={"kind": "question-only"},
+                )
+            )
+        rules = []
+        for rule, requirement in pending.get("rule_requirements", {}).items():
+            for required in requirement["required"]:
+                call(required["tool"], required["arguments"])
+            rules.append(dict(rule=rule, verdict="confirm", reason="Still due"))
+        return Result(dict(lines=lines, rules=rules))
+
+    def advance_until(done):
+        for _ in range(50):
+            if done():
+                return
+            weekly.advance(weekly.state())
+        raise RuntimeError(f"Weekly review stalled: {weekly.state()}")
+
+    def weekly_run():
+        run = weekly.action("start", secrets.token_hex(16), None)["run_id"]
+        advance_until(lambda: weekly.state()["active"].get("index", 0) >= 1)
+        weekly.action("close-partial", secrets.token_hex(16), run)
+        advance_until(lambda: weekly.state()["active"] is None)
+
+    def wait(condition, label):
+        deadline = time.monotonic() + bench.timeout
+        while not condition():
+            if time.monotonic() > deadline:
+                raise RuntimeError(f"{label} did not finish: {weekly.state()}")
+            time.sleep(0.05)
+        if not bench.data_refresh.wait_idle(bench.timeout):
+            raise RuntimeError("Background data build did not finish")
+
+    def rows(kind):
+        return [r for r in audit.records(bench.ledger) if r["kind"] == kind]
+
+    weekly.gate, weekly.ready = Mock(), True
+    with patch("adapters.get_adapter", return_value=Mock(run=review)):
+        worker.call(weekly_run, kind="weekly-review")
+        wait(lambda: True, "Weekly finish")
+        issue = next(r for r in rows("review") if r["verdict"] == "issue")["id"]
+        url = f"/api/review/issues/{issue}"
+        bench.ok(
+            bench.client.post(
+                f"{url}/answer/{secrets.token_hex(16)}",
+                json=dict(text="Is this the fictional receipt?"),
+            )
+        )
+        wait(
+            lambda: any(
+                job.get("error") for job in weekly.state().get("followups", {}).values()
+            ),
+            "Failing reviewer turn",
+        )
+        operation = weekly.state()["followups"][issue]["id"]
+        bench.ok(bench.client.post(f"{url}/retry/{operation}", json={}))
+        wait(
+            lambda: any(r["actor"] == "reviewer" for r in rows("review-message")),
+            "Reviewer reply",
+        )
+    bench.ok(
+        bench.client.post(
+            f"{url}/keep/{secrets.token_hex(16)}", json=dict(note="Fictional keep")
+        )
+    )
+
+    manifest_path = bench.ledger / "ledger.json"
+    with ledger_lock(bench.ledger) as fd:
+        manifest = read_json(manifest_path)
+        manifest["auditStart"] = {"after": identity(bench.ledger, "main")["commit"]}
+        dump(manifest_path, manifest)
+        commit(
+            bench.ledger, "Begin checking fictional history", lock_fd=fd, actor="user"
+        )
+        path = next(p for p in bench.documents() if p.parent.name == "expenses")
+        expenses = read_json(path)
+        expenses[0]["notes"] = [*expenses[0]["notes"], "Fictional hand note"]
+        dump(path, expenses)
+        for args in (
+            ("commit", "-m", "Fictional hand note"),
+            ("bookmark", "set", "main", "-r", "@-"),
+        ):
+            subprocess.run(
+                [
+                    "jj",
+                    "-R",
+                    str(bench.ledger),
+                    "--config",
+                    'user.name="Fictional Owner"',
+                    "--config",
+                    'user.email="owner@example.invalid"',
+                    *args,
+                ],
+                check=True,
+                capture_output=True,
+            )
+        unattributed = identity(bench.ledger, "main")["commit"]
+    bench.ok(
+        bench.client.post(
+            f"/api/review/unattributed/{unattributed}", json=dict(actor="user")
+        )
+    )
+    wait(lambda: True, "Attribution")
 
 
 def statement_inputs(bench):

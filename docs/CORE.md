@@ -247,15 +247,21 @@ membership use typed rows, reader reconciliation documents keep their exact
 compatibility bytes, and filed uploads use the evidence intent transaction.
 Terminal statement export and organization remain format 2 staging commands.
 
-Format 3 SQLite schema 2 keeps SHA-256 and size metadata in `review_objects`.
+Format 3 SQLite schema 3 keeps SHA-256 and size metadata in `review_objects`.
+Each `evidence_files` row records the change that created it and the change
+that retired it, so a revision token `<incarnation>-<number>` reads any path that
+was live at that change. Retired bytes are linked into `.format3/review-evidence/`
+under the evidence guard before the old path is unlinked. An attributed legacy
+commit is linked by the audit row's `resolved_revision`, set when the row is
+inserted. `format3_review.py history --change N` prints one change and its items.
 Historical evidence bytes live at `.format3/review-evidence/<sha256>` and are
 verified on lookup and publication. Ledger-local compatibility generations
 hard-link verified filed and historical evidence on the same filesystem. App
 writers replace or remove evidence paths and treat the bytes as immutable.
 Readers hold a lease on their generation, and publication prunes older
 generations once their readers finish. Offline snapshots keep independent
-evidence bytes. Rebuild disposable schema 1 candidates from format 2 to
-rehearse with schema 2.
+evidence bytes. Schema 2 stores are refused, not migrated, with a message that
+names the rebuild: activate a fresh disposable copy from format 2.
 
 ### Format 2 write inventory
 

@@ -2,6 +2,7 @@
 
 from hashlib import sha256
 import os
+from pathlib import Path
 import shutil
 
 from audit_changes import HistoryUnavailable, bounded_read, read_jj
@@ -159,9 +160,39 @@ def source(root, revision, path):
     return connect(root).review_source(revision, path)
 
 
-def revisions(root, *, unrecorded=False):
-    return connect(root).legacy_revisions(unrecorded)
+def revisions(root):
+    return connect(root).legacy_revisions()
+
+
+def unattributed(root):
+    """Legacy commits with no actor that nobody has attributed since: (commit, change ID, message)."""
+    return connect(root).unattributed()
 
 
 def activated(root):
     return sqlite_identity(root) is not None
+
+
+def main(argv=None):
+    import argparse
+    import json
+
+    from project_paths import ledger_root
+
+    parser = argparse.ArgumentParser(description="Read format 3 history.")
+    parser.add_argument(
+        "--root", type=lambda value: Path(value).resolve(), default=ledger_root()
+    )
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser(
+        "history", help="One native change and its items."
+    ).add_argument("--change", type=int, required=True)
+    args = parser.parse_args(argv)
+    change = connect(args.root).change(args.change)
+    if change is None:
+        parser.exit(1, f"No change {args.change}.\n")
+    print(json.dumps(change, indent=2, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()

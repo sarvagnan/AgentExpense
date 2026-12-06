@@ -19,7 +19,6 @@ from transactions import Transaction, jj, refresh, reject_invisible, payment_val
 from currency_settings import SettingsRecords
 from store import load, entries, dump, validate, store_paths, points_codes
 from audit import records, event, append, audit_path
-from ledger_lock import ledger_lock, LOCK_FD_ENV
 
 REASONS = {
     "amount-date-gap": "Same amount, but the dates are more than three days apart.",
@@ -877,7 +876,8 @@ def check_merge(root, documents, candidate, change, actual):
 
 def apply(settings, body, *, clock=None):
     result = _apply(settings, body, clock)
-    if result.get("replayed") or not result.get("audit_id"):
+    # Format 3 saves publish through the seam's post-commit hook (`commit_id`).
+    if result.get("replayed") or not result.get("audit_id") or "commit_id" in result:
         return result
     return refresh(settings, result)
 
@@ -890,12 +890,15 @@ def _apply(settings, body, clock):
     root = settings.ledger
     identity, request_hash = body["request_id"], digest(body)
     store = ReviewRecords(root)
-    with ledger_lock(root) as fd:
+    from review_decisions import review_writer
+
+    with review_writer(settings).session() as session:
+        fd, format3 = session.fd, session.format3
         # Read the selected ledger policy on every run, including recovery.
         import bookkeeping_policy
 
         bookkeeping_policy.read(settings)
-        for folder in store.root.iterdir():
+        for folder in [] if format3 else store.root.iterdir():
             if (folder / "transaction.json").exists():
                 draft = json.loads((folder / "record.json").read_text())
                 transaction = Transaction(settings, store, draft)
@@ -911,11 +914,25 @@ def _apply(settings, body, clock):
                         "This request id was already used for a different action"
                     )
                 return dict(saved["refusal_result"], replayed=True)
-        transaction = Transaction(settings, store, draft)
-        transaction.marker = "Review: " + identity
-        ready = transaction.clean()
+        if format3:
+            if prior := session.prior(
+                identity,
+                request_hash,
+                mismatch="This request id was already used for a different action",
+            ):
+                return dict(session.committed(prior), replayed=True)
+            # Decide on the session's export; the store applies the changed documents.
+            root, transaction, ready = session.export(), None, True
+        else:
+            transaction = Transaction(settings, store, draft)
+            transaction.marker = "Review: " + identity
+            ready = transaction.clean()
         lines = records(root)
-        prior = next((r for r in lines if r.get("request_id") == identity), None)
+        prior = (
+            None
+            if format3
+            else next((r for r in lines if r.get("request_id") == identity), None)
+        )
         if prior:
             if prior["request_hash"] != request_hash:
                 raise ValueError(
@@ -953,6 +970,11 @@ def _apply(settings, body, clock):
         )
 
         def publish(planned_documents, record, result, message, moves=()):
+            if format3:
+                return save_decided(
+                    session, root, planned_documents, record, result, message, moves
+                )
+            assert transaction is not None  # Format 2 only.
             transaction.check_inputs()
             store.put(draft)
             transaction.publish(
@@ -972,9 +994,11 @@ def _apply(settings, body, clock):
             action
             in ("acknowledge", "resolve", "followup", "import", "separate", "merge")
             and os.environ.get("EXPENSES_CORE") != "0"
+            and not format3
         ):
             from review_write import audit_key
 
+            assert transaction is not None  # Format 2 only.
             if action == "acknowledge":
                 acknowledged_at = datetime.now(timezone.utc).isoformat()
             key = audit_key(event("review-action"))
@@ -1431,7 +1455,8 @@ def _apply(settings, body, clock):
             changes.append(change)
         else:
             raise ValueError("Unknown review action")
-        validate(documents, root)
+        if not format3:  # Format 3 validates the candidate in before_apply.
+            validate(documents, root)
         fields = dict(
             action=action,
             request_id=identity,
@@ -1486,14 +1511,61 @@ def _apply(settings, body, clock):
             message = correction_message(before, after, identity).replace(
                 f"Draft: {identity}\n", f"Draft: {identity}\nReview: {identity}\n"
             )
-        publish(
+        saved = publish(
             documents,
             record,
             result,
             message,
             moves=evidence_moves,
         )
-        return result
+        return saved or result
+
+
+def save_decided(session, root, planned, record, result, message, moves):
+    """Format 3: commit the documents a Review decision changed, checked again before apply."""
+    from review_write import save_format3
+
+    if moves:
+        raise ValueError("Review decisions do not move evidence on format 3")
+    before = session.documents()
+    changed = {
+        relative: value
+        for path, value in planned.items()
+        if (relative := path.relative_to(root).as_posix()).startswith("data/")
+        and before.get(relative) != value
+    }
+    candidate = {
+        session.ledger / path: value for path, value in {**before, **changed}.items()
+    }
+    return save_format3(
+        session,
+        dict(
+            action="decided",
+            documents=changed,
+            record=record,
+            message=message,
+            result=result,
+        ),
+        key=record["request_hash"],
+        operation=record["request_id"],
+        row=record,
+        actor="user",
+        checks=(lambda _: session.validate_documents(candidate),),
+        mismatch="This request id was already used for a different action",
+    )
+
+
+def entry_ranks(export):
+    """Format 3: the legacy commit position that first contained each imported entry."""
+    tables = json.loads((export / "ledger-format3.json").read_bytes())["tables"]
+    positions = {
+        row["commit_id"]: row["position"] for row in tables["legacy_revisions"]
+    }
+    return {
+        row["entry_id"]: positions[row["first_revision"]]
+        for row in tables["entry_origins"]
+        if row["first_revision"]
+    }
 
 
 def merge_history(identities, lines, root):
@@ -1511,7 +1583,11 @@ def merge_history(identities, lines, root):
         # refreshes it. Comparing a pair never scans the repository per request.
         from retention_service import history_for
 
-        ranks = history_for(root).first_commits
+        ranks = (
+            entry_ranks(root)
+            if (root / "ledger-format3.json").is_file()
+            else history_for(root).first_commits
+        )
         imported = {i: ranks[i] for i in identities if i in ranks}
     return imported, additions
 

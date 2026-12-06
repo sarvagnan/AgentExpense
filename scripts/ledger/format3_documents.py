@@ -318,7 +318,8 @@ def import_evidence(db, source, paths, documents, events):
         if path.startswith(("Bills/", "data/trash-files/")):
             digest, size = file_identity(source / path)
             cursor = db.execute(
-                "INSERT INTO evidence_files(path,sha256,byte_size,lifecycle) VALUES (?,?,?,?)",
+                # Change 1 is the cutover baseline.
+                "INSERT INTO evidence_files(path,sha256,byte_size,lifecycle,created_change) VALUES (?,?,?,?,1)",
                 (path, digest, size, "live" if path.startswith("Bills/") else "trash"),
             )
             evidence[path] = cursor.lastrowid

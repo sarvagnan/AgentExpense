@@ -639,8 +639,12 @@ def review(
     publish=None,
     carry=(),
     inputs=None,
+    session=None,
+    operation="",
 ):
-    """Validate verdicts, using the caller's audit-only transaction for weekly batches."""
+    """Validate verdicts, using the caller's audit-only transaction for weekly batches.
+
+    Format 3 passes the held seam `session` and the batch's intake key as `operation`."""
     if lock_fd is None:
         with ledger_lock(root) as fd:
             return review(
@@ -654,7 +658,7 @@ def review(
             )
     if marker:
         require_lock(root, lock_fd)
-        if publish is None:
+        if publish is None and session is None:
             raise ValueError(
                 "Weekly review requires the held ledger lock and an audit transaction"
             )
@@ -662,7 +666,9 @@ def review(
         raise ValueError("No verdicts given")
     if not reviewer.strip():
         raise ValueError("The reviewer must be named")
-    if inputs is None and (root / ".jj").is_dir():
+    if session is not None:
+        root = session.export()
+    elif inputs is None and (root / ".jj").is_dir():
         from write_commands import pin_ledger
 
         inputs = pin_ledger(root)
@@ -685,10 +691,10 @@ def review(
             root, additions, description, lock_fd, commit, inputs=inputs
         )
 
-    from review_write import audit_key, plan_review
+    from review_write import audit_key, plan_review, save_format3
 
     keys = []
-    if os.environ.get("EXPENSES_CORE") != "0" and inputs:
+    if session is not None or (os.environ.get("EXPENSES_CORE") != "0" and inputs):
         # Preserve the original verdict order and reuse allocated IDs if planning fails.
         keys = [audit_key(event("review")) for item in verdicts]
         command = dict(
@@ -746,6 +752,26 @@ def review(
             )
             return dict(sources=list(sources), rules=rules)
 
+        if session is not None:
+
+            def unseen(plan):
+                seen = {
+                    row["line_id"] for row in plan["audit"] if row["kind"] == "review"
+                }
+                if any(
+                    row["kind"] == "review" and row["line_id"] in seen for row in lines
+                ):
+                    raise ValueError("The audit line already has a verdict")
+
+            return save_format3(
+                session,
+                command,
+                key=operation,
+                operation=operation,
+                row=first_key,
+                state=state,
+                checks=(unseen,),
+            )
         if planned := plan_review(command, inputs=inputs, key=first_key, state=state):
             return planned(
                 lambda plan: publish_verdicts(

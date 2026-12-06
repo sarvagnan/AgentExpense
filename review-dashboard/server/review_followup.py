@@ -3,6 +3,7 @@
 from collections import Counter
 from datetime import date, datetime
 from pathlib import Path
+from shutil import copyfile
 from tempfile import TemporaryDirectory
 import logging
 import re
@@ -11,12 +12,13 @@ import time
 import agent_timeouts
 import audit
 from adapters.base import AdapterError, review_json
-from audit_changes import HistoryUnavailable, identity, read_deadline
+from audit_changes import HistoryUnavailable, read_deadline
 from check_store import review_file_digest
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError, best_match
 from ledger_lock import ledger_lock
-from review_write import audit_key, plan_review
+from ledger_writer import revision as committed_revision
+from review_write import audit_key, plan_review, save_format3
 from review_decisions import (
     check_owner_prose,
     check_suggestion,
@@ -25,6 +27,7 @@ from review_decisions import (
     owner_records,
     owner_transaction,
     published,
+    review_writer,
 )
 from rules_service import digest
 from transactions import LedgerBusy, reject_invisible
@@ -110,6 +113,11 @@ def owner_message(settings, drafts, issue_id, operation, action, text, draft_id)
     text = text.strip() or (
         "Please explain this finding." if action == "explain" else ""
     )
+    writer = review_writer(settings)
+    if writer.format3:
+        return owner_message_format3(
+            writer, drafts, issue_id, operation, text, draft_id, request
+        )
     tx = owner_transaction(settings)
     with ledger_lock(tx.root) as fd, drafts.mutex:
         rows = owner_records(tx)
@@ -221,6 +229,101 @@ def owner_message(settings, drafts, issue_id, operation, action, text, draft_id)
         )
 
 
+def owner_message_format3(writer, drafts, issue_id, operation, text, draft_id, request):
+    """Format 3: the attachment draft is reserved (`reserved_op`) while the message saves."""
+
+    def copy(
+        source, target
+    ):  # As uploaded: the audit line records the upload's digest.
+        target.parent.mkdir(parents=True, exist_ok=True)
+        copyfile(source, target)
+
+    def settle(result, release=False):
+        if draft_id:
+            with drafts.mutex:
+                try:
+                    draft = drafts.get(draft_id)
+                except FileNotFoundError:
+                    return result
+                if draft.pop("reserved_op", None) == operation and release:
+                    drafts.put(draft)
+                elif not release and draft["state"] == "editing":
+                    drafts.completed(draft, dict(audit_id=result["audit_id"]))
+        return result
+
+    with writer.session() as session:
+        mismatch = "This operation id was used for a different payload"
+        if prior := session.prior(operation, request, mismatch=mismatch):
+            return settle(dict(session.committed(prior), replayed=True))
+        rows = audit.records(session.export())
+        if issue_id not in open_issues(rows):
+            raise ValueError("This review issue is already closed or unavailable")
+        thread = messages(rows, issue_id, include_carry=True)
+        files = []
+        if draft_id:
+            with drafts.mutex:
+                draft = drafts.get(draft_id)
+                folder = drafts.folder(draft_id) / "files"
+                if (
+                    draft["state"] != "editing"
+                    or draft.get("claim")
+                    or draft.get("reserved_op")
+                    or folder.is_symlink()
+                    or not draft["files"]
+                ):
+                    raise ValueError("Choose an editable draft with uploaded evidence")
+                for file in draft["files"]:
+                    source = folder / file["name"]
+                    if source.is_symlink() or not source.is_file():
+                        raise ValueError("Uploaded evidence is unavailable")
+                    files.append(
+                        (source, dict(name=file["name"], size=source.stat().st_size))
+                    )
+                    files[-1][1]["digest"] = review_file_digest(source)
+                draft["reserved_op"] = operation
+                drafts.put(draft)
+        try:
+
+            def unchanged():
+                if any(review_file_digest(p) != meta["digest"] for p, meta in files):
+                    raise ValueError("Uploaded evidence changed; choose it again")
+
+            staged = session.leases.enter_context(
+                session.stage(
+                    operation,
+                    [(source, Path(meta["name"])) for source, meta in files],
+                    copy,
+                    unchanged,
+                )
+            )
+            command = dict(
+                action="owner_message",
+                issue=issue_id,
+                reply_to=thread[-1]["id"] if thread else issue_id,
+                text=text,
+                request_hash=request,
+                draft=draft_id or None,
+                uploads=[
+                    dict(meta, source=str(path.relative_to(session.ledger)))
+                    for (_, meta), (path, _) in zip(files, staged, strict=True)
+                ],
+            )
+            result = save_format3(
+                session,
+                command,
+                key=request,
+                operation=operation,
+                row=audit.event("review-message"),
+                actor="user",
+                state=lambda: dict(open=True),
+                mismatch=mismatch,
+            )
+        except BaseException:
+            settle(None, release=True)
+            raise
+    return settle(result)
+
+
 def pending(rows):
     latest = {}
     issues = open_issues(rows)
@@ -240,7 +343,7 @@ def job_for(state, owner):
 
 
 def retry(weekly, issue, operation):
-    rows = published(weekly.root, identity(weekly.root, "main")["commit"])
+    rows = published(weekly.root, committed_revision(weekly.root))
     state = weekly.state()
     owner = pending(rows).get(issue)
     if not owner or reply_id(owner) != operation:
@@ -430,13 +533,21 @@ def turn(weekly, state, revision, rows, owner):
     job = job_for(state, owner)
     if job.get("answer"):
         tx = owner_transaction(weekly.settings)
+        writer = review_writer(weekly.settings)
         try:
-            with ledger_lock(tx.root, blocking=False) as fd:
-                latest = owner_records(tx)
+            with (
+                writer.session(blocking=False)
+                if writer.format3
+                else ledger_lock(tx.root, blocking=False)
+            ) as fd:
+                latest = (
+                    audit.records(fd.export()) if writer.format3 else owner_records(tx)
+                )
                 if (
                     pending(latest).get(issue) == owner
                     and not capped(latest, issue, weekly.today())
-                    and job["revision"] == identity(tx.root, "main")["commit"]
+                    and job["revision"]
+                    == (fd.revision if writer.format3 else committed_revision(tx.root))
                     and job["profile"] == weekly.profile
                 ):
                     answer = job["answer"]
@@ -461,7 +572,11 @@ def turn(weekly, state, revision, rows, owner):
                         text=row["text"],
                         suggestion=answer["suggestion"] or None,
                     )
-                    if planned := plan_review(
+                    if writer.format3:
+                        save_format3(
+                            fd, command, key=job["id"], operation=job["id"], row=row
+                        )
+                    elif planned := plan_review(
                         command,
                         inputs=tx.inputs,
                         key=audit_key(row),

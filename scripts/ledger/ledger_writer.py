@@ -54,12 +54,6 @@ ACTIONS = frozenset(
         "rules",
         "bill",
         "statement-apply",
-    }
-)
-# Every user action that saves. Activation waits until ACTIONS covers them all.
-ALL_ACTIONS = ACTIONS | frozenset(
-    {
-        "ledger-fix",
         "review-action",
         "keep",
         "owner-message",
@@ -68,6 +62,9 @@ ALL_ACTIONS = ACTIONS | frozenset(
         "attribute",
     }
 )
+# Every user action that saves. Activation waits until ACTIONS covers them all.
+# review-suggestion: an Edit or rule save that applies a reviewer suggestion.
+ALL_ACTIONS = ACTIONS | frozenset({"ledger-fix", "review-suggestion"})
 NEEDS_WRITER = "This operation needs a format 3 writer."
 
 
@@ -143,12 +140,12 @@ class LedgerWriter:
         self.post_commit = tuple(post_commit)
 
     @contextmanager
-    def session(self, held=None):
+    def session(self, held=None, *, blocking=True):
         """Take the ledger lock once per entry point; nested code passes the held session."""
         if held is not None:
             yield held
             return
-        with ledger_lock(self.root) as fd, ExitStack() as leases:
+        with ledger_lock(self.root, blocking=blocking) as fd, ExitStack() as leases:
             session = Session(self, fd, leases)
             try:
                 yield session

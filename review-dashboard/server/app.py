@@ -269,6 +269,8 @@ def sniff(data, filename=None):
     raise HTTPException(415, "Choose a valid photo, PDF, CSV or spreadsheet file")
 
 
+# Format 3: an owner-message attachment draft stays editing while its message saves.
+RESERVED = "This attachment is being saved with a review message"
 # Format 3: routes that save one user action, and routes that change no ledger data.
 FORMAT3_ROUTES = {
     "/api/settings/name": "rename",
@@ -280,7 +282,12 @@ FORMAT3_ROUTES = {
     "/api/setup/accounts": "first-run",
     "/api/setup/opening": "first-run",
     "/api/drafts": "add",
+    "/api/review/actions": "review-action",
+    "/api/review/weekly": "weekly-review",
 }
+FORMAT3_REVIEW_ROUTE = re.compile(
+    r"/api/review/(?:issues/[^/]+/(keep|answer|explain|retry)/[^/]+|(unattributed)/[^/]+)"
+)
 FORMAT3_DRAFT_ROUTE = re.compile(
     r"/api/drafts/([a-f0-9]{32})(?:/(save|hand-add|usual|bill|continue|interpret|answer|"
     r"unsent-answer|currency|approve-accounts|claim|hand-form|release|resolve-refusal|retry|"
@@ -303,6 +310,7 @@ FORMAT3_READS = frozenset(
         "/api/ledger-check/run",
         "/api/settings/retention-preview",
         "/api/add/interpret",
+        "/api/review/import-preview",
     }
 )
 
@@ -872,6 +880,12 @@ def create_app(
                 action = "rules"
             if FORMAT3_EDIT_ROUTE.fullmatch(endpoint):
                 action = "edit"
+            if review_route := FORMAT3_REVIEW_ROUTE.fullmatch(endpoint):
+                action = (
+                    "attribute"
+                    if review_route[2]
+                    else {"keep": "keep"}.get(review_route[1], "owner-message")
+                )
             if FORMAT3_STATEMENT_ROUTE.fullmatch(endpoint):
                 action = "statement-apply"
             queue_route = QUEUE_RETENTION_ROUTE.fullmatch(endpoint)
@@ -964,6 +978,8 @@ def create_app(
             raise HTTPException(409, "This submission is already in Queue")
         if draft.get("claim"):
             raise HTTPException(409, "Another page is finishing this item")
+        if draft.get("reserved_op"):
+            raise HTTPException(409, RESERVED)
         if draft["state"] not in states:
             raise HTTPException(
                 409, f"Item is {draft['state']}; expected {', '.join(states)}"
@@ -1793,12 +1809,13 @@ def create_app(
     def review_suggestion(issue_id: str, suggestion_id: str):
         from review_decisions import open_suggestion
 
+        link = dict(review_issue_id=issue_id, review_suggestion_id=suggestion_id)
         try:
+            if active_sqlite:
+                with read_settings(settings) as reader:
+                    return open_suggestion(reader, link, export=True)
             with ledger_lock(settings.ledger):
-                return open_suggestion(
-                    settings,
-                    dict(review_issue_id=issue_id, review_suggestion_id=suggestion_id),
-                )
+                return open_suggestion(settings, link)
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
 
@@ -1921,6 +1938,9 @@ def create_app(
         from ledger_lock import ledger_lock
 
         try:
+            if active_sqlite:
+                with read_settings(settings) as reader:
+                    return import_preview(reader.ledger, body, clock=review_clock)
             with ledger_lock(settings.ledger):
                 return import_preview(settings.ledger, body, clock=review_clock)
         except (ValueError, TypeError, ArithmeticError) as exc:
@@ -1969,8 +1989,8 @@ def create_app(
 
             def build(revision, documents, rows, unrecorded, _):
                 history = [
-                    dict(commit=commit, reason="No audit record at cutover")
-                    for commit in unrecorded
+                    dict(commit=commit, message=message)
+                    for commit, _, message in unrecorded
                 ]
                 return (
                     revision,
@@ -3070,7 +3090,7 @@ def create_app(
                 raise HTTPException(
                     409, "This item is already waiting to move to Trash"
                 )
-            if draft.get("correction_save"):
+            if draft.get("correction_save") or draft.get("reserved_op"):
                 raise HTTPException(
                     409,
                     "Save is in progress; check its result before discarding this item",

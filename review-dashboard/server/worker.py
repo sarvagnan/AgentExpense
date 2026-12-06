@@ -200,7 +200,7 @@ class Worker:
                         recover_owner(owner)
                 recover_pending(self.settings, self.drafts)
                 self.cleanup_saved_journals()
-                self.weekly.sweep_workspaces()
+            self.weekly.sweep_workspaces()
         except BaseException:
             self.lease.close()
             raise
@@ -389,7 +389,7 @@ class Worker:
             # Clear before inspecting work. A producer setting the event during
             # inspection is retained through wait; no poll and no lost wakeup.
             self.wake.clear()
-            weekly = None if self.active_sqlite else getattr(self, "weekly", None)
+            weekly = getattr(self, "weekly", None)
             if weekly and not weekly.recover():
                 self.wake.wait(0.5)
                 continue
@@ -656,7 +656,7 @@ class Worker:
 
     def flush_audits(self):
         self.flush_store_audits(self.drafts, self.drafts.all(include_discarded=True))
-        if not self.active_sqlite and (statements := getattr(self, "statements", None)):
+        if statements := getattr(self, "statements", None):
             self.flush_store_audits(statements, statements.all())
 
     def writer(self):

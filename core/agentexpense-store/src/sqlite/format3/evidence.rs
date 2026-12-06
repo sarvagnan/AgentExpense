@@ -370,7 +370,7 @@ impl Prepared {
         Ok(Self(intents))
     }
 
-    pub fn destinations(&self, db: &Connection) -> Result<()> {
+    pub fn destinations(&self, db: &Connection, change: i64) -> Result<()> {
         for op in &self.0 {
             if let Some(path) = &op.new {
                 let life = if path.starts_with("Bills/") {
@@ -379,8 +379,8 @@ impl Prepared {
                     "trash"
                 };
                 let id: i64 = db.query_row(
-                    "INSERT INTO evidence_files(path,sha256,byte_size,lifecycle) VALUES (?,?,?,?) RETURNING id",
-                    params![path,op.digest,op.size,life], |r| r.get(0))?;
+                    "INSERT INTO evidence_files(path,sha256,byte_size,lifecycle,created_change) VALUES (?,?,?,?,?) RETURNING id",
+                    params![path,op.digest,op.size,life,change], |r| r.get(0))?;
                 db.execute(
                     "UPDATE evidence_operations SET file_id=? WHERE id=?",
                     params![id, op.id],
@@ -394,9 +394,9 @@ impl Prepared {
         for op in &self.0 {
             if let Some(path) = &op.old {
                 let updated = db.execute(
-                    "UPDATE evidence_files SET lifecycle='retired' WHERE path=? AND sha256=? AND byte_size=?
+                    "UPDATE evidence_files SET lifecycle='retired',retired_change=? WHERE path=? AND sha256=? AND byte_size=?
                      AND lifecycle!='retired' AND NOT EXISTS (SELECT 1 FROM evidence_citations c WHERE file_id=evidence_files.id)",
-                    params![path,op.digest,op.size],
+                    params![change.number,path,op.digest,op.size],
                 )?;
                 if updated != 1 {
                     return Err(invalid("Cannot retire changed or cited evidence"));
@@ -506,8 +506,15 @@ pub(super) fn recover(
             // A cancelled copy may only remove a hard link it installed.
             if path.exists() && (switched || owns_install(&stage, &path)?) {
                 verify(&path, &digest, size, host)?;
+                if switched {
+                    archive(root, &path, &digest, size)?;
+                }
                 unlink(&path)?;
                 host.fault("evidence_removed")?;
+            }
+            // Retired bytes stay readable by revision token (`native_source`) and travel with backups.
+            if switched && checked_path(root, &format!("{REVIEW_OBJECTS}/{digest}"))?.exists() {
+                tx.execute("INSERT OR IGNORE INTO review_objects VALUES (?,?)", params![digest, size])?;
             }
         }
         unlink(&stage)?;
@@ -566,6 +573,43 @@ pub(super) fn verify_export(db: &Connection, root: &Path, host: &impl Compatibil
     Ok(())
 }
 
+/// Link a retired file's verified bytes into the review archive before it is unlinked (guard held).
+fn archive(root: &Path, path: &Path, digest: &str, size: u64) -> Result<()> {
+    let target = checked_path(root, &format!("{REVIEW_OBJECTS}/{digest}"))?;
+    if size > MAX_REVIEW_BYTES || target.exists() {
+        return Ok(());
+    }
+    let parent = target.parent().expect("review object path has a parent");
+    dirs(parent)?;
+    if !link_export(path, &target)? {
+        fs::copy(path, &target)?;
+        File::open(&target)?.sync_all()?;
+    }
+    File::open(parent)?.sync_all()?;
+    Ok(())
+}
+
+/// The bytes of `path` as of change `number`: live files are read in place, retired ones from the archive.
+pub(super) fn native_source(db: &Connection, root: &Path, path: &str, number: i64) -> Result<Option<Vec<u8>>> {
+    let row = db.query_row(
+        "SELECT sha256,byte_size,lifecycle FROM evidence_files WHERE path=?1 AND created_change<=?2
+         AND coalesce(retired_change>?2,1) ORDER BY id DESC LIMIT 1",
+        params![path, number], |r| Ok((r.get::<_, String>(0)?, r.get::<_, u64>(1)?, r.get::<_, String>(2)?)),
+    ).optional()?;
+    let Some((digest, size, lifecycle)) = row else {
+        return Err(invalid("evidence_unavailable"));
+    };
+    if size > MAX_REVIEW_BYTES {
+        return Ok(None);
+    }
+    if lifecycle != "retired"
+        && let Ok(bytes) = verified(&checked_path(root, path)?, &digest, size)
+    {
+        return Ok(Some(bytes));
+    }
+    review_object(root, &digest, size).map(Some).map_err(|_| invalid("evidence_unavailable"))
+}
+
 pub(super) fn review_object(root: &Path, digest: &str, size: u64) -> Result<Vec<u8>> {
     if digest.len() != 64
         || !digest
@@ -575,8 +619,11 @@ pub(super) fn review_object(root: &Path, digest: &str, size: u64) -> Result<Vec<
     {
         return Err(invalid("Invalid review evidence identity"));
     }
-    let path = checked_path(root, &format!("{REVIEW_OBJECTS}/{digest}"))?;
-    let metadata = fs::metadata(&path)?;
+    verified(&checked_path(root, &format!("{REVIEW_OBJECTS}/{digest}"))?, digest, size)
+}
+
+fn verified(path: &Path, digest: &str, size: u64) -> Result<Vec<u8>> {
+    let metadata = fs::metadata(path)?;
     if !metadata.is_file() || metadata.len() != size {
         return Err(invalid("Invalid review evidence file"));
     }
@@ -675,8 +722,12 @@ mod tests {
         let mut db = Connection::open(root.join("test.sqlite")).unwrap();
         db.execute_batch(super::super::CREATE_SCHEMA).unwrap();
         let version = Cell::new(schema_version(&db).unwrap());
+        db.execute_batch(
+            "INSERT INTO changes(number,incarnation,time,actor,kind,message) VALUES (1,'first','t','application','baseline','')",
+        )
+        .unwrap();
         db.execute(
-            "INSERT INTO evidence_files(path,sha256,byte_size,lifecycle) VALUES (?,?,3,'live')",
+            "INSERT INTO evidence_files(path,sha256,byte_size,lifecycle,created_change) VALUES (?,?,3,'live',1)",
             params![old, host.file_sha256(&root.join(old)).unwrap()],
         )
         .unwrap();
@@ -698,7 +749,7 @@ mod tests {
         host.0.set("");
         let prepared = Prepared::copy(&db, &version, &root, "retry", &operation, &host).unwrap();
         let tx = db.transaction().unwrap();
-        prepared.destinations(&tx).unwrap();
+        prepared.destinations(&tx, 1).unwrap();
         tx.rollback().unwrap();
         db.execute_batch(
             "CREATE TRIGGER mark_cleanup AFTER UPDATE ON evidence_operations
@@ -783,6 +834,48 @@ mod tests {
                 .unwrap(),
             "finished"
         );
+        // The retired bytes were archived before the unlink and are indexed for backups.
+        assert!(root.join(format!("{REVIEW_OBJECTS}/ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")).is_file());
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM review_objects", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_revision_reads_the_evidence_live_at_its_change() {
+        const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        let root = std::env::temp_dir().join(format!("ae-evidence-range-{}", std::process::id()));
+        fs::create_dir_all(root.join("Bills")).unwrap();
+        let db = Connection::open(root.join("test.sqlite")).unwrap();
+        db.execute_batch(super::super::CREATE_SCHEMA).unwrap();
+        db.execute_batch(
+            "INSERT INTO changes(number,incarnation,time,actor,kind,message) VALUES
+             (1,'i','t','application','baseline',''),(2,'i','t','user','change',''),(3,'i','t','user','change','')",
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO evidence_files(path,sha256,byte_size,lifecycle,created_change,retired_change)
+             VALUES ('Bills/a',?,3,'retired',1,2)",
+            [ABC],
+        )
+        .unwrap();
+        let archived = root.join(format!("{REVIEW_OBJECTS}/{ABC}"));
+        fs::create_dir_all(archived.parent().unwrap()).unwrap();
+        fs::write(&archived, b"abc").unwrap();
+        assert_eq!(native_source(&db, &root, "Bills/a", 1).unwrap().unwrap(), b"abc");
+        assert!(native_source(&db, &root, "Bills/a", 2).is_err());
+        db.execute(
+            "INSERT INTO evidence_files(path,sha256,byte_size,lifecycle,created_change) VALUES ('Bills/a',?,3,'live',3)",
+            [ABC],
+        )
+        .unwrap();
+        fs::write(root.join("Bills/a"), b"abc").unwrap();
+        fs::remove_file(&archived).unwrap();
+        assert_eq!(native_source(&db, &root, "Bills/a", 3).unwrap().unwrap(), b"abc");
+        assert!(native_source(&db, &root, "Bills/a", 1).is_err());
         fs::remove_dir_all(root).unwrap();
     }
 

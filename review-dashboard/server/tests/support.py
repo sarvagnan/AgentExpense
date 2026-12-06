@@ -50,7 +50,7 @@ FORMAT2_ONLY = {
     "migration": "format markers, migrations or upgrades of a format 2 ledger",
     "parity": "compares format 2 writers on format 2 copies (format 3 writer parity is in core/tests)",
     "ledger-fix": "requires a ledger-check fix, which format 3 still gates",
-    "r7-review": "requires an action, decision or agent turn in review (R7)",
+    "review-suggestion": "applies a reviewer suggestion through Edit or rules, which format 3 still gates",
     "sqlite-shadow": "reads a SQLite shadow while format 2 still writes",
 }
 
@@ -616,8 +616,13 @@ class Fixture(unittest.TestCase):
         from ledger_lock import ledger_lock
 
         after = ledger_files(self.ledger)
+        # Evidence a format 3 save filed is already in the store: not new fixture setup.
+        known = dict(self.format3_files or {})
+        for path in after.keys() - known.keys():
+            if path.startswith("Bills/") and (saved := self.view / path).is_file():
+                known[path] = saved.read_bytes()
         with ledger_lock(self.ledger):
-            plan = seed_plan(self.ledger, self.format3_files, after, message)
+            plan = seed_plan(self.ledger, known, after, message)
             if plan:
                 store = connect(self.ledger, maintenance=True, callbacks=Host())
                 plan["versions"] = {"ledger": store.snapshot()[0]["ledger"]}

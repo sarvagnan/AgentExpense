@@ -92,7 +92,7 @@ def committed_snapshot(root, work, revision, *, audit_only=False):
     target = work / "snapshot"
     if archive.activated(root):
         from format3_store import pinned_export
-        from shutil import copytree, ignore_patterns
+        from shutil import copyfile, copytree, ignore_patterns
 
         if not re.fullmatch(SQLITE_REVISION, revision):
             raise ValueError("invalid_revision")
@@ -102,6 +102,9 @@ def committed_snapshot(root, work, revision, *, audit_only=False):
                 target,
                 ignore=ignore_patterns("Bills", "trash-files", "ledger-format3.json"),
             )
+        # The personal rules stay a live root file on format 3; reviewer prompts read them.
+        if (root / "AGENTS.md").is_file() and not (target / "AGENTS.md").exists():
+            copyfile(root / "AGENTS.md", target / "AGENTS.md")
         return target
     info = read_jj(
         root,
@@ -290,7 +293,11 @@ def validate_evidence(root, revision, sources):
         evidence_path(source["path"])
         historical = source.get("revision", revision)
         if active:
-            if historical and historical != revision:
+            if historical and re.fullmatch(SQLITE_REVISION, historical):
+                # A native token sees the evidence live at its change, retired or not (archive.source).
+                if historical[:36] != revision[:36] or historical > revision:
+                    raise ValueError("invalid_evidence_revision")
+            elif historical and historical != revision:
                 if revisions is None:
                     revisions = set(archive.revisions(root))
                 if historical not in revisions:
@@ -985,10 +992,10 @@ class ReviewLookup:
         relative = evidence_path(path)
         root = self.root
         if archive.activated(root):
-            if revision and re.fullmatch(COMMIT, revision):
-                return archive.source(root, revision, path)
             if revision and revision != self.grant.revision:
-                raise ValueError("invalid_revision")
+                if not re.fullmatch(f"{COMMIT}|{SQLITE_REVISION}", revision):
+                    raise ValueError("invalid_revision")
+                return archive.source(root, revision, path)
             from ledger_manifest import ACTIVATION
 
             root = root / ACTIVATION / "exports" / self.grant.revision

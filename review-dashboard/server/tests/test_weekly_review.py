@@ -9,13 +9,12 @@ from threading import Event, Thread
 import time
 from unittest.mock import Mock, patch
 
-from support import FORMAT3, Fixture
+from support import Fixture
 import test_weekly_review_batch as batch_tests
 import audit
 from adapters.base import AdapterError, LookupTools, Result
 from drafts import Drafts
 from ledger_lock import ledger_lock
-from ledger_writer import NEEDS_WRITER
 from settings import APPLICATION
 from store import dump, read_json
 from worker import Worker
@@ -114,7 +113,7 @@ class WeeklyReviewTests(Fixture):
         self.assertEqual(
             {
                 row["line_id"]: row["verdict"]
-                for row in audit.records(self.ledger)
+                for row in audit.records(self.view)
                 if row["kind"] == "review"
             },
             {reviewed: "ok", flagged: "issue"},
@@ -199,12 +198,6 @@ class WeeklyReviewTests(Fixture):
                 (True, "Wednesday", "2026-11-24"),
             )
             first = client.post(url, json=dict(action="start", request_id="2" * 32))
-            if FORMAT3:
-                self.assertEqual(
-                    (first.status_code, first.json()["detail"]), (409, NEEDS_WRITER)
-                )
-                self.assertIsNone(self.state(weekly))
-                return
             self.assertEqual(first.status_code, 200, first.text)
             self.assertEqual(
                 client.post(url, json=dict(action="start", request_id="3" * 32)).json(),
@@ -271,7 +264,7 @@ class WeeklyReviewTests(Fixture):
                     len(
                         [
                             row
-                            for row in audit.records(self.ledger)
+                            for row in audit.records(self.view)
                             if row["kind"] == "review"
                         ]
                     )
@@ -306,7 +299,7 @@ class WeeklyReviewTests(Fixture):
         self.assertEqual(
             [
                 row["line_id"]
-                for row in audit.records(self.ledger)
+                for row in audit.records(self.view)
                 if row["kind"] == "review"
             ],
             lines,
@@ -461,7 +454,7 @@ class WeeklyReviewTests(Fixture):
             (history[0]["run_id"], history[0]["model"], history[0]["checked"]),
             (new_id, "offline-reviewer", 1),
         )
-        records = audit.records(self.ledger)
+        records = audit.records(self.view)
         self.assertEqual(
             [row["line_id"] for row in records if row["kind"] == "review"], lines
         )

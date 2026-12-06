@@ -21,7 +21,6 @@ from support import (
 from store import dump, load, read_json, entries
 from audit import records, event, append
 from ledger_lock import ledger_lock
-from ledger_writer import NEEDS_WRITER
 from review import snapshot, apply, import_preview, link_pair, merge_order
 from transactions import clean
 
@@ -111,7 +110,7 @@ class ReviewTests(Fixture):
         return rows
 
     def body(self, action, *ids, **extra):
-        state = snapshot(self.ledger, clock=lambda: AT)
+        state = snapshot(self.view, clock=lambda: AT)
         return dict(
             action=action,
             request_id=__import__("secrets").token_hex(16),
@@ -236,7 +235,6 @@ class ReviewTests(Fixture):
             self.assertEqual(response.status_code, 200, response.text)
             self.assertEqual(response.json()["items"][0]["reason"], "Still pending")
 
-    @format2_only("r7-review")
     def test_single_pending_confirm_and_keep_use_checked_review(self):
         first, second, third = self.seed()
         body = self.body(
@@ -259,22 +257,25 @@ class ReviewTests(Fixture):
             keep = self.body("keep-pending", second["id"], entry_ids=[second["id"]])
             kept = client.post("/api/review/actions", json=keep)
             self.assertEqual(kept.status_code, 200, kept.text)
-        actual = entries(load(self.ledger))
+        actual = entries(load(self.view))
         self.assertEqual(actual, [{**first, "status": "confirmed"}, second, third])
-        self.assertEqual(
-            [i["id"] for i in snapshot(self.ledger)["items"]], [third["id"]]
-        )
-        audit = records(self.ledger)
+        self.assertEqual([i["id"] for i in snapshot(self.view)["items"]], [third["id"]])
+        audit = records(self.view)
         self.assertEqual(
             [r["action"] for r in audit], ["confirm-pending", "keep-pending"]
         )
-        message = self.jj("log", "-r", "@--", "--no-graph", "-T", "description")
+        message = (
+            json.loads((self.view / "ledger-format3.json").read_bytes())["tables"][
+                "changes"
+            ][-2]["message"]
+            if FORMAT3
+            else self.jj("log", "-r", "@--", "--no-graph", "-T", "description")
+        )
         self.assertIn(f"Edit {first['description']} via dashboard", message)
         self.assertIn('Changed: status: "pending" → "confirmed"', message)
         self.assertIn(f"Review: {body['request_id']}", message)
         self.assertIn("Added-by: user (correction)", message)
 
-    @format2_only("r7-review")
     def test_confirmation_checks_split_and_accepts_a_wallet_counter_account(self):
         row = self.seed()[0]
         entry_id = row["id"]
@@ -334,7 +335,6 @@ class ReviewTests(Fixture):
         self.assertEqual(updated["status"], "confirmed")
         self.assertEqual(updated["postings"][0]["account"], "Assets:Wallet")
 
-    @format2_only("r7-review")
     def test_confirm_preserves_ledger_notes_and_exports_only_additions(self):
         rows = self.seed()
         first, second, _ = rows
@@ -447,7 +447,6 @@ class ReviewTests(Fixture):
             )
         self.assertEqual(entries(load(self.ledger))[0], updated[0])
 
-    @format2_only("r7-review")
     def test_fully_refused_bulk_replay_does_not_act_after_entry_recovers(self):
         rows = self.seed()
         entry_id = rows[0]["id"]
@@ -469,7 +468,6 @@ class ReviewTests(Fixture):
         with self.assertRaises(ValueError):
             apply(self.settings, {**body, "action": "keep-pending"})
 
-    @format2_only("r7-review")
     def test_bulk_pending_verdicts_partial_refusal_and_replay(self):
         rows = self.seed()
         ids = [row["id"] for row in rows]
@@ -729,7 +727,6 @@ class ReviewTests(Fixture):
             self.assertEqual(after.status_code, 200)
             self.assertEqual(after.json()["decisions"][row["id"]]["status"], "followup")
 
-    @format2_only("r7-review")
     def test_review_cache_ages_out_doubts_and_reads_a_committed_decision(self):
         row = self.seed()[0]
         line = event(
@@ -945,13 +942,17 @@ class ReviewTests(Fixture):
                 ).status_code,
                 403,
             )
-            if not FORMAT3:
+            if FORMAT3:
+                # Format 3 has no working copy: unrelated root files never block a save.
                 (self.ledger / "unfinished").write_text("Human work")
+                saved = client.post("/api/review/actions", json=body)
+                self.assertEqual(saved.status_code, 200, saved.text)
+                self.assertEqual(len(records(self.view)), 1)
+                return
+            (self.ledger / "unfinished").write_text("Human work")
             response = client.post("/api/review/actions", json=body)
             self.assertEqual(response.status_code, 409, response.text)
-            self.assertIn(
-                NEEDS_WRITER if FORMAT3 else "uncommitted", response.json()["detail"]
-            )
+            self.assertIn("uncommitted", response.json()["detail"])
         self.assertEqual(records(self.view), [])
 
     def test_same_day_card_match_settles_only_for_a_unique_candidate(self):

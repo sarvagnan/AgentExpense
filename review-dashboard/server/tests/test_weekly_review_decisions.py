@@ -4,7 +4,7 @@ from copy import deepcopy
 import json
 from secrets import token_hex
 
-from support import Fixture, posting, rule, format2_only
+from support import FORMAT3, Fixture, posting, rule, format2_only
 
 import audit
 from adapters.base import Result
@@ -56,7 +56,7 @@ class WeeklyReviewDecisionTests(Fixture):
         self.assertEqual(result["status"], "committed", result)
         return {
             row["line_id"]: row
-            for row in audit.records(self.ledger)
+            for row in audit.records(self.view)
             if row["kind"] == "review"
         }
 
@@ -111,7 +111,7 @@ class WeeklyReviewDecisionTests(Fixture):
         self.assertEqual(findings[entry_id]["form"], entry_form)
         self.assertRegex(findings[entry_id]["id"], "^[0-9a-f]{32}$")
 
-    @format2_only("r7-review")
+    @format2_only("review-suggestion")
     def test_review_suggestion_stale_at_open_or_save(self):
         entry = test_review.ReviewTests.seed(self)[0]
         original = wire_entry(self.settings, entry)
@@ -168,11 +168,11 @@ class WeeklyReviewDecisionTests(Fixture):
             self.assertFalse(
                 any(
                     row.get("review_issue_id") == issue["id"]
-                    for row in audit.records(self.ledger)
+                    for row in audit.records(self.view)
                 )
             )
 
-    @format2_only("r7-review")
+    @format2_only("review-suggestion")
     def test_queue_suggestion_direct_correction_is_exact_and_version_checked(self):
         from replacements import entry_hash
         from store import entries, load
@@ -246,7 +246,7 @@ class WeeklyReviewDecisionTests(Fixture):
             )
             self.assertTrue(suggestion(stale_entry, remaining)[1]["outdated"])
         (record,) = [
-            row for row in audit.records(self.ledger) if row.get("operation_id") == op
+            row for row in audit.records(self.view) if row.get("operation_id") == op
         ]
         self.assertEqual(record["actor"], "user")
         self.assertEqual(record["review_issue_id"], accepted["review_issue_id"])
@@ -261,7 +261,7 @@ class WeeklyReviewDecisionTests(Fixture):
         self.assertIn("Changed: notes:", message)
         self.assertIn("Added-by: user (correction)", message)
 
-    @format2_only("r7-review")
+    @format2_only("review-suggestion")
     def test_review_owner_actions_close_only_on_verified_commit(self):
         from threading import Event
         from unittest.mock import patch
@@ -438,7 +438,7 @@ class WeeklyReviewDecisionTests(Fixture):
                     self.assertEqual(stale_version, before_edit["version"])
                     edited_head = self.head()
                     self.assertEqual(edited_head, edited.json()["commit_id"])
-                    edited_audit = audit.records(self.ledger)
+                    edited_audit = audit.records(self.view)
                     refused = client.post(
                         dispose,
                         json=dict(
@@ -452,7 +452,7 @@ class WeeklyReviewDecisionTests(Fixture):
                         refused.json()["detail"], "The rule changed; reload it"
                     )
                     self.assertEqual(self.head(), edited_head)
-                    self.assertEqual(audit.records(self.ledger), edited_audit)
+                    self.assertEqual(audit.records(self.view), edited_audit)
                 finally:
                     release.set()
 
@@ -483,7 +483,7 @@ class WeeklyReviewDecisionTests(Fixture):
                 }.isdisjoint(items)
             )
             self.assertIsNone(get_rule()["review"])
-        audit_by_id = {row["id"]: row for row in audit.records(self.ledger)}
+        audit_by_id = {row["id"]: row for row in audit.records(self.view)}
         self.assertFalse(
             audit_by_id[saved.json()["audit_id"]]["review_suggestion_edited"]
         )
@@ -498,7 +498,7 @@ class WeeklyReviewDecisionTests(Fixture):
         )
         self.assertNotIn(
             kept.json()["audit_id"],
-            {r["id"] for r in audit.unreviewed(audit.records(self.ledger))},
+            {r["id"] for r in audit.unreviewed(audit.records(self.view))},
         )
 
     def test_keep_recovers_unpublished_commit_and_lost_bookmark_reply(self):
@@ -550,7 +550,7 @@ class WeeklyReviewDecisionTests(Fixture):
             self.assertEqual(
                 [
                     r["id"]
-                    for r in audit.records(self.ledger)
+                    for r in audit.records(self.view)
                     if r.get("operation_id") == operation
                 ],
                 [replay["audit_id"]],
@@ -638,7 +638,6 @@ class WeeklyReviewDecisionTests(Fixture):
         self.assertFalse(owner_transaction(self.settings).journal.exists())
         self.assertTrue(path.read_bytes().startswith(original))
 
-    @format2_only("r7-review")
     def test_review_attributes_a_missing_actor_once(self):
         from audit_changes import identity
         from store import read_json
@@ -679,12 +678,19 @@ class WeeklyReviewDecisionTests(Fixture):
             self.assertEqual(items(), [])
             changes = [
                 row
-                for row in audit.unreviewed(audit.records(self.ledger))
+                for row in audit.unreviewed(audit.records(self.view))
                 if row["kind"] == "change"
             ]
+            if FORMAT3:
+                from format3_review import revision_info
+
+                for row in changes:
+                    row["commit"] = revision_info(self.ledger, row["id"])["commit"]
             self.assertEqual(
                 [(row["commit"], row["actor"]) for row in changes], [(commit, "agent")]
             )
+            if FORMAT3:
+                return  # Moving the audit boundary is a root (format 2) change.
 
             manifest["auditStart"]["after"] = "b" * 40
             dump(manifest_path, manifest)
