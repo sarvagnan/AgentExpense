@@ -180,7 +180,7 @@ export function DraftDetail({
   onAction: () => Promise<void>;
   onClose?: () => Promise<void>;
   initialEditing?: boolean;
-  onDiscard?: (id: string, claimToken?: string) => Promise<void>;
+  onDiscard?: typeof api.discard;
   blocked?: boolean;
   online?: boolean | null;
   progressPoll?: readonly Draft[];
@@ -288,9 +288,9 @@ export function DraftDetail({
     setError("");
     try {
       await pending.current;
-      await fn();
+      const result = await fn();
       await onAction();
-      announce(message);
+      if (fn !== discardCurrent || result !== false) announce(message);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -323,8 +323,8 @@ export function DraftDetail({
       setPreparingDiscard(false);
       return onDiscard ? onDiscard(d.id, token) : api.discard(d.id, token);
     };
-    if (d.correction) await discardEdit(d, { discard: send });
-    else await send();
+    const result = d.correction ? await discardEdit(d, { discard: send }) : await send();
+    if (result?.trashed === false) return false;
     answer.clear(true);
   }
   const discardNotice = preparingDiscard ? "Accepted. Keeping your edits…" : undefined;
@@ -1475,8 +1475,9 @@ export default function Drafts({ live }: { live: LiveDrafts }) {
                   await live.refresh();
                 }}
                 onDiscard={async (id, token) => {
-                  await live.discard(id, token);
-                  release();
+                  const result = await live.discard(id, token);
+                  if (result?.trashed !== false) release();
+                  return result;
                 }}
                 blocked={agentBlocked(live.agent)}
               />

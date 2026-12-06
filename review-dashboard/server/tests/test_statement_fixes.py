@@ -13,15 +13,16 @@ from statements import Statements
 
 
 class StatementFixTests(Fixture):
-    def session(self):
+    def session(self, sessions=None):
         writer = PdfWriter()
         writer.add_blank_page(width=100, height=100)
         output = io.BytesIO()
         writer.write(output)
-        sessions = Statements(self.settings)
-        s = sessions.create(output.getvalue(), "fixture.pdf")
-        s.update(state="review", plan={"items": []}, fingerprint="stale")
-        sessions.put(s)
+        sessions = sessions if sessions is not None else Statements(self.settings)
+        with sessions.mutex:
+            s = sessions.create(output.getvalue(), "fixture.pdf")
+            s.update(state="review", plan={"items": []}, fingerprint="stale")
+            sessions.put(s)
         return sessions, s
 
     @format2_only("r6-statements")
@@ -34,8 +35,8 @@ class StatementFixTests(Fixture):
                 self.client() as client,
                 ThreadPoolExecutor(1) as pool,
             ):
-                _, session = self.session()
                 statements = client.app.state.statements
+                _, session = self.session(statements)
                 entered, release = threading.Event(), threading.Event()
 
                 def read(
@@ -84,7 +85,6 @@ class StatementFixTests(Fixture):
                         self.assertEqual(cancelling.result(timeout=5).status_code, 204)
                     self.assertEqual(reading.call_count, 1)
 
-    @format2_only("r4-retention")
     def test_discard_uses_shared_trash_and_restores_as_saved_with_pdf(self):
         sessions, s = self.session()
         with self.client() as client:
@@ -121,7 +121,7 @@ class StatementFixTests(Fixture):
                 client.get("/api/statements/" + s["id"]).json()["state"], "applied"
             )
 
-    @format2_only("r4-retention")
+    @format2_only("r6-statements")
     def test_read_cancel_cannot_resurrect_and_restore_restarts_reader(self):
         sessions, s = self.session()
         s["state"] = "reading"

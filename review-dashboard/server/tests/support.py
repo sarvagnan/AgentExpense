@@ -50,7 +50,6 @@ FORMAT2_ONLY = {
     "migration": "format markers, migrations or upgrades of a format 2 ledger",
     "parity": "compares format 2 writers on format 2 copies (format 3 writer parity is in core/tests)",
     "ledger-fix": "requires a ledger-check fix, which format 3 still gates",
-    "r4-retention": "requires a retention mutation or time-limit cleanup (R4)",
     "r5-rules": "requires a rules or bills mutation (R5)",
     "r6-statements": "requires statement intake or Apply (R6)",
     "r7-review": "requires an action, decision or agent turn in review (R7)",

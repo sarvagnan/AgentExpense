@@ -740,7 +740,7 @@ export default function HandFinish({
     setError("");
     try {
       await chain.current;
-      await discardEdit(draft, {
+      const result = await discardEdit(draft, {
         current:
           token.current && latest.current
             ? { token: token.current, form: latest.current, sources, reason }
@@ -749,6 +749,11 @@ export default function HandFinish({
           saved.current = true;
         },
       });
+      if (result?.trashed === false) {
+        discarding.current = false;
+        if (active.current) setBusy(false);
+        return;
+      }
       if (active.current) await onDone();
     } catch (e) {
       discarding.current = false;

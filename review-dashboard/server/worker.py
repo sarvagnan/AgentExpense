@@ -366,8 +366,18 @@ class Worker:
             try:
                 from format3_server import initialize
 
-                initialize(self.settings.ledger, self.drafts, retain_handle=True)
+                retention = getattr(self, "retention", None)
+                initialize(
+                    self.settings.ledger,
+                    self.drafts,
+                    retention=retention,
+                    retain_handle=True,
+                )
                 self.recover_queue()
+                if retention:
+                    # Lifespan starts data publication after sqlite_ready, so this sweep owns the lock first.
+                    self.sweep_retention()
+                    retention.next_sweep = time.monotonic() + 30
             except BaseException as exc:
                 self.sqlite_error = exc
                 return
@@ -387,7 +397,7 @@ class Worker:
                 next_maintenance = self.clock() + 30
                 if not self.active_sqlite:
                     self.cleanup_saved_journals()
-                    self.sweep_retention()
+                self.sweep_retention()
                 from data_refresh import get as data_job
 
                 data = data_job(self.settings.ledger)

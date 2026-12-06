@@ -4,8 +4,8 @@ Records a format 2 save baseline to compare one application tree with another.
 
 Runs `bench_save`'s representative saves (Add, Hand add, Edit, Delete, Restore, bill,
 statement Apply, review, rename), Usual, receipt Continue, corrected amounts, accounts
-and evidence, receipt choices, Cancel edit, draft outcomes and
-time limits on a generated ledger in /tmp. It
+and evidence, receipt choices, Cancel edit, draft outcomes, Queue and Trash
+retention, and time limits on a generated ledger in /tmp. It
 also runs first-run and settings saves on a fresh ledger. Both use the real server
 from the tree given by --app and fictional data only. The driver writes
 normalized commit messages, audit lines, store documents, save timing phase names, evidence bytes,
@@ -70,6 +70,7 @@ def main(argv=None):
     root = Path(tempfile.mkdtemp(prefix="agentexpense-baseline-", dir="/tmp"))
     os.environ["BENCH_SKIP_BILL"] = "0"
     bench = Bench(root, args.entries, 1, None)
+    trash_evidence = {}
     original_run = bench.run
 
     def run_and_limit():
@@ -79,13 +80,14 @@ def main(argv=None):
         def start(stack):
             original_start(stack)
             stack.callback(time_limits)
-            stack.callback(add_saves, bench)
+            stack.callback(add_saves, bench, trash_evidence)
 
         bench.start = start
         original_run()
 
     def time_limits():
-        values = dict(delete_days=30, trash_days=30, saved_hours=168)
+        old = aged_draft(bench, "Fictional limits draft", hours=13)
+        values = dict(delete_days=30, trash_days=30, saved_hours=12)
         preview = bench.ok(
             bench.client.post("/api/settings/retention-preview", json=values)
         )
@@ -97,14 +99,15 @@ def main(argv=None):
             client_time="2026-11-07T10:00:00+05:30",
             client_zone="Asia/Kolkata",
         )
-        if preview.get("confirmation_token"):
-            body["confirmation_token"] = preview["confirmation_token"]
+        assert [item["id"] for item in preview["move_to_trash"]] == [old]
+        body["confirmation_token"] = preview["confirmation_token"]
         bench.ok(
             bench.client.post(
                 f"/api/retention/operations/{secrets.token_hex(16)}", json=body
             )
         )
-        bench.take_line({"retention-settings"}, since)
+        bench.record("time-limits", 0, {"retention-settings"}, since)
+        assert bench.drafts.get(old, include_discarded=True)["trashed_at"]
 
     bench.run = run_and_limit
     start_change = None
@@ -122,12 +125,16 @@ def main(argv=None):
     bench.run()
 
     capture(bench, start_change, args.out)
+    for relative, data in trash_evidence.items():
+        target = args.out / "trash-evidence" / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
     setup_saves(app, bench, args.out / "setup")
     subprocess.run(["rm", "-rf", str(root)], check=True)
     print(f"Format 2 saves recorded in {args.out}")
 
 
-def add_saves(bench):
+def add_saves(bench, trash_evidence):
     from bench_save import answer
     from rules_service import digest, typing_stamp
     from support import png
@@ -182,6 +189,7 @@ def add_saves(bench):
         raise RuntimeError(f"Continue ended {saved['state']}: {saved.get('error')}")
     bench.record("continue", 0, {"add"}, since)
     edit_saves(bench, saved)
+    saved_entry = saved["result"]["entry_id"]
 
     proposal.update(
         status="not_expense",
@@ -219,6 +227,93 @@ def add_saves(bench):
             raise RuntimeError("Discarded outcome was not recorded")
     if not bench.data_refresh.wait_idle(bench.timeout):
         raise RuntimeError("Outcome publication did not finish")
+    retention_saves(bench, saved_entry, trash_evidence)
+
+
+def aged_draft(bench, label, *, hours):
+    identity = bench.ok(bench.client.post("/api/drafts", json={"text": label}), 201)[
+        "id"
+    ]
+    age_draft(bench, identity, hours)
+    return identity
+
+
+def age_draft(bench, identity, hours):
+    with bench.drafts.mutex:
+        old = bench.drafts.get(identity)
+        old["updated_at"] = (
+            datetime.now(timezone.utc) - timedelta(hours=hours)
+        ).isoformat()
+        bench.drafts.put(old)
+
+
+def retention_saves(bench, entry_id, trash_evidence):
+    from commit import commit
+    from ledger_lock import ledger_lock
+    from store import dump
+
+    # Give the newly added entry one existing shared source as well as its uploads.
+    shared = next(
+        e["evidence"][0]
+        for e in bench.actual()
+        if e["id"] != entry_id and e["evidence"]
+    )
+    with ledger_lock(bench.ledger) as fd:
+        for path, rows in bench.documents().items():
+            if path.parent.name == "expenses":
+                entry = next((e for e in rows if e["id"] == entry_id), None)
+                if entry:
+                    entry["evidence"].append(shared)
+                    dump(path, rows)
+                    break
+        commit(bench.ledger, "Seed fictional shared evidence", lock_fd=fd, actor="user")
+
+    def operate(action, **fields):
+        since = len(bench.lines)
+        result = bench.ok(
+            bench.client.post(
+                f"/api/retention/operations/{secrets.token_hex(16)}",
+                json=dict(action=action, **fields),
+            )
+        )
+        bench.record(action, 0, {"retention-" + action}, since)
+        return result
+
+    def delete():
+        status = bench.ok(bench.client.get(f"/api/entries/{entry_id}/retention"))
+        assert status["offered"] and status["files"] and status["kept"]
+        return operate("delete", entry_id=entry_id, version=status["version"])[
+            "item_id"
+        ]
+
+    deleted = delete()
+    trash_evidence.update(
+        (path.name, path.read_bytes())
+        for path in (bench.ledger / "data/trash-files" / deleted).iterdir()
+    )
+    assert trash_evidence
+    bench.restore(entry_id)
+    operate("remove", items=[delete()])
+
+    identity = aged_draft(bench, "Fictional expired saved words", hours=25)
+    operate("queue-discard", item_id=identity)
+    operate("queue-restore", item_id=identity)
+    age_draft(bench, identity, hours=25)
+    since = len(bench.lines)
+    worker = bench.client.app.state.worker
+    worker.call(
+        lambda: worker.retention.sweep(
+            force=True,
+            approved=dict(
+                move_to_trash=worker.retention.expired_saved(
+                    24, datetime.now(timezone.utc)
+                ),
+            ),
+        ),
+        kind="retention-sweep",
+    )
+    bench.record("sweep", 0, {"retention-sweep"}, since)
+    assert bench.drafts.get(identity, include_discarded=True)["trashed_at"]
 
 
 def edit_saves(bench, saved):

@@ -485,12 +485,17 @@ function detailHarness(items = [], options = {}) {
       jsxs: (type, props) => ({ type, props }),
     },
     "../data": { dashboard: { meta: { ledger: { id: "fixture" }, accounts: {} } } },
-    "../ui": { Dialog: "dialog", Icon: "icon", formatTimestamp: (x) => x },
+    "../ui": {
+      Dialog: "dialog",
+      Icon: "icon",
+      formatTimestamp: (x) => x,
+      announce: options.announce,
+    },
     "../date-time": { formatTimestamp: (x) => x },
-    "./api": { api, ApiError: options.ApiError || Error },
+    "./api": { api: options.api || api, ApiError: options.ApiError || Error },
     "./answers": { useAnswer: () => ({ flush: async () => {}, clear() {} }) },
     "./write-completion": { useCommittedError: () => ["", () => {}] },
-    "./direct-writes": {
+    "./direct-writes": options.direct || {
       writeSnapshot: () => writes,
       subscribeWrites: (fn) => {
         listeners.add(fn);
@@ -531,7 +536,7 @@ function detailHarness(items = [], options = {}) {
     ...options.draft,
   };
   const h = hookHarness("../app/live/drafts.tsx", deps);
-  h.render((m) => m.DraftDetail({ draft, onAction: async () => {}, onDiscard: async () => {} }));
+  h.render((m) => m.DraftDetail({ draft, onAction: async () => {} }));
   return {
     h,
     draft,
@@ -544,6 +549,78 @@ function detailHarness(items = [], options = {}) {
       listeners.forEach((fn) => fn());
     },
   };
+}
+for (const trashed of [true, false]) {
+  test(`Queue Discard during Retry uses a fresh ID and ${trashed ? "reports the move to Trash" : "keeps the item visible without a Trash notice"}`, async () => {
+    const write = hookHarness(
+      "../app/live/direct-writes.ts",
+      {},
+      {
+        Error,
+        location: { pathname: "/expenses/queue/", search: "" },
+      },
+    );
+    const direct = write.exports;
+    const replay = deferred(),
+      operations = [],
+      notices = [];
+    const transport = hookHarness(
+      "../app/live/api.ts",
+      {
+        "./direct-writes": direct,
+        "../date-time": { clientTime: () => ({}) },
+      },
+      {
+        Error,
+        fetch: async (_url, init) => {
+          if (init.method !== "DELETE") return Response.json({});
+          operations.push(new Headers(init.headers).get("X-Retention-Operation"));
+          if (operations.length === 1) throw Error("Lost reply");
+          if (operations.length === 2) return replay.promise;
+          return trashed ? new Response(null, { status: 204 }) : Response.json({ trashed: false });
+        },
+      },
+    );
+    const api = transport.exports.api;
+    const g = detailHarness([], {
+      api,
+      direct,
+      announce: (message) => notices.push(message),
+      draft: { correction: undefined, ledger_fix: undefined, hand_form: undefined },
+    });
+    try {
+      await assert.rejects(api.discard(g.draft.id), /Lost reply/);
+      const retry = direct.retryWrite(direct.writeSnapshot()[0].id);
+      await g.h.settle();
+      assert.ok(operations[0]);
+      assert.deepEqual(operations, [operations[0], operations[0]]);
+      assert.equal(g.button("Discard").props.disabled, false);
+      g.button("Discard").props.onClick();
+      await g.h.settle();
+      assert.deepEqual(notices, []);
+      replay.resolve(Response.json({ trashed: false }));
+      await retry;
+      await g.h.settle();
+      assert.deepEqual(
+        {
+          requests: operations.length,
+          fresh: Boolean(operations[2] && operations[2] !== operations[0]),
+          notices,
+          removed: transport.exports.isRemoved(g.draft.id),
+        },
+        {
+          requests: 3,
+          fresh: true,
+          notices: trashed ? ["Item moved to Trash."] : [],
+          removed: trashed,
+        },
+      );
+    } finally {
+      g.h.close();
+      transport.close();
+      write.close();
+    }
+  });
 }
 test("Retry shows password fields as soon as a stale Queue detail is refused", async () => {
   class Refusal extends Error {

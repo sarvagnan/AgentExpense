@@ -819,7 +819,7 @@ class AddIntake(Fixture):
             )
             self.assertEqual(self.calls(), [])
 
-    @format2_only("r4-retention")
+    @format2_only("r6-statements")
     def test_unlocks_are_private_and_removed_when_dispatch_or_attachment_is_abandoned(
         self,
     ):

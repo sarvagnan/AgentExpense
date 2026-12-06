@@ -290,6 +290,9 @@ FORMAT3_DRAFT_ROUTE = re.compile(
 FORMAT3_EDIT_ROUTE = re.compile(
     r"/api/entries/[a-f0-9]{16}/(?:correction-form|corrections/[a-f0-9]{32})"
 )
+QUEUE_RETENTION_ROUTE = re.compile(
+    r"/api/(?:drafts|statements)/[a-f0-9]{32}(/restore)?"
+)
 FORMAT3_READS = frozenset(
     {
         "/api/data-refresh",
@@ -298,14 +301,6 @@ FORMAT3_READS = frozenset(
         "/api/add/interpret",
     }
 )
-RETENTION_ACTIONS = {
-    "settings": "time-limits",
-    "delete": "delete",
-    "restore": "restore",
-    "remove": "remove",
-    "queue-discard": "queue-discard",
-    "queue-restore": "queue-restore",
-}
 
 
 def accepts_gzip(headers):
@@ -375,7 +370,7 @@ def create_app(
     drafts = Drafts(settings.ledger, clock=agent_clock)
     worker = Worker(settings, drafts)
     worker.active_sqlite = active_sqlite
-    from retention_service import Retention
+    from retention_service import RETENTION_ACTIONS, Retention
 
     retention = Retention(settings, drafts, agent_clock)
     worker.retention = retention
@@ -602,7 +597,7 @@ def create_app(
         elif active_sqlite:
             from format3_server import initialize
 
-            initialize(settings.ledger, drafts)
+            initialize(settings.ledger, drafts, retention=retention)
         elif not start_worker:
             recover_pending(settings, drafts)
         drafts.purge()
@@ -869,7 +864,12 @@ def create_app(
             action = FORMAT3_ROUTES.get(endpoint)
             if FORMAT3_EDIT_ROUTE.fullmatch(endpoint):
                 action = "edit"
-            if draft_route := FORMAT3_DRAFT_ROUTE.fullmatch(endpoint):
+            queue_route = QUEUE_RETENTION_ROUTE.fullmatch(endpoint)
+            if queue_route and request.method == (
+                "POST" if queue_route[1] else "DELETE"
+            ):
+                action = "queue-restore" if queue_route[1] else "queue-discard"
+            elif draft_route := FORMAT3_DRAFT_ROUTE.fullmatch(endpoint):
                 identity, suffix = draft_route.groups()
                 if suffix or request.method == "PATCH":
                     action = (
@@ -947,6 +947,8 @@ def create_app(
             raise HTTPException(404, "Unknown item")
 
     def require(draft, *states):
+        if active_sqlite and draft.get("discard_requested"):
+            raise HTTPException(409, "This item is waiting to move to Trash")
         if draft.get("intake_complete"):
             raise HTTPException(409, "This submission is already in Queue")
         if draft.get("claim"):
@@ -2593,7 +2595,9 @@ def create_app(
                     409,
                     "This item is saving a bill; retry the bill or discard the item",
                 )
-            if draft.get("correction_save"):
+            if draft.get("correction_save") or (
+                active_sqlite and draft.get("discard_requested")
+            ):
                 raise HTTPException(
                     409,
                     "Save is in progress; check its result before editing or discarding this item",
@@ -3006,11 +3010,14 @@ def create_app(
                 )
             )
         runtime = (drafts.all(include_discarded=True), statements.all())
-        return snapshot_reply(
-            request,
-            retention.listing(documents=documents, settings=values, runtime=runtime),
-            conditional=False,
+        result = retention.listing(
+            documents=documents, settings=values, runtime=runtime
         )
+        if active_sqlite:
+            for item in result["items"]:
+                if item["kind"] != "entry":
+                    item["version"] = item["removed_at"]
+        return snapshot_reply(request, result, conditional=False)
 
     @app.get("/api/settings/retention")
     def retention_settings():
@@ -3044,10 +3051,12 @@ def create_app(
         except ValueError as exc:
             raise HTTPException(422, str(exc))
 
-    def prepare_discard(identity, claim_token=None):
+    def prepare_discard(identity, claim_token=None, operation=True):
         with drafts.mutex:
             draft = get(identity, release_expired_claim=False)
             if draft.get("discard_requested"):
+                if active_sqlite and draft["discard_requested"] == operation:
+                    return
                 raise HTTPException(
                     409, "This item is already waiting to move to Trash"
                 )
@@ -3078,23 +3087,54 @@ def create_app(
                         "Another editor holds this item; finish or leave that editor before discarding it",
                     ) from exc
             # Keep ownership until the checked operation moves the item to Trash.
-            draft["discard_requested"] = True
+            draft["discard_requested"] = operation
             drafts.put(draft)
 
-    def clear_discard_request(identity):
+    def clear_discard_request(identity, operation=True):
         with drafts.mutex:
             try:
                 latest = drafts.get(
                     identity, include_discarded=True, release_expired_claim=False
                 )
-                if latest.pop("discard_requested", None):
+                if latest.get("discard_requested") == operation:
+                    latest.pop("discard_requested")
                     drafts.put(latest)
             except FileNotFoundError:
                 pass
 
+    def queue_operation_id(request):
+        operation = (
+            request.headers.get("x-retention-operation", "") if active_sqlite else ""
+        )
+        return (
+            operation
+            if re.fullmatch("[a-f0-9]{32}", operation)
+            else secrets.token_hex(16)
+        )
+
+    def has_retention_receipt(operation):
+        if not active_sqlite:
+            return False
+        from ledger_writer import store
+
+        return bool(store(settings.ledger).receipts(operation))
+
+    def discard_reply(owner, identity, result):
+        if active_sqlite and result.get("replayed"):
+            try:
+                options = {"release_expired_claim": False} if owner is drafts else {}
+                if not owner.get(identity, include_discarded=True, **options).get(
+                    "trashed_at"
+                ):
+                    return JSONResponse({"trashed": False})
+            except FileNotFoundError:
+                pass  # Permanent removal also keeps the item out of Queue.
+
     @app.post("/api/retention/operations/{operation_id}")
     def retention_operation(operation_id: str, body: dict = Body(...)):
         prepared = None
+        marker = operation_id if active_sqlite else True
+        result = None
         try:
             if active_sqlite:
                 action = body.get("action")
@@ -3105,11 +3145,11 @@ def create_app(
                     raise ValueError(
                         "This retention operation needs a format 3 writer."
                     )
-                return worker.call(
-                    lambda: retention.limits_format3(operation_id, body),
-                    kind="retention-settings",
-                )
-            if body.get("action") == "queue-discard":
+            if (
+                body.get("action") == "queue-discard"
+                and isinstance(body.get("item_id"), str)
+                and not has_retention_receipt(operation_id)
+            ):
                 with drafts.mutex:
                     try:
                         current = drafts.get(
@@ -3120,12 +3160,22 @@ def create_app(
                     except FileNotFoundError:
                         current = None
                     if current and not current.get("trashed_at"):
-                        prepare_discard(current["id"])
+                        prepare_discard(current["id"], operation=marker)
                         prepared = current["id"]
-            if body.get("action") == "delete":
+            if body.get("action") == "delete" and (
+                not active_sqlite
+                or (
+                    isinstance(body.get("entry_id"), str)
+                    and body["entry_id"] in worker.receipt_cancellations
+                )
+            ):
                 try:
-                    status = retention.eligibility(body.get("entry_id"))
-                except ValueError:
+                    status = (
+                        entry_retention(str(body.get("entry_id")))
+                        if active_sqlite
+                        else retention.eligibility(body.get("entry_id"))
+                    )
+                except (ValueError, HTTPException):
                     status = None  # A committed retry replays below.
                 if (
                     status
@@ -3142,38 +3192,53 @@ def create_app(
         except ValueError as exc:
             raise HTTPException(409, str(exc))
         finally:
-            if prepared:
-                clear_discard_request(prepared)
+            if prepared and (not active_sqlite or result is None):
+                clear_discard_request(prepared, marker)
 
     @app.delete("/api/drafts/{identity}", status_code=204)
-    def discard(identity: str, body: dict | None = None):
+    def discard(identity: str, request: Request, body: dict | None = None):
         # Durable Trash keeps GET safe for an already in-flight poll. All writers
         # still require an active item, so a late autosave cannot resurrect it.
-        prepare_discard(identity, (body or {}).get("claim_token"))
+        operation = queue_operation_id(request)
+        marker = operation if active_sqlite else True
+        claim = (body or {}).get("claim_token")
+        prepared = False
+        result = None
         try:
-            worker.call(
+            if not has_retention_receipt(operation):
+                prepare_discard(identity, claim, marker)
+                prepared = True
+            result = worker.call(
                 lambda: retention.operate(
-                    secrets.token_hex(16),
+                    operation,
                     dict(action="queue-discard", item_id=identity),
                     claim_token=(body or {}).get("claim_token", ""),
                 ),
                 kind="retention-queue-discard",
             )
+            return discard_reply(drafts, identity, result)
         except ValueError as exc:
             raise HTTPException(409, str(exc))
         finally:
-            clear_discard_request(identity)
+            if prepared and (not active_sqlite or result is None):
+                clear_discard_request(identity, marker)
 
     @app.post("/api/drafts/{identity}/restore")
-    def restore(identity: str):
+    def restore(identity: str, request: Request):
+        operation = queue_operation_id(request)
         try:
-            worker.call(
+            result = worker.call(
                 lambda: retention.operate(
-                    secrets.token_hex(16),
+                    operation,
                     dict(action="queue-restore", item_id=identity),
                 ),
                 kind="retention-queue-restore",
             )
+            if active_sqlite:
+                try:
+                    return public(drafts.get(identity, include_discarded=True))
+                except FileNotFoundError:
+                    return result
             return public(get(identity))
         except ValueError as exc:
             raise HTTPException(409, str(exc))
@@ -3409,29 +3474,35 @@ def create_app(
             raise HTTPException(409, str(exc))
 
     @app.delete("/api/statements/{identity}", status_code=204)
-    def discard_statement(identity: str):
-        with statements.mutex:
-            saved = statement_get(identity)
-            if saved.get("apply_started") or saved["state"] == "applying":
-                raise HTTPException(409, "The checked apply has started")
-            if identity in statements.discard_pending:
-                raise HTTPException(
-                    409, "This statement is already waiting to move to Trash"
-                )
-            statements.discard_pending.add(identity)
+    def discard_statement(identity: str, request: Request):
+        operation = queue_operation_id(request)
+        prepared = False
         try:
-            worker.call(
+            if not has_retention_receipt(operation):
+                with statements.mutex:
+                    saved = statement_get(identity)
+                    if saved.get("apply_started") or saved["state"] == "applying":
+                        raise HTTPException(409, "The checked apply has started")
+                    if identity in statements.discard_pending:
+                        raise HTTPException(
+                            409, "This statement is already waiting to move to Trash"
+                        )
+                    statements.discard_pending.add(identity)
+                    prepared = True
+            result = worker.call(
                 lambda: retention.operate(
-                    secrets.token_hex(16),
+                    operation,
                     dict(action="queue-discard", item_id=identity),
                 ),
                 kind="retention-queue-discard",
             )
+            return discard_reply(statements, identity, result)
         except ValueError as exc:
             raise HTTPException(409, str(exc))
         finally:
-            with statements.mutex:
-                statements.discard_pending.discard(identity)
+            if prepared:
+                with statements.mutex:
+                    statements.discard_pending.discard(identity)
             worker.wake.set()
 
     @app.post("/api/statements/{identity}/keep")
@@ -3463,20 +3534,25 @@ def create_app(
             return s
 
     @app.post("/api/statements/{identity}/restore")
-    def restore_statement(identity: str):
-        statement_get(identity, include_discarded=True)
+    def restore_statement(identity: str, request: Request):
+        operation = queue_operation_id(request)
+        if not active_sqlite:
+            statement_get(identity, include_discarded=True)
+        result = None
         try:
-            worker.call(
+            result = worker.call(
                 lambda: retention.operate(
-                    secrets.token_hex(16),
+                    operation,
                     dict(action="queue-restore", item_id=identity),
                 ),
                 kind="retention-queue-restore",
             )
-            s = statements.get(identity)
+            s = statements.get(identity, include_discarded=active_sqlite)
         except ValueError as exc:
             raise HTTPException(409, str(exc))
         except FileNotFoundError:
+            if active_sqlite:
+                return result
             raise HTTPException(404, "The recovery time has ended.")
         worker.wake.set()
         return s

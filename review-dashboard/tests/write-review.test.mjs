@@ -279,6 +279,37 @@ test("Discard stays visible until committed, including a held DELETE; retry uses
   assert.deepEqual(changed, ["removed", "restored"]);
   h.close();
 });
+for (const fresh of [false, true]) {
+  test(`After a lost discard reply and Restore, ${fresh ? "a fresh click has a new key" : "Retry keeps the draft visible"}`, async () => {
+    const direct = writes().api;
+    const operations = [];
+    const h = hookHarness(
+      "../app/live/api.ts",
+      { "./direct-writes": direct, "../date-time": { clientTime: () => ({}) } },
+      {
+        Error,
+        Date,
+        fetch: async (_url, init) => {
+          if (init.method !== "DELETE") return Response.json({});
+          const operation = new Headers(init.headers).get("X-Retention-Operation");
+          operations.push(operation);
+          if (operations.length % 2) throw Error("Lost reply");
+          return operation === operations.at(-2)
+            ? Response.json({ trashed: false })
+            : new Response(null, { status: 204 });
+        },
+      },
+    );
+    const id = fresh ? "fresh-click" : "explicit-retry";
+    await assert.rejects(h.exports.api.discard(id), /Lost reply/);
+    if (fresh) await h.exports.api.discard(id);
+    else await direct.retryWrite(direct.writeSnapshot().at(-1).id);
+    assert.ok(operations.at(-1));
+    assert.equal(operations.at(-1) !== operations.at(-2), fresh);
+    assert.equal(h.exports.isRemoved(id), fresh);
+    h.close();
+  });
+}
 test("Recovery keeps a refusal reason and never offers an expired request as a fresh retry", async () => {
   const stored = new Map(),
     ledger = "fictional",

@@ -348,9 +348,14 @@ export async function request<T>(
   timeout = REQUEST_TIMEOUT_MS,
 ): Promise<T> {
   if (departing) throw new DOMException("Request cancelled", "AbortError");
-  return enqueueWrite(path, options, (retry = false, accepted, waiting) =>
-    resumeWrite<T>(path, options, timeout, retry, accepted, waiting),
-  );
+  return enqueueWrite(path, options, (retry = false, accepted, waiting, id) => {
+    if (id && /^(drafts|statements)\/[^/]+(\/restore)?$/.test(path)) {
+      const headers = new Headers(options.headers);
+      headers.set("X-Retention-Operation", id.replaceAll("-", ""));
+      options = { ...options, headers };
+    }
+    return resumeWrite<T>(path, options, timeout, retry, accepted, waiting);
+  });
 }
 // Large writes may send more data and need verified saves to finish.
 export async function resumeWrite<T>(
@@ -498,14 +503,19 @@ export async function resumeWrite<T>(
 /** All successful paths, including shelf retry and reload recovery, publish the
  * same tombstones and notifications before the job is acknowledged. */
 function completeWrite(path: string, options: RequestInit, result: unknown) {
-  const value = result as { refused?: boolean } | undefined;
+  const value = result as { refused?: boolean; trashed?: boolean } | undefined;
   if (value?.refused) return;
   const method = (options.method || "GET").toUpperCase();
   if (["GET", "HEAD"].includes(method)) return;
   const queue = path.match(/^(drafts|statements)\/([^/]+)(\/restore)?$/);
   if (queue && method === "DELETE") {
-    rememberRemoved({ id: queue[2] });
-    window.dispatchEvent(new Event("item-removed"));
+    if (value?.trashed === false) {
+      forgetRemoved(queue[2]);
+      window.dispatchEvent(new Event("item-restored"));
+    } else {
+      rememberRemoved({ id: queue[2] });
+      window.dispatchEvent(new Event("item-removed"));
+    }
   }
   if (queue && queue[3] && method === "POST") {
     forgetRemoved(queue[2]);
@@ -838,7 +848,10 @@ export const api = {
   cancelUpload: (id: string, token: string) =>
     request<Draft>(`drafts/${id}/uploads/${token}`, json("DELETE")),
   discard: (id: string, claim_token?: string) =>
-    request<void>(`drafts/${id}`, json("DELETE", claim_token ? { claim_token } : undefined)),
+    request<{ trashed: false } | undefined>(
+      `drafts/${id}`,
+      json("DELETE", claim_token ? { claim_token } : undefined),
+    ),
   remove: (id: string, file: string, claimToken?: string) =>
     request<Draft>(
       `drafts/${id}/files/${file}${claimToken ? "?claim_token=" + encodeURIComponent(claimToken) : ""}`,

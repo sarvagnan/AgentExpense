@@ -99,7 +99,7 @@ export async function discardEdit(
   draft: Draft,
   options: {
     current?: { token: string; form: Proposal; sources: string[]; reason: string };
-    discard?: (token?: string) => Promise<unknown>;
+    discard?: (token?: string) => ReturnType<typeof api.discard>;
     released?: () => void;
   } = {},
 ) {
@@ -122,7 +122,10 @@ export async function discardEdit(
   if (current) {
     await api.handForm(draft.id, current.token, current.form, current.sources, current.reason);
   }
-  await (options.discard ? options.discard(current?.token) : api.discard(draft.id, current?.token));
+  const result = await (options.discard
+    ? options.discard(current?.token)
+    : api.discard(draft.id, current?.token));
+  if (result?.trashed === false) return result;
   options.released?.();
   if (!current || sessionStorage.getItem(key) === current.token) {
     clearEditRecovery(draft.id, snapshot);

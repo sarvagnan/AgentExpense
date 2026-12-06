@@ -9,6 +9,7 @@ import secrets
 import shutil
 import subprocess
 from threading import Event, Thread
+import unittest
 from unittest.mock import patch
 
 from support import (
@@ -78,28 +79,43 @@ class RetentionTests(Fixture):
             version=entry_hash(e),
             reason="Duplicate thought\nkept trace",
         )
-        out = self.service.operate(op, body)
-        self.assertEqual(entries(load(self.ledger)), [])
-        self.assertFalse((self.ledger / e["evidence"][0]).exists())
-        self.assertTrue(self.service.operate(op, body)["replayed"])
-        self.assertEqual(self.service.listing()["items"][0]["id"], out["item_id"])
-        result = self.op("restore", item_id=out["item_id"])
-        self.assertEqual(entries(load(self.ledger)), [before])
-        self.assertEqual((self.ledger / e["evidence"][0]).read_bytes(), file)
-        self.assertEqual(expense_path.read_bytes(), expense_bytes)
-        self.assertIn(
-            "Files restored: " + e["evidence"][0],
-            self.jj("log", "-r", "@-", "--no-graph", "-T", "description"),
-        )
-        self.assertTrue(clean(self.ledger))
-        self.assertEqual(
-            [
-                r["retention_action"]
-                for r in records(self.ledger)
-                if r["kind"] == "retention"
-            ],
-            ["deleted", "restored"],
-        )
+        with self.client(worker=False) as client:
+            path = "/api/retention/operations/" + op
+            status = client.get(f"/api/entries/{e['id']}/retention").json()
+            self.assertTrue(status["offered"], status)
+            self.assertEqual(status["files"], e["evidence"])
+            stale = client.post(path, json={**body, "version": "stale"})
+            self.assertEqual(stale.status_code, 409, stale.text)
+            response = client.post(path, json=body)
+            self.assertEqual(response.status_code, 200, response.text)
+            out = response.json()
+            self.assertEqual(entries(load(self.view)), [])
+            self.assertFalse((self.ledger / e["evidence"][0]).exists())
+            self.assertTrue(client.post(path, json=body).json()["replayed"])
+            self.assertEqual(
+                client.get("/api/trash").json()["items"][0]["id"], out["item_id"]
+            )
+            restore = "/api/retention/operations/" + secrets.token_hex(16)
+            response = client.post(
+                restore, json=dict(action="restore", item_id=out["item_id"])
+            )
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(entries(load(self.view)), [before])
+            self.assertEqual((self.ledger / e["evidence"][0]).read_bytes(), file)
+            self.assertEqual(
+                (self.view / expense_path.relative_to(self.ledger)).read_bytes(),
+                expense_bytes,
+            )
+            self.assertIn("Files restored: " + e["evidence"][0], self.last_change())
+            self.assertTrue(self.ledger_clean())
+            self.assertEqual(
+                [
+                    r["retention_action"]
+                    for r in records(self.view)
+                    if r["kind"] == "retention"
+                ],
+                ["deleted", "restored"],
+            )
 
     def test_delete_coverage_window_and_unknown(self):
         e = self.add()
@@ -236,7 +252,7 @@ class RetentionTests(Fixture):
             stamp,
         )
 
-    @format2_only("r4-retention")
+    @format2_only("ledger-fix")
     def test_restore_edit_and_fix_preserves_the_exact_proposal_even_after_entry_change(
         self,
     ):
@@ -302,7 +318,7 @@ class RetentionTests(Fixture):
         self.assertEqual(restored["ledger_fix"]["state"], "failed")
         self.assertIn("Retry", restored["ledger_fix"]["message"])
 
-    @format2_only("r4-retention")
+    @format2_only("ledger-fix")
     def test_a_timed_out_fix_restores_failed_with_retry_and_no_stale_save_marker(self):
         from corrections import open_form
 
@@ -331,7 +347,6 @@ class RetentionTests(Fixture):
             retry = client.post("/api/drafts/" + draft["id"] + "/retry")
             self.assertEqual(retry.status_code, 200, retry.text)
 
-    @format2_only("r4-retention")
     def test_queue_discard_get_race_restore_saved_and_expiry(self):
         with self.client(worker=False) as client:
             identity = self.create(client, upload=False)
@@ -355,13 +370,14 @@ class RetentionTests(Fixture):
         d["updated_at"] = (self.now - timedelta(days=2)).isoformat()
         self.drafts.put(d)
         self.service.sweep(force=True)
-        self.assertTrue(self.service.listing()["items"])
+        with self.client(worker=False) as client:
+            self.assertTrue(client.get("/api/trash").json()["items"])
         self.now += timedelta(days=8)
         self.service.sweep(force=True)
-        self.assertEqual(self.service.listing()["items"], [])
-        self.assertTrue(clean(self.ledger))
+        with self.client(worker=False) as client:
+            self.assertEqual(client.get("/api/trash").json()["items"], [])
+        self.assertTrue(self.ledger_clean())
 
-    @format2_only("r4-retention")
     def test_http_delete_retry_and_queued_discard_never_runs_agent(self):
         e = self.add()
         identity = secrets.token_hex(16)
@@ -441,13 +457,11 @@ class RetentionTests(Fixture):
                 "/api/retention/operations/" + secrets.token_hex(16), json=shorter
             )
             self.assertEqual(response.status_code, 409)
-            self.assertIn(
-                "cleanup" if FORMAT3 else "Confirm", response.json()["detail"]
-            )
-            if FORMAT3:  # Other retention actions wait for their format 3 writer, before any side effect.
+            self.assertIn("Confirm", response.json()["detail"])
+            if FORMAT3:
                 response = client.post(
                     "/api/retention/operations/" + secrets.token_hex(16),
-                    json=dict(action="queue-discard", item_id=saved["id"]),
+                    json=dict(action="unsupported", item_id=saved["id"]),
                 )
                 self.assertEqual(
                     response.json()["detail"],
@@ -556,7 +570,6 @@ class RetentionTests(Fixture):
             ),
         )
 
-    @format2_only("r4-retention")
     def test_confirmed_time_limits_wait_for_queue_and_trash_cleanup(self):
         removed = self.delete(self.add())["item_id"]
         self.now += timedelta(hours=30)
@@ -575,14 +588,13 @@ class RetentionTests(Fixture):
             self.assertEqual(
                 (
                     bool(current.get("trashed_at")),
-                    [i["id"] for i in service.listing()["items"]],
+                    [i["id"] for i in client.get("/api/trash").json()["items"]],
                 ),
                 (True, [draft["id"]]),
                 f"Trash still has the expired item {removed}",
             )
 
-    @format2_only("r4-retention")
-    def test_confirmed_time_limits_report_cleanup_timeout_and_retry(self):
+    def test_confirmed_time_limits_cleanup_timeout_can_retry(self):
         self.now -= timedelta(hours=18)
         draft = self.drafts.create("Fictional saved words")
         with self.client(worker=False) as client:
@@ -594,13 +606,20 @@ class RetentionTests(Fixture):
                     self.hold_sweep_lock(service, after_scan=after_scan),
                 ):
                     response = client.post(path, json=body)
-                    self.assertEqual(response.status_code, 409, response.text)
-                    self.assertIn(
-                        "The time limits were saved", response.json()["detail"]
+                    self.assertEqual(
+                        response.status_code, 200 if FORMAT3 else 409, response.text
                     )
-                    self.assertIn("Cleanup did not finish", response.json()["detail"])
+                    if FORMAT3:
+                        self.assertEqual(response.json()["limits"], body["limits"])
+                    else:
+                        self.assertIn(
+                            "The time limits were saved", response.json()["detail"]
+                        )
+                        self.assertIn(
+                            "Cleanup did not finish", response.json()["detail"]
+                        )
                     self.assertFalse(service.drafts.get(draft["id"]).get("trashed_at"))
-            self.assertEqual(read_manifest(self.ledger)["retention"], body["limits"])
+            self.assertEqual(read_manifest(self.view)["retention"], body["limits"])
             response = client.post(path, json=body)
             self.assertEqual(response.status_code, 200, response.text)
             self.assertTrue(response.json()["replayed"])
@@ -610,7 +629,7 @@ class RetentionTests(Fixture):
             self.assertEqual(
                 sum(
                     r.get("retention_action") == "settings-changed"
-                    for r in records(self.ledger)
+                    for r in records(self.view)
                 ),
                 1,
             )
@@ -815,7 +834,72 @@ class RetentionTests(Fixture):
         self.assertTrue(result["entry_id"])
         self.assertTrue(clean(self.ledger))
 
-    @format2_only("r4-retention")
+    @unittest.skipUnless(FORMAT3, "format 3 checked Edit and Delete")
+    def test_delete_queued_behind_edit_refuses_the_seen_version(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from ledger_writer import Session
+
+        entry = self.add()
+        editing, deletion_queued, release = Event(), Event(), Event()
+        plan = Session.plan
+
+        def hold_edit(session, family, *args, **kwargs):
+            apply = plan(session, family, *args, **kwargs)
+            if family != "add_edit":
+                return apply
+
+            def wait_then_apply():
+                editing.set()
+                self.assertTrue(release.wait(30))
+                return apply()
+
+            return wait_then_apply
+
+        class Calls(list):
+            def append(self, job):
+                super().append(job)
+                if job["kind"] == "retention-delete":
+                    deletion_queued.set()
+
+        with self.client() as client, ThreadPoolExecutor(max_workers=2) as pool:
+            url = "/api/entries/" + entry["id"]
+            version = client.get(url + "/retention").json()["version"]
+            opened = client.post(url + "/correction-form").json()
+            proposal = opened["hand_form"]
+            proposal["entry"]["description"] = "Fictional checked description"
+            client.app.state.worker.calls = Calls()
+            with patch.object(Session, "plan", hold_edit):
+                save = pool.submit(
+                    client.post,
+                    url + "/corrections/" + secrets.token_hex(16),
+                    json=dict(
+                        version=opened["correction"]["version"],
+                        proposal=proposal,
+                        sources=[],
+                        approved_accounts=[],
+                    ),
+                )
+                try:
+                    self.assertTrue(editing.wait(30))
+                    delete = pool.submit(
+                        client.post,
+                        "/api/retention/operations/" + secrets.token_hex(16),
+                        json=dict(
+                            action="delete", entry_id=entry["id"], version=version
+                        ),
+                    )
+                    self.assertTrue(deletion_queued.wait(30))
+                finally:
+                    release.set()
+                edited = save.result(30)
+                self.assertEqual(edited.status_code, 200, edited.text)
+                refused = delete.result(30)
+                self.assertEqual(refused.status_code, 409, refused.text)
+                self.assertIn("changed", refused.json()["detail"].lower())
+            self.assertEqual(client.get("/api/trash").json()["items"], [])
+            self.assertIn("Fictional checked description", self.last_change())
+
+    @format2_only("format2-direct-writer")
     def test_delete_and_restore_queue_behind_an_inflight_checked_save(self):
         import threading
         from concurrent.futures import ThreadPoolExecutor
@@ -929,12 +1013,17 @@ class RetentionTests(Fixture):
         )
         dump(self.ledger / "data/expenses/2026.json", [other, assertion])
         self.checkpoint("Confirm remaining balance")
-        result = self.op("restore", item_id=out["item_id"])
-        self.assertTrue(result["refused"])
-        self.assertEqual(
-            records(self.ledger)[-1]["retention_action"], "restore-refused"
-        )
-        self.assertTrue(clean(self.ledger))
+        with self.client(worker=False) as client:
+            response = client.post(
+                "/api/retention/operations/" + secrets.token_hex(16),
+                json=dict(action="restore", item_id=out["item_id"]),
+            )
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertTrue(response.json()["refused"])
+            self.assertEqual(
+                records(self.view)[-1]["retention_action"], "restore-refused"
+            )
+            self.assertTrue(self.ledger_clean())
 
     def test_rollback_and_restart_after_commit_before_receipt(self):
         e = self.add()

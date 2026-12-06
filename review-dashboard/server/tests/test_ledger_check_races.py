@@ -198,7 +198,7 @@ class LedgerCheckRaces(Fixture):
         self.assertTrue(current["discard_requested"])
         self.assertEqual(current["state"], "question")
 
-    @format2_only("r4-retention")
+    @format2_only("ledger-fix")
     def test_pass_after_three_timeouts_refuses_retry_and_allows_discard(self):
         check, worker = self.proposal()
         draft = check.fix(self.drafts, worker)

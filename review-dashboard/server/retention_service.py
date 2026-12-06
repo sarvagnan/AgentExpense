@@ -5,6 +5,7 @@ from contextlib import ExitStack, nullcontext
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import json
+import logging
 from pathlib import Path
 import re
 import secrets
@@ -30,7 +31,7 @@ from replacements import (
 )
 import format1
 from rules_service import policy, digest, rule_changes, ignored_entries
-from store import load, entries
+from store import activated, load, entries
 from transactions import Transaction, LedgerBusy, clean, refresh
 from write_commands import plan_settings
 from write_format2 import WriteInputs, WriteRefusal, plan_format2
@@ -51,8 +52,29 @@ limits, AdditionTimes, history_for = (
 )
 
 
+RETENTION_ACTIONS = {
+    "settings": "time-limits",
+    "delete": "delete",
+    "restore": "restore",
+    "remove": "remove",
+    "queue-discard": "queue-discard",
+    "queue-restore": "queue-restore",
+}
+
+
 def utc(clock=None):
     return clock() if clock else datetime.now(timezone.utc)
+
+
+def planning_context(op_id, now, local):
+    return dict(
+        time=now.isoformat(),
+        **local,
+        actor="user",
+        operation_id=op_id,
+        audit_id=secrets.token_hex(16),
+        saved_local=saved_local(dict(created_at=now.isoformat(), **local)),
+    )
 
 
 def history_from_origins(root, origins):
@@ -429,6 +451,18 @@ class Retention:
             items.append(dict(id=item["id"], description=label, version=version))
         return items
 
+    def expiry_body(self, body, docs, limits, now, runtime, expiry):
+        if body["action"] == "queue-discard":
+            if runtime is None:
+                return None
+            item = runtime["record"]
+            items = ([item], []) if runtime["kind"] == "queue" else ([], [item])
+            saved = self.expired_saved(limits["saved_hours"], now, runtime=items)
+            return body if saved and saved[0]["version"] == expiry else None
+        items = self.listing(documents=docs, settings=limits, runtime=runtime)["items"]
+        eligible = self.expired_trash(items, now, expiry)
+        return {**body, "items": list(eligible)} if eligible else None
+
     @staticmethod
     def expired_trash(items, now, versions):
         return {
@@ -561,7 +595,22 @@ class Retention:
                 else [],
             )
 
-    def plan_write(self, docs, lines, body, context, now, hashed, inputs, runtime):
+    def plan_write(
+        self,
+        docs,
+        lines,
+        body,
+        context,
+        now,
+        hashed,
+        inputs,
+        runtime,
+        *,
+        session=None,
+        before=None,
+        history=None,
+        checks=(),
+    ):
         """Project facts from the locked ledger and Queue inputs."""
         root = self.settings.ledger
         action = body["action"]
@@ -579,7 +628,9 @@ class Retention:
 
         def snapshot():
             if action == "delete":
-                facts = self.delete_facts(docs, lines, body)
+                facts = self.delete_facts(
+                    docs, lines, body, before=before, history=history
+                )
                 if (
                     facts.get("added_at")
                     and not facts["expired"]
@@ -591,10 +642,10 @@ class Retention:
                 facts = self.restore_facts(docs, lines, body)
             elif action == "remove":
                 facts = self.remove_facts(
-                    docs, body, limits(read_manifest(root)), runtime
+                    docs, body, before or limits(read_manifest(root)), runtime
                 )
             else:
-                days = limits(read_manifest(root))["trash_days"]
+                days = (before or limits(read_manifest(root)))["trash_days"]
                 facts = dict(
                     kind="queue",
                     item=runtime,
@@ -610,13 +661,18 @@ class Retention:
                     str(path.relative_to(root)): value for path, value in docs.items()
                 }
             )
-            return dict(versions=inputs.expected, documents=documents, retention=facts)
+            versions = session.versions("ledger") if session else inputs.expected
+            return dict(versions=versions, documents=documents, retention=facts)
 
+        if session:
+            return session.plan(
+                "retention", command, snapshot, context, key=hashed, checks=checks
+            )
         return plan_format2(
             "retention", command, snapshot, context, lambda _: inputs.read()
         )
 
-    def delete_facts(self, docs, lines, body):
+    def delete_facts(self, docs, lines, body, *, before=None, history=None):
         root = self.settings.ledger
         entry = next(
             (e for e in entries(docs) if e["id"] == body.get("entry_id")), None
@@ -631,9 +687,10 @@ class Retention:
         )
         if not entry or version != body.get("version"):
             return facts
-        self.history.refresh()
-        added = self.history.get(entry["id"], lines)
-        days = limits(read_manifest(root))["delete_days"]
+        history = history or self.history
+        history.refresh()
+        added = history.get(entry["id"], lines)
+        days = (before or limits(read_manifest(root)))["delete_days"]
         facts.update(
             added_at=added,
             coverage=coverage(docs, root, entry),
@@ -667,7 +724,7 @@ class Retention:
         item = next(
             (
                 i
-                for i in docs[root / "data/trash.json"]
+                for i in docs.get(root / "data/trash.json", [])
                 if i["id"] == body.get("item_id")
             ),
             None,
@@ -742,7 +799,7 @@ class Retention:
         listed = {item["id"]: item for item in facts["listing"]}
         if any(identity not in listed for identity in selected):
             return facts
-        for item in docs[root / "data/trash.json"]:
+        for item in docs.get(root / "data/trash.json", []):
             if item["id"] in selected:
                 for file in item["files"]:
                     facts["trash_files"][file["stored"]] = path_error(
@@ -761,97 +818,306 @@ class Retention:
         ]
         return facts
 
-    def limits_format3(self, op_id, body):
-        """Format 3 time limits through the save seam. Limits that move or remove items wait for Queue cleanup."""
+    @property
+    def settle_folder(self):
+        return self.drafts.root / "format3-settle"
+
+    def runtime_record(self, change):
+        identity = change["id"]
+        if change.get("kind") == "statement":
+            assert self.statements is not None
+            return self.statements.get(identity, include_discarded=True)
+        return self.drafts.get(
+            identity, include_discarded=True, release_expired_claim=False
+        )
+
+    @staticmethod
+    def discard_version(draft):
+        # The marker prevents a new claim. A poll may still release an expired one.
+        return [
+            draft.get(key)
+            for key in ("state", "updated_at", "trashed_at", "discard_requested")
+        ]
+
+    def settle(self, receipts, path=None):
+        """With the ledger writer lock held, finish matching runtime effects of durable saves."""
+        from format3_activation import sync
+        from shutil import rmtree
+
+        for intent in (path,) if path else sorted(self.settle_folder.glob("*.json")):
+            if not intent.exists():
+                continue
+            key, effects = json.loads(intent.read_bytes())
+            if any(
+                row["kind"] == "format3" and row["request_hash"] == key
+                for row in receipts(intent.stem)
+            ):
+                with (
+                    self.drafts.mutex,
+                    self.statements.mutex if self.statements else nullcontext(),
+                ):
+                    for change, expected in effects:
+                        parked = intent.with_suffix(f".{change['id']}.removed")
+                        if change.get("remove") and parked.exists():
+                            rmtree(parked)
+                            continue
+                        try:
+                            current = self.runtime_record(change)
+                        except FileNotFoundError:
+                            continue
+                        version = (
+                            self.discard_version(current)
+                            if isinstance(expected, list)
+                            else digest(current)
+                        )
+                        if version != expected:
+                            if current.get("discard_requested") == intent.stem:
+                                current.pop("discard_requested")
+                                self.drafts.put(current)
+                                sync(self.drafts.folder(current["id"]))
+                            continue
+                        values = change.get("values", {})
+                        if (
+                            current["state"] == "added"
+                            and values.get("state", "added") != "added"
+                        ):
+                            continue
+                        owner = (
+                            self.statements
+                            if change.get("kind") == "statement"
+                            else self.drafts
+                        )
+                        assert owner is not None
+                        folder = owner.folder(change["id"])
+                        if change.get("remove"):
+                            folder.rename(parked)
+                            sync(folder.parent)
+                            sync(parked.parent)
+                            rmtree(parked)
+                        else:
+                            self.runtime([change])
+                            sync(folder)
+            intent.unlink()
+            sync(intent.parent)
+
+    def operate_format3(self, op_id, body, *, claim_token, expiry):
+        from format3_activation import atomic_write, sync
         from format3_server import after_commit
-        from ledger_writer import LedgerWriter
+        from ledger_writer import LedgerWriter, supported
         from read_cache import committed_inputs
 
-        cleanup = "These time limits need format 3 Queue and Trash cleanup."
-        if not re.fullmatch("[a-f0-9]{32}", op_id):
-            raise ValueError("Use a unique operation id")
-        if body.get("action") != "settings" or set(body) - {
-            "action",
-            "reason",
-            "limits",
-            "confirmation_token",
-            "client_time",
-            "client_zone",
-        }:
+        action = body.get("action")
+        if not isinstance(action, str) or not supported(
+            RETENTION_ACTIONS.get(action), True
+        ):
             raise ValueError("This retention operation needs a format 3 writer.")
-        reason = body.get("reason", "")
-        if not isinstance(reason, str) or len(reason) > 10000:
-            raise ValueError("Enter a short reason")
-        hashed, when = digest(body), utc(self.clock).isoformat()
-        local = client_context(body.get("client_time"), body.get("client_zone"))
-        root = self.settings.ledger
-        writer = LedgerWriter(root, post_commit=(after_commit(self.settings),))
+        root, hashed = self.settings.ledger, digest(body)
+        path = self.settle_folder / (op_id + ".json")
+
+        def settle_saved(result, _revision):
+            self.settle(lambda operation: session.store.receipts(operation), path)
+            return result
+
+        writer = LedgerWriter(
+            root, post_commit=(settle_saved, after_commit(self.settings))
+        )
         with writer.session() as session:
             if (prior := session.prior(op_id, hashed)) is not None:
-                return session.committed({**prior, "replayed": True})
-            projection = session.absolute_documents()
-            # The preview needs committed history, not a filesystem export.
-            _, _, lines, _, origins = committed_inputs(
-                root, paths=[], audit=True, entry_origins=True
-            )
-            preview = self.preview(
-                body.get("limits"),
-                documents=projection,
-                lines=lines,
-                before=limits(projection[root / "ledger.json"]),
-                history=history_from_origins(root, origins),
-            )
-            if preview["move_to_trash"] or preview["remove_now"]:
-                raise ValueError(cleanup)
+                result = session.committed({**prior, "replayed": True})
+                approved = None
+                if action == "settings":
+                    try:
+                        approved = next(
+                            row["audit"]["details"]
+                            for row in session.store.receipts(op_id)
+                            if row["request_hash"] == hashed and row["audit"]
+                        )
+                    except Exception:
+                        logging.getLogger(__name__).exception(
+                            "Retention cleanup was deferred"
+                        )
+                return result, approved
+            policy(self.settings)
+            now = utc(self.clock)
+            local = client_context(body.get("client_time"), body.get("client_zone"))
 
-            def unchanged_expiry(_plan):
-                _, _, token = self.affected_limits(
-                    preview["after"], preview["before"], projection, utc(self.clock)
+            docs = (
+                session.absolute_documents("ledger.json")
+                if action.startswith("queue-")
+                else session.absolute_documents()
+            )
+            before = limits(docs[root / "ledger.json"])
+            lines, history = [], None
+            if action in ("settings", "delete", "restore"):
+                _, _, lines, _, origins = committed_inputs(
+                    root, paths=[], audit=True, entry_origins=action != "restore"
                 )
-                if token != preview["confirmation_token"]:
-                    raise ValueError(cleanup)
+                history = history_from_origins(root, origins)
 
-            save = session.plan(
-                "retention",
-                dict(
-                    action="set_time_limits",
-                    limits=body["limits"],
-                    reason=reason,
-                    confirmation_token=body.get("confirmation_token"),
-                    request_hash=hashed,
-                ),
-                lambda: dict(
-                    versions=session.versions("ledger"),
-                    documents=session.documents(),
-                    retention=preview,
-                ),
-                lambda: dict(
-                    time=when,
-                    **local,
-                    actor="user",
-                    operation_id=op_id,
-                    audit_id=secrets.token_hex(16),
-                    saved_local=saved_local(dict(created_at=when, **local)),
-                ),
-                key=hashed,
-                checks=(unchanged_expiry,),
+            if action == "settings":
+                preview = self.preview(
+                    body.get("limits"),
+                    documents=docs,
+                    lines=lines,
+                    before=before,
+                    history=history,
+                )
+
+                def unchanged(_plan):
+                    _, _, token = self.affected_limits(
+                        preview["after"], before, docs, utc(self.clock)
+                    )
+                    if token != preview["confirmation_token"]:
+                        raise ValueError(
+                            "Confirm the items affected by these time limits before saving."
+                        )
+
+                save = session.plan(
+                    "retention",
+                    dict(
+                        action="set_time_limits",
+                        limits=body["limits"],
+                        reason=body.get("reason", ""),
+                        confirmation_token=body.get("confirmation_token"),
+                        request_hash=hashed,
+                    ),
+                    lambda: dict(
+                        versions=session.versions("ledger"),
+                        documents=session.documents("ledger.json"),
+                        retention=preview,
+                    ),
+                    lambda: planning_context(op_id, now, local),
+                    key=hashed,
+                    checks=(unchanged,),
+                )
+                return save(), preview
+
+            selection = body.get("items")
+            reads_runtime = action in ("delete", "queue-discard", "queue-restore") or (
+                action == "remove"
+                and isinstance(selection, list)
+                and selection
+                and all(isinstance(item, str) for item in selection)
+                and len(set(selection)) == len(selection)
             )
-            return save()
+            intake = body
+            runtime = self.write_runtime(body) if reads_runtime else None
+            expected = digest(runtime)
+            if action.startswith("queue-") and runtime:
+                item = runtime["record"]
+                if item.get("discard_requested") not in (None, False, op_id):
+                    raise ValueError("This item is already waiting to move to Trash")
+                if (
+                    action == "queue-restore"
+                    and body.get("version") is not None
+                    and item.get("trashed_at") != body["version"]
+                ):
+                    raise ValueError(
+                        "The Trash item changed. Open it again before restoring."
+                    )
+                if claim_token and action == "queue-discard" and item.get("claim"):
+                    self.drafts.require_claim(item, claim_token, renew=False)
+                    self.drafts.release_claim(item)
+            if action == "remove" and "versions" in body:
+                seen = body["versions"]
+                current = {
+                    item["id"]: item["trashed_at"]
+                    for group in runtime or ()
+                    for item in group
+                }
+                if not isinstance(seen, dict) or any(
+                    current.get(i) != v for i, v in seen.items()
+                ):
+                    raise ValueError(
+                        "A selected Trash item changed. Open it again before removing it."
+                    )
+            if expiry is not None:
+                body = self.expiry_body(body, docs, before, now, runtime, expiry)
+                if body is None:
+                    return None, None
+
+            reserved = None
+
+            def write_intent(plan):
+                nonlocal reserved
+                changes = plan.get("runtime", [])
+                if not changes:
+                    return
+                with (
+                    self.drafts.mutex,
+                    self.statements.mutex if self.statements else nullcontext(),
+                ):
+                    if digest(self.write_runtime(intake)) != expected:
+                        raise ValueError(
+                            "The Queue item changed. Open it again before saving."
+                        )
+                    effects = []
+                    for change in changes:
+                        current = self.runtime_record(change)
+                        if action == "queue-discard" and change.get("kind") == "queue":
+                            change.setdefault("remove_keys", []).append(
+                                "discard_requested"
+                            )
+                            if expiry is not None:
+                                reserved = current["id"]
+                                current["discard_requested"] = op_id
+                                self.drafts.put(current)
+                            sync(self.drafts.folder(current["id"]))
+                            effects.append((change, self.discard_version(current)))
+                        else:
+                            effects.append((change, digest(current)))
+                    self.settle_folder.mkdir(exist_ok=True)
+                    sync(self.drafts.root)
+                    atomic_write(path, json.dumps((hashed, effects)).encode())
+
+            save = self.plan_write(
+                docs,
+                lines,
+                body,
+                lambda: planning_context(op_id, now, local),
+                now,
+                hashed,
+                None,
+                runtime,
+                session=session,
+                before=before,
+                history=history,
+                checks=(write_intent,),
+            )
+            try:
+                return save(), None
+            except Exception:
+                if path.exists():
+                    path.unlink()
+                    sync(path.parent)
+                if reserved:
+                    with self.drafts.mutex:
+                        current = self.drafts.get(reserved, release_expired_claim=False)
+                        if current.get("discard_requested") == op_id:
+                            current.pop("discard_requested")
+                            self.drafts.put(current)
+                raise
 
     def operate(self, op_id, body, *, claim_token="", expiry=None):
+        sqlite = activated(self.settings.ledger)
         result, approved = self._operate(
-            op_id, body, claim_token=claim_token, expiry=expiry
+            op_id, body, claim_token=claim_token, expiry=expiry, sqlite=sqlite
         )
         if approved and (approved.get("move_to_trash") or approved.get("remove_now")):
-            self.sweep(force=True, approved=approved)
-        if result is not None and not result.get("replayed"):
+            try:
+                self.sweep(force=True, approved=approved)
+            except Exception:
+                if not sqlite:
+                    raise
+                logging.getLogger(__name__).exception("Retention cleanup was deferred")
+        if not sqlite and result is not None and not result.get("replayed"):
             return refresh(self.settings, result)
         return result
 
-    def _operate(self, op_id, body, *, claim_token, expiry):
+    def _operate(self, op_id, body, *, claim_token, expiry, sqlite):
         if not re.fullmatch("[a-f0-9]{32}", op_id):
             raise ValueError("Use a unique operation id")
-        if not isinstance(body, dict) or set(body) - {
+        fields = {
             "action",
             "entry_id",
             "version",
@@ -862,13 +1128,20 @@ class Retention:
             "confirmation_token",
             "client_time",
             "client_zone",
-        }:
+        }
+        if sqlite:
+            fields.add("versions")
+        if not isinstance(body, dict) or set(body) - fields:
             raise ValueError("Unknown retention field")
         if (
             not isinstance(body.get("reason", ""), str)
             or len(body.get("reason", "")) > 10000
         ):
             raise ValueError("Enter a short reason")
+        if sqlite:
+            return self.operate_format3(
+                op_id, body, claim_token=claim_token, expiry=expiry
+            )
         root = self.settings.ledger
         store = RetentionRecords(root)
         hashed = digest(body)
@@ -955,25 +1228,11 @@ class Retention:
                         pass
 
             if expiry is not None:
-                if action == "queue-discard":
-                    if runtime_state is None:
-                        return None, None
-                    item, kind = runtime_state["record"], runtime_state["kind"]
-                    runtime_items = ([item], []) if kind == "queue" else ([], [item])
-                    saved = self.expired_saved(
-                        current_limits["saved_hours"], now, runtime=runtime_items
-                    )
-                    if not saved or saved[0]["version"] != expiry:
-                        return None, None
-                else:
-                    items = self.listing(
-                        documents=docs, settings=current_limits, runtime=runtime_state
-                    )["items"]
-                    eligible = self.expired_trash(items, now, expiry)
-                    if not eligible:
-                        return None, None
-                    body = body.copy()
-                    body["items"] = list(eligible)
+                body = self.expiry_body(
+                    body, docs, current_limits, now, runtime_state, expiry
+                )
+                if body is None:
+                    return None, None
             before_rules = deepcopy(docs[root / "data/forecast.json"])
             trash = docs.setdefault(root / "data/trash.json", [])
             selected = []
@@ -982,25 +1241,13 @@ class Retention:
             title = ""
             event_action = action
 
-            def planning_context():
-                return dict(
-                    time=now.isoformat(),
-                    **context,
-                    actor="user",
-                    operation_id=op_id,
-                    audit_id=secrets.token_hex(16),
-                    saved_local=saved_local(
-                        dict(created_at=now.isoformat(), **context)
-                    ),
-                )
-
             try:
                 native = (
                     self.plan_write(
                         docs,
                         lines,
                         body,
-                        planning_context,
+                        lambda: planning_context(op_id, now, context),
                         now,
                         hashed,
                         inputs,
@@ -1434,7 +1681,7 @@ class Retention:
                         request_hash=hashed,
                         confirmation_token=body.get("confirmation_token"),
                     ),
-                    planning_context,
+                    lambda: planning_context(op_id, now, context),
                     lambda _: preview,
                     inputs=tx.inputs,
                 )
@@ -1619,13 +1866,26 @@ class Retention:
             else None
         )
         try:
+            docs = None
             with ledger_lock(root, blocking=approved is not None):
-                self.recover(RetentionRecords(root))
-                if not clean(root):
-                    raise LedgerBusy(
-                        "Waiting for a clean ledger before sweeping retention"
+                if activated(root):
+                    from ledger_writer import store
+                    from read_cache import committed_inputs
+
+                    if any(self.settle_folder.glob("*.json")):
+                        self.settle(lambda operation: store(root).receipts(operation))
+                    _, docs, _, _, _ = committed_inputs(
+                        root, paths=["ledger.json", "data/trash.json"]
                     )
-            settings = limits(read_manifest(root))
+                    settings = limits(docs[root / "ledger.json"])
+                else:
+                    self.recover(RetentionRecords(root))
+                    if not clean(root):
+                        raise LedgerBusy(
+                            "Waiting for a clean ledger before sweeping retention"
+                        )
+            if docs is None:
+                settings = limits(read_manifest(root))
             now = utc(self.clock)
             approved_saved = {
                 i["id"]: i.get("version")
@@ -1649,7 +1909,13 @@ class Retention:
                     ),
                     expiry=version,
                 )
-            expired = self.expired_trash(self.listing()["items"], now, approved_trash)
+            expired = self.expired_trash(
+                self.listing(
+                    documents=docs, settings=settings if docs is not None else None
+                )["items"],
+                now,
+                approved_trash,
+            )
             if expired:
                 self.operate(
                     secrets.token_hex(16),

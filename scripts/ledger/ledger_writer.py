@@ -44,13 +44,6 @@ ACTIONS = frozenset(
         "edit",
         "receipt-details",
         "cancel-edit",
-    }
-)
-# Every user action that saves. Activation waits until ACTIONS covers them all.
-ALL_ACTIONS = ACTIONS | frozenset(
-    {
-        "bill",
-        "ledger-fix",
         "delete",
         "restore",
         "remove",
@@ -58,6 +51,13 @@ ALL_ACTIONS = ACTIONS | frozenset(
         "queue-restore",
         "retention-sweep",
         "time-limits-cleanup",
+    }
+)
+# Every user action that saves. Activation waits until ACTIONS covers them all.
+ALL_ACTIONS = ACTIONS | frozenset(
+    {
+        "bill",
+        "ledger-fix",
         "rules",
         "statement-apply",
         "review-action",

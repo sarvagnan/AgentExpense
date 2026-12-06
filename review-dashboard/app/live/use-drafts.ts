@@ -268,7 +268,11 @@ export function useDrafts(ready = true) {
     return () => window.removeEventListener("item-restored", restored);
   }, []);
   async function discard(id: string, claimToken?: string) {
-    await api.discard(id, claimToken);
+    const result = await api.discard(id, claimToken);
+    if (result?.trashed === false) {
+      await refresh();
+      return result;
+    }
     setDiscarded(id);
     latest.current = latest.current.filter((d) => d.id !== id);
     setDrafts(latest.current);

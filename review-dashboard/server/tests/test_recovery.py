@@ -1,10 +1,347 @@
 from datetime import datetime, timedelta, timezone
+import secrets
+import time
+import unittest
 from unittest.mock import patch
-from support import FORMAT3, Fixture, png, format2_only
+from support import FORMAT3, Fixture, png, ready
 
 
 class RecoveryTests(Fixture):
-    @format2_only("r4-retention")
+    def discard_after_intent(self, client, identity, during, submit):
+        from ledger_writer import Session
+        from read_cache import committed_inputs
+
+        service = client.app.state.retention
+        plan = Session.plan
+
+        def intercept(session, *args, checks=(), **kwargs):
+            def after_intent(_plan):
+                self.assertTrue(list(service.settle_folder.glob("*.json")))
+                during()
+
+            return plan(session, *args, checks=(*checks, after_intent), **kwargs)
+
+        with patch.object(Session, "plan", intercept):
+            submit()
+        _, _, lines, _, _ = committed_inputs(self.ledger, paths=[], audit=True)
+        self.assertTrue(
+            any(
+                row.get("retention_action") == "queue-trashed"
+                and row["selected"] == [identity]
+                for row in lines
+            )
+        )
+        current = service.drafts.get(identity, include_discarded=True)
+        self.assertTrue(current.get("trashed_at"), current)
+
+    @unittest.skipUnless(FORMAT3, "format 3 retention intents")
+    def test_expiry_blocks_autosave_after_the_intent(self):
+        with self.client(worker=False) as client:
+            identity = self.create(client, upload=False)
+            service = client.app.state.retention
+            service.clock = lambda: datetime.now(timezone.utc) + timedelta(days=2)
+            statuses = []
+            self.discard_after_intent(
+                client,
+                identity,
+                lambda: statuses.append(
+                    client.patch(
+                        "/api/drafts/" + identity, json={"text": "Late words"}
+                    ).status_code
+                ),
+                lambda: service.sweep(force=True),
+            )
+            self.assertEqual(statuses, [409])
+            another = self.create(client, upload=False)
+            revision = self.head()
+            with (
+                patch(
+                    "format3_activation.atomic_write",
+                    side_effect=ValueError("Intent refused"),
+                ),
+                self.assertRaisesRegex(ValueError, "Intent refused"),
+            ):
+                service.sweep(force=True)
+            self.assertNotIn("discard_requested", service.drafts.get(another))
+            self.assertEqual(self.head(), revision)
+
+    @unittest.skipUnless(FORMAT3, "format 3 retention intents")
+    def test_claim_expiry_during_discard_does_not_undo_the_receipt(self):
+        with self.client(worker=False) as client:
+            identity = self.create(client, upload=False)
+            service = client.app.state.retention
+            draft = service.drafts.get(identity)
+            draft["state"] = "queued"
+            token = service.drafts.claim(draft)
+            service.drafts.put(draft)
+            path = "/api/drafts/" + identity
+
+            def expire_claim():
+                service.drafts.clock = lambda: (
+                    datetime.now(timezone.utc) + timedelta(hours=2)
+                )
+                self.assertEqual(client.get("/api/drafts").status_code, 200)
+                self.assertNotIn(
+                    "claim", service.drafts.get(identity, release_expired_claim=False)
+                )
+
+            self.discard_after_intent(
+                client,
+                identity,
+                expire_claim,
+                lambda: self.assertEqual(
+                    client.request(
+                        "DELETE", path, json={"claim_token": token}
+                    ).status_code,
+                    204,
+                ),
+            )
+
+    @unittest.skipUnless(FORMAT3, "format 3 startup retention")
+    def test_first_queue_read_finishes_cleanup_after_a_saved_time_limit(self):
+        with self.client(worker=False) as client:
+            identity = self.create(client, upload=False)
+            service = client.app.state.retention
+            draft = service.drafts.get(identity)
+            draft["updated_at"] = (
+                datetime.now(timezone.utc) - timedelta(hours=18)
+            ).isoformat()
+            service.drafts.put(draft)
+            values = dict(delete_days=7, trash_days=7, saved_hours=12)
+            preview = client.post("/api/settings/retention-preview", json=values).json()
+            with patch.object(service, "sweep") as missed_cleanup:
+                response = client.post(
+                    "/api/retention/operations/" + secrets.token_hex(16),
+                    json=dict(
+                        action="settings",
+                        limits=values,
+                        confirmation_token=preview["confirmation_token"],
+                    ),
+                )
+            self.assertEqual(response.status_code, 200, response.text)
+            missed_cleanup.assert_called_once()
+            self.assertFalse(service.drafts.get(identity).get("trashed_at"))
+        with self.client() as client:
+            self.assertEqual(client.get("/api/drafts").json(), [])
+            self.assertEqual(
+                client.get("/api/trash").json()["items"][0]["id"], identity
+            )
+
+    @unittest.skipUnless(FORMAT3, "format 3 retention receipt lookup")
+    def test_statement_discard_refuses_while_the_store_is_in_maintenance(self):
+        with self.client(worker=False) as client:
+            with patch(
+                "ledger_writer.store", side_effect=ValueError("Ledger in maintenance")
+            ):
+                response = client.delete("/api/statements/" + secrets.token_hex(16))
+            self.assertEqual(response.status_code, 409, response.text)
+            self.assertEqual(response.json()["detail"], "Ledger in maintenance")
+
+    @unittest.skipUnless(FORMAT3, "format 3 retention intents")
+    def test_retention_restart_clears_uncommitted_marker_and_intent(self):
+        from format3_activation import atomic_write
+
+        class Interrupted(BaseException):
+            pass
+
+        with self.client(worker=False) as client:
+            service = client.app.state.retention
+            for after_intent in (False, True):
+                identity = self.create(client, upload=False)
+                operation = secrets.token_hex(16)
+                draft = service.drafts.get(identity)
+                draft["discard_requested"] = operation
+                service.drafts.put(draft)
+                if after_intent:
+
+                    def write_then_stop(path, data):
+                        atomic_write(path, data)
+                        raise Interrupted
+
+                    with (
+                        patch(
+                            "format3_activation.atomic_write",
+                            side_effect=write_then_stop,
+                        ),
+                        self.assertRaises(Interrupted),
+                    ):
+                        service.operate(
+                            operation, dict(action="queue-discard", item_id=identity)
+                        )
+                self.assertEqual(
+                    (service.settle_folder / (operation + ".json")).exists(),
+                    after_intent,
+                )
+            before = self.head()
+        with self.client() as client:
+            service = client.app.state.retention
+            self.assertFalse(list(service.settle_folder.glob("*.json")))
+            self.assertEqual(self.head(), before)
+            self.assertEqual(len(service.drafts.all()), 2)
+            for draft in service.drafts.all():
+                self.assertNotIn("discard_requested", draft)
+                self.assertEqual(draft["state"], "editing")
+
+    @unittest.skipUnless(FORMAT3, "format 3 retention intents")
+    def test_retention_receipt_replays_even_when_runtime_fails_after_commit(self):
+        from format3_activation import sync
+
+        with self.client(worker=False) as client:
+            identity = self.create(client, upload=False)
+            service = client.app.state.retention
+            operation = secrets.token_hex(16)
+            headers = {"X-Retention-Operation": operation}
+            path = "/api/drafts/" + identity
+            with patch.object(service, "runtime", side_effect=OSError("after commit")):
+                self.assertEqual(client.delete(path, headers=headers).status_code, 204)
+            self.assertTrue((service.settle_folder / (operation + ".json")).exists())
+            self.assertEqual(
+                service.drafts.get(identity)["discard_requested"], operation
+            )
+            revision = self.head()
+            folder = service.drafts.folder(identity)
+
+            def stop_before_cleanup(target):
+                sync(target)
+                if target == folder:
+                    raise OSError("before intent cleanup")
+
+            with patch("format3_activation.sync", side_effect=stop_before_cleanup):
+                self.assertEqual(client.delete(path, headers=headers).status_code, 204)
+            self.assertTrue((service.settle_folder / (operation + ".json")).exists())
+            self.assertEqual(client.delete(path, headers=headers).status_code, 204)
+            self.assertEqual(self.head(), revision)
+            self.assertFalse(list(service.settle_folder.glob("*.json")))
+            self.assertTrue(
+                service.drafts.get(identity, include_discarded=True)["trashed_at"]
+            )
+            self.assertEqual(client.post(path + "/restore").status_code, 200)
+            replay = client.delete(path, headers=headers)
+            self.assertEqual(replay.status_code, 200, replay.text)
+            self.assertEqual(replay.json(), {"trashed": False})
+            self.assertFalse(service.drafts.get(identity).get("trashed_at"))
+            self.assertEqual(
+                client.delete(
+                    path, headers={"X-Retention-Operation": secrets.token_hex(16)}
+                ).status_code,
+                204,
+            )
+            self.assertTrue(
+                service.drafts.get(identity, include_discarded=True)["trashed_at"]
+            )
+
+    @unittest.skipUnless(FORMAT3, "format 3 Trash versions")
+    def test_replaced_queue_trash_item_refuses_old_restore_and_remove(self):
+        with self.client(worker=False) as client:
+            identity = self.create(client, upload=False)
+            path = "/api/drafts/" + identity
+            self.assertEqual(client.delete(path).status_code, 204)
+            version = client.get("/api/trash").json()["items"][0]["version"]
+            self.assertEqual(client.post(path + "/restore").status_code, 200)
+            self.assertEqual(client.delete(path).status_code, 204)
+            revision = self.head()
+            for body in (
+                dict(action="queue-restore", item_id=identity, version=version),
+                dict(action="remove", items=[identity], versions={identity: version}),
+            ):
+                response = client.post(
+                    "/api/retention/operations/" + secrets.token_hex(16), json=body
+                )
+                self.assertEqual(response.status_code, 409, response.text)
+                self.assertIn("Trash item changed", response.json()["detail"])
+            self.assertEqual(self.head(), revision)
+            self.assertEqual(
+                client.get("/api/trash").json()["items"][0]["id"], identity
+            )
+
+    @unittest.skipUnless(FORMAT3, "format 3 retention intents")
+    def test_retention_restart_between_two_receipt_cancellations(self):
+        class Interrupted(BaseException):
+            pass
+
+        self.set_answers({**ready(new=False), "attachment-names": []})
+        with self.client() as client:
+            identity = self.create(client, upload=False)
+            self.save(client, identity)
+            added = self.wait(client, identity, "added")["result"]["entry_id"]
+        with self.client(worker=False) as client:
+            service = client.app.state.retention
+            extra = self.create(client, upload=False)
+            ids = sorted((identity, extra))
+            for item in ids:
+                record = service.drafts.get(item)
+                record["receipt_reading"] = dict(entry_id=added, state="question")
+                service.drafts.put(record)
+            version = client.get(f"/api/entries/{added}/retention").json()["version"]
+            operation = secrets.token_hex(16)
+            runtime = service.runtime
+
+            def apply_one(changes):
+                if changes[0]["id"] == ids[1]:
+                    raise Interrupted
+                runtime(changes)
+
+            with (
+                patch.object(service, "runtime", side_effect=apply_one),
+                self.assertRaises(Interrupted),
+            ):
+                service.operate(
+                    operation, dict(action="delete", entry_id=added, version=version)
+                )
+            self.assertEqual(
+                service.drafts.get(ids[0])["receipt_reading"]["state"], "cancelled"
+            )
+            self.assertEqual(
+                service.drafts.get(ids[1])["receipt_reading"]["state"], "question"
+            )
+            revision = self.head()
+        with self.client() as client:
+            service = client.app.state.retention
+            self.assertEqual(self.head(), revision)
+            self.assertEqual(service.drafts.get(identity)["state"], "added")
+            for item in ids:
+                self.assertEqual(
+                    service.drafts.get(item)["receipt_reading"]["state"], "cancelled"
+                )
+            self.assertFalse(list(service.settle_folder.glob("*.json")))
+
+    @unittest.skipUnless(FORMAT3, "format 3 retention intents")
+    def test_retention_restart_finishes_removing_parked_uploads(self):
+        from shutil import rmtree
+
+        with self.client(worker=False) as client:
+            identity = self.create(client)
+            service = client.app.state.retention
+            operation = secrets.token_hex(16)
+            intent = service.settle_folder / (operation + ".json")
+            parked = intent.with_suffix(f".{identity}.removed")
+            self.assertEqual(client.delete("/api/drafts/" + identity).status_code, 204)
+
+            def interrupt_removal(
+                path, ignore_errors=False, *, onexc=None, dir_fd=None
+            ):
+                if path == parked:
+                    raise OSError("interrupted upload cleanup")
+                return rmtree(
+                    path, ignore_errors=ignore_errors, onexc=onexc, dir_fd=dir_fd
+                )
+
+            with patch("shutil.rmtree", side_effect=interrupt_removal):
+                response = client.post(
+                    "/api/retention/operations/" + operation,
+                    json=dict(action="remove", items=[identity]),
+                )
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertTrue(intent.exists())
+            self.assertTrue(list((parked / "files").iterdir()))
+            self.assertFalse(service.drafts.folder(identity).exists())
+            revision = self.head()
+        with self.client() as client:
+            self.assertEqual(self.head(), revision)
+            self.assertEqual(client.get("/api/trash").json()["items"], [])
+            self.assertFalse(parked.exists())
+            self.assertFalse(intent.exists())
+
     def test_discard_restore_words_answers_files_and_purge(self):
         with self.client(worker=False) as client:
             identity = self.create(client, "Words to keep")
@@ -46,21 +383,28 @@ class RecoveryTests(Fixture):
             client.delete(f"/api/drafts/{identity}")
             from audit import records as audit_records
 
-            line = audit_records(self.ledger)[-1]
+            line = audit_records(self.view)[-1]
             self.assertEqual(
                 (line["retention_action"], line["selected"], line["details"]["text"]),
                 ("queue-trashed", [identity], "Words to keep"),
             )
-            client.app.state.retention.clock = lambda: (
-                datetime.now(timezone.utc) + timedelta(days=8)
-            )
-            client.app.state.retention.sweep(force=True)
+            retention = client.app.state.retention
+            retention.clock = lambda: datetime.now(timezone.utc) + timedelta(days=8)
+            # A concurrent ledger reader can defer the nonblocking sweep.
+            deadline = time.monotonic() + 10
+            while True:
+                retention.sweep(force=True)
+                if (
+                    not records.folder(identity).exists()
+                    or time.monotonic() >= deadline
+                ):
+                    break
+                time.sleep(0.05)
             self.assertFalse(records.folder(identity).exists())
             self.assertEqual(
                 client.post(f"/api/drafts/{identity}/restore").status_code, 409
             )
 
-    @format2_only("r4-retention")
     def test_discard_working_rejected_added_never_changes_ledger_and_restart_hides(
         self,
     ):

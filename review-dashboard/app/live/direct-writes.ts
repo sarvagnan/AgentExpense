@@ -40,6 +40,7 @@ type Job = DirectWrite & {
     retry?: boolean,
     accepted?: () => void,
     waiting?: (stage?: string) => void,
+    id?: string,
   ) => Promise<unknown>;
   promise?: Promise<unknown>;
 };
@@ -151,11 +152,16 @@ function start(job: Job) {
       job.state = "saving";
       publish();
       try {
-        const result = await job.send(retry, release, (stage) => {
-          if (stage) job.stage = stage;
-          else job.state = "waiting";
-          publish();
-        });
+        const result = await job.send(
+          retry,
+          release,
+          (stage) => {
+            if (stage) job.stage = stage;
+            else job.state = "waiting";
+            publish();
+          },
+          job.id,
+        );
         const outcome = result as
           | {
               changes?: unknown[];
@@ -281,7 +287,12 @@ export function enqueueWrite<T>(
     )
     .at(-1);
   const existing =
-    newest?.body === body && !["saved", "cancelled"].includes(newest.state) ? newest : undefined;
+    newest?.body === body &&
+    (method === "DELETE" && description.scope === "retention"
+      ? active(newest.state) && newest.attempts === 1
+      : !["saved", "cancelled"].includes(newest.state))
+      ? newest
+      : undefined;
   if (existing) {
     existing.send = send;
     if (options.writeOwner) {
@@ -399,7 +410,10 @@ export function recoverWrites(
             item.path,
             {
               method: item.method,
-              headers: { "Content-Type": "application/json" },
+              headers: {
+                "Content-Type": "application/json",
+                "X-Retention-Operation": item.id.replaceAll("-", ""),
+              },
               body: item.body || undefined,
             },
             accepted,

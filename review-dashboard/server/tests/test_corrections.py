@@ -360,7 +360,7 @@ class CorrectionTests(Fixture):
             self.assertEqual(response.status_code, 409, response.text)
             self.assertIn("cancelled", response.text)
 
-    @format2_only("r4-retention")
+    @format2_only("ledger-fix")
     def test_fix_discard_restore_keeps_agent_proposal_separate_from_owner_edits(self):
         e = self.seed()
         drafts = Drafts(self.ledger)
@@ -808,7 +808,6 @@ class CorrectionTests(Fixture):
             self.assertEqual(queued["correction"]["sources"], e["evidence"])
             self.assertEqual(queued["correction"]["reason"], "")
 
-    @format2_only("r4-retention")
     def test_queue_discard_and_claim_refuse_a_save_in_progress(self):
         e = self.seed()
         drafts = Drafts(self.ledger)
@@ -838,7 +837,7 @@ class CorrectionTests(Fixture):
             self.assertEqual(claim.status_code, 409, claim.text)
             self.assertIn("Save", claim.text)
 
-    @format2_only("r4-retention")
+    @format2_only("ledger-fix")
     def test_discard_keeps_queued_fix_claim_until_its_skip_marker_is_recorded(self):
         from ledger_lock import LedgerLockTimeout
 

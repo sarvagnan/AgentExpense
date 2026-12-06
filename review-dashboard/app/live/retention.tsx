@@ -13,6 +13,7 @@ export type TrashItem = {
   entry_id?: string;
   description: string;
   removed_at: string;
+  version?: string;
   reason: string;
   files: string[];
   owned_files?: string[];
@@ -567,6 +568,7 @@ export default function Trash() {
                   void act({
                     action: item.kind === "entry" ? "restore" : "queue-restore",
                     item_id: item.id,
+                    version: item.version,
                   });
                 }}
               >
@@ -643,7 +645,16 @@ export default function Trash() {
             <button
               className="button destructive-filled"
               disabled={busy}
-              onClick={() => void act({ action: "remove", items: removing.map((item) => item.id) })}
+              onClick={() => {
+                const versions = removing.filter((item) => item.version);
+                void act({
+                  action: "remove",
+                  items: removing.map((item) => item.id),
+                  ...(versions.length && {
+                    versions: Object.fromEntries(versions.map((item) => [item.id, item.version])),
+                  }),
+                });
+              }}
             >
               {busy ? "Removing…" : emptying ? "Empty Trash" : "Delete now"}
             </button>

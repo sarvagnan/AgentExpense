@@ -1006,6 +1006,11 @@ export async function runSuite({
             const handed = await control("finish", {});
             await go("queue/?draft=" + handed.id);
             await page.getByRole("button", { name: "Finish it yourself", exact: true }).click();
+            const handDate = stage.env.DASHBOARD_TODAY;
+            await page
+              .getByRole("article", { name: "Finish it yourself", exact: true })
+              .getByLabel("Date", { exact: true })
+              .fill(handDate);
             for (const [index, account, amount] of [
               [1, "Expenses:Groceries", "12.00"],
               [2, "Assets:Cash", "-12.00"],
@@ -1088,9 +1093,98 @@ export async function runSuite({
             record(
               "Format 3: Add, Hand add, Edit, Usual and receipt choice acknowledge within 100 ms and reach Queue results. Cancel edit leaves the saved entry intact",
             );
+            const retention = async (
+              action,
+              button,
+              pending,
+              path = "**/api/retention/operations/*",
+              method = "POST",
+            ) => {
+              await expect(button).toBeEnabled();
+              const held = await holdWrite(page, path, { method, name: action });
+              try {
+                console.log(
+                  "FORMAT3_RETENTION_LATENCY",
+                  action,
+                  await sample(page, button, held, pending),
+                );
+              } finally {
+                await held.release();
+              }
+            };
+            const openDelete = async () => {
+              await expect
+                .poll(async () => {
+                  const { ready, commit } = await api("data-status");
+                  return !!ready && ready === commit;
+                })
+                .toBe(true);
+              await go("explorer/?month=" + handDate.slice(0, 7) + "&entry=" + handEntry);
+              await page
+                .locator("#transaction-inspector")
+                .getByRole("button", { name: "Delete", exact: true })
+                .click();
+              return page
+                .getByRole("dialog", { name: "Move this entry to Trash?", exact: true })
+                .getByRole("button", { name: "Move to Trash", exact: true });
+            };
+            const row = page.locator(".trash-row");
+            const rowRestore = row.getByRole("button", { name: "Restore", exact: true });
+            const moving = await openDelete();
+            await retention(
+              "Delete",
+              moving,
+              '[aria-labelledby="delete-entry-title"] button.destructive-filled:disabled',
+            );
+            await expect(page.locator(".retention-notice")).toContainText(
+              edited + " moved to Trash",
+            );
+            await go("trash/");
+            await retention("Restore", rowRestore, ".trash-row .trash-actions button:disabled");
+            await expect(row).toHaveCount(0);
+            await (await openDelete()).click();
+            await expect(page.locator(".retention-notice")).toContainText("moved to Trash");
+            await go("trash/");
+            await row.getByRole("button", { name: "Delete now", exact: true }).click();
+            await retention(
+              "Remove for good",
+              page
+                .getByRole("dialog", { name: "Delete this item for good?", exact: true })
+                .getByRole("button", { name: "Delete now", exact: true }),
+              '[aria-labelledby="remove-trash-title"] button.destructive-filled:disabled',
+            );
+            await expect(row).toHaveCount(0);
+            const created = await fetch(base + "api/drafts", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ text: "Fictional retention words" }),
+            });
+            assert.equal(created.status, 201, await created.clone().text());
+            const draft = (await created.json()).id;
+            await go("queue/?draft=" + draft);
+            const detail = page.getByRole("article", { name: "Item details", exact: true });
+            await retention(
+              "Queue discard",
+              detail.getByRole("button", { name: "Discard", exact: true }),
+              ".draft-detail button.destructive:disabled",
+              "**/api/drafts/" + draft,
+              "DELETE",
+            );
+            await expect.poll(async () => (await api("drafts/" + draft)).trashed_at).toBeTruthy();
+            await go("trash/");
+            await retention(
+              "Queue restore",
+              rowRestore,
+              ".trash-row .trash-actions button:disabled",
+            );
+            await expect(row).toHaveCount(0);
+            assert.equal((await api("drafts/" + draft)).state, "editing");
+            record(
+              "Format 3: Delete, Restore, Remove for good and Queue discard and restore acknowledge within 100 ms",
+            );
           }
           console.log(
-            `  SKIP ${persona} ${engine} ${theme} ${width}: remaining suites require unopened format 3 saves (statements, rules, review, Queue and Trash)`,
+            `  SKIP ${persona} ${engine} ${theme} ${width}: remaining suites require unopened format 3 saves (statements, rules and review)`,
           );
           await quiesce();
           await directObserver.close();

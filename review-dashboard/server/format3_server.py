@@ -11,15 +11,25 @@ from ledger_lock import ledger_lock
 from ledger_writer import receipt_result, retain, store as write_store
 
 
-def initialize(root, drafts, *, retain_handle=False):
+def initialize(root, drafts, *, retention=None, retain_handle=False):
     with ledger_lock(root):
         store = write_store(root)
-        store.recover_evidence()
-        store.validate()
-        finish_drafts(store, drafts)
-        rmtree(drafts.root / "format3-stage", ignore_errors=True)
-        if retain_handle:
-            retain(root, store)
+        try:
+            store.recover_evidence()
+            store.validate()
+            if retention:
+
+                def receipts(operation):
+                    assert store is not None
+                    return store.receipts(operation)
+
+                retention.settle(receipts)
+            finish_drafts(store, drafts)
+            rmtree(drafts.root / "format3-stage", ignore_errors=True)
+            if retain_handle:
+                retain(root, store)
+        finally:
+            store = None
 
 
 @contextmanager

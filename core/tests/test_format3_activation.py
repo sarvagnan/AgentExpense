@@ -806,9 +806,9 @@ class Activation(unittest.TestCase):
 
         with (
             patch.object(Session, "_plan", plan_then_wait),
-            self.assertRaisesRegex(ValueError, "need format 3 Queue and Trash cleanup"),
+            self.assertRaisesRegex(ValueError, "Confirm the items affected"),
         ):
-            service.limits_format3(
+            service.operate(
                 "a" * 32,
                 dict(
                     action="settings",

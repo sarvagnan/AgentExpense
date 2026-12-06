@@ -581,16 +581,23 @@ and a build publishes only while its revision is still wanted).
 - **Busy evidence.** The evidence guard waits up to 10 seconds with the GIL released, so an
   export holding it can finish; a longer wait raises `StoreBusy` (a `LedgerBusy`), and the
   route answers with a retry message or the Add worker retries the same proposal.
-- **Open actions.** `ledger_writer.ACTIONS` lists the user actions format 3 can save: rename,
-  time limits that move or remove nothing, first run without statement import, currencies,
+- **Open actions.** `ledger_writer.ACTIONS` lists the user actions format 3 can save, including rename,
+  time limits with Queue and Trash cleanup, first run without statement import, currencies,
   account declarations, the weekly review schedule, Add, Hand add, Usual, Continue
-  without statement files, draft outcomes, Edit, Cancel edit and receipt readings
-  and choices. A correction's operation marker and a receipt reading's operation ID
+  without statement files, draft outcomes, Edit, Cancel edit, receipt readings
+  and choices, Delete, Restore, permanent removal, and Queue discard and restore.
+  A correction's operation marker and a receipt reading's operation ID
   let startup finish their Queue results from durable receipts. Setup computes intermediate changes
   from the snapshot before committing the documents and one audit row. Other routes answer 409 before any change, and
   the worker leaves their queued drafts and statements pending without
   waking for them (`supported`). `upgrade_ledger --to 3` refuses until `ACTIONS` covers every
   action, except with `--disposable` on a disposable copy.
+- **Retention.** Delete uses committed addition times and statement coverage from SQLite.
+  Runtime changes to Queue drafts and statement sessions use a durable intent in
+  `drafts/format3-settle/`. Settlement checks the recorded item versions and the
+  save receipt before applying each change. Startup settles pending intents before
+  purging drafts or resetting worker state. Once the time limits commit, a failed
+  cleanup can continue on retry or at the next sweep.
 - **Frozen files.** After activation `store.read_json`, `store.read_bytes` and `audit.records`
   refuse `ledger.json`, `data/` (except Trash files) and `extensions/` under the root, also
   through a symbolic link, and the jj wrappers

@@ -1043,7 +1043,6 @@ class ApiTests(Fixture):
                 client.post("/api/drafts", headers={"Origin": "null"}).status_code, 403
             )
 
-    @format2_only("r4-retention")
     def test_states_edit_discard_and_startup_purge(self):
         with self.client(worker=False) as client:
             identity = self.create(client)
@@ -1065,7 +1064,8 @@ class ApiTests(Fixture):
                 409,
             )
             self.assertEqual(
-                client.post(f"/api/drafts/{identity}/save").status_code, 409
+                client.post(f"/api/drafts/{identity}/save").status_code,
+                200 if FORMAT3 else 409,
             )
             self.assertEqual(client.delete(f"/api/drafts/{identity}").status_code, 204)
             self.assertTrue(client.get(f"/api/drafts/{identity}").json()["trashed_at"])
