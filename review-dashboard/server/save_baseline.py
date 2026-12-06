@@ -3,7 +3,8 @@
 Records a format 2 save baseline to compare one application tree with another.
 
 Runs `bench_save`'s representative saves (Add, Hand add, Edit, Delete, Restore, bill,
-statement Apply, review, rename), rule operations and bills, Usual, receipt Continue, corrected amounts, accounts
+statement Apply, review, rename), rule operations and bills, card and bank statement Apply
+(confirmations, an early row, a duplicate upload, Continue creating an account), Usual, receipt Continue, corrected amounts, accounts
 and evidence, receipt choices, Cancel edit, draft outcomes, Queue and Trash
 retention, and time limits on a generated ledger in /tmp. It
 also runs first-run and settings saves on a fresh ledger. Both use the real server
@@ -22,6 +23,7 @@ import argparse
 from contextlib import ExitStack
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 import json
 import os
 from pathlib import Path
@@ -82,6 +84,7 @@ def main(argv=None):
             stack.callback(time_limits)
             stack.callback(add_saves, bench, trash_evidence)
             stack.callback(rule_saves, bench)
+            stack.callback(statement_saves, bench)
 
         bench.start = start
         original_run()
@@ -232,6 +235,135 @@ def rule_saves(bench):
     assert saved["state"] == "added", saved.get("error")
     assert saved["result"]["sources"]
     bench.record("queue-bill", 0, {"bill"}, since)
+
+
+def statement_inputs(bench):
+    """A format 2 hand commit: one pending card entry in the next period and a bank CSV mapping."""
+    from account_metadata import complete
+    from commit import commit
+    from generate_large import CARD, MAIN, add_months
+    from ledger_lock import ledger_lock
+    from store import dump
+
+    documents = bench.documents()
+    filed = max(
+        s["end"]
+        for s in documents[bench.ledger / "data/card-statements.json"]
+        if s["account"] == CARD
+    )
+    end = add_months(datetime.fromisoformat(filed).date(), 1, 28).isoformat()
+    columns = dict(
+        date="Date", description="Description", amount="Amount", balance="Balance"
+    )
+    with ledger_lock(bench.ledger) as fd:
+        pending = None
+        for path, rows in documents.items():
+            if path.parent.name != "expenses":
+                continue
+            for entry in rows:
+                card = [p for p in entry["postings"] if p["account"] == CARD]
+                if (
+                    pending is None
+                    and filed < entry["date"] <= end
+                    and len(card) == 1
+                    and Decimal(card[0]["amount"]) < 0
+                    and all(
+                        p["account"] == CARD or p["account"].startswith("Expenses:")
+                        for p in entry["postings"]
+                    )
+                    and not (entry["statement"] or {}).get("end")
+                ):
+                    entry.update(status="pending", notes=["Fictional, no receipt."])
+                    pending = entry["id"]
+                    dump(path, rows)
+        accounts = documents[bench.ledger / "data/accounts.json"]
+        accounts["accounts"][MAIN] = complete(
+            MAIN,
+            dict(
+                accounts["accounts"][MAIN],
+                statement=dict(
+                    reader="generic-csv",
+                    options=dict(
+                        columns=columns,
+                        period=dict(start="2026-01-01", end="2026-01-28"),
+                    ),
+                ),
+            ),
+        )
+        dump(bench.ledger / "data/accounts.json", accounts)
+        commit(
+            bench.ledger, "Seed fictional statement inputs", lock_fd=fd, actor="user"
+        )
+    assert pending
+    return pending
+
+
+def statement_saves(bench, pending=None):
+    """A card Apply that confirms an entry, adds an early row and files a duplicate upload, then
+    a Continue whose statement file creates a bank account, and that account's first bank Apply."""
+    pending = pending or statement_inputs(bench)
+    card = bench.statement(early=[("Fictional early kiosk", "42.00")], duplicate=True)
+    assert [e["id"] for e in card["result"]["confirmed"]] == [pending]
+    assert card["result"]["added"] == 1
+
+    identity = bench.ok(
+        bench.client.post("/api/drafts", json={"text": "Fictional current statement"}),
+        201,
+    )["id"]
+    path = f"/api/drafts/{identity}"
+    csv = (
+        b"Date,Description,Amount,Balance\n"
+        b"2026-01-02,Fictional bakery,-10.00,90.00\n"
+        b"2026-01-03,Fictional refund,2.00,92.00\n"
+    )
+    files = bench.ok(
+        bench.client.post(
+            path + "/files", files={"files": ("current.csv", csv, "text/csv")}
+        ),
+        201,
+    )["files"]
+    choices = {
+        files[0]["id"]: dict(new_account=dict(kind="bank", name="Fictional Current"))
+    }
+    since = len(bench.lines)
+    continued = bench.ok(
+        bench.client.post(path + "/continue", json=dict(choices=choices))
+    )
+    if continued["blocked"] or len(continued["statements"]) != 1:
+        raise RuntimeError(f"Unexpected Continue result: {continued}")
+    bench.record("continue-account", 0, {"intake"}, since)
+    session = bench.wait_session(
+        continued["statements"][0]["id"], ("found", "review", "failed", "couldnt_read")
+    )
+    if session["state"] not in ("found", "review"):
+        raise RuntimeError(f"Bank reading ended {session['state']}: {session}")
+    for item in session["plan"]["items"]:
+        if item["needs_user"] and not item["decision"]:
+            bench.ok(
+                bench.client.patch(
+                    f"/api/statements/{session['id']}/rows/{item['row']['serial']}",
+                    json=dict(action="account", account="Expenses:Donations"),
+                )
+            )
+    current = bench.ok(bench.client.get(f"/api/statements/{session['id']}"))
+    since = len(bench.lines)
+    bench.ok(
+        bench.client.post(
+            f"/api/statements/{session['id']}/apply",
+            json={"checklist_revision": current["checklist_revision"]},
+        ),
+        202,
+    )
+    session = bench.wait_session(session["id"], ("applied", "failed"))
+    if session["state"] != "applied":
+        raise RuntimeError(f"Bank Apply ended {session['state']}: {session['error']}")
+    bench.record(
+        "bank-statement-apply",
+        0,
+        {"statement-apply"},
+        since,
+        revision=session["result"]["commit_id"],
+    )
 
 
 def add_saves(bench, trash_evidence):

@@ -688,8 +688,6 @@ class CurrencyTests(Fixture):
                 ).status_code,
                 409,
             )
-        if FORMAT3:  # Statement Apply opens in R6.
-            return
         sessions.assign(session["id"], account)
         sessions.read(sessions.get(session["id"]))
         saved = sessions.get(session["id"])
@@ -698,7 +696,7 @@ class CurrencyTests(Fixture):
         self.assertTrue(all(c["ok"] for c in saved["checks"]))
         self.assertIsNotNone(saved["opening"])
         self.assertFalse(
-            entries(load(self.ledger)), "An opening is only proposed before Apply"
+            entries(load(self.view)), "An opening is only proposed before Apply"
         )
         for item in saved["plan"]["items"]:
             sessions.decide(
@@ -712,12 +710,12 @@ class CurrencyTests(Fixture):
         self.assertEqual(applied["state"], "applied", applied.get("error"))
         opening = next(
             e
-            for e in entries(load(self.ledger))
+            for e in entries(load(self.view))
             if e["description"] == "Statement starting balance"
         )
         self.assertEqual(opening["date"], "2026-01-01")
         self.assertIn(opening["id"], applied["result"]["entry_ids"])
-        self.assertTrue(clean(self.ledger))
+        self.assertTrue(self.ledger_clean())
 
     @format2_only("format2-transaction")
     def test_account_creation_rolls_back_verification_failure_and_rejects_dirty_ledger(

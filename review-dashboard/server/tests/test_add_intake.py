@@ -10,9 +10,10 @@ import threading
 import time
 from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
+from unittest import skipUnless
 from unittest.mock import patch
 from pypdf import PdfReader, PdfWriter
-from support import Fixture, png, meta, format2_only, ready
+from support import FORMAT3, Fixture, png, meta, ready
 from store import dump, load
 from test_readers import CSV, OPTIONS
 from test_statements import statement_pdf
@@ -109,7 +110,6 @@ class AddIntake(Fixture):
                 self.assertEqual(response.status_code, 200, response.text)
                 self.assertEqual(response.json()["kind"], "statement")
 
-    @format2_only("r6-statements")
     def test_statement_attachment_uses_accounts_with_a_cold_cache_during_a_writer(self):
         from ledger_lock import ledger_lock
 
@@ -130,7 +130,6 @@ class AddIntake(Fixture):
             self.assertEqual(preview["files"][0]["kind"], "statement")
             self.assertEqual(preview["files"][0]["account"], self.bank)
 
-    @format2_only("r6-statements")
     def test_csv_recognition_and_continue_are_separate_and_idempotent(self):
         with self.client(worker=False) as client:
             identity, files = self.attach(
@@ -162,10 +161,12 @@ class AddIntake(Fixture):
                 409,
             )
 
-    @format2_only("r6-statements")
     def test_workbook_extensions_use_registry_and_retain_mapping(self):
         import openpyxl, xlwt
 
+        data = load(self.ledger)[self.ledger / "data/accounts.json"]
+        data["accounts"][self.bank]["statement"]["reader"] = "generic-sheet"
+        dump(self.ledger / "data/accounts.json", data)
         for extension in ("xlsx", "xls"):
             if extension == "xlsx":
                 workbook = openpyxl.Workbook()
@@ -182,9 +183,6 @@ class AddIntake(Fixture):
                         sheet.write(i, j, value)
                 output = io.BytesIO()
                 workbook.save(output)
-            data = load(self.ledger)[self.ledger / "data/accounts.json"]
-            data["accounts"][self.bank]["statement"]["reader"] = "generic-sheet"
-            dump(self.ledger / "data/accounts.json", data)
             with self.client(worker=False) as client:
                 identity, _ = self.attach(
                     client,
@@ -201,7 +199,6 @@ class AddIntake(Fixture):
                 self.assertEqual(preview["reader"], "generic-sheet")
                 self.assertEqual(preview["account"], self.bank)
 
-    @format2_only("r6-statements")
     def test_tabular_files_cannot_be_routed_to_the_expense_agent(self):
         with self.client(worker=False) as client:
             identity, files = self.attach(
@@ -221,7 +218,6 @@ class AddIntake(Fixture):
             )
             self.assertEqual(self.calls(), [])
 
-    @format2_only("r6-statements")
     def test_csv_encoding_is_owned_by_the_configured_reader(self):
         data = load(self.ledger)[self.ledger / "data/accounts.json"]
         data["accounts"][self.bank]["statement"]["options"]["encoding"] = "cp1252"
@@ -235,7 +231,6 @@ class AddIntake(Fixture):
             self.assertEqual(preview["account"], self.bank)
             self.assertEqual(preview["start"], "2026-01-01")
 
-    @format2_only("r6-statements")
     def test_pdf_decision_table_and_explicit_choices(self):
         writer = PdfWriter()
         writer.add_blank_page(width=200, height=200)
@@ -813,7 +808,6 @@ class AddIntake(Fixture):
             )
             self.assertEqual(self.calls(), [])
 
-    @format2_only("r6-statements")
     def test_unlocks_are_private_and_removed_when_dispatch_or_attachment_is_abandoned(
         self,
     ):
@@ -860,7 +854,6 @@ class AddIntake(Fixture):
                             (copy.parent.parent / file["name"]).read_bytes(), original
                         )
 
-    @format2_only("r6-statements")
     def test_passwords_are_not_retained_or_echoed(self):
         writer = PdfWriter()
         writer.add_blank_page(width=200, height=200)
@@ -917,7 +910,6 @@ class AddIntake(Fixture):
                 .is_file()
             )
 
-    @format2_only("r6-statements")
     def test_several_statements_plus_receipt_dispatch_separately_and_failure_is_local(
         self,
     ):
@@ -956,7 +948,6 @@ class AddIntake(Fixture):
             self.assertEqual(good["state"], "found")
             self.assertEqual(self.calls(), [])
 
-    @format2_only("r6-statements")
     def test_currency_mismatch_is_blocked_and_account_creation_is_only_staged(self):
         other = next(
             c
@@ -973,7 +964,7 @@ class AddIntake(Fixture):
                 client, "everyday January", [("Other.csv", CSV, "text/csv")]
             )
             fid = files[0]["id"]
-            before = (self.ledger / "data/accounts.json").read_bytes()
+            before = (self.view / "data/accounts.json").read_bytes()
             preview = self.interpretation(client, identity)["files"][0]
             self.assertTrue(preview["mismatch"])
             self.assertTrue(
@@ -988,9 +979,8 @@ class AddIntake(Fixture):
             )["files"][0]
             self.assertFalse(staged["mismatch"])
             self.assertEqual(staged["new_account"]["currency"], other)
-            self.assertEqual(before, (self.ledger / "data/accounts.json").read_bytes())
+            self.assertEqual(before, (self.view / "data/accounts.json").read_bytes())
 
-    @format2_only("r6-statements")
     def test_trash_and_continue_with_a_new_account_never_invert_locks(self):
         from currency_settings import create_account
         from ledger_lock import ledger_lock
@@ -1014,10 +1004,10 @@ class AddIntake(Fixture):
                         )
                     time.sleep(0.01)
 
-        def create(*args):
+        def create(*args, **options):
             creating.set()
             self.assertTrue(trash_locked.wait(5))
-            return create_account(*args)
+            return create_account(*args, **options)
 
         with self.client(worker=False) as client:
             identity, files = self.attach(
@@ -1074,7 +1064,6 @@ class AddIntake(Fixture):
             )
             self.assertEqual(again.json(), results["continue"].json())
 
-    @format2_only("r6-statements")
     def test_continue_revalidates_after_account_creation_and_reuses_the_stage_on_retry(
         self,
     ):
@@ -1095,8 +1084,8 @@ class AddIntake(Fixture):
                         fid: dict(new_account=dict(kind="bank", name="New " + changed))
                     }
 
-                    def create(*args):
-                        result = create_account(*args)
+                    def create(*args, **options):
+                        result = create_account(*args, **options)
                         with drafts.mutex:
                             latest = drafts.get(identity)
                             if changed == "text":
@@ -1140,7 +1129,63 @@ class AddIntake(Fixture):
                     for session in retried.json()["statements"]:
                         client.app.state.statements.discard(session["id"])
 
-    @format2_only("r6-statements")
+    @skipUnless(FORMAT3, "requires format 3's account receipt")
+    def test_format3_continue_finds_its_created_account_after_a_stop(self):
+        from currency_settings import create_account
+
+        class Stop(Exception):
+            """A stop after the account's receipt, before the draft records it."""
+
+        def create(*args, **options):
+            create_account(*args, **options)
+            raise Stop
+
+        self.checkpoint("Declare fictional account")
+        with self.client(worker=False) as client:
+            identity, files = self.attach(
+                client, "everyday January", [("New.csv", CSV, "text/csv")]
+            )
+            fid = files[0]["id"]
+            body = dict(
+                choices={fid: dict(new_account=dict(kind="bank", name="New Current"))}
+            )
+            path = f"/api/drafts/{identity}/continue"
+            refresh = client.app.state.data_refresh
+            with (
+                patch("currency_settings.create_account", create),
+                patch.object(refresh, "request", wraps=refresh.request) as request,
+            ):
+                stopped = client.post(path, json=body)
+            self.assertEqual(stopped.status_code, 409, stopped.text)
+            revision = self.head()
+            request.assert_called_once_with(revision)
+            pending = client.app.state.drafts.get(identity)
+            self.assertIn(fid, pending["intake_account_pending"])
+            self.assertNotIn(fid, pending.get("intake_accounts", {}))
+        with self.client(worker=False) as client:
+            drafts = client.app.state.drafts
+            draft = drafts.get(identity)
+            self.assertEqual(draft["intake_accounts"][fid], "Assets:Bank:New Current")
+            self.assertNotIn(fid, draft.get("intake_account_pending", {}))
+            refresh = client.app.state.data_refresh
+            spec = draft["intake_account_specs"][fid]
+            with patch.object(refresh, "request", wraps=refresh.request) as request:
+                replayed = create_account(
+                    self.settings,
+                    spec["kind"],
+                    spec["name"],
+                    spec["currency"],
+                    intake=(identity, fid),
+                )
+                request.assert_called_once_with(revision)
+            self.assertEqual(replayed["account"], "Assets:Bank:New Current")
+            with patch(
+                "currency_settings.create_account",
+                side_effect=AssertionError("Account was created twice"),
+            ):
+                self.assertEqual(client.post(path, json=body).status_code, 200)
+            self.assertEqual(self.head(), revision)
+
     def test_continue_names_saved_accounts_if_the_next_declaration_is_busy(self):
         from currency_settings import create_account
         from ledger_lock import LedgerLockTimeout
@@ -1159,10 +1204,10 @@ class AddIntake(Fixture):
                 }
             )
 
-            def create(settings, kind, name, currency):
+            def create(settings, kind, name, currency, **options):
                 if name == "Maple":
                     raise LedgerLockTimeout
-                return create_account(settings, kind, name, currency)
+                return create_account(settings, kind, name, currency, **options)
 
             path = f"/api/drafts/{identity}/continue"
             with patch("currency_settings.create_account", side_effect=create):

@@ -54,7 +54,6 @@ class LedgerCheckRaces(Fixture):
         )
         return check, worker
 
-    @format2_only("r6-statements")
     def test_apply_cannot_miss_a_failure_between_blocked_and_pending(self):
         from test_ledger_check import LedgerCheckTests
         from drafts import Drafts

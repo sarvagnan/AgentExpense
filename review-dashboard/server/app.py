@@ -290,6 +290,10 @@ FORMAT3_DRAFT_ROUTE = re.compile(
 FORMAT3_EDIT_ROUTE = re.compile(
     r"/api/entries/[a-f0-9]{16}/(?:correction-form|corrections/[a-f0-9]{32})"
 )
+FORMAT3_STATEMENT_ROUTE = re.compile(
+    r"/api/statements(?:/[a-f0-9]{32}/(?:unlock|account|mapping|retry|review|rows/[^/]+|"
+    r"apply|cancel|keep)|/uploads/[a-f0-9]{32})?|/api/drafts/[a-f0-9]{32}/statements"
+)
 QUEUE_RETENTION_ROUTE = re.compile(
     r"/api/(?:drafts|statements)/[a-f0-9]{32}(/restore)?"
 )
@@ -597,7 +601,9 @@ def create_app(
         elif active_sqlite:
             from format3_server import initialize
 
-            initialize(settings.ledger, drafts, retention=retention)
+            initialize(
+                settings.ledger, drafts, retention=retention, statements=statements
+            )
         elif not start_worker:
             recover_pending(settings, drafts)
         drafts.purge()
@@ -866,6 +872,8 @@ def create_app(
                 action = "rules"
             if FORMAT3_EDIT_ROUTE.fullmatch(endpoint):
                 action = "edit"
+            if FORMAT3_STATEMENT_ROUTE.fullmatch(endpoint):
+                action = "statement-apply"
             queue_route = QUEUE_RETENTION_ROUTE.fullmatch(endpoint)
             if queue_route and request.method == (
                 "POST" if queue_route[1] else "DELETE"
@@ -2296,10 +2304,6 @@ def create_app(
                 previews = interpret(
                     settings, drafts, draft, body.get("choices"), body.get("passwords")
                 )
-                if active_sqlite and any(
-                    f["kind"] == "statement" for f in previews["files"]
-                ):
-                    raise HTTPException(409, NEEDS_WRITER)
                 blocked = [
                     f
                     for f in previews["files"]
@@ -2355,6 +2359,10 @@ def create_app(
                                 "An account was already created for this file. Choose that account before continuing."
                             )
                         continue
+                    if active_sqlite:
+                        # Recovery finds this account by its receipt after a stop.
+                        latest.setdefault("intake_account_pending", {})[file_id] = spec
+                        drafts.put(latest)
                 intake = {"intake": (identity, file_id)} if active_sqlite else {}
                 account = create_account(
                     settings, spec["kind"], spec["name"], spec["currency"], **intake
@@ -2369,6 +2377,7 @@ def create_app(
                     latest.setdefault("intake_account_specs", {}).setdefault(
                         file_id, deepcopy(spec)
                     )
+                    latest.get("intake_account_pending", {}).pop(file_id, None)
                     drafts.put(latest)
                     current()
             with drafts.mutex:
@@ -2412,9 +2421,7 @@ def create_app(
                                 recognised_reader=preview.get("reader"),
                             )
                             if preview.get("reader"):
-                                from store import load
-
-                                metadata = load(settings.ledger)[
+                                metadata = statements.documents("data/accounts.json")[
                                     settings.ledger / "data/accounts.json"
                                 ]["accounts"]
                                 source = preview.get("source_account") or preview.get(
@@ -3249,11 +3256,7 @@ def create_app(
     def statement_get(identity, *, replan=False, **kwargs):
         try:
             session = statements.get(identity, **kwargs)
-            return (
-                statements.replan_pending(session)
-                if replan and not active_sqlite
-                else session
-            )
+            return statements.replan_pending(session) if replan else session
         except (FileNotFoundError, ValueError):
             raise HTTPException(404, "Unknown statement session")
 
@@ -3270,13 +3273,12 @@ def create_app(
                 accounts=list(documents[root / "data/accounts.json"]["accounts"]),
             )
 
-        if not active_sqlite:
-            for session in statements.all():
-                if statements.needs_replan(session):
-                    try:
-                        statements.replan_pending(session, blocking=False)
-                    except BlockingIOError:
-                        break
+        for session in statements.all():
+            if statements.needs_replan(session):
+                try:
+                    statements.replan_pending(session, blocking=False)
+                except BlockingIOError:
+                    break
         # Only revalidation polls may reuse the displayed Statements list.
         with capture_snapshot(
             request, allow_stale="if-none-match" in request.headers

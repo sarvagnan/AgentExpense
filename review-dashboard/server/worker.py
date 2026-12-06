@@ -221,7 +221,7 @@ class Worker:
 
     def recover_queue(self):
         self.drafts.purge()
-        if not self.active_sqlite and (statements := getattr(self, "statements", None)):
+        if statements := getattr(self, "statements", None):
             statements.recover_work()
         for draft in self.drafts.all():
             if draft.pop("discard_requested", None):
@@ -371,6 +371,7 @@ class Worker:
                     self.settings.ledger,
                     self.drafts,
                     retention=retention,
+                    statements=getattr(self, "statements", None),
                     retain_handle=True,
                 )
                 self.recover_queue()

@@ -15,7 +15,7 @@ from statement_readers import Registry, check_statement
 from statements import Statements
 from store import load, dump
 from audit import records
-from support import Fixture, meta, entry as store_entry, posting, format2_only
+from support import Fixture, meta, entry as store_entry, posting
 from cited_statement_fixtures import answer, file_bytes
 
 ACCOUNT = "Assets:Deposits:Cited Export"
@@ -244,7 +244,6 @@ class StatementReading(Fixture):
         )
         self.assertEqual(records(self.ledger), [])
 
-    @format2_only("r6-statements")
     def test_unknown_add_interpretation_is_read_only_and_queues_own_session(self):
         self.set_answers(answer(self.currency))
         with self.client(worker=False) as client:
@@ -322,7 +321,6 @@ class StatementReading(Fixture):
             self.assertEqual(sessions.get(s["id"])["state"], "couldnt_read")
             self.assertIn("certainty", sessions.get(s["id"])["error"])
 
-    @format2_only("r6-statements")
     def test_three_timeouts_fail_statement_with_audit_retry_and_next_task(self):
         from test_attachment_timeouts import timeout
         from worker import Worker

@@ -584,9 +584,9 @@ and a build publishes only while its revision is still wanted).
 - **Open actions.** `ledger_writer.ACTIONS` lists the user actions format 3 can save, including rename,
   time limits with Queue and Trash cleanup, first run without statement import, currencies,
   account declarations, the weekly review schedule, Add, Hand add, Usual, Continue
-  without statement files, draft outcomes, Edit, Cancel edit, receipt readings
+  (with statement files), draft outcomes, Edit, Cancel edit, receipt readings
   and choices, Delete, Restore, permanent removal, Queue discard and restore,
-  recurring rule changes, and unpaid bills.
+  recurring rule changes, unpaid bills, and card and bank statement Apply.
   A correction's operation marker and a receipt reading's operation ID
   let startup finish their Queue results from durable receipts. Setup computes intermediate changes
   from the snapshot before committing the documents and one audit row. Other routes answer 409 before any change, and
@@ -603,6 +603,14 @@ and a build publishes only while its revision is still wanted).
   A no-op catch-up or backfill keeps its receipt in `drafts/rules/` without a new
   ledger revision. A queued bill uses its draft ID, stages its compressed evidence,
   and completes from the saved receipt on restart.
+- **Statements.** Reading and checklists use a pinned export; the checklist pin is the
+  incarnation and the accounts, entries, rules and statements change numbers, so audit-only
+  saves and price updates do not ask for the upload again. Apply replays by session ID and
+  generation; the receipt is checked before the ledger-check and stale refusals. The card
+  prefix check or bank validation runs just before the write. Busy evidence leaves the
+  session queued and waiting. Startup completes an Apply from its receipt and files other
+  attempts at the same period. Continue writes `intake_account_pending` before creating an
+  account (operation ID from the draft and file), and startup records it from the receipt.
 - **Frozen files.** After activation `store.read_json`, `store.read_bytes` and `audit.records`
   refuse `ledger.json`, `data/` (except Trash files) and `extensions/` under the root, also
   through a symbolic link, and the jj wrappers

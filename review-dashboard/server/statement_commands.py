@@ -151,11 +151,12 @@ def apply_plan(
     from rules_service import ignored_entries
     from statements import StaleChecklist
 
-    root, session = tx.root, tx.draft
+    root, session, writer = tx.root, tx.draft, tx.writer
     statement, checklist = session["statement"], session["plan"]["items"]
     source = str(target.relative_to(root))
     reconciliation_name = str(reconciliation.relative_to(root))
-    upload_name = str(upload.relative_to(root))
+    # Format 3 reads an export; the upload stays in the ledger's draft workspace.
+    upload_name = str(upload.relative_to(writer.ledger if writer else root))
     bank = statement.get("kind") == "bank"
 
     @cache
@@ -263,24 +264,31 @@ def apply_plan(
             points=payment["points"],
         )
         return dict(
-            versions=tx.apply_versions(expected=True),
+            versions=writer.versions("ledger")
+            if writer
+            else tx.apply_versions(expected=True),
             documents=relative_documents(root, documents),
             statements=state,
         )
 
-    def persist(plan):
+    def checked(plan):
+        """The staged helper's prefix checks (card) or validation (bank), before anything is written."""
         planned_documents = {
             root / path: value for path, value in plan["documents"].items()
         }
-        audit_lines = audit_snapshot()
         result = plan["receipt"]["result"]
         planned_reconciliation = planned_documents.pop(reconciliation)
         if not bank:
             check_card_additions(root, documents, planned_documents, result)
         else:
             validate(planned_documents, root)
-        (intent,) = plan["evidence"]
         planned_documents[reconciliation] = planned_reconciliation
+        return planned_documents, result
+
+    def persist(plan):
+        audit_lines = audit_snapshot()
+        planned_documents, result = checked(plan)
+        (intent,) = plan["evidence"]
         return tx.publish_statement(
             lock_fd,
             planned_documents,
@@ -292,6 +300,22 @@ def apply_plan(
             target=root / intent["target"],
         )
 
+    if writer:
+        from agentexpense_core import WriteConflict
+
+        try:
+            return writer.plan(
+                "statements",
+                "apply",
+                snapshot,
+                context,
+                key=tx.key,
+                checks=(lambda _: tx.check_inputs(), checked),
+            )()
+        except WriteConflict as error:
+            raise StaleChecklist(
+                "The ledger changed. Upload this statement again to rebuild the checklist."
+            ) from error
     planned = plan_format2(
         "statements", "apply", snapshot, context, lambda _: tx.apply_versions()
     )

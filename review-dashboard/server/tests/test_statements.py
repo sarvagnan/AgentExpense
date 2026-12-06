@@ -9,14 +9,24 @@ import io
 import json
 import os
 from pathlib import Path
+import secrets
 import shutil
 import subprocess
 import tarfile
 import threading
 import time
+from unittest import skipUnless
 from unittest.mock import patch
 from pypdf import PdfReader, PdfWriter
-from support import Fixture, ready, meta, entry as store_entry, posting, format2_only
+from support import (
+    FORMAT3,
+    Fixture,
+    ready,
+    meta,
+    entry as store_entry,
+    posting,
+    format2_only,
+)
 from statements import Statements, StatementTransaction
 from statement_pdf import parse_text
 from statement_fixtures import TEXT, statement_pdf, statement_answer
@@ -172,9 +182,9 @@ class StatementTests(Fixture):
         )
         self.assertEqual(item["conversion"], dict(old="119.00", billed="120.00"))
 
-    @format2_only("r6-statements")
     def test_pending_old_checklist_replans_on_start_or_open_with_choices_kept(self):
         from contextlib import redirect_stdout
+        from ledger_manifest import activated
         from statement_rules import rehearsal
         from statements import fingerprint
 
@@ -215,13 +225,15 @@ class StatementTests(Fixture):
                 sessions.put(s)
                 path = sessions.folder(s["id"]) / "session.json"
                 before = path.read_bytes()
-                with redirect_stdout(io.StringIO()) as output:
-                    rehearsal(["--root", str(self.ledger), "--session", s["id"]])
-                self.assertEqual(
-                    json.loads(output.getvalue()),
-                    dict(settled=2, asked_as_match=0, asked_as_new=0),
-                )
-                self.assertEqual(path.read_bytes(), before)
+                # The rehearsal CLI reads format 2 files: an activated ledger (format 3 tests) skips it.
+                if not activated(self.ledger):
+                    with redirect_stdout(io.StringIO()) as output:
+                        rehearsal(["--root", str(self.ledger), "--session", s["id"]])
+                    self.assertEqual(
+                        json.loads(output.getvalue()),
+                        dict(settled=2, asked_as_match=0, asked_as_new=0),
+                    )
+                    self.assertEqual(path.read_bytes(), before)
                 with self.client(worker=trigger == "startup") as client:
                     if trigger == "startup":
                         self.assertEqual(
@@ -238,7 +250,8 @@ class StatementTests(Fixture):
                     )
                     self.assertEqual(updated["plan"]["items"][1]["decision"], choice)
                     self.assertEqual(updated["decisions"], s["decisions"])
-                    self.assertEqual(updated["fingerprint"], s["fingerprint"])
+                    # Replanning records the current pin (format 3: domain tokens, not file hashes).
+                    self.assertEqual(updated["fingerprint"], fingerprint(self.ledger))
 
     def pending_after_choices(self):
         """A read checklist with a match chosen between two candidates and an account chosen."""
@@ -269,7 +282,6 @@ class StatementTests(Fixture):
         )
         return sessions, s, documents, year, entry, statement
 
-    @format2_only("r6-statements")
     def test_pending_checklist_replans_against_a_changed_ledger_keeping_choices_that_still_fit(
         self,
     ):
@@ -307,7 +319,6 @@ class StatementTests(Fixture):
         sessions.decide(s["id"], credit["serial"], dict(action="pending"))
         self.assertNotIn("replanned", sessions.get(s["id"]))
 
-    @format2_only("r6-statements")
     def test_stale_apply_failure_rebuilds_instead_of_asking_for_the_file_again(self):
         from store import dump
 
@@ -347,7 +358,6 @@ class StatementTests(Fixture):
             ],
         )
 
-    @format2_only("r6-statements")
     def test_apply_refuses_once_when_the_checklist_was_rebuilt(self):
         from store import dump
 
@@ -375,7 +385,6 @@ class StatementTests(Fixture):
                 202,
             )
 
-    @format2_only("r6-statements")
     def test_a_checklist_that_cannot_be_rebuilt_is_kept_and_not_retried_on_every_poll(
         self,
     ):
@@ -402,7 +411,8 @@ class StatementTests(Fixture):
         )
         self.assertNotIn("replanned", kept)
 
-    @format2_only("r6-statements")
+    # The seed files a statement without members, which the full checks at activation refuse.
+    @format2_only("format2-reseed")
     def test_replan_finds_the_statement_already_filed(self):
         from store import dump
 
@@ -645,7 +655,6 @@ class StatementTests(Fixture):
         self.assertEqual(added["postings"][1]["amount"], "-900.00")
         self.assertTrue(clean(self.ledger))
 
-    @format2_only("r6-statements")
     def test_agent_statement_answer_preserves_file_for_handover(self):
         writer = PdfWriter()
         writer.add_blank_page(width=100, height=100)
@@ -680,7 +689,7 @@ class StatementTests(Fixture):
                 response.json()["id"],
             )
             self.assertEqual(
-                json.loads((self.ledger / "data/expenses/2026.json").read_text()), []
+                json.loads((self.view / "data/expenses/2026.json").read_text()), []
             )
 
     def setup_card(self):
@@ -768,7 +777,6 @@ class StatementTests(Fixture):
         self.assertEqual(saved["state"], "applied", saved.get("error"))
         return saved["result"], {i["row"]["serial"]: i for i in checklist}
 
-    @format2_only("r6-statements")
     def test_card_apply_confirms_only_pending_entries_matched_by_checklist(self):
         documents, year, matched, _, text = self.matching_statement()
         matched["status"] = "pending"
@@ -820,7 +828,6 @@ class StatementTests(Fixture):
         self.assertEqual(by_id[receipt["id"]]["status"], "pending")
         self.assertEqual(by_id[unmatched["id"]], unmatched)
 
-    @format2_only("r6-statements")
     def test_older_queued_card_checklist_files_without_confirming(self):
         documents, year, matched, _, text = self.matching_statement()
         matched["status"] = "pending"
@@ -842,7 +849,6 @@ class StatementTests(Fixture):
             self.assertEqual(saved["status"], "pending")
             self.assertEqual(saved["statement"]["end"], "2026-01-28")
 
-    @format2_only("r6-statements")
     def test_card_apply_leaves_tiebreak_and_foreign_mismatch_pending(self):
         documents, year, first, _, text = self.matching_statement()
         first["status"] = "pending"
@@ -893,6 +899,136 @@ class StatementTests(Fixture):
             "Confirmed: none",
             self.jj("log", "-r", "main", "--no-graph", "-T", "description"),
         )
+
+    @skipUnless(FORMAT3, "requires format 3's durable statement receipt")
+    def test_format3_card_apply_publishes_and_replays_by_session_and_generation(self):
+        self.setup_card()
+        with self.client(worker=False) as client:
+            sessions = client.app.state.statements
+            identity, _ = self.queue_card(sessions)
+            # An audit-only change (a Queue discard) keeps the checklist: no upload again.
+            uploaded = self.head()
+            draft = self.create(client, "Fictional note", upload=False)
+            discarded = client.post(
+                "/api/retention/operations/" + secrets.token_hex(16),
+                json=dict(action="queue-discard", item_id=draft),
+            )
+            self.assertEqual(discarded.status_code, 200, discarded.text)
+            before = self.head()
+            self.assertNotEqual(before, uploaded)
+            refresh = client.app.state.data_refresh
+            self.assertTrue(refresh.wait_idle(30))
+            with patch.object(refresh, "request", wraps=refresh.request) as request:
+                sessions.work(threading.Event())
+                saved = sessions.get(identity)
+                self.assertEqual(saved["state"], "applied", saved.get("error"))
+                revision = saved["result"]["commit_id"]
+                self.assertEqual(revision, self.head())
+                self.assertNotEqual(revision, before)
+                request.assert_called_once_with(revision)
+                audit = records(self.view)
+                self.assertEqual(audit[-1]["id"], saved["result"]["audit_id"])
+                # A stop after the receipt and before the session update replays the same key.
+                saved.update(state="applying", apply_started=True, result=None)
+                sessions.put(saved, force=True)
+                request.reset_mock()
+                sessions.work(threading.Event())
+                replayed = sessions.get(identity)
+                self.assertEqual(replayed["state"], "applied", replayed.get("error"))
+                self.assertEqual(replayed["result"]["commit_id"], revision)
+                self.assertEqual(self.head(), revision)
+                self.assertEqual(records(self.view), audit)
+                request.assert_called_once_with(revision)
+
+    @skipUnless(FORMAT3, "requires format 3's durable statement receipt")
+    def test_format3_startup_finishes_apply_and_files_other_attempts_from_the_receipt(
+        self,
+    ):
+        class Stop(BaseException):
+            """A stop after the receipt: work() handles only Exception."""
+
+        self.setup_card()
+        original = StatementTransaction.apply_statement
+
+        def stop_after_commit(transaction, fd):
+            original(transaction, fd)
+            raise Stop
+
+        with self.client(worker=False) as client:
+            sessions = client.app.state.statements
+            other = sessions.create(statement_pdf(), "Again.pdf")
+            sessions.read(other)
+            identity, _ = self.queue_card(sessions)
+            with (
+                patch.object(
+                    StatementTransaction, "apply_statement", stop_after_commit
+                ),
+                self.assertRaises(Stop),
+            ):
+                sessions.work(threading.Event())
+            self.assertEqual(sessions.get(identity)["state"], "applying")
+            self.assertNotEqual(sessions.get(other["id"])["state"], "already_filed")
+            revision = self.head()
+        with self.client(worker=False) as client:
+            sessions = client.app.state.statements
+            saved = sessions.get(identity)
+            self.assertEqual(saved["state"], "applied", saved.get("error"))
+            self.assertEqual(saved["result"]["commit_id"], revision)
+            filed = sessions.get(other["id"])
+            self.assertEqual(filed["state"], "already_filed")
+            self.assertFalse((sessions.folder(other["id"]) / "read.pdf").exists())
+            self.assertFalse((sessions.folder(identity) / "read.pdf").exists())
+            self.assertEqual(self.head(), revision)
+
+    @skipUnless(FORMAT3, "requires format 3's checked native write")
+    def test_format3_apply_refusals_change_nothing_and_busy_evidence_waits(self):
+        from ledger_writer import StoreBusy
+
+        self.setup_card()
+        with self.client(worker=False) as client:
+            sessions = client.app.state.statements
+            stale, _ = self.queue_card(sessions)
+            added = client.post(
+                "/api/accounts",
+                json=dict(kind="card", name="Willow Card", currency="INR"),
+            )
+            self.assertEqual(added.status_code, 201, added.text)
+            before, audit = self.head(), records(self.view)
+            sessions.work(threading.Event())
+            refused = sessions.get(stale)
+            self.assertEqual(refused["failure_reason"], "stale_checklist")
+            self.assertIn("The ledger changed.", refused["error"])
+            identity, _ = self.queue_card(sessions)
+            with patch(
+                "statement_commands.check_card_additions",
+                side_effect=ValueError("Injected check refusal"),
+            ):
+                sessions.work(threading.Event())
+            refused = sessions.get(identity)
+            self.assertEqual(refused["error"], "Injected check refusal")
+            self.assertEqual((self.head(), records(self.view)), (before, audit))
+            self.assertFalse(
+                (self.ledger / "Bills").exists()
+                and any((self.ledger / "Bills").rglob("*.pdf"))
+            )
+            sessions.queue_apply(identity)
+            with patch.object(
+                StatementTransaction,
+                "apply_statement",
+                side_effect=StoreBusy("Evidence files are busy."),
+            ):
+                sessions.work(threading.Event())
+            waiting = sessions.get(identity)
+            self.assertEqual(waiting["state"], "applying")
+            self.assertFalse(waiting["apply_started"])
+            self.assertTrue(waiting["waiting"])
+            self.assertEqual(self.head(), before)
+            waiting["last_check"] = 0
+            sessions.put(waiting)
+            sessions.work(threading.Event())
+            saved = sessions.get(identity)
+            self.assertEqual(saved["state"], "applied", saved.get("error"))
+            self.assertEqual(saved["result"]["commit_id"], self.head())
 
     @format2_only("format2-transaction")
     def test_card_apply_receipt_survives_journal_cleanup_failure(self):

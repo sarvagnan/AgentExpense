@@ -14,7 +14,7 @@ from unittest.mock import patch
 import sys
 
 from persona_guard import persona_sensitive
-from support import APPLICATION, Fixture, meta, entry as store_entry, posting
+from support import FORMAT3, APPLICATION, Fixture, meta, entry as store_entry, posting
 from statement_readers import Registry, Reader, check_statement
 from statements import Statements
 from store import load, dump, entries
@@ -347,6 +347,45 @@ class BankApply(Fixture):
         self.assertEqual(applied["state"], "applied", applied.get("error"))
         self.assertTrue(clean(self.ledger))
         return applied
+
+    @unittest.skipUnless(FORMAT3, "requires format 3's durable statement receipt")
+    def test_format3_bank_apply_validates_publishes_and_replays(self):
+        self.setup_bank()
+        with self.client(worker=False) as client:
+            sessions = client.app.state.statements
+            session = self.read_bank(sessions)
+            self.queue_bank(sessions, session)
+            identity = session["id"]
+            before, audit = self.head(), records(self.view)
+            with patch(
+                "statement_commands.validate",
+                side_effect=ValueError("Injected validation refusal"),
+            ):
+                sessions.work(threading.Event())
+            self.assertEqual(
+                sessions.get(identity)["error"], "Injected validation refusal"
+            )
+            self.assertEqual((self.head(), records(self.view)), (before, audit))
+            sessions.queue_apply(identity)
+            refresh = client.app.state.data_refresh
+            with patch.object(refresh, "request", wraps=refresh.request) as request:
+                sessions.work(threading.Event())
+                saved = sessions.get(identity)
+                self.assertEqual(saved["state"], "applied", saved.get("error"))
+                revision = saved["result"]["commit_id"]
+                self.assertEqual(revision, self.head())
+                request.assert_called_once_with(revision)
+                audit = records(self.view)
+                # A stop after the receipt and before the session update replays the same key.
+                saved.update(state="applying", apply_started=True, result=None)
+                sessions.put(saved, force=True)
+                request.reset_mock()
+                sessions.work(threading.Event())
+                replayed = sessions.get(identity)
+                self.assertEqual(replayed["state"], "applied", replayed.get("error"))
+                self.assertEqual(replayed["result"]["commit_id"], revision)
+                self.assertEqual((self.head(), records(self.view)), (revision, audit))
+                request.assert_called_once_with(revision)
 
     def test_bank_apply_recovers_receipt_after_interrupted_completion(self):
         sessions = self.setup_bank()

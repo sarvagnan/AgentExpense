@@ -11,7 +11,7 @@ from ledger_lock import ledger_lock
 from ledger_writer import receipt_result, retain, store as write_store
 
 
-def initialize(root, drafts, *, retention=None, retain_handle=False):
+def initialize(root, drafts, *, retention=None, statements=None, retain_handle=False):
     with ledger_lock(root):
         store = write_store(root)
         try:
@@ -25,6 +25,8 @@ def initialize(root, drafts, *, retention=None, retain_handle=False):
 
                 retention.settle(receipts)
             finish_drafts(store, drafts)
+            if statements:
+                finish_statements(store, statements)
             rmtree(drafts.root / "format3-stage", ignore_errors=True)
             if retain_handle:
                 retain(root, store)
@@ -73,8 +75,21 @@ def finish_drafts(store, drafts):
     from corrections import projection
     from receipts import finish_reading
 
+    from rules_service import digest
+
     current = None
     for draft in drafts.all(include_discarded=True):
+        if accounts := draft.pop("intake_account_pending", None):
+            for file_id, spec in accounts.items():
+                for row in store.receipts(
+                    digest([draft["id"], file_id, "account"])[:32]
+                ):
+                    if row["kind"] == "format3":
+                        draft.setdefault("intake_accounts", {})[file_id] = row[
+                            "result"
+                        ]["account"]
+                        draft.setdefault("intake_account_specs", {})[file_id] = spec
+            drafts.put(draft)
         if pending := draft.get("audit_pending"):
             unsettled = [
                 r
@@ -169,6 +184,29 @@ def finish_drafts(store, drafts):
                 details, result = receipt
                 finish_reading(latest, details["choice"], result)
                 drafts.put(latest)
+
+
+def finish_statements(store, statements):
+    """An Apply with a receipt for its session and generation is applied; without one, the marker
+    clears (only here, at startup). Applied periods file their other attempts again."""
+    from statements import apply_key
+
+    for s in statements.all():
+        if s["state"] == "applying" and s.get("apply_started"):
+            saved = next(
+                (
+                    receipt_result(row)
+                    for row in store.receipts(s["id"])
+                    if row["kind"] == "format3" and row["request_hash"] == apply_key(s)
+                ),
+                None,
+            )
+            s.update(apply_started=False)
+            if saved:
+                s.update(state="applied", result=saved, waiting=None)
+            statements.put(s)
+        if s["state"] == "applied" and not s.get("discarded_until"):
+            statements.file_others(s)
 
 
 @contextmanager

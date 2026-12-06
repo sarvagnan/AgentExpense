@@ -1,6 +1,6 @@
 """Durable statement sessions and one checked, rollback-capable ledger change."""
 
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -25,6 +25,7 @@ from settings import APPLICATION
 from transactions import Transaction, jj, refresh
 from write_format2 import WriteInputs
 from ledger_lock import ledger_lock, LOCK_FD_ENV
+from ledger_writer import StoreBusy
 from save_progress import observe_lock
 from store import (
     commodities,
@@ -66,7 +67,10 @@ from statement_readers import (
     continuity_entries,
     movement_start,
 )
-from ledger_manifest import read_manifest
+from ledger_manifest import activated, read_manifest
+
+# What a checklist reads on format 3; audit-only saves and prices leave it current, as on format 2.
+CHECKLIST_DOMAINS = ("accounts", "entries", "rules", "statements")
 
 
 class _ReplanSession(dict):
@@ -74,11 +78,27 @@ class _ReplanSession(dict):
 
 
 def fingerprint(root):
+    """The ledger a checklist was built from: format 2's store files, or format 3's incarnation and
+    the change numbers of the checklist domains."""
+    if activated(root):
+        from ledger_writer import store
+
+        versions = store(root).snapshot([])[0]
+        return sha256(
+            json.dumps([versions[d] for d in CHECKLIST_DOMAINS]).encode()
+        ).hexdigest()
     return sha256(
         b"".join(
             str(p.relative_to(root)).encode() + b"\0" + read_bytes(p)
             for p in [root / "ledger.json", *store_paths(root)]
         )
+    ).hexdigest()
+
+
+def apply_key(session):
+    """Format 3 finds an Apply again by its session and generation."""
+    return sha256(
+        json.dumps([session["id"], session.get("generation", 0)]).encode()
     ).hexdigest()
 
 
@@ -206,8 +226,9 @@ def write_unlocked_pdf(reader, destination):
 
 class Statements:
     def __init__(self, settings):
-        self.settings, self.ledger = settings, settings.ledger
-        self.root = self.ledger / "drafts/statements"
+        self.settings = settings
+        self.root = settings.ledger / "drafts/statements"
+        self._view = threading.local()
         self.root.mkdir(parents=True, exist_ok=True)
         # Server order: ledger lock → drafts.mutex → statements.mutex. Never
         # acquire the ledger lock or drafts.mutex while holding this mutex.
@@ -217,6 +238,54 @@ class Statements:
         self.in_flight = set()
         self.discard_pending = set()
         self.cleanup_candidates = {}
+
+    @property
+    def ledger(self):
+        """Where documents are read: the ledger, or the export `committed` pinned for this thread."""
+        return getattr(self._view, "root", None) or self.settings.ledger
+
+    @contextmanager
+    def committed(self):
+        """Format 3 reads a pinned export; its checklist pin is taken first, so never newer."""
+        if getattr(self._view, "root", None) or not activated(self.settings.ledger):
+            yield
+            return
+        from format3_store import pinned_export
+
+        pin = fingerprint(self.settings.ledger)
+        with pinned_export(self.settings.ledger) as export:
+            self._view.root, self._view.pin = export, pin
+            try:
+                yield
+            finally:
+                self._view.root = self._view.pin = None
+
+    def current_fingerprint(self):
+        return getattr(self._view, "pin", None) or fingerprint(self.settings.ledger)
+
+    def documents(self, *paths):
+        """Committed documents keyed by ledger path (format 3 reads the store)."""
+        if not activated(self.settings.ledger):
+            return load(self.ledger)
+        from read_cache import committed_inputs
+
+        return committed_inputs(self.settings.ledger, list(paths) or None)[1]
+
+    @contextmanager
+    def locked(self):
+        """Apply's ledger lock; format 3 takes it in the seam's session."""
+        if not activated(self.settings.ledger):
+            with ledger_lock(self.settings.ledger) as fd:
+                yield fd, None
+            return
+        from format3_server import after_commit
+        from ledger_writer import LedgerWriter
+
+        writer = LedgerWriter(
+            self.settings.ledger, post_commit=(after_commit(self.settings),)
+        )
+        with writer.session() as session:
+            yield session.fd, session
 
     def folder(self, identity):
         if not re.fullmatch("[a-f0-9]{32}", identity):
@@ -274,7 +343,7 @@ class Statements:
             if (session.get("result") or {}).get("commit_id"):
                 from data_refresh import get
 
-                if job := get(self.ledger):
+                if job := get(self.settings.ledger):
                     session["result"] = job.result(session["result"])
             return ensure_context(session)
 
@@ -308,6 +377,8 @@ class Statements:
         )
 
     def cached_fingerprint(self):
+        if activated(self.settings.ledger):
+            return fingerprint(self.settings.ledger)
         paths = [self.ledger / "ledger.json", *store_paths(self.ledger)]
         key = tuple(
             (str(p), st.st_ino, st.st_size, st.st_mtime_ns)
@@ -328,14 +399,18 @@ class Statements:
             return session
         identity = session["id"]
         filed = None
-        with ledger_lock(self.ledger, blocking=blocking), self.mutex:
+        with (
+            ledger_lock(self.settings.ledger, blocking=blocking),
+            self.committed(),
+            self.mutex,
+        ):
             session = self.get(identity, include_discarded=True)
             if (
                 not self.needs_replan(session)
                 or (self.folder(identity) / "transaction.json").exists()
             ):
                 return session
-            current = fingerprint(self.ledger)
+            current = self.current_fingerprint()
             changed = current != session.get("fingerprint")
             documents = load(self.ledger)
             statement = session["statement"]
@@ -603,14 +678,18 @@ class Statements:
         ) == session.get("generation", 0)
 
     def read(self, session, *, cancel=None):
+        with self.committed():
+            self._read(session, cancel)
+
+    def _read(self, session, cancel):
         if not self.current_generation(session):
             return
         suffix = session.get("file_suffix", ".pdf")
         path = self.folder(session["id"]) / ("read" + suffix)
         from statement_reading import safe_source
 
-        safe_source(self.ledger, path)
-        registry = Registry(self.ledger)
+        safe_source(self.settings.ledger, path)
+        registry = Registry(self.settings.ledger)
         metadata = load(self.ledger)[self.ledger / "data/accounts.json"]["accounts"]
         assigned = session.get("assigned_account")
         if assigned and session.get("reader_config"):
@@ -817,7 +896,7 @@ class Statements:
             parser_error=None,
             opening=opening_entry,
             plan=checklist,
-            fingerprint=fingerprint(self.ledger),
+            fingerprint=self.current_fingerprint(),
         )
         duplicates = [
             other
@@ -989,7 +1068,7 @@ class Statements:
         # A model reading can outlast a cooperating CLI/price writer. Match a
         # fresh snapshot and bind its fingerprint under the same ledger lock;
         # never bless an old checklist with the new store's fingerprint.
-        with ledger_lock(self.ledger):
+        with ledger_lock(self.settings.ledger), self.committed():
             if not self.current_generation(session):
                 return
             documents = load(self.ledger)
@@ -1089,7 +1168,7 @@ class Statements:
             if extraction_error:
                 raise ValueError("PDF text extraction failed: " + extraction_error)
             statement = (
-                Registry(self.ledger)
+                Registry(self.settings.ledger)
                 .get("example-card-pdf")
                 .read(path, metadata[account])
             )
@@ -1261,7 +1340,7 @@ class Statements:
                 state="found",
                 opening=opening,
                 plan=checklist,
-                fingerprint=fingerprint(self.ledger),
+                fingerprint=self.current_fingerprint(),
             )
             duplicates = sorted(
                 (
@@ -1323,9 +1402,9 @@ class Statements:
                 session.update(
                     generation=session.get("generation", 0) + 1, decisions=[]
                 )
-            metadata = load(self.ledger)[self.ledger / "data/accounts.json"][
-                "accounts"
-            ].get(account, {})
+            metadata = self.documents("data/accounts.json")[
+                self.ledger / "data/accounts.json"
+            ]["accounts"].get(account, {})
             if (
                 metadata.get("kind") not in ("bank", "card")
                 or (
@@ -1505,9 +1584,9 @@ class Statements:
                     if action == "pending"
                     else body.get("account")
                 )
-                declared = load(self.ledger)[self.ledger / "data/accounts.json"][
-                    "accounts"
-                ]
+                declared = self.documents("data/accounts.json")[
+                    self.ledger / "data/accounts.json"
+                ]["accounts"]
                 if action == "account" and (
                     not isinstance(account, str)
                     or account not in declared
@@ -1700,7 +1779,7 @@ class Statements:
                 with (
                     observe_lock(self.save_progress, target),
                     operation("statement-apply", queued_at=s.get("queued_at")),
-                    ledger_lock(self.ledger) as fd,
+                    self.locked() as (fd, writer),
                 ):
                     with self.mutex:
                         latest = self.get(s["id"], include_discarded=True)
@@ -1711,10 +1790,8 @@ class Statements:
                         ):
                             return True
                         s = latest
-                    transaction = StatementTransaction(self.settings, self, s)
-                    recovered = transaction.recover(defer_cleanup=True) or s.get(
-                        "committed_result"
-                    )
+                    transaction = StatementTransaction(self.settings, self, s, writer)
+                    recovered = transaction.replayed() or s.get("committed_result")
                     check = getattr(self, "ledger_check", None)
                     refused, pending = (
                         (None, False)
@@ -1726,7 +1803,9 @@ class Statements:
                     if recovered:
                         s.update(
                             state="applied",
-                            result=refresh(self.settings, recovered),
+                            result=recovered
+                            if writer
+                            else refresh(self.settings, recovered),
                             waiting=None,
                             apply_started=False,
                         )
@@ -1748,7 +1827,7 @@ class Statements:
                             last_check=datetime.now(timezone.utc).timestamp(),
                         )
                         self.put(s)
-                    elif not transaction.clean():
+                    elif writer is None and not transaction.clean():
                         s.update(
                             waiting="Waiting for other ledger changes to finish.",
                             last_check=datetime.now(timezone.utc).timestamp(),
@@ -1769,44 +1848,21 @@ class Statements:
                         result = transaction.apply_statement(fd)
                         s.update(
                             state="applied",
-                            result=refresh(self.settings, result),
+                            result=result if writer else refresh(self.settings, result),
                             waiting=None,
                             apply_started=False,
                         )
                         self.put(s)
                 if s["state"] == "applied":
-                    # Other attempts at this period are now history too. Do this
-                    # only after a successful commit, never from an uncommitted
-                    # summary that a concurrent list request might observe.
-                    with self.mutex:
-                        summary = next(
-                            item
-                            for item in load(self.ledger)[
-                                self.ledger / "data/card-statements.json"
-                            ]
-                            if item["account"] == s["statement"]["account"]
-                            and item["end"] == s["statement"]["periodEnd"]
-                        )
-                        for other in self.all():
-                            if (
-                                other["id"] != s["id"]
-                                and not other.get("discarded_until")
-                                and other["state"] not in ("applied", "already_filed")
-                                and other.get("statement", {}).get("account")
-                                == s["statement"]["account"]
-                                and other.get("statement", {}).get("periodEnd")
-                                == s["statement"]["periodEnd"]
-                            ):
-                                other.update(
-                                    state="already_filed",
-                                    filed=summary,
-                                    apply_started=False,
-                                    waiting=None,
-                                    generation=other.get("generation", 0) + 1,
-                                )
-                                self.put(other, force=True)
-                                self.remove_files(other)
-                    self.remove_files(s)
+                    self.file_others(s)
+        except StoreBusy:
+            # Format 3: evidence stayed busy; the Apply waits and runs again.
+            s.update(
+                apply_started=False,
+                waiting="Waiting for other ledger changes to finish.",
+                last_check=datetime.now(timezone.utc).timestamp(),
+            )
+            self.put(s)
         except Exception as exc:
             if stop_event.is_set() and s["state"] == "reading":
                 s.update(error=None, waiting=None)
@@ -1847,12 +1903,60 @@ class Statements:
             self.in_flight.discard(s["id"])
         return True
 
+    def file_others(self, s):
+        """Other attempts at an applied period are history too. Only after a commit, never from an
+        uncommitted summary a list request might see; format 3 recovery repeats it from the store."""
+        with self.mutex:
+            summary = next(
+                (
+                    item
+                    for item in self.documents("data/card-statements.json")[
+                        self.ledger / "data/card-statements.json"
+                    ]
+                    if item["account"] == s["statement"]["account"]
+                    and item["end"] == s["statement"]["periodEnd"]
+                ),
+                None,
+            )
+            for other in self.all():
+                if (
+                    summary
+                    and other["id"] != s["id"]
+                    and not other.get("discarded_until")
+                    and other["state"] not in ("applied", "already_filed")
+                    and other.get("statement", {}).get("account")
+                    == s["statement"]["account"]
+                    and other.get("statement", {}).get("periodEnd")
+                    == s["statement"]["periodEnd"]
+                ):
+                    other.update(
+                        state="already_filed",
+                        filed=summary,
+                        apply_started=False,
+                        waiting=None,
+                        generation=other.get("generation", 0) + 1,
+                    )
+                    self.put(other, force=True)
+                    self.remove_files(other)
+        self.remove_files(s)
+
 
 class StatementTransaction(Transaction):
-    def __init__(self, settings, sessions, session):
+    def __init__(self, settings, sessions, session, writer=None):
         super().__init__(settings, sessions, session)
         self.marker = "Statement: " + session["id"]
         self.session_inputs = self.target_inputs = None
+        # Format 3 plans from the session's export and saves through the seam.
+        self.writer, self.key = writer, apply_key(session)
+        if writer:
+            self.root = writer.export()
+
+    def replayed(self):
+        """A saved Apply: format 3's receipt for this session and generation, or format 2's journal."""
+        if self.writer is None:
+            return self.recover(defer_cleanup=True)
+        saved = self.writer.prior(self.draft["id"], self.key)
+        return saved and self.writer.committed(saved)
 
     def apply_versions(self, *, expected=False):
         return {
@@ -1934,7 +2038,7 @@ class StatementTransaction(Transaction):
     def apply_statement(self, lock_fd):
         from statement_commands import apply_plan, file_version
 
-        if self.inputs is None and not self.clean():
+        if self.writer is None and self.inputs is None and not self.clean():
             raise ValueError("Waiting for other ledger changes to finish.")
         s = self.draft
         folder = self.drafts.folder(s["id"])
@@ -1960,7 +2064,7 @@ class StatementTransaction(Transaction):
                     "statement-generation": generation,
                     "statement-session": file_version(session_file),
                     "statement-uploads": file_version(upload),
-                    "statement-checklist": fingerprint(self.root),
+                    "statement-checklist": fingerprint(self.settings.ledger),
                 }
 
         with self.drafts.mutex:
@@ -1987,7 +2091,7 @@ class StatementTransaction(Transaction):
             from statement_reading import safe_source, extract, verify
 
             path = safe_source(
-                self.root,
+                self.settings.ledger,
                 self.drafts.folder(s["id"]) / ("read" + s.get("file_suffix", ".pdf")),
             )
             if sha256(path.read_bytes()).hexdigest() != s["source_hash"]:

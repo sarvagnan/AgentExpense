@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 import zoneinfo
 
-from support import Fixture, ready, format2_only
+from support import Fixture, ready
 from agent import prompt_for
 from draft_time import client_context, saved_local, server_zone
 from transactions import message_for, to_store
@@ -25,7 +25,6 @@ class ContextTests(unittest.TestCase):
     def test_browser_zone_alias_with_canonical_only_system_data(self):
         self.check_browser_alias("check_draft_requests")
 
-    @format2_only("r6-statements")
     def test_statement_zone_alias_with_canonical_only_system_data(self):
         self.check_browser_alias("check_statement_requests")
 
@@ -264,7 +263,6 @@ class DraftTimeTests(Fixture):
                 records(self.view)[0]["client_time"], loaded["client_time"]
             )
 
-    @format2_only("r6-statements")
     def test_statement_upload_validation_fallback_and_handover_context(self):
         context = dict(
             client_time="2000-01-01T23:45:00-05:00", client_zone="America/Chicago"

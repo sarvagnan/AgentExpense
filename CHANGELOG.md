@@ -18,6 +18,7 @@ that fails and keep its output.
 - Activated format 3 ledgers support Save correction, Cancel edit, and receipt readings and choices.
 - Activated format 3 ledgers support Delete, Restore, permanent removal, Queue discard and restore, and retention cleanup.
 - Activated format 3 ledgers save recurring rule changes and unpaid bills, including bills saved from Queue.
+- Activated format 3 ledgers apply card and bank statements and Continue drafts with statement files, including new accounts.
 
 ### Fixed
 

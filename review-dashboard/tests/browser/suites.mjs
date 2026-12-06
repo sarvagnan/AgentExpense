@@ -1210,9 +1210,56 @@ export async function runSuite({
             await expect(page.locator(".just-added-row").first()).toContainText("Bill saved");
             await expect.poll(async () => (await editedRule())?.bill?.amount).toBe("650.00");
             record("Format 3: rule edit and bill intake acknowledge within 100 ms and save");
+            const cardName = `Fictional-format3-${persona}-${theme}-${width}.pdf`;
+            await go("add/");
+            await page.getByLabel("Upload files", { exact: true }).setInputFiles({
+              name: cardName,
+              mimeType: "application/pdf",
+              buffer: await readFile(
+                new URL(`../../../fixtures/statements/${persona}/card.pdf`, import.meta.url),
+              ),
+            });
+            await expect(page.locator(".pending-upload")).toHaveCount(0);
+            await expect(page.locator(".file-interpretation")).toContainText("Statement");
+            await measured("continue", "Continue", ".add-savebar button.primary:disabled");
+            let card;
+            await expect
+              .poll(
+                async () => {
+                  card = (await api("statements")).sessions.find(
+                    (item) => item.original_name === cardName,
+                  );
+                  return card?.state;
+                },
+                { timeout: 60000 },
+              )
+              .toBe("found");
+            await go("queue/?session=" + card.id);
+            await page.getByRole("button", { name: "Review checklist", exact: true }).click();
+            for (const item of card.plan.items.filter((each) => each.needs_user))
+              await page
+                .getByRole("combobox", {
+                  name: "Decision for " + item.row.description,
+                  exact: true,
+                })
+                .selectOption("pending");
+            await page.getByRole("button", { name: "Review apply", exact: true }).click();
+            await measured(
+              "statement-apply",
+              "Apply statement",
+              '[role="dialog"] [data-action-state="saving"]',
+              "**/api/statements/*/apply",
+            );
+            await expect(
+              page.getByRole("heading", { name: "Statement applied", exact: true }),
+            ).toBeVisible({ timeout: 120000 });
+            const { source } = (await api("statements/" + card.id)).result;
+            assert.ok((await readFile(join(stage.ledger, source))).length > 0);
+            stage.filedEvidence.push(source);
+            record("Format 3: statement Continue and Apply acknowledge within 100 ms and save");
           }
           console.log(
-            `  SKIP ${persona} ${engine} ${theme} ${width}: remaining suites include unopened format 3 saves (statements and review)`,
+            `  SKIP ${persona} ${engine} ${theme} ${width}: remaining suites include unopened format 3 saves (review)`,
           );
           await quiesce();
           await directObserver.close();

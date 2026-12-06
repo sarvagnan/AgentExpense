@@ -7,7 +7,7 @@ import io
 import threading
 from unittest.mock import patch
 from pypdf import PdfWriter
-from support import Fixture, meta, external_locks, format2_only
+from support import Fixture, meta, external_locks
 from statement_fixtures import TEXT
 from statements import Statements
 
@@ -25,7 +25,6 @@ class StatementFixTests(Fixture):
             sessions.put(s)
         return sessions, s
 
-    @format2_only("r6-statements")
     def test_cancel_reading_waits_for_free_fifo_and_preserves_read_on_lock_refusal(
         self,
     ):
@@ -121,7 +120,6 @@ class StatementFixTests(Fixture):
                 client.get("/api/statements/" + s["id"]).json()["state"], "applied"
             )
 
-    @format2_only("r6-statements")
     def test_read_cancel_cannot_resurrect_and_restore_restarts_reader(self):
         sessions, s = self.session()
         s["state"] = "reading"
@@ -147,7 +145,6 @@ class StatementFixTests(Fixture):
             sessions.put(stale)
             self.assertEqual(sessions.get(s["id"])["state"], "saved")
 
-    @format2_only("r6-statements")
     def test_queued_apply_cancel_does_not_write_and_atomic_apply_refuses_cancel(self):
         sessions, s = self.session()
         with (
@@ -179,7 +176,6 @@ class StatementFixTests(Fixture):
                 client.delete("/api/statements/" + s["id"]).status_code, 409
             )
 
-    @format2_only("r6-statements")
     def test_upload_cancel_token_covers_early_and_late_arrival(self):
         sessions, s = self.session()
         pdf = (sessions.folder(s["id"]) / "read.pdf").read_bytes()

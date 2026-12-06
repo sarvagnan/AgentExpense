@@ -53,13 +53,13 @@ ACTIONS = frozenset(
         "time-limits-cleanup",
         "rules",
         "bill",
+        "statement-apply",
     }
 )
 # Every user action that saves. Activation waits until ACTIONS covers them all.
 ALL_ACTIONS = ACTIONS | frozenset(
     {
         "ledger-fix",
-        "statement-apply",
         "review-action",
         "keep",
         "owner-message",
