@@ -127,7 +127,7 @@ class HistoryReplay(Fixture):
         from drafts import Drafts
         from replacements import entry_hash
         from retention_service import Retention
-        from rules_service import operate
+        from support import operate  # sends the rule version the owner sees
         from statement_fixtures import statement_pdf
         from statements import Statements
         from store import dump, read_json
