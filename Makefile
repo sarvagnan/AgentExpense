@@ -190,7 +190,17 @@ verify-data: ledger
 verify: test-ledger verify-data
 
 commit:
+ifeq ($(FORMAT3),1)
+	@$(LEDGER_PYTHON) scripts/ledger/hand_commit.py commit
+else
 	$(LEDGER_PYTHON) scripts/ledger/commit.py
+endif
+
+# Format 3: open an editable copy of the store in drafts/hand/ for make commit
+# (ARGS=--rebase onto later saves, ARGS=--discard to drop it).
+.PHONY: hand-edit
+hand-edit:
+	@$(LEDGER_PYTHON) scripts/ledger/hand_commit.py edit $(ARGS)
 
 scan:
 	@test -n "$(LIST)" || (echo "Usage: make scan LIST=/path/to/private-list.tsv" >&2; exit 2)

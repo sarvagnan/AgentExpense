@@ -628,8 +628,8 @@ and a build publishes only while its revision is still wanted).
   `validate()` and then the full JSON checks and hledger on a leased export, never the frozen
   root files; `make ledger` writes no root journal, because each export carries one, and
   `make private-checks` runs the ledger's checks on a leased export (shared, with evidence
-  linked to the live files, so checks must not write). `make commit` still
-  refuses: hand changes need a typed import first. Backups and sync use snapshots
+  linked to the live files, so checks must not write). Hand changes go through `make hand-edit` and
+  `make commit` (below). Backups and sync use snapshots
   (`make snapshot`, and the server's optional `local.json` `snapshots` folder), which the
   store writes with SQLite's backup API (docs/deploy/snapshots.md). The sync snapshot takes
   the ledger lock without waiting and tries again later when a save holds it: the backup's
@@ -639,6 +639,24 @@ and a build publishes only while its revision is still wanted).
   through a symbolic link, and the jj wrappers
   refuse its history. Exports under `.format3/exports/` read normally. In format 3 test mode
   the harness also makes those root files unreadable outside `checkpoint()` seeding.
+- **Hand changes** (`scripts/ledger/hand_commit.py`). `make hand-edit` writes the current
+  revision's export to `drafts/hand/<id>/`, with evidence copied rather than linked to the live
+  `Bills/`, and `base.json` (revision, store versions, file digests). A second `make hand-edit`
+  names the open folder; `ARGS=--discard` drops it. The owner edits the format 2 files there. Under
+  the ledger lock, `make commit m="…" by=user|agent` diffs the folder against `base.json`: changed
+  documents and text files, and evidence added, moved (the same bytes at a new path) or removed.
+  The audit log, removed documents, changed reconciliation files, evidence changed in place and
+  files the store does not keep are refused by name, and a folder with no change writes nothing.
+  It then runs `make verify-data`'s checks on the folder and applies one plan through the store's
+  `replay_plan` path, pinned to the base revision, with the key sha256(base revision + diff).
+  The plan carries the `change` audit line format 2 writes (actor from `by=`, required for `data/`
+  and `Bills/` changes, as on format 2). A file that changes in the folder during the checks
+  refuses the commit; one that changes after the write keeps the folder (no longer open) and is
+  named. Otherwise the folder is renamed and removed; a commit stopped before that finds its
+  receipt and only removes the folder. Publication follows the server's tick. Any save in between,
+  even the price job's, refuses as stale, naming the files saved since, and keeps the folder.
+  `make hand-edit ARGS=--rebase` copies those files into the folder and moves its base to the
+  current revision, refusing with the files both sides changed (per file, not per entry).
 
 `review-dashboard/server/tests/test_ledger_writer.py` holds the seam tests and the format 2
 versus format 3 oracle: one request sequence on a format 2 ledger and its activated twin must

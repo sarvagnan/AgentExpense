@@ -302,7 +302,8 @@ Run the same command again if it is interrupted.
 Activation adds ignore rules for the database, its sidecars and private
 staging. You can inspect legacy history with `jj --ignore-working-copy log`
 or `git log` while the ledger uses Format 3. Use the app's SQLite writers for
-current ledger changes. The working files and repository still represent the
+current ledger changes, and `make hand-edit` then `make commit` for a hand fix
+(docs/SAVES.md); never edit the old working files. The working files and repository still represent the
 old store, and checking out or restoring a legacy revision can overwrite the
 active format marker.
 

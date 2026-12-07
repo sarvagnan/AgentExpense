@@ -1,0 +1,419 @@
+"""Format 3 hand changes: make hand-edit and make commit (scripts/ledger/hand_commit.py).
+
+Every test activates its own disposable ledger, so the module runs the same in both test modes."""
+
+from contextlib import redirect_stdout
+from importlib.util import find_spec
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import unittest
+from unittest.mock import patch
+
+from support import Fixture, entry, posting
+from format3_store import pinned_export
+from store import dump, read_json
+import commit as commits
+import hand_commit
+
+needs_core = unittest.skipUnless(
+    find_spec("agentexpense_core"), "optional core wheel unavailable"
+)
+LUNCH = "Bills/2026-10-05/fictional-lunch.md"
+TEA = "Bills/2025-12-30/fictional-tea.md"
+
+
+def lunch(**fields):
+    return entry(
+        "0000000000000001",
+        "2026-10-05",
+        "Fictional lunch",
+        [posting("Expenses:Food", "120.00"), posting("Assets:Cash", "-120.00")],
+        **({"evidence": [LUNCH]} | fields),
+    )
+
+
+def comparable(row):
+    """A change line without its identity: id, time and the format's own revision fields."""
+    drop = ("id", "time", "change_id", "commit", "incarnation", "change_number")
+    return {key: value for key, value in row.items() if key not in drop}
+
+
+@needs_core
+class Format3HandTests(Fixture):
+    def setUp(self):
+        super().setUp()
+        (self.ledger / LUNCH).parent.mkdir(parents=True)
+        (self.ledger / LUNCH).write_text("Fictional lunch receipt\n")
+        (self.ledger / TEA).parent.mkdir(parents=True)
+        (self.ledger / TEA).write_text("Older fictional tea note\n")
+        dump(self.ledger / "data/expenses/2026.json", [lunch()])
+        dump(
+            self.ledger / "data/expenses/2025.json",
+            [
+                entry(
+                    "0000000000000002",
+                    "2025-12-30",
+                    "Fictional tea",
+                    [
+                        posting("Expenses:Food", "30.00"),
+                        posting("Assets:Cash", "-30.00"),
+                    ],
+                    evidence=[TEA],
+                )
+            ],
+        )
+        self.checkpoint("Fictional entries with evidence")
+
+    def activate(self):
+        """Activate in either test mode, with the root copies unreadable as format 3 test mode leaves them."""
+        from format3_activation import activate
+
+        with redirect_stdout(io.StringIO()):
+            activate(self.ledger)
+        self.freeze(0)
+        self.addCleanup(self.freeze, 0o644)
+
+    def run_hand(self, action, *args, message=None, actor=None):
+        environment = {}
+        if message is not None:
+            environment["EXPENSES_COMMIT_MESSAGE"] = message
+        if actor is not None:
+            environment["EXPENSES_COMMIT_ACTOR"] = actor
+        output = io.StringIO()
+        with patch.dict(os.environ, environment), redirect_stdout(output):
+            hand_commit.main([action, *args, "--root", str(self.ledger)])
+        return output.getvalue()
+
+    def open(self):
+        self.run_hand("edit")
+        return hand_commit.find(self.ledger)
+
+    def export(self):
+        from format3_store import pinned_export
+
+        with pinned_export(self.ledger) as export:
+            return {
+                "2026": read_json(export / "data/expenses/2026.json"),
+                "2025": read_json(export / "data/expenses/2025.json"),
+                "audit": [
+                    json.loads(line)
+                    for path in sorted((export / "data/additions").glob("*.jsonl"))
+                    for line in path.read_text().splitlines()
+                ],
+                "changes": json.loads((export / "ledger-format3.json").read_bytes())[
+                    "tables"
+                ]["changes"],
+                "bills": sorted(
+                    p.relative_to(export).as_posix()
+                    for p in (export / "Bills").rglob("*")
+                    if p.is_file()
+                ),
+            }
+
+    def revision(self):
+        from format3_store import revision
+
+        return revision(self.ledger)
+
+    def edit(self, tree, year, change):
+        path = tree / f"data/expenses/{year}.json"
+        entries = read_json(path)
+        change(entries[0])
+        dump(path, entries)
+
+    def describe(self, text):
+        return lambda item: item.update(description=text)
+
+    def test_open_copies_evidence_and_a_second_open_names_the_folder(self):
+        self.activate()
+        tree = self.open()
+        self.assertEqual(tree.parent, self.ledger / "drafts/hand")
+        base = read_json(tree / "base.json")
+        self.assertEqual(base["revision"], self.revision())
+        self.assertIn(LUNCH, base["files"])
+        self.assertFalse((tree / LUNCH).samefile(self.ledger / LUNCH))
+        self.assertFalse((tree / ".format3").exists())
+        output = self.run_hand("edit")
+        self.assertIn(f"A hand edit is already open in {tree}", output)
+        self.assertEqual(list((self.ledger / "drafts/hand").iterdir()), [tree])
+        # Editing the copy never changes the live evidence.
+        (tree / LUNCH).write_text("Changed in the copy\n")
+        self.assertEqual((self.ledger / LUNCH).read_text(), "Fictional lunch receipt\n")
+        with self.assertRaisesRegex(ValueError, "never changed in place: " + LUNCH):
+            self.run_hand("commit", message="Change a bill", actor="user")
+        self.assertIn("Discarded the hand edit", self.run_hand("edit", "--discard"))
+        self.assertIsNone(hand_commit.find(self.ledger))
+
+    def test_commit_writes_the_change_line_format_2_writes_for_the_same_edit(self):
+        twin = self.base / "twin"
+        shutil.copytree(
+            self.ledger,
+            twin,
+            symlinks=True,
+            ignore=shutil.ignore_patterns(".lock", "drafts"),
+        )
+        moved, added = "Bills/2026-10-05/lunch-moved.md", "Bills/2026-10-06/tea.md"
+
+        def hand_edit(root):
+            (root / moved).parent.mkdir(parents=True, exist_ok=True)
+            (root / LUNCH).rename(root / moved)
+            (root / added).parent.mkdir(parents=True, exist_ok=True)
+            (root / added).write_text("Fictional tea receipt\n")
+            self.edit(
+                root,
+                "2026",
+                lambda item: item.update(
+                    description="Fictional lunch, corrected", evidence=[moved, added]
+                ),
+            )
+            (root / TEA).unlink()
+            self.edit(root, "2025", lambda item: item.update(evidence=[]))
+            prices = root / "data/prices/mutual-funds.prices"
+            prices.write_text(prices.read_text() + "; checked by hand\n")
+
+        hand_edit(twin)
+        commits.commit(twin, "Correct the lunch", actor="user", emit=lambda *args: None)
+        format2 = json.loads(
+            (twin / "data/additions/2026.jsonl").read_text().splitlines()[-1]
+        )
+
+        self.activate()
+        before = self.export()
+        tree = self.open()
+        hand_edit(tree)
+        output = self.run_hand("commit", message="Correct the lunch", actor="user")
+        self.assertIn("Committed the hand edit as change", output)
+        self.assertIsNone(hand_commit.find(self.ledger))
+        after = self.export()
+        self.assertEqual(len(after["changes"]), len(before["changes"]) + 1)
+        self.assertEqual(after["changes"][-1]["message"], "Correct the lunch")
+        self.assertEqual(len(after["audit"]), len(before["audit"]) + 1)
+        format3 = after["audit"][-1]
+        self.assertEqual(comparable(format3), comparable(format2))
+        self.assertIn(
+            dict(path=moved, status="renamed", source=LUNCH), format3["paths"]
+        )
+        self.assertEqual(after["2026"][0]["evidence"], [moved, added])
+        self.assertEqual(sorted([moved, added]), after["bills"])
+        self.assertIn(dict(path=TEA, status="removed"), format3["paths"])
+        self.assertFalse((self.ledger / LUNCH).exists())
+        self.assertFalse((self.ledger / TEA).exists())
+        self.assertEqual((self.ledger / added).read_text(), "Fictional tea receipt\n")
+
+    def test_a_stop_after_the_commit_replays_to_one_change(self):
+        self.activate()
+        before = self.export()
+        tree = self.open()
+        self.edit(tree, "2026", self.describe("Fictional lunch, once"))
+        with patch.object(hand_commit, "finish", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_hand("commit", message="Fix once", actor="user")
+        self.assertEqual(hand_commit.find(self.ledger), tree)
+        committed = self.revision()
+        output = self.run_hand("commit", message="Fix once", actor="user")
+        self.assertIn(
+            f"already committed (with its first message) as change {committed}", output
+        )
+        self.assertEqual(self.revision(), committed)
+        self.assertIsNone(hand_commit.find(self.ledger))
+        after = self.export()
+        self.assertEqual(len(after["changes"]), len(before["changes"]) + 1)
+        self.assertEqual(len(after["audit"]), len(before["audit"]) + 1)
+
+    def test_a_stop_while_removing_the_folder_leaves_no_open_hand_edit(self):
+        self.activate()
+        tree = self.open()
+        self.edit(tree, "2026", self.describe("Fictional lunch, removed"))
+        with patch.object(hand_commit, "remove", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_hand("commit", message="Fix", actor="user")
+        self.assertIsNone(hand_commit.find(self.ledger))
+        leftover = tree.with_name(f".{tree.name}.done")
+        self.assertTrue(leftover.is_dir())
+        self.open()  # The next hand edit sweeps the leftover.
+        self.assertFalse(leftover.exists())
+
+    def test_a_file_saved_during_the_commit_is_never_lost(self):
+        self.activate()
+        before = self.revision()
+        tree = self.open()
+        self.edit(tree, "2026", self.describe("Fictional lunch, first"))
+        check = hand_commit.check
+
+        def save_during_checks(folder):
+            check(folder)
+            self.edit(folder, "2026", self.describe("Fictional lunch, during checks"))
+
+        with patch.object(hand_commit, "check", save_during_checks):
+            with self.assertRaisesRegex(
+                ValueError,
+                r"data/expenses/2026\.json changed in .* nothing was committed",
+            ):
+                self.run_hand("commit", message="Fix", actor="user")
+        self.assertEqual(self.revision(), before)
+        self.assertEqual(hand_commit.find(self.ledger), tree)
+        finish = hand_commit.finish
+
+        def save_after_apply(folder, *args):
+            self.edit(folder, "2026", self.describe("Fictional lunch, after apply"))
+            return finish(folder, *args)
+
+        with patch.object(hand_commit, "finish", save_after_apply):
+            output = self.run_hand("commit", message="Fix", actor="user")
+        self.assertIn("with the earlier version of data/expenses/2026.json", output)
+        self.assertEqual(
+            self.export()["2026"][0]["description"], "Fictional lunch, during checks"
+        )
+        self.assertIsNone(hand_commit.find(self.ledger))
+        self.assertEqual(
+            read_json(tree / "data/expenses/2026.json")[0]["description"],
+            "Fictional lunch, after apply",
+        )
+
+    def test_an_editor_save_after_the_last_check_is_not_deleted(self):
+        self.activate()
+        tree = self.open()
+        self.edit(tree, "2026", self.describe("Fictional lunch, first"))
+        digests = hand_commit.digests
+        late = tree / "data/expenses/2026.json"
+
+        def save_after_last_check(folder):
+            result = digests(folder)
+            if folder.name.endswith(
+                ".done"
+            ):  # The editor writes to the path it opened.
+                late.parent.mkdir(parents=True, exist_ok=True)
+                late.write_text("[]\n")
+            return result
+
+        with patch.object(hand_commit, "digests", save_after_last_check):
+            self.run_hand("commit", message="Fix", actor="user")
+        self.assertEqual(
+            self.export()["2026"][0]["description"], "Fictional lunch, first"
+        )
+        self.assertEqual(late.read_text(), "[]\n")
+        self.assertIsNone(hand_commit.find(self.ledger))
+
+    def save_between(self, change):
+        """Another save while the hand edit is open: a second hand edit that makes `change`."""
+        open_tree = hand_commit.find(self.ledger)
+        aside = open_tree.with_name(".aside")
+        open_tree.rename(aside)
+        other = self.open()
+        change(other)
+        self.run_hand("commit", message="Save in between", actor="agent")
+        aside.rename(open_tree)
+
+    def prices(self, folder):
+        path = folder / "data/prices/mutual-funds.prices"
+        path.write_text(path.read_text() + "; a later price note\n")
+
+    def test_a_save_in_between_refuses_and_rebase_carries_the_edit_over(self):
+        self.activate()
+        tree = self.open()
+        self.edit(tree, "2026", self.describe("Fictional lunch, mine"))
+        # A price-only save (as the daily price job makes) refuses an entries-only edit.
+        self.save_between(self.prices)
+        saved = self.revision()
+        with self.assertRaisesRegex(
+            ValueError,
+            r"saved since: data/prices/mutual-funds\.prices\).*ARGS=--rebase",
+        ):
+            self.run_hand("commit", message="Mine", actor="user")
+        self.assertEqual(self.revision(), saved)
+        self.assertEqual(hand_commit.find(self.ledger), tree)
+        output = self.run_hand("edit", "--rebase")
+        self.assertIn("keeping your changes to data/expenses/2026.json", output)
+        self.assertEqual(read_json(tree / "base.json")["revision"], saved)
+        self.run_hand("commit", message="Mine", actor="user")
+        after = self.export()
+        self.assertEqual(after["2026"][0]["description"], "Fictional lunch, mine")
+        with pinned_export(self.ledger) as export:
+            prices = (export / "data/prices/mutual-funds.prices").read_text()
+        self.assertTrue(prices.endswith("; a later price note\n"))
+
+    def test_rebase_refuses_where_both_sides_changed_a_document(self):
+        self.activate()
+        tree = self.open()
+        self.edit(tree, "2026", self.describe("Fictional lunch, mine"))
+        self.save_between(
+            lambda other: self.edit(
+                other, "2026", self.describe("Fictional lunch, theirs")
+            )
+        )
+        base = (tree / "base.json").read_bytes()
+        with self.assertRaisesRegex(
+            ValueError, r"changed data/expenses/2026\.json; nothing was changed"
+        ):
+            self.run_hand("edit", "--rebase")
+        self.assertEqual((tree / "base.json").read_bytes(), base)
+        self.assertEqual(
+            read_json(tree / "data/expenses/2026.json")[0]["description"],
+            "Fictional lunch, mine",
+        )
+
+    def test_refusals_write_nothing_and_keep_the_folder(self):
+        self.activate()
+        before = self.revision()
+        tree = self.open()
+        self.assertIn("changes no ledger data", self.run_hand("commit", message="x"))
+        unbalanced = read_json(tree / "data/expenses/2026.json")
+        unbalanced[0]["postings"][0]["amount"] = "125.00"
+        (tree / "data/expenses/2026.json").write_text(json.dumps(unbalanced))
+        with self.assertRaisesRegex(ValueError, "by=user or by=agent"):
+            self.run_hand("commit", message="Unbalanced")
+        with self.assertRaisesRegex(ValueError, "Nothing was committed; .* was kept"):
+            self.run_hand("commit", message="Unbalanced", actor="user")
+        self.edit(
+            tree,
+            "2026",
+            lambda item: item["postings"][0].update(amount="120.00"),
+        )
+        audit = tree / "data/additions/2026.jsonl"
+        audit.parent.mkdir(parents=True, exist_ok=True)
+        with audit.open("a") as log:
+            log.write('{"version":1,"kind":"review"}\n')
+        with self.assertRaisesRegex(ValueError, "must not touch the audit log"):
+            self.run_hand("commit", message="Log edit", actor="user")
+        audit.unlink()
+        (tree / "notes.txt").write_text("A note to self\n")
+        with self.assertRaisesRegex(
+            ValueError, "Not part of the ledger store: notes.txt"
+        ):
+            self.run_hand("commit", message="Note", actor="user")
+        self.assertEqual(self.revision(), before)
+        self.assertEqual(hand_commit.find(self.ledger), tree)
+
+    def test_make_targets(self):
+        def make(*args, **values):
+            return subprocess.run(
+                ["make", "--no-print-directory", *args],
+                cwd=self.application,
+                env={
+                    **os.environ,
+                    "LEDGER_DIR": str(self.ledger),
+                    "LEDGER_PYTHON": sys.executable,
+                    **values,
+                },
+                capture_output=True,
+                text=True,
+                timeout=300,
+            )
+
+        refused = make("hand-edit")
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("make hand-edit is for format 3 ledgers", refused.stderr)
+        self.activate()
+        opened = make("hand-edit")
+        self.assertEqual(opened.returncode, 0, opened.stderr)
+        tree = hand_commit.find(self.ledger)
+        self.assertIn(str(tree), opened.stdout)
+        self.edit(tree, "2026", self.describe("Fictional lunch, by make"))
+        saved = make("commit", "m=Fix by make", "by=user")
+        self.assertEqual(saved.returncode, 0, saved.stderr)
+        self.assertIn("Committed the hand edit", saved.stdout)
+        self.assertEqual(self.export()["changes"][-1]["message"], "Fix by make")
