@@ -286,7 +286,10 @@ account dialogs and all step 4B Add/Queue and group-5 Review states. `CAPTURE=0 
 WebKit trace screenshots are always disabled.
 `ENGINES` and `PERSONA` accept comma-separated subsets.
 `BROWSER_LEDGER_FORMAT=3` activates each seeded ledger as format 3 (SQLite) with
-`upgrade_ledger.py --to 3 --disposable` before its server starts; it needs `make core`. The
+`upgrade_ledger.py --to 3 --disposable` before its server starts; it needs `make core`. There
+`/__test/reset-review` installs a store snapshot the host takes at startup (`format3_snapshot`) on
+the FIFO worker, and seeding controls save one raw plan through the store's checked writer
+(`fixture_seed.save_fixture_format3`). The
 "Browsers and update" workflow takes the same choice as its `ledger_format` input (default 2).
 
 ### Responsiveness measurement

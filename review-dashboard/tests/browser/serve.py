@@ -13,9 +13,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "server"))
 from app import create_app
 from settings import Settings
 from agent import now
-from fixture_seed import save_fixture_settings
+from fixture_seed import save_fixture_format3, save_fixture_settings
 from ledger_lock import ledger_lock
-from store import read_json, empty_entry, posting
+from store import load, read_json, empty_entry, posting
+from ledger_manifest import sqlite_identity
 from account_metadata import complete
 from answers import answer_extensions
 import uvicorn
@@ -89,7 +90,9 @@ def hold_uploads(body: dict):
 
 def update_settings(*args, **kwargs):
     """Fixture seeding finishes its data before the browser begins the scenario."""
-    result = save_fixture_settings(*args, **kwargs)
+    result = (save_fixture_format3 if FORMAT3 else save_fixture_settings)(
+        *args, **kwargs
+    )
     assert app.state.data_refresh.wait_idle(120)
     return app.state.data_refresh.result(result)
 
@@ -258,7 +261,7 @@ config = Path(os.environ["EXPENSES_FAKE_CONFIG"])
 
 def committed_originals():
     """The fixture's starting documents, keyed by root path. Format 3 keeps them in SQLite, so they are
-    read from a committed export; its resets need saves R0 does not open, and the suites skip them."""
+    read from a committed export; reset-review installs a store snapshot there instead."""
     from contextlib import nullcontext
     from format3_store import pinned_export
     from ledger_manifest import sqlite_identity
@@ -288,6 +291,28 @@ def committed_originals():
 
 
 original_audit, original = committed_originals()
+FORMAT3 = sqlite_identity(settings.ledger) is not None
+if FORMAT3:
+    # Format 3 resets restore the store as activation left it, before the server's first save.
+    from format3_snapshot import publish_snapshot
+
+    with ledger_lock(settings.ledger):
+        review_snapshot = publish_snapshot(
+            settings.ledger, settings.state_dir / "format3-review-snapshot"
+        )
+
+
+def stored(path=None):
+    """Committed documents by absolute path, or one of them. Format 3 reads the store: its root
+    files are the frozen format 2 copy."""
+    if not FORMAT3:
+        return load(settings.ledger) if path is None else read_json(path)
+    from format3_store import connect
+
+    names = None if path is None else [path.relative_to(settings.ledger).as_posix()]
+    _, documents = connect(settings.ledger).snapshot(names)
+    documents = {settings.ledger / name: value for name, value in documents.items()}
+    return documents if path is None else documents[path]
 
 
 @app.post("/__test/gate")
@@ -882,6 +907,10 @@ def reset_review():
     from store import dump, read_json
     from transactions import jj
 
+    if FORMAT3:
+        reset_format3()
+        return fixture_refresh(dict(reset=True))
+
     # Test-only reset in a disposable repository. Production audit is append-only;
     # tests restore the complete seed before exercising the next matrix case.
     with ledger_lock(settings.ledger):
@@ -904,6 +933,31 @@ def reset_review():
             jj(settings.ledger, "commit", "-m", "Set fictional browser audit boundary")
         jj(settings.ledger, "bookmark", "set", "main", "-r", "@-")
     return fixture_refresh(dict(reset=True))
+
+
+def reset_format3():
+    """Install the startup snapshot on the FIFO worker. Its retained store handle closes before the
+    database file is replaced and reopens once afterwards, as at startup."""
+    import ledger_writer
+    from format3_server import initialize
+    from format3_snapshot import install_snapshot
+
+    state = app.state
+
+    def restore():
+        assert state.data_refresh.wait_idle(120) and state.ledger_check.wait_idle(120)
+        ledger_writer._thread.backend = None
+        with ledger_lock(settings.ledger):
+            install_snapshot(review_snapshot, settings.ledger, replacing=True)
+        initialize(
+            settings.ledger,
+            state.drafts,
+            retention=state.retention,
+            statements=state.statements,
+            retain_handle=True,
+        )
+
+    state.worker.call(restore, kind="browser-reset-review")
 
 
 @app.post("/__test/receipt")
@@ -1558,11 +1612,15 @@ def confirmed_balances(body: dict):
     from copy import deepcopy
     from ledger_manifest import read_manifest, module_settings
 
-    currency = read_manifest(settings.ledger)["defaultCurrency"]
+    currency = (
+        stored(settings.ledger / "ledger.json")
+        if FORMAT3
+        else read_manifest(settings.ledger)
+    )["defaultCurrency"]
     account = "Assets:Bank:Cedar Confirmation"
     # The rule's name needs a distinctive word: 'cedar' names the paying account and 'learning' a category group.
     category = "Expenses:Learning:Cedar Tutoring"
-    declarations = read_json(settings.ledger / "data/accounts.json")
+    declarations = stored(settings.ledger / "data/accounts.json")
     declarations["accounts"].update(
         {
             account: meta(
@@ -1627,7 +1685,7 @@ def confirmed_balances(body: dict):
         "assertion-id": closing["id"],
         "reader": "generic-csv",
     }
-    rows = read_json(settings.ledger / "data/expenses/2026.json") + [
+    rows = stored(settings.ledger / "data/expenses/2026.json") + [
         opening,
         paid,
         closing,
@@ -1642,7 +1700,7 @@ def confirmed_balances(body: dict):
     changes = {
         settings.ledger / "data/accounts.json": declarations,
         settings.ledger / "data/expenses/2026.json": rows,
-        settings.ledger / "data/card-statements.json": read_json(
+        settings.ledger / "data/card-statements.json": stored(
             settings.ledger / "data/card-statements.json"
         )
         + [summary],
@@ -2679,12 +2737,12 @@ def hold_worker(body: dict):
 
 @app.post("/__test/review-action-scenario")
 def review_action_scenario():
-    from store import load, commodities
+    from store import commodities
     from review import link_pair
 
     root = settings.ledger
-    documents = load(root)
-    code = read_json(root / "ledger.json")["defaultCurrency"]
+    documents = stored()
+    code = stored(root / "ledger.json")["defaultCurrency"]
     declared = documents[root / "data/accounts.json"]
     pay = "Assets:Bank:Willow Review"
     category = "Expenses:Review Coverage"
@@ -2737,11 +2795,11 @@ def weekly_review_issue(body: dict | None = None):
     from replacements import entry_hash
     from review_decisions import EDIT_FIELDS, owner_transaction
     from rules_service import digest
-    from store import entries, load
+    from store import entries
 
     options = body or {}
     entry_id = options.get("entry_id") or review_action_scenario()["ids"][0]
-    entry = next(row for row in entries(load(settings.ledger)) if row["id"] == entry_id)
+    entry = next(row for row in entries(stored()) if row["id"] == entry_id)
     if options.get("move_evidence"):
         evidence = f"Bills/{entry['date']}/workshop-receipt.md"
         path = settings.ledger / "data/expenses" / f"{entry['date'][:4]}.json"
@@ -2750,8 +2808,7 @@ def weekly_review_issue(body: dict | None = None):
             settings,
             lambda: {
                 path: [
-                    entry if item["id"] == entry_id else item
-                    for item in read_json(path)
+                    entry if item["id"] == entry_id else item for item in stored(path)
                 ]
             },
             {},
@@ -2799,7 +2856,7 @@ def weekly_review_issue(body: dict | None = None):
         path = settings.ledger / "data/forecast.json"
         update_settings(
             settings,
-            lambda: {path: [*read_json(path), recurring]},
+            lambda: {path: [*stored(path), recurring]},
             {},
             "Fictional rule for weekly review",
         )
@@ -2858,10 +2915,15 @@ def weekly_review_issue(body: dict | None = None):
                 prior_turns=[],
             )
         )
-    tx = owner_transaction(settings)
-    with ledger_lock(settings.ledger) as fd:
-        tx.journal.parent.mkdir(parents=True, exist_ok=True)
-        tx.publish_audit(rows, "Fictional weekly review finding", fd)
+    if FORMAT3:
+        save_fixture_format3(
+            settings, dict, {}, "Fictional weekly review finding", events=rows
+        )
+    else:
+        tx = owner_transaction(settings)
+        with ledger_lock(settings.ledger) as fd:
+            tx.journal.parent.mkdir(parents=True, exist_ok=True)
+            tx.publish_audit(rows, "Fictional weekly review finding", fd)
     return fixture_refresh(
         dict(
             id=finding["id"],

@@ -991,6 +991,8 @@ export async function runSuite({
                 await held.release();
               }
             };
+            // An earlier case on this server left Queue drafts with the same texts (completed ones last 24 hours).
+            await resetDrafts({ empty: true });
             await control("gate", { state: "ready" });
             await go("add/");
             const words = page.locator("#expense-words");
@@ -1258,17 +1260,50 @@ export async function runSuite({
             stage.filedEvidence.push(source);
             record("Format 3: statement Continue and Apply acknowledge within 100 ms and save");
           }
-          // Every save is open on format 3. These review suites read the committed store;
-          // runReview and runWeeklyReviewIssue reseed through format 2 file controls.
+          // Every save is open on format 3. reset-review installs the store snapshot taken at
+          // startup; the seeding controls save through the store's checked writer.
           await timed("runReviewLayout", () =>
             runReviewLayout({ page, width, expect, go, overflow, snap, record, format3: true }),
           );
           await timed("runWeeklyReview", () =>
             runWeeklyReview({ page, base, persona, theme, expect, record, snap }),
           );
-          console.log(
-            `  SKIP ${persona} ${engine} ${theme} ${width}: Review actions and weekly review issues reseed through format 2 file controls (reset-review)`,
+          await timed("runReview", () =>
+            runReview({
+              browser,
+              context,
+              page,
+              base,
+              persona,
+              engine,
+              theme,
+              width,
+              height,
+              stage,
+              expect,
+              control,
+              go,
+              overflow,
+              snap,
+              record,
+              quiesce,
+            }),
           );
+          await timed("runWeeklyReviewIssue", () =>
+            runWeeklyReviewIssue({
+              page,
+              base,
+              expect,
+              go,
+              control,
+              refresh,
+              record,
+              snap,
+              quiesce,
+            }),
+          );
+          // Its last reset-review restored the activation snapshot, without the evidence filed above.
+          stage.filedEvidence.length = 0;
           await quiesce();
           await directObserver.close();
           assert.deepEqual(errors, [], "No browser console errors or uncaught page errors");
