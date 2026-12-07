@@ -414,6 +414,8 @@ if __name__ == "__main__":
     import sys
 
     try:
-        read_manifest()
+        # An activated ledger keeps its manifest in the store; check the marker instead.
+        if not activated(ledger_root()):
+            read_manifest()
     except (ValueError, OSError) as exc:
         sys.exit(str(exc))

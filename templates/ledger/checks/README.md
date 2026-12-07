@@ -9,8 +9,10 @@ ledger, runs each check here and reports PASS or FAIL:
 
 Each check starts in the ledger root with `LEDGER_DIR` (this ledger) and
 `AGENTEXPENSE_APP` (the application root) set. Checks read the ledger; they never
-change it. They are yours: they stay in this repository and never in the
-application.
+change it. On a format 3 ledger they run in a read-only export of the store that the
+dashboard shares, with evidence linked to the live files, so a check that wrote
+there would change what the dashboard reads. They are yours: they stay in this
+repository and never in the application.
 
 Example, `checks/test_accounts.py`:
 

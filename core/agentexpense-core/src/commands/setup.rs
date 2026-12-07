@@ -264,7 +264,8 @@ pub(super) fn plan(
                     merge_prices(&identity, header, previous, current, fetched)
             {
                 plan.text_files.insert(PRICES.into(), text);
-                plan.receipt.result = json!(true);
+                // An object: a format 3 receipt holds one. Format 2 reads it as true.
+                plan.receipt.result = json!({ "latest": latest });
                 if scheduled {
                     plan.message = Some(format!("Add fund prices through {latest}"));
                 }

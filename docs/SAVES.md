@@ -623,6 +623,17 @@ and a build publishes only while its revision is still wanted).
   or the run marker. An owner-message attachment draft carries `reserved_op` while its message
   saves: its file, patch and discard routes refuse, and startup completes it from the receipt
   or releases it. Draft and statement `audit_pending` outcomes flush through the seam.
+- **Outside the dashboard.** The price job saves through the seam (`setup` prices plan, keyed by
+  its download) and adds no audit line, as on format 2; the server's tick publishes it. `make verify-data` runs the store's
+  `validate()` and then the full JSON checks and hledger on a leased export, never the frozen
+  root files; `make ledger` writes no root journal, because each export carries one, and
+  `make private-checks` runs the ledger's checks on a leased export (shared, with evidence
+  linked to the live files, so checks must not write). `make commit` still
+  refuses: hand changes need a typed import first. Backups and sync use snapshots
+  (`make snapshot`, and the server's optional `local.json` `snapshots` folder), which the
+  store writes with SQLite's backup API (docs/deploy/snapshots.md). The sync snapshot takes
+  the ledger lock without waiting and tries again later when a save holds it: the backup's
+  pins would otherwise make a planned save stale.
 - **Frozen files.** After activation `store.read_json`, `store.read_bytes` and `audit.records`
   refuse `ledger.json`, `data/` (except Trash files) and `extensions/` under the root, also
   through a symbolic link, and the jj wrappers

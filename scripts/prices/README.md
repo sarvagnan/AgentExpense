@@ -40,6 +40,15 @@ job's bytes. The running server refreshes the affected dashboard data when it
 sees the commit. For a static dashboard, run `make build-dashboard` from
 the application root with the same ledger selected after the scheduled job.
 
+On an activated format 3 ledger the download reads a pinned export of the committed
+store (the source's options too), outside the lock. The merge then saves through the
+ledger writer under the lock, with the same merge rules, file text and commit message
+and, as on format 2, no audit line. The store verifies the change before it commits,
+so the `--ledger-locked` phase is not used, and a direct run commits as a scheduled one
+does. The save's key is the download, so a rerun of the same download after a stop
+finds the saved change and reports no new prices instead of saving again. The server
+publishes the new revision when its maintenance check sees it, as on format 2.
+
 For an initial dated fetch, use an explicit date range.
 
 ```sh

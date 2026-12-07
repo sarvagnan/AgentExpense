@@ -4,7 +4,12 @@ Saves go through `ledger_writer` (one complete save on either format)."""
 
 from contextlib import contextmanager, nullcontext
 from dataclasses import replace
+import json
+import logging
+from pathlib import Path
 from shutil import rmtree
+import threading
+import time
 
 from format3_store import pinned_export
 from ledger_lock import ledger_lock
@@ -53,9 +58,91 @@ def after_commit(settings):
             )  # A replay asks again for the current revision; its receipt keeps its own commit.
             result = refresh.result(result)
         check(settings.ledger)
+        sync_snapshot(settings, current)
         return result
 
     return committed
+
+
+class Mirror:
+    """The sync folder's snapshot (local.json `snapshots`), taken once saves stay quiet for `delay`."""
+
+    def __init__(self, root, folder, delay):
+        from format3_snapshot import MIRRORED
+
+        self.root, self.folder, self.delay = root, Path(folder), delay
+        self.mutex, self.running, self.timer = threading.Lock(), threading.Lock(), None
+        self.failures, self.error, self.wait = 0, None, 0.0
+        try:  # A restart does not snapshot again a revision the folder already holds.
+            self.requested = json.loads((self.folder / MIRRORED).read_bytes())[
+                "revision"
+            ]
+        except (OSError, ValueError, KeyError, TypeError):
+            self.requested = None
+
+    def request(self, revision, *, retry=False):
+        with self.mutex:
+            if (
+                revision == self.requested and not retry
+            ) or time.monotonic() < self.wait:
+                return
+            self.requested = revision
+            if self.timer:
+                self.timer.cancel()
+            # A retry waits at least a second, so a held lock is not polled in a loop.
+            delay = max(self.delay, 1) if retry else self.delay
+            self.timer = threading.Timer(delay, self.run)
+            self.timer.daemon = True
+            self.timer.start()
+
+    def run(self):
+        from format3_snapshot import mirror
+
+        with self.running:
+            try:
+                mirror(self.root, self.folder)
+                self.failures, self.error = 0, None
+            except (
+                BlockingIOError
+            ):  # A save holds the ledger: try after another quiet period.
+                self.request(self.requested, retry=True)
+            except Exception as exc:
+                error = f"{type(exc).__name__}: {exc}"
+                if (
+                    error != self.error
+                ):  # Once per distinct error, then back off quietly.
+                    logging.getLogger(__name__).warning(
+                        "Sync snapshot deferred: %s", error
+                    )
+                with self.mutex:
+                    self.error, self.failures = error, self.failures + 1
+                    self.wait = time.monotonic() + min(30 * 2**self.failures, 3600)
+                    self.requested = (
+                        None  # A maintenance tick after the wait asks again.
+                    )
+
+
+_mirrors, _mirrors_mutex = {}, threading.Lock()
+
+
+def sync_snapshot(settings, revision=None):
+    """After a commit, or on the worker's maintenance tick for commits made outside the server."""
+    from format3_store import revision as current
+
+    if not settings.snapshot_folder or not (
+        revision := revision or current(settings.ledger)
+    ):
+        return
+    with _mirrors_mutex:
+        job = _mirrors.get(key := Path(settings.ledger).resolve())
+        if job is None or (job.folder, job.delay) != (
+            Path(settings.snapshot_folder),
+            settings.snapshot_delay,
+        ):
+            job = _mirrors[key] = Mirror(
+                settings.ledger, settings.snapshot_folder, settings.snapshot_delay
+            )
+    job.request(revision)
 
 
 def settle_correction(drafts, draft_id, result, fields):

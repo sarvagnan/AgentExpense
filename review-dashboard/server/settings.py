@@ -61,6 +61,9 @@ class Settings:
     review_profile: tuple | None = field(default=None, compare=False, repr=False)
     update_notice: bool = False  # local.json updates.notice; off unless turned on.
     update_remote: str = "origin"
+    # local.json snapshots: a format 3 sync folder and the quiet time before each snapshot.
+    snapshot_folder: str | None = None
+    snapshot_delay: float = 60.0
     # hledger's background second check of each commit (ledger_check.py); it runs only when
     # hledger is installed. The offline tests turn it on where they test it.
     ledger_check: bool = True
@@ -147,9 +150,10 @@ class Settings:
         if not isinstance(local, dict) or not isinstance(local.get("agent", {}), dict):
             raise ValueError("local.json must contain an agent object")
         agent = local.get("agent", {})
-        from local_settings import update_settings
+        from local_settings import snapshot_settings, update_settings
 
         updates = update_settings(local)
+        snapshots = snapshot_settings(local) or (None, cls.snapshot_delay)
         review = parse_profile(local["reviewAgent"]) if "reviewAgent" in local else None
         port = int(os.getenv("EXPENSES_PORT", "8701"))
         timeout = float(os.getenv("EXPENSES_AGENT_TIMEOUT", AGENT_TIMEOUT_SECONDS))
@@ -174,6 +178,8 @@ class Settings:
             **parse_profile(agent, environ=os.environ),
             update_notice=updates["notice"],
             update_remote=updates["remote"],
+            snapshot_folder=snapshots[0],
+            snapshot_delay=snapshots[1],
         )
 
 

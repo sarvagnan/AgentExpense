@@ -1,14 +1,18 @@
-"""Machine settings in the application's ignored local.json: updates and the server service.
+"""Machine settings in the application's ignored local.json: updates, the server service
+and format 3 sync snapshots.
 
 ```json
 {"updates": {"remote": "origin", "notice": true},
- "service": {"systemd": "expense-dashboard.service"}}
+ "service": {"systemd": "expense-dashboard.service"},
+ "snapshots": {"folder": "/path/to/sync/expenses", "delay": 60}}
 ```
 
 `service` names either a `systemd --user` unit (`{"systemd": "<unit>"}`) or a launchd
 label (`{"launchd": "<label>"}`). Without it, make update never touches a service.
 `updates.notice` turns on the dashboard's update notice (off by default); `remote`
 names the git remote that make update and the notice read tags from.
+`snapshots` asks the server to keep one checked snapshot of a format 3 ledger in `folder`,
+taken `delay` seconds (default 60) after saves go quiet (docs/deploy/snapshots.md).
 Standard library only; the agent settings in the same file are read by the server.
 """
 
@@ -68,3 +72,24 @@ def service_settings(local):
             f"local.json service.{kind} is not a valid {'unit name' if kind == 'systemd' else 'launchd label'}"
         )
     return kind, name
+
+
+def snapshot_settings(local):
+    """`None` or `(folder, delay)` from local.json's optional snapshots object."""
+    if "snapshots" not in local:
+        return None
+    value = local["snapshots"]
+    if (
+        not isinstance(value, dict)
+        or "folder" not in value
+        or set(value) - {"folder", "delay"}
+    ):
+        raise ValueError(
+            'local.json snapshots must be {"folder": "/absolute/path", "delay": seconds}'
+        )
+    folder, delay = value["folder"], value.get("delay", 60)
+    if not isinstance(folder, str) or not Path(folder).is_absolute():
+        raise ValueError("local.json snapshots.folder must be an absolute path")
+    if type(delay) not in (int, float) or not 0 <= delay <= 3600:
+        raise ValueError("local.json snapshots.delay must be seconds from 0 to 3600")
+    return folder, float(delay)

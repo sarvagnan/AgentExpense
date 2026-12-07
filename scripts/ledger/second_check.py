@@ -9,8 +9,9 @@ optional. When it is installed it checks the exported journal a second time:
   (`snapshot`, called by `review-dashboard/server/ledger_check.py`).
 
 `finding()` reads hledger's error text and says what it found in plain words, with the
-entry and accounts it names. The verify path uses only the standard library, so `make
-verify-data` runs it with python3; the snapshot path loads the store with the models.
+entry and accounts it names. On format 2 the verify path uses only the standard library, so
+`make verify-data` runs it with python3; the snapshot path and format 3's verify (a leased
+export of the store, `verify_format3`) load the store with the models.
 """
 
 from __future__ import annotations
@@ -255,6 +256,42 @@ def verify(root: Path, hledger: str | None) -> int:
     print(describe(finding(output, text, str(journal))), file=sys.stderr)
     print("\nhledger said:\n" + output, file=sys.stderr)
     return 1
+
+
+def verify_format3(root: Path, hledger: str | None) -> int:
+    """`make verify-data` on format 3: the store's own validation, then the full JSON checks and
+    hledger on a leased export of the committed store, never the frozen root files."""
+    from check_store import check
+    from format3_store import connect, pinned_export
+    from store import entries, load
+
+    store = connect(root)
+    # The store refuses a missing filed file without naming it: say what format 2 says first.
+    for path, document in store.snapshot()[1].items():
+        if path.startswith("data/expenses/") or path == "data/card-statements.json":
+            for entry in document:
+                bill = (entry.get("bill") or {}).get("evidence", [])
+                for source in (
+                    [entry["source"]]
+                    if "source" in entry
+                    else [
+                        *entry["evidence"],
+                        *bill,
+                    ]
+                ):
+                    if source.startswith("Bills/") and not (root / source).is_file():
+                        raise ValueError(
+                            f"{entry['id']}: missing or invalid evidence path {source!r}"
+                        )
+    store.validate()
+    with pinned_export(root) as export:
+        documents = load(export)
+        forecast = documents[export / "data/forecast.json"]
+        print(
+            f"Generated {len(entries(documents))} entries and {len(forecast)} forecast rules"
+        )
+        check(export)
+        return verify(export, hledger)
 
 
 # The snapshot: the store at one commit, read without the working copy or the ledger lock.
@@ -572,10 +609,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     if args.command == "verify":
+        from ledger_manifest import activated
         from project_paths import ledger_root
 
         root = (args.root or ledger_root()).resolve()
-        return verify(
+        return (verify_format3 if activated(root) else verify)(
             root,
             find_hledger(
                 {

@@ -1,15 +1,19 @@
 """Download from the configured price source, then merge under the shared lock.
 
 The public entry point is update_fund_prices.sh; --ledger-locked is internal.
+On format 3 the download reads a pinned export and the merge saves through the seam.
 """
 
 from datetime import date, timedelta
 from decimal import Decimal
 import argparse
+from hashlib import sha256
 import importlib.util
+import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shlex
 import subprocess
 import sys
@@ -17,7 +21,7 @@ import sys
 scripts = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(scripts), str(scripts / "ledger")]
 from project_paths import ledger_root
-from ledger_manifest import read_manifest, price_source
+from ledger_manifest import activated, read_manifest, price_source
 from ledger_lock import LOCK_FD_ENV, ledger_lock
 from setup_writes import file_versions, plan_setup
 from write_format2 import WriteInputs, planner
@@ -73,6 +77,12 @@ def parse_directives(text, commodities=None):
 
 
 def download(root, start, end):
+    if activated(root):
+        from format3_store import pinned_export
+
+        # The committed state as format 2 files: the source reads its options there too.
+        with pinned_export(root) as export:
+            return download(export, start, end)
     identity = price_source(read_manifest(root))
     if identity is None:
         return None
@@ -270,11 +280,65 @@ def merge(root, identity, previous, fetched, *, publish=None):
     return write("\n".join(body) + "\n")
 
 
+def merge_format3(root, identity, previous, fetched, *, post_commit=None):
+    """One save through the seam. Every change commits, as a scheduled run does on format 2.
+
+    The key is the download: a rerun after a stop between the commit and its follow-up finds
+    the receipt instead of saving again. The server's tick publishes, as on format 2."""
+    from audit import stamp
+    from ledger_writer import LedgerWriter
+
+    key = sha256(json.dumps([identity, sorted(fetched.items())]).encode()).hexdigest()
+    writer = LedgerWriter(root, post_commit=(post_commit,) if post_commit else ())
+    with writer.session() as session:
+        export = session.export()
+        configured = price_source(read_manifest(export))
+        path = export / PRICE_PATH
+        text = path.read_text() if path.exists() else ""
+        prices = parse_directives(text)
+        operation = key[:32]
+        saved = session.prior(operation, key)
+        if saved is not None:
+            if all(prices.get(k) == v for k, v in fetched.items()):
+                session.committed(saved)
+                return False  # Saved before: no new prices, as format 2 reports.
+            # Prices changed since: this is a new save.
+            operation = secrets.token_hex(16)
+        save = session.plan(
+            "setup",
+            dict(
+                action="prices",
+                identity=identity,
+                configured=configured,
+                header=[line for line in text.splitlines() if line.startswith(";")],
+                previous=list(price_rows(previous)),
+                current=list(price_rows(prices)),
+                fetched=list(price_rows(fetched)),
+                scheduled=True,
+            ),
+            lambda: dict(versions=session.versions("ledger"), documents={}),
+            lambda: dict(
+                time=stamp(),
+                actor="user",
+                operation_id=operation,
+                audit_id=secrets.token_hex(16),
+            ),
+            key=key,
+            no_op=lambda _plan: False,
+        )
+        return save()
+
+
 def update(root, start=None, end=None, *, scheduled=False):
     # Network retries can take minutes. Let other ledger writers proceed meanwhile.
     downloaded = download(root, start, end)
     if downloaded is None or not downloaded[2]:
         return False
+    if activated(root):
+        saved = merge_format3(root, *downloaded)
+        if saved and scheduled:
+            print("Verified the ledger with the new prices and committed them.")
+        return bool(saved)
     with ledger_lock(root) as lock_fd:
 
         def publish(message):
@@ -310,6 +374,11 @@ def main():
     args = parser.parse_args()
     root = ledger_root()
     if args.configured:
+        if activated(root):
+            from format3_store import pinned_export
+
+            with pinned_export(root) as export:
+                return 0 if price_source(read_manifest(export)) else 1
         return 0 if price_source(read_manifest(root)) else 1
     update(root, args.start, args.end, scheduled=args.scheduled)
     return 0

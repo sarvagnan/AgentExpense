@@ -3,8 +3,10 @@
 import argparse
 from contextlib import closing, contextmanager
 import fcntl
+from datetime import datetime, timezone
 import json
 from pathlib import Path
+import re
 import shutil
 import sqlite3
 import sys
@@ -30,6 +32,9 @@ MANIFEST = "snapshot-manifest.json"
 INPUTS = ("AGENTS.md", "readers", "checks", ACTIVATION + "/recovery")
 EVIDENCE = ("Bills", "data/trash-files", REVIEW_OBJECTS)
 DASHBOARD_CHECKPOINT = "dashboard-checkpoint.json"
+SNAPSHOT_NAME = re.compile(r"[0-9a-f-]{36}-[0-9]{20}-[0-9a-f]{16}")
+# The sync folder's record of the revision its snapshot holds ("last mirrored change").
+MIRRORED = "mirrored.json"
 
 
 def inventory(root):
@@ -128,6 +133,50 @@ def publish_snapshot(root, destination, *, release=False):
     return final
 
 
+def prune_snapshots(destination, keep, current):
+    """Keep `current` and the newest `keep - 1` other snapshots of the same ledger in `destination`."""
+    ledger = json.loads((current / MANIFEST).read_bytes())["state"][0]
+    older = []
+    for path in destination.iterdir():
+        manifest = path / MANIFEST
+        if (
+            path != current
+            and SNAPSHOT_NAME.fullmatch(path.name)
+            and not path.is_symlink()
+            and manifest.is_file()
+            and json.loads(manifest.read_bytes())["state"][0] == ledger
+        ):
+            older.append((path.stat().st_mtime_ns, path))
+    for _, path in sorted(older, reverse=True)[max(keep - 1, 0) :]:
+        shutil.rmtree(path)
+
+
+def mirror(root, folder):
+    """One checked snapshot in a sync folder, with the revision it holds; older ones go.
+
+    Raises BlockingIOError while a writer or another mirror holds the ledger: the backup's
+    pins would make that writer's planned save stale."""
+    folder = Path(folder).absolute()
+    try:  # Only the last part: a folder on an unmounted volume is refused, not created.
+        folder.mkdir(mode=0o700, exist_ok=True)
+    except FileNotFoundError:
+        raise CandidateError(
+            f"{folder.parent} is missing; is its volume mounted?"
+        ) from None
+    with ledger_lock(root, blocking=False):
+        snapshot = publish_snapshot(root, folder)
+        _, incarnation, number = json.loads((snapshot / MANIFEST).read_bytes())["state"]
+        revision = f"{incarnation}-{number:020}"
+        record = dict(
+            revision=revision,
+            snapshot=snapshot.name,
+            mirrored_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        )
+        atomic_write(folder / MIRRORED, (json.dumps(record) + "\n").encode())
+        prune_snapshots(folder, 1, snapshot)
+        return revision
+
+
 def verify_snapshot(snapshot):
     expected = json.loads((snapshot / MANIFEST).read_bytes())
     if expected["format"] != 3 or expected["files"] != inventory(snapshot):
@@ -220,14 +269,24 @@ def main():
     )
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--destination", type=Path)
+    parser.add_argument(
+        "--keep",
+        type=int,
+        help="publish: then keep only this many newest snapshots of the ledger in the destination",
+    )
     args = parser.parse_args()
+    if args.keep is not None and (args.action != "publish" or args.keep < 1):
+        parser.error("--keep takes a positive count and only goes with publish")
     if args.action == "verify":
         print(smoke(args.root))
     elif args.destination is None:
         parser.error("This operation requires --destination")
     elif args.action == "publish":
         with ledger_lock(args.root):
-            print(publish_snapshot(args.root, args.destination))
+            snapshot = publish_snapshot(args.root, args.destination)
+            if args.keep:
+                prune_snapshots(snapshot.parent, args.keep, snapshot)
+            print(snapshot)
     elif args.action == "publish-update":
         with quiesced(args.root):
             fence = args.root / ACTIVATION / "update"

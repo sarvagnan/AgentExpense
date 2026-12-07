@@ -320,8 +320,11 @@ changes, evidence and out-of-store working files in that inventory. Restore
 the frozen tree to a separate location and verify it before selecting it
 as the active ledger.
 
-Use `scripts/ledger/format3_snapshot.py publish --root LEDGER --destination BACKUPS`
-in the locked server Python environment to publish a checked backup generation.
+Use `make snapshot DEST=BACKUPS` (`KEEP=1` keeps only the newest) or
+`scripts/ledger/format3_snapshot.py publish --root LEDGER --destination BACKUPS`
+in the locked server Python environment to publish a checked backup generation
+under the ledger lock; see [docs/deploy/snapshots.md](../docs/deploy/snapshots.md)
+for backup jobs and the server's sync folder.
 `restore --root SNAPSHOT --destination NEW_LEDGER` verifies the hashes and
 opens the restored ledger with a fresh incarnation.
 

@@ -3,7 +3,7 @@ export PYTHONDONTWRITEBYTECODE = 1
 export npm_config_update_notifier = false
 # Resolve the installed project Node once; helpers never install or download it.
 # These targets leave Node resolution to the commands they call.
-ifneq ($(MAKECMDGOALS),$(filter doctor check-version update update-checks core test-core bench-core bench-reads rehearse-sqlite,$(MAKECMDGOALS)))
+ifneq ($(MAKECMDGOALS),$(filter doctor check-version update update-checks core test-core bench-core bench-reads rehearse-sqlite snapshot,$(MAKECMDGOALS)))
 NODE_BIN := $(shell python3 "$(dir $(abspath $(firstword $(MAKEFILE_LIST))))scripts/node_toolchain.py")
 ifeq ($(strip $(NODE_BIN)),)
 $(error Cannot resolve .node-version; install its version with fnm install $$(cat .node-version))
@@ -29,6 +29,8 @@ override LEDGER_DIR := $(shell python3 -c 'import os, sys; print("/" + os.path.a
 	'$(subst ','"'"',$(LEDGER_DIR))')
 endif
 export LEDGER_DIR
+# Format 3 keeps the ledger in SQLite; make ledger and check read a leased export of it.
+FORMAT3 := $(if $(strip $(LEDGER_DIR)),$(shell test -f '$(subst ','"'"',$(LEDGER_DIR))/ledger.sqlite3' && echo 1))
 ifneq ($(strip $(DASHBOARD_DATA_DIR)),)
 override DASHBOARD_DATA_DIR := $(abspath $(DASHBOARD_DATA_DIR))
 export DASHBOARD_DATA_DIR
@@ -41,7 +43,11 @@ endif
 LEDGER_PYTHON ?= uv run --locked --project review-dashboard/server python
 
 ledger:
+ifeq ($(FORMAT3),1)
+	@echo "Format 3: each export of the store carries the journal; make verify-data checks one."
+else
 	$(LEDGER_PYTHON) scripts/ledger/generate_ledger.py
+endif
 
 test-inside: check-version lint test-add-policy test-browser-box-quick test-ledger test-migrations test-server
 
@@ -126,12 +132,17 @@ test-migrations-inside:
 # The JSON strict check (in check_store.py) is the gate. hledger is the optional second
 # check: run here at once, unless EXPENSES_HLEDGER_CHECK=background (set by make commit,
 # so every save), when the server checks each commit in the background instead.
+# Format 3 runs the store's validation, then both checks on a leased export (second_check.py).
 check:
+ifeq ($(FORMAT3),1)
+	@$(LEDGER_PYTHON) scripts/ledger/second_check.py verify --root "$(LEDGER_DIR)" --hledger "$(HLEDGER)"
+else
 	HLEDGER_BIN="$(HLEDGER)" $(LEDGER_PYTHON) scripts/ledger/check_store.py
 ifeq ($(EXPENSES_HLEDGER_CHECK),background)
 	@echo "hledger second check: in the background (the server checks each commit; make verify-data runs it now)"
 else
 	@$(if $(EXPENSES_STEP_TIMINGS),python3 scripts/ledger/step_timings.py hledger --) python3 scripts/ledger/second_check.py verify --root "$(LEDGER_DIR)" --hledger "$(HLEDGER)"
+endif
 endif
 
 format:
@@ -308,6 +319,13 @@ serve:
 	@test -f review-dashboard/dist/index.html || (echo "No dashboard build; run make build-dashboard first." >&2; exit 2)
 	@echo "Open http://127.0.0.1:$${EXPENSES_PORT-8701}$${EXPENSES_BASE_PATH-/expenses/} (Ctrl-C stops the server)."
 	EXPENSES_DEV="$${EXPENSES_DEV-1}" EXPENSES_BASE_PATH="$${EXPENSES_BASE_PATH-/expenses/}" uv run --locked --offline --directory review-dashboard/server python app.py
+
+# A checked format 3 snapshot in DEST, under the ledger lock, for a backup job; KEEP=1 keeps
+# only the newest there. See docs/deploy/snapshots.md.
+.PHONY: snapshot
+snapshot:
+	@case '$(subst ','"'"',$(DEST))' in /*) ;; *) echo "Usage: make snapshot DEST=/absolute/folder [KEEP=n]" >&2; exit 2;; esac
+	@$(LEDGER_PYTHON) scripts/ledger/format3_snapshot.py publish --root "$(LEDGER_DIR)" --destination "$(DEST)" $(if $(KEEP),--keep "$(KEEP)")
 
 # Whatever the selected ledger keeps in checks/: unittest files and executable scripts.
 private-checks:

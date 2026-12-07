@@ -394,6 +394,35 @@ class ModuleTests(Fixture):
         with ledger_lock(root, blocking=False):
             pass
 
+    def test_scheduled_prices_on_format_3_save_through_the_writer(self):
+        from importlib.util import find_spec
+
+        if not find_spec("agentexpense_core"):
+            self.skipTest("Format 3 needs the optional core wheel")
+        from format3_activation import activate
+        from format3_store import pinned_export, revision
+
+        root, jj, run = self.scheduled_price_case("INR")
+        with redirect_stdout(io.StringIO()):
+            activate(root)
+        before = revision(root)
+        status, output = run()
+        self.assertEqual(status, 0, output)
+        self.assertIn(
+            "Verified the ledger with the new prices and committed them.", output
+        )
+        self.assertNotEqual(revision(root), before)
+        with pinned_export(root) as export:
+            self.assertIn(
+                'P 2026-09-28 "DEMOFUND" 105.0000 INR',
+                (export / prices.PRICE_PATH).read_text(),
+            )
+            changes = json.loads((export / "ledger-format3.json").read_bytes())
+        self.assertEqual(
+            changes["tables"]["changes"][-1]["message"],
+            "Add fund prices through 2026-09-28",
+        )
+
     def assert_scheduled_prices_restored(self, root, jj, before, original):
         from ledger_lock import ledger_lock
 

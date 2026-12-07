@@ -5,8 +5,10 @@
 - everything else (README.md, helper modules) is ignored.
 
 Each check runs from the ledger root with LEDGER_DIR and AGENTEXPENSE_APP (the
-application root) set. A check passes when it exits with status 0. Checks only
-read the ledger; they never change it.
+application root) set. On format 3 that root is a leased export of the committed
+store, in format 2 files, shared with the dashboard and with evidence linked to the
+live files. A check passes when it exits with status 0. Checks only read the
+ledger; they never change it.
 """
 
 import os
@@ -58,6 +60,19 @@ def run(root: Path, out=sys.stdout) -> int:
     if not checks:
         print(f"No private checks in {folder}.", file=out)
         return 0
+    from ledger_manifest import activated
+
+    if activated(root):
+        sys.path.insert(0, str(APPLICATION_ROOT / "scripts/ledger"))
+        from format3_store import pinned_export
+
+        # Format 3: the checks read the committed store as format 2 files.
+        with pinned_export(root) as export:
+            return run_checks(checks, export, out)
+    return run_checks(checks, root, out)
+
+
+def run_checks(checks, root: Path, out) -> int:
     env = {
         **os.environ,
         "LEDGER_DIR": str(root),

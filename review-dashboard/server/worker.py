@@ -411,6 +411,15 @@ class Worker:
                         import logging
 
                         logging.exception("Dashboard data refresh deferred")
+                if self.active_sqlite:
+                    try:
+                        from format3_server import sync_snapshot
+
+                        sync_snapshot(self.settings)
+                    except Exception:
+                        import logging
+
+                        logging.exception("Sync snapshot deferred")
             if getattr(self, "ledger_check", None):
                 try:
                     self.ledger_check.tick()

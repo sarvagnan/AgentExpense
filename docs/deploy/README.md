@@ -16,6 +16,13 @@ after every update (`make update` does this itself). Examples use placeholders s
 as `/path/to/AgentExpense`, `/path/to/ledger`, `expenses.example.internal` and
 `person@example.invalid`; replace every one.
 
+## Backups and sync
+
+A format 3 ledger keeps its data in SQLite. Back it up and sync it through
+snapshots, never by copying the live ledger folder: see [snapshots.md](snapshots.md)
+for `make snapshot` before a backup job (systemd and launchd examples) and the
+server's optional sync folder in `local.json`.
+
 ## Access settings
 
 The server reads these environment variables when it starts. Set them in the service

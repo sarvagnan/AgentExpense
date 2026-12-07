@@ -1,6 +1,7 @@
 """hledger as the background second check: coalescing, snapshots, records and the Ledger check item."""
 
 from copy import deepcopy
+from dataclasses import replace
 import fcntl
 import json
 import os
@@ -72,9 +73,7 @@ def fix_answer(entry, account="Expenses:Food"):
 class LedgerCheckTests(Fixture):
     def setUp(self):
         super().setUp()
-        self.settings = self.settings.__class__(
-            **{**self.settings.__dict__, "ledger_check": True}
-        )
+        self.settings = replace(self.settings, ledger_check=True)
 
     # Helpers: commits made by hand (as a sync or a terminal would), and the check itself.
 
