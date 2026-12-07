@@ -104,6 +104,7 @@ class WriteReview(Fixture):
         import shutil
         from pathlib import Path
         from types import SimpleNamespace
+        from typing import Any
         from store import dump, read_json
         from ledger_lock import ledger_lock
 
@@ -114,7 +115,7 @@ class WriteReview(Fixture):
             if isinstance(node, ast.FunctionDef) and node.name == "reset_review"
         )
         function.decorator_list = []
-        namespace = dict(
+        namespace: dict[str, Any] = dict(
             settings=SimpleNamespace(ledger=self.ledger),
             original={},
             original_audit={},
