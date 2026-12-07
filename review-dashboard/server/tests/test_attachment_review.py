@@ -13,7 +13,7 @@ import unittest
 import agent
 import agent_timeouts
 from adapters.base import AdapterError
-from support import Fixture, png, format2_only
+from support import Fixture, png
 import test_adapters as protocols
 from test_agent import pdf_bytes
 
@@ -311,7 +311,6 @@ class LifecycleReview(Fixture):
             self.assertEqual(drafts.get(fix["id"])["state"], "question")
             self.assertEqual(drafts.get(completed["id"])["state"], "added")
 
-    @format2_only("ledger-fix")
     def test_resolved_ledger_fix_refuses_retry(self):
         with self.client(worker=False) as client:
             drafts = client.app.state.drafts

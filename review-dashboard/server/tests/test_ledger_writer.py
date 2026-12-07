@@ -742,9 +742,64 @@ with sqlite3.connect(sys.argv[1]) as db:
             )
             self.assertTrue(client.app.state.data_refresh.wait_idle(60))
 
-    def test_activation_waits_for_every_action(self):
-        self.assertTrue(activation_gate())
-        self.assertFalse(set(activation_gate()) & ACTIONS)
+    def upgrade(self, *options):
+        import upgrade_ledger
+
+        output = io.StringIO()
+        argv = ["upgrade_ledger", "--root", str(self.ledger), "--to", "3", *options]
+        with (
+            patch.object(sys, "argv", argv),
+            redirect_stdout(io.StringIO()),
+            patch("sys.stderr", output),
+        ):
+            try:
+                upgrade_ledger.main()
+            except SystemExit as exit:
+                return exit.code, output.getvalue()
+        return 0, output.getvalue()
+
+    def test_activation_waits_for_every_action_and_finished_setup(self):
+        from ledger_manifest import sqlite_identity
+        import ledger_writer
+
+        self.assertEqual(ACTIONS, ledger_writer.ALL_ACTIONS)
+        with patch.object(ledger_writer, "ACTIONS", ACTIONS - {"ledger-fix"}):
+            self.assertEqual(
+                activation_gate(),
+                ["Format 3 cannot save 1 action yet (ledger-fix)"],
+            )
+        if self.jj("diff", "--summary"):
+            self.checkpoint("Fictional empty ledger")
+        code, message = self.upgrade()
+        self.assertEqual(code, 1)
+        self.assertEqual(
+            message,
+            "FAIL · Setup is not finished: add an entry or import a statement in the "
+            "dashboard first. To try format 3 on a disposable copy, add --disposable\n",
+        )
+        self.assertIsNone(sqlite_identity(self.ledger))
+        self.assertEqual(self.upgrade("--disposable")[0], 0)
+        self.assertIsNotNone(sqlite_identity(self.ledger))
+        self.format3_files = ledger_files(self.ledger)
+        self.format3_leases = ExitStack()
+        self.addCleanup(self.format3_leases.close)
+        with self.client(worker=False) as client:
+            response = client.post("/api/setup/import", json={"sessions": ["a" * 32]})
+        self.assertEqual(response.status_code, 409, response.text)
+        self.assertEqual(
+            response.json()["detail"],
+            "Statement import during setup is not available on format 3.",
+        )
+
+    def test_a_ledger_with_entries_may_activate(self):
+        cafe = entry(
+            "0000000000000a01",
+            "2026-10-29",
+            "Fictional cafe",
+            [posting("Expenses:Food", "1.00"), posting("Assets:Cash", "-1.00")],
+        )
+        dump(self.ledger / "data/expenses/2026.json", [cafe])
+        self.assertEqual(activation_gate(self.ledger), [])
 
     def test_dashboard_inputs_share_a_snapshot_during_another_commit(self):
         from format3_store import Compatibility, connect

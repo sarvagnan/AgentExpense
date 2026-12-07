@@ -4,7 +4,16 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { forward, hold, settleTasks } from "./held.mjs";
 
-export async function runReviewLayout({ page, width, expect, go, overflow, snap, record }) {
+export async function runReviewLayout({
+  page,
+  width,
+  expect,
+  go,
+  overflow,
+  snap,
+  record,
+  format3 = false,
+}) {
   const box = (locator) => locator.evaluate((node) => node.getBoundingClientRect().toJSON());
   const aligned = (a, b, label) =>
     assert.ok(Math.abs(a - b) <= 1, `${label}: ${a}px versus ${b}px`);
@@ -55,7 +64,11 @@ export async function runReviewLayout({ page, width, expect, go, overflow, snap,
 
   await go("add/");
   const save = page.getByRole("region", { name: "Save entry" });
-  await expect(save.getByText("Ready when you are", { exact: true })).toBeVisible();
+  // The format 3 stage runs after earlier saves, so Add shows the last result there.
+  const status = format3
+    ? save.locator("strong")
+    : save.getByText("Ready when you are", { exact: true });
+  await (format3 ? expect(status).toHaveText(/\S/) : expect(status).toBeVisible());
   const tools = page.locator(".composer-tools");
   const baseline = (locator) =>
     locator.evaluate((node) => {
@@ -84,7 +97,7 @@ export async function runReviewLayout({ page, width, expect, go, overflow, snap,
     "Upload and file type hint baselines",
   );
   aligned(
-    await baseline(save.getByText("Ready when you are", { exact: true })),
+    await baseline(status),
     await baseline(save.getByRole("button", { name: "Continue", exact: true })),
     "Save status and Continue baselines",
   );

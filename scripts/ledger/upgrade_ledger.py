@@ -610,12 +610,12 @@ def main():
                 from ledger_writer import activation_gate
 
                 if not (args.resume or args.rollback or args.disposable) and (
-                    missing := activation_gate()
+                    reasons := activation_gate(args.root)
                 ):
                     parser.exit(
                         1,
-                        f"FAIL · Format 3 cannot save {len(missing)} actions yet; "
-                        "activate only a disposable copy, with --disposable\n",
+                        f"FAIL · {'. '.join(reasons)}. "
+                        "To try format 3 on a disposable copy, add --disposable\n",
                     )
                 activate(args.root, resume=args.resume, rollback=args.rollback)
         except (CandidateError, ValueError) as exc:

@@ -99,17 +99,7 @@ def materialize(db, root, candidate, head, events):
                     "INSERT INTO review_diffs VALUES (?,?,?)", (identity, index, patch)
                 )
                 if index == 0:
-                    for change in line["paths"]:
-                        path, old = change["path"], change.get("source", "")
-                        if path.startswith("Bills/"):
-                            refs.add(
-                                (
-                                    parent if change["status"] == "removed" else commit,
-                                    path,
-                                )
-                            )
-                        if old.startswith("Bills/"):
-                            refs.add((parent, old))
+                    refs.update(change_refs(line, parent, commit))
     for revision, path in sorted(refs):
         try:
             status, data = historical_file(root, revision, path)
@@ -129,6 +119,64 @@ def materialize(db, root, candidate, head, events):
             "INSERT INTO review_evidence VALUES (?,?,?,?)",
             (revision, path, digest, status),
         )
+
+
+def change_refs(line, parent, commit):
+    """The evidence files a change line's review reads, by revision."""
+    for change in line["paths"]:
+        path, old = change["path"], change.get("source", "")
+        if path.startswith("Bills/"):
+            yield (parent if change["status"] == "removed" else commit), path
+        if old.startswith("Bills/"):
+            yield parent, old
+
+
+def capture(source, root, parent, commit, line):
+    """Read a change attributed after activation from the recovery copy, as `materialize` does.
+
+    Objects are written before the save that records them; an unrecorded object is inert."""
+    try:
+        patch = read_jj(
+            source,
+            "diff",
+            "--from",
+            parent,
+            "--to",
+            commit,
+            "--git",
+            diff_files(line),
+            limit=HISTORY_BYTES,
+        )
+    except (HistoryUnavailable, UnicodeError):
+        patch = None
+    evidence = []
+    for revision, path in sorted(set(change_refs(line, parent, commit))):
+        try:
+            status, data = historical_file(source, revision, path)
+        except HistoryUnavailable:
+            status, data = "unavailable", None
+        item = dict(revision=revision, path=path, status=status)
+        if data is not None:
+            item.update(sha256=sha256(data).hexdigest(), size=len(data))
+            directory = root / REVIEW_OBJECTS
+            directory.mkdir(parents=True, mode=0o700, exist_ok=True)
+            target = directory / item["sha256"]
+            if not (
+                target.exists() and file_identity(target) == (item["sha256"], len(data))
+            ):
+                staged = target.with_suffix(".partial")
+                with open(staged, "wb", opener=private_file) as stream:
+                    stream.write(data)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.replace(staged, target)
+                folder = os.open(directory, os.O_RDONLY)
+                try:
+                    os.fsync(folder)
+                finally:
+                    os.close(folder)
+        evidence.append(item)
+    return dict(diffs=[patch], evidence=evidence)
 
 
 def private_file(path, flags):

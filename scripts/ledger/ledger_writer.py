@@ -60,9 +60,12 @@ ACTIONS = frozenset(
         "reviewer-turn",
         "weekly-review",
         "attribute",
+        "ledger-fix",
+        "review-suggestion",
     }
 )
 # Every user action that saves. Activation waits until ACTIONS covers them all.
+# ledger-fix: a Ledger check fix proposal saved through Edit.
 # review-suggestion: an Edit or rule save that applies a reviewer suggestion.
 ALL_ACTIONS = ACTIONS | frozenset({"ledger-fix", "review-suggestion"})
 NEEDS_WRITER = "This operation needs a format 3 writer."
@@ -76,9 +79,28 @@ def supported(action, format3):
     return not format3 or action in ACTIONS
 
 
-def activation_gate():
-    """Actions a format 3 ledger could not save yet (`upgrade_ledger --to 3` refuses while any remain)."""
-    return sorted(ALL_ACTIONS - ACTIONS)
+def activation_gate(root=None):
+    """Why `upgrade_ledger --to 3` refuses: [] when it may activate (`--disposable` overrides).
+
+    Every action must save on format 3, and setup must be finished (entries or filed
+    statements), because first-run statement import stays on format 2."""
+    reasons = []
+    if missing := sorted(ALL_ACTIONS - ACTIONS):
+        noun = "action" if len(missing) == 1 else "actions"
+        reasons.append(
+            f"Format 3 cannot save {len(missing)} {noun} yet ({', '.join(missing)})"
+        )
+    if root is not None and sqlite_identity(Path(root)) is None:
+        from store import entries, load
+
+        documents = load(Path(root))
+        if not entries(documents) and not documents.get(
+            Path(root) / "data/card-statements.json"
+        ):
+            reasons.append(
+                "Setup is not finished: add an entry or import a statement in the dashboard first"
+            )
+    return reasons
 
 
 def revision(root, format3=None):

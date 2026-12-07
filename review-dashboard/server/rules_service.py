@@ -49,7 +49,7 @@ from recurring import (
 import format1
 from audit import records, append, event, audit_path
 from ledger_manifest import activated, read_manifest
-from ledger_writer import LedgerWriter, NEEDS_WRITER
+from ledger_writer import LedgerWriter
 
 
 def digest(value):
@@ -1447,8 +1447,6 @@ def operate(settings, op_id, body, *, clock=None):
     action_day = context["client_time"][:10] if context else today(clock)
     root = settings.ledger
     writer = LedgerWriter(root, post_commit=(after_commit(settings),))
-    if writer.format3 and review_fields & body.keys():
-        raise ValueError(NEEDS_WRITER)
     request_hash = digest(body)
     bill_draft_id = body.get("draft_id") if body.get("action") == "bill-saved" else None
     key = op_id if bill_draft_id else request_hash

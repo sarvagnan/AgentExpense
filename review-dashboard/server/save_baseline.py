@@ -6,7 +6,8 @@ Runs `bench_save`'s representative saves (Add, Hand add, Edit, Delete, Restore, 
 statement Apply, review, rename), rule operations and bills, card and bank statement Apply
 (confirmations, an early row, a duplicate upload, Continue creating an account), Usual, receipt Continue, corrected amounts, accounts
 and evidence, receipt choices, Cancel edit, draft outcomes, Queue and Trash
-retention, and time limits on a generated ledger in /tmp. It
+retention, time limits, a Ledger check fix and reviewer suggestions applied through Edit
+and rules on a generated ledger in /tmp. It
 also runs first-run and settings saves on a fresh ledger. Both use the real server
 from the tree given by --app and fictional data only. The driver writes
 normalized commit messages, audit lines, store documents, save timing phase names, evidence bytes,
@@ -16,7 +17,8 @@ IDs and clock times are replaced by first-seen placeholders. Compare two runs wi
 
     python save_baseline.py --app /path/to/tree --out /tmp/baseline-before [--entries 2500]
 
-Set EXPENSES_CORE=0 for the Python reference planners.
+Set EXPENSES_CORE=0 for the Python reference planners. The tool restarts itself with
+PYTHONHASHSEED=0 so forms built from sets keep one key order.
 """
 
 import argparse
@@ -56,6 +58,13 @@ class Normalizer:
 
 
 def main(argv=None):
+    if argv is None and os.environ.get("PYTHONHASHSEED") != "0":
+        # Some saved forms are built by iterating sets; a fixed seed makes both sides agree.
+        os.execve(
+            sys.executable,
+            [sys.executable, *sys.argv],
+            {**os.environ, "PYTHONHASHSEED": "0"},
+        )
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--app", type=Path, default=Path(__file__).resolve().parents[2])
     parser.add_argument("--out", type=Path, required=True)
@@ -81,6 +90,8 @@ def main(argv=None):
 
         def start(stack):
             original_start(stack)
+            stack.callback(suggestion_saves, bench)
+            stack.callback(ledger_fix_saves, bench)
             stack.callback(review_saves, bench)
             stack.callback(time_limits)
             stack.callback(add_saves, bench, trash_evidence)
@@ -422,6 +433,296 @@ def review_saves(bench):
         )
     )
     wait(lambda: True, "Attribution")
+
+
+def plain_entry(entry):
+    return (
+        not (entry["statement"] or {}).get("end")
+        and not entry.get("rule")
+        and entry["status"] != "pending"
+        and len(entry["postings"]) == 2
+        and any(p["account"] == "Assets:Cash" for p in entry["postings"])
+    )
+
+
+def ledger_fix_saves(bench):
+    """A Ledger check fix proposal, seeded as `LedgerCheck.fix` links it: the fake agent proposes
+    the corrected entry, and the owner checks it in Edit and saves it."""
+    from agent import now
+    from corrections import open_form, wire_entry
+    from ledger_writer import revision
+
+    entry = next(e for e in reversed(bench.actual()) if plain_entry(e))
+    drafts = bench.drafts
+    # A passing check resolves open fix proposals; let the startup check finish first.
+    if not bench.client.app.state.ledger_check.wait_idle(bench.timeout):
+        raise RuntimeError("The ledger check did not finish")
+    title = "An account isn’t declared"
+    identity = open_form(bench.settings, drafts, entry["id"])["id"]
+    answer = wire_entry(bench.settings, entry)
+    answer.update(explanation="Use the fictional fixed description.")
+    answer["entry"]["description"] = "Fictional fixed description"
+    bench.config.write_text(json.dumps({"steps": [{"answer": answer}]}))
+    with drafts.mutex:
+        draft = drafts.get(identity)
+        draft["correction"]["reason"] = "Ledger check: " + title
+        draft.update(
+            text="Fix the ledger check: " + title,
+            state="queued",
+            queued_at=now(),
+            ledger_fix=dict(
+                state="queued",
+                commit=revision(bench.ledger),
+                kind="account",
+                title=title,
+                summary="Fictional finding",
+                details="Fictional details",
+                entry_id=entry["id"],
+                guess=False,
+            ),
+        )
+        drafts.put(draft)
+    bench.client.app.state.worker.wake.set()
+    draft = bench.wait_draft(identity, lambda d: d["state"] in ("question", "failed"))
+    if draft["ledger_fix"]["state"] != "ready":
+        raise RuntimeError(
+            f"Fix proposal ended {draft['ledger_fix']}: {draft['error']}"
+        )
+    path = f"/api/drafts/{identity}"
+    claim = bench.ok(bench.client.post(path + "/claim", json={}))
+    since = len(bench.lines)
+    bench.ok(
+        bench.client.post(
+            f"/api/entries/{entry['id']}/corrections/{secrets.token_hex(16)}",
+            json=dict(
+                version=draft["correction"]["version"],
+                proposal=claim["form"],
+                sources=draft["correction"]["sources"],
+                approved_accounts=[],
+                draft_id=identity,
+                reason=draft["correction"]["reason"],
+            ),
+        )
+    )
+    bench.record("ledger-fix", 0, {"edit"}, since)
+    assert bench.drafts.get(identity)["state"] == "added"
+
+
+def suggestion_saves(bench):
+    """A weekly review whose fake reviewer suggests an entry change and a rule change and proposes
+    removing that rule. The owner applies the entry suggestion through Edit and the rule
+    suggestion through rules, then keeps the rule against the removal proposal."""
+    from copy import deepcopy
+    from unittest.mock import Mock, patch
+
+    import audit
+    from adapters.base import Result
+    from corrections import wire_entry
+    from review_decisions import targets
+    from rules_service import EDIT_FIELDS, digest, review_proposals
+
+    weekly = bench.client.app.state.worker.weekly
+    actual = {e["id"]: e for e in bench.actual()}
+    documents = bench.documents()
+    declared = documents[bench.ledger / "data/accounts.json"]["accounts"]
+    rules = {
+        r["id"]: r
+        for r in documents[bench.ledger / "data/forecast.json"]
+        if r["lifecycle"] == "active"
+        and r["amount"] != "varies"
+        and not r["bill"]
+        # A suggestion must pass the forecast checks, or the review asks a question instead.
+        and all(p["account"] in declared for p in r["postings"])
+    }
+    chosen, asked, made = {}, [], {}
+
+    def suggest(data, requirements):
+        entry_ids, rule_ids = targets(data["record"])
+        if "entry" not in chosen:
+            for identity in sorted(entry_ids):
+                if identity in actual and plain_entry(actual[identity]):
+                    chosen["entry"] = identity
+                    answer = wire_entry(bench.settings, actual[identity])
+                    answer["entry"]["description"] = "Fictional reviewed description"
+                    return dict(kind="entry", target=identity, answer=answer)
+        rule_ids |= {
+            actual[e]["rule"]["id"]
+            for e in entry_ids
+            if (actual.get(e) or {}).get("rule")
+        }
+        if "rule" not in chosen:
+            for identity in sorted(rule_ids & rules.keys() & requirements.keys()):
+                chosen["rule"] = identity
+                form = {  # In the rule's key order: EDIT_FIELDS is a set.
+                    key: deepcopy(value)
+                    for key, value in rules[identity].items()
+                    if key in EDIT_FIELDS
+                }
+                form["description"] = "Fictional reviewed rule"
+                return dict(kind="rule", target=identity, form=form)
+        return None
+
+    def review(task):
+        call = task.lookups.call
+        if "text" in task.schema["properties"]:
+            return Result(dict(text="Fictional reply", suggestion=None))
+        items, requirements, cursor = [], {}, None
+        while True:
+            page = call("review_pending", {"cursor": cursor} if cursor else {})
+            items += page["items"]
+            requirements.update(page.get("rule_requirements", {}))
+            if not (cursor := page.get("next")):
+                break
+        issued = task.lookups.call.__self__.review.grant.evidence
+
+        def read(tool, arguments):
+            # A required lookup counts only once its last page is read.
+            chunks, result = [], call(tool, arguments)
+            while True:
+                chunks.append(
+                    result.get("data", "") if isinstance(result, dict) else ""
+                )
+                if not (isinstance(result, dict) and result.get("next")):
+                    return "".join(chunks)
+                result = call(tool, {**arguments, "cursor": result["next"]})
+
+        lines = []
+        for row in items:
+            data = json.loads(read("review_audit_line", {"line_id": row["id"]}))
+            for required in row.get("required") or data.get("required") or []:
+                read(required["tool"], required["arguments"])
+            # Every line gets an issue: an issue needs no lookup coverage.
+            asked.append(row["id"])
+            if row["id"] not in made:  # A retried batch repeats its first answer.
+                made[row["id"]] = suggest(data, requirements) or {
+                    "kind": "question-only"
+                }
+            lines.append(
+                dict(
+                    line=row["id"],
+                    verdict="issue",
+                    title="Check the fictional suggestion",
+                    points=["Check the fictional suggestion"],
+                    decide=f"Should the fictional details change for item {len(asked)}?",
+                    # Each issue cites the evidence issued for its own line.
+                    evidence=[
+                        handle
+                        for handle in data["evidence"]
+                        if issued[handle].get("line") == row["id"]
+                    ],
+                    suggestion=made[row["id"]],
+                )
+            )
+        verdicts = []
+        for rule, requirement in requirements.items():
+            for required in requirement["required"]:
+                read(required["tool"], required["arguments"])
+            removal = chosen.get("rule") == rule
+            verdicts.append(
+                dict(
+                    rule=rule,
+                    verdict="propose-removal" if removal else "confirm",
+                    reason="Check the fictional schedule" if removal else "Still due",
+                )
+            )
+        return Result(dict(lines=lines, rules=verdicts))
+
+    def weekly_run():
+        weekly.action("start", secrets.token_hex(16), None)
+        ready = None
+        for _ in range(200):
+            state = weekly.state()["active"]
+            if state is None:
+                return
+            if len(chosen) == 2 and ready is None:
+                ready = state.get("index", 0)
+            # Close once the batch that made the second suggestion has been saved.
+            if ready is not None and state.get("index", 0) > ready:
+                if not state.get("closing"):
+                    weekly.action(
+                        "close-partial", secrets.token_hex(16), state["run_id"]
+                    )
+            weekly.advance(weekly.state())
+        raise RuntimeError(f"Weekly review stalled: {weekly.state()}")
+
+    weekly.gate, weekly.ready = Mock(), True
+    with patch("adapters.get_adapter", return_value=Mock(run=review)):
+        bench.client.app.state.worker.call(weekly_run, kind="weekly-review")
+    if not bench.data_refresh.wait_idle(bench.timeout):
+        raise RuntimeError("Background data build did not finish")
+    rows = audit.records(bench.ledger)
+    issues = {
+        r["suggestion"]["kind"]: r
+        for r in rows
+        if r["kind"] == "review" and r.get("suggestion", {}).get("kind") in chosen
+    }
+    if set(issues) != {"entry", "rule"}:
+        raise RuntimeError(f"Reviewer suggestions were not offered: {chosen} {issues}")
+
+    def opened(kind):
+        issue = issues[kind]
+        link = dict(
+            review_issue_id=issue["id"],
+            review_suggestion_id=issue["suggestion"]["id"],
+        )
+        url = f"/api/review/issues/{issue['id']}/suggestion/{issue['suggestion']['id']}"
+        return link, bench.ok(bench.client.get(url))
+
+    link, suggestion = opened("entry")
+    entry_url = f"/api/entries/{chosen['entry']}"
+    draft = bench.ok(bench.client.post(entry_url + "/correction-form", json=link))
+    claim = bench.ok(bench.client.post(f"/api/drafts/{draft['id']}/claim", json={}))
+    since = len(bench.lines)
+    bench.ok(
+        bench.client.post(
+            f"{entry_url}/corrections/{secrets.token_hex(16)}",
+            json=dict(
+                link,
+                version=suggestion["version"],
+                proposal=claim["form"],
+                sources=draft["correction"]["sources"],
+                approved_accounts=[],
+                draft_id=draft["id"],
+            ),
+        )
+    )
+    bench.record("review-suggestion-edit", 0, {"edit"}, since)
+
+    link, suggestion = opened("rule")
+    since = len(bench.lines)
+    bench.ok(
+        bench.client.post(
+            f"/api/rules/operations/{secrets.token_hex(16)}",
+            json=dict(
+                link,
+                action="edited",
+                rule_id=chosen["rule"],
+                version=suggestion["version"],
+                rule=suggestion["form"],
+            ),
+        )
+    )
+    bench.record("review-suggestion-rule", 0, {"rule-edited"}, since)
+
+    proposal = review_proposals(audit.records(bench.ledger))[0][chosen["rule"]]
+    current = next(
+        r
+        for r in bench.documents()[bench.ledger / "data/forecast.json"]
+        if r["id"] == chosen["rule"]
+    )
+    since = len(bench.lines)
+    bench.ok(
+        bench.client.post(
+            f"/api/rules/operations/{secrets.token_hex(16)}",
+            json=dict(
+                action="kept",
+                rule_id=chosen["rule"],
+                version=digest(current),
+                review_proposal_id=proposal["id"],
+            ),
+        )
+    )
+    bench.record("review-proposal-kept", 0, {"rule-kept"}, since)
 
 
 def statement_inputs(bench):

@@ -73,7 +73,7 @@ class SaveTimingTests(Fixture):
             with self.assertRaisesRegex(ProposalError, "needs the amount charged"):
                 tx.prepared_add(form, person=True, consume=True)
 
-    @format2_only("format2-history")
+    @format2_only("format2-working-copy")
     def test_live_save_after_plain_new(self):
         from store import read_json
 
@@ -91,7 +91,7 @@ class SaveTimingTests(Fixture):
                     "Routine new " + str(count),
                 )
 
-    @format2_only("format2-history")
+    @format2_only("format2-working-copy")
     def test_live_save_allows_described_or_nonempty_parent(self):
         for kind in ("described", "nonempty"):
             with self.subTest(kind=kind):

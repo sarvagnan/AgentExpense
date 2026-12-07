@@ -20,6 +20,7 @@ that fails and keep its output.
 - Activated format 3 ledgers save recurring rule changes and unpaid bills, including bills saved from Queue.
 - Activated format 3 ledgers apply card and bank statements and Continue drafts with statement files, including new accounts.
 - Activated format 3 ledgers save Review decisions, Keep as is, owner messages and Retry, reviewer replies, weekly review batches and finishes, and missing-actor attributions. Evidence stays readable at any earlier revision, also after it moves to Trash.
+- Activated format 3 ledgers save Ledger check fixes and reviewer suggestions applied through Edit or rules, so every dashboard action saves on format 3. `make upgrade-ledger ARGS="--to 3"` now activates a ledger whose setup is finished (an entry or a filed statement) and otherwise explains why it refuses.
 
 ### Fixed
 
@@ -39,6 +40,7 @@ that fails and keep its output.
 1. If you run a format 3 ledger from a development checkout, run `make core` before starting the server.
 2. A disposable format 3 copy activated before this release uses SQLite schema 2 and is refused with a message that names the rebuild. Activate a fresh disposable copy of its format 2 source again with `make upgrade-ledger ARGS="--to 3 --disposable"`. Format 2 ledgers need nothing.
 3. If you keep JSON files for `make rules ARGS='operations …'` or scripts that call `/api/rules/operations/`, add the rule's current `version` (from `make rules ARGS='list'`) to every operation with a `rule_id`. `make rules-backfill` and `make rules-catch-up` need no change. A receipt-card Resume sent from a page opened before the update and retried afterwards is refused with "The rule version is missing; reload it"; reload the page, which shows whether the change was saved.
+4. Activating a real ledger as format 3 is optional; format 2 stays the default. To activate, finish setup first (the ledger needs an entry or a filed statement), run `make core`, stop the dashboard server and run `make upgrade-ledger ARGS="--to 3"`. To rehearse on a disposable copy first, see "Format 3 rehearsals" in `migrations/README.md`. The format 2 tree and repository stay in `.format3/recovery`. Until the first format 3 change, `make upgrade-ledger ARGS="--to 2 --from-recovery"` (server stopped) switches back. After it, switch-back refuses and only the snapshot route in `migrations/README.md` returns current data to format 2.
 
 ## [0.2.12] - 2026-12-03
 

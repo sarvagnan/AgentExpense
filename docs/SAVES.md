@@ -588,14 +588,16 @@ and a build publishes only while its revision is still wanted).
   and choices, Delete, Restore, permanent removal, Queue discard and restore,
   recurring rule changes, unpaid bills, card and bank statement Apply, Review decisions,
   Keep as is, owner messages and Retry, reviewer replies, weekly review batches and finishes,
-  and missing-actor attributions. Ledger-check fixes and suggestion-linked Edit or rule
-  saves still refuse.
+  missing-actor attributions (with the diff and evidence the recovery copy had), Ledger check
+  fixes, and reviewer suggestions applied through Edit or rules. `ACTIONS` now equals
+  `ALL_ACTIONS`; only statement import during setup stays on format 2.
   A correction's operation marker and a receipt reading's operation ID
   let startup finish their Queue results from durable receipts. Setup computes intermediate changes
   from the snapshot before committing the documents and one audit row. Other routes answer 409 before any change, and
   the worker leaves their queued drafts and statements pending without
-  waking for them (`supported`). `upgrade_ledger --to 3` refuses until `ACTIONS` covers every
-  action, except with `--disposable` on a disposable copy.
+  waking for them (`supported`). `upgrade_ledger --to 3` refuses (`activation_gate`) until
+  `ACTIONS` covers every action and setup is finished (an entry or a filed statement),
+  except with `--disposable` on a disposable copy.
 - **Retention.** Delete uses committed addition times and statement coverage from SQLite.
   Runtime changes to Queue drafts and statement sessions use a durable intent in
   `drafts/format3-settle/`. Settlement checks the recorded item versions and the

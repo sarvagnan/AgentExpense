@@ -992,14 +992,12 @@ class ReviewLookup:
         relative = evidence_path(path)
         root = self.root
         if archive.activated(root):
-            if revision and revision != self.grant.revision:
-                if not re.fullmatch(f"{COMMIT}|{SQLITE_REVISION}", revision):
-                    raise ValueError("invalid_revision")
-                return archive.source(root, revision, path)
-            from ledger_manifest import ACTIVATION
-
-            root = root / ACTIVATION / "exports" / self.grant.revision
-            revision = None
+            # Live or archived bytes by revision token: a save during the turn cannot remove them.
+            revision = revision or self.grant.revision
+            if not re.fullmatch(f"{COMMIT}|{SQLITE_REVISION}", revision):
+                raise ValueError("invalid_revision")
+            data = archive.source(root, revision, path)
+            return data if data is not None and len(data) <= SOURCE else None
         if not revision:
             directory = os.open(root, os.O_DIRECTORY | os.O_NOFOLLOW)
             try:

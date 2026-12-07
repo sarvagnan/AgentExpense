@@ -60,6 +60,7 @@ class DataOutputTests(Fixture):
         )
 
     def test_refresh_refusal_changes_no_output_and_reports_failure(self):
+        self.activate_format3()  # In format 3 test mode refresh reads the activated store.
         settings = replace(self.settings, dashboard_data=self.base / "published-output")
         output = settings.dashboard_data
         stamp = output / "app/data/.source-ledger.json"
@@ -152,6 +153,25 @@ class DataOutputTests(Fixture):
         )
         self.assertFalse(old.exists())
         self.assertTrue((old.parent / "dashboard.json.gz").is_file())
+
+    def test_server_refresh_override_replaces_the_other_source(self):
+        # The server's background build; in format 3 test mode it builds from the store.
+        output = self.base / "server-replace-output"
+        stamp = output / "app/data/.source-ledger.json"
+        stamp.parent.mkdir(parents=True)
+        stamp.write_text(json.dumps(dict(format=1, ledger=str(self.base / "another"))))
+        with (
+            patch.dict(os.environ, {"DASHBOARD_DATA_REPLACE": "1"}),
+            self.client(worker=False, dashboard_data=output) as client,
+        ):
+            refresh = client.app.state.data_refresh
+            self.assertTrue(refresh.wait_idle(60))
+            self.assertFalse(refresh.status()["data_stale"], refresh.status())
+            self.assertEqual(client.get("/data/dashboard.json.gz").status_code, 200)
+        self.assertEqual(
+            json.loads(stamp.read_text()),
+            dict(format=1, ledger=str(self.ledger.resolve())),
+        )
 
     def test_commit_checks_selected_data_without_running_code_tests(self):
         import importlib.util

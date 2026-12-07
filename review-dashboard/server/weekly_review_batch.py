@@ -298,6 +298,8 @@ def scope(root, work, revision, snapshot, batch, *, documents=None):
                 else review.source(path, at)
             )
         except (OSError, ValueError):
+            if format3:  # Unreadable is not empty: never sign it as empty bytes.
+                return "unavailable"
             data = None  # Missing, like an empty ls-tree.
         return hashlib.sha256(data or b"").hexdigest()
 

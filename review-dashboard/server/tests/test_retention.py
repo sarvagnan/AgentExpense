@@ -252,7 +252,6 @@ class RetentionTests(Fixture):
             stamp,
         )
 
-    @format2_only("ledger-fix")
     def test_restore_edit_and_fix_preserves_the_exact_proposal_even_after_entry_change(
         self,
     ):
@@ -270,13 +269,16 @@ class RetentionTests(Fixture):
                     )
                 self.drafts.put(draft)
                 self.op("queue-discard", item_id=draft["id"])
-                docs = load(self.ledger)
+                if self.format3_files is not None:
+                    self.freeze(0o644)
+                view = self.view
+                docs = load(view)
                 next(row for row in entries(docs) if row["id"] == e["id"])[
                     "description"
                 ] = "Changed since discard " + str(fix)
                 dump(
                     self.ledger / "data/expenses/2026.json",
-                    docs[self.ledger / "data/expenses/2026.json"],
+                    docs[view / "data/expenses/2026.json"],
                 )
                 self.checkpoint("Fictional intervening edit")
                 self.op("queue-restore", item_id=draft["id"])
@@ -318,7 +320,6 @@ class RetentionTests(Fixture):
         self.assertEqual(restored["ledger_fix"]["state"], "failed")
         self.assertIn("Retry", restored["ledger_fix"]["message"])
 
-    @format2_only("ledger-fix")
     def test_a_timed_out_fix_restores_failed_with_retry_and_no_stale_save_marker(self):
         from corrections import open_form
 

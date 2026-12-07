@@ -283,7 +283,9 @@ its own repository history. Run `make upgrade-ledger ARGS="--dry-run --to 3 --re
 to compare the candidate, journal, hledger reports and dashboard. Run
 `make upgrade-ledger ARGS="--to 3 --disposable"` to test the switch on that copy.
 Without `--disposable` the switch refuses until every dashboard action can
-save on Format 3 (`ACTIONS` in `scripts/ledger/ledger_writer.py`).
+save on Format 3 (`ACTIONS` in `scripts/ledger/ledger_writer.py`) and setup is
+finished: the ledger has an entry or a filed statement, because statement import
+during setup stays on Format 2.
 The switch keeps the Format 2 tree and its repository in `.format3/recovery`.
 Matching historical evidence can share bytes inside `.format3/`. The recovery
 copy has its own bytes independent of live filed evidence.

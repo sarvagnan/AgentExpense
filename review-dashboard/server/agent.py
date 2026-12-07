@@ -348,7 +348,7 @@ def prompt_for(settings, draft, folder, work, *, check=lambda: None, view=None):
         draft["_statement_source"] = source
         return prompt(source, task["account"], task["locale"]), source["images"]
     if draft.get("ledger_fix_task"):
-        return ledger_fix_prompt(settings, draft), []
+        return ledger_fix_prompt(settings, draft, view), []
     images, lines, texts = [], [], []
     receipt = draft.get("receipt_task")
     files = (
@@ -449,10 +449,10 @@ def prompt_for(settings, draft, folder, work, *, check=lambda: None, view=None):
     return "\n\n".join(filter(None, sections)), images
 
 
-def ledger_fix_prompt(settings, draft):
+def ledger_fix_prompt(settings, draft, view=None):
     """Ask for the smallest change to one saved entry that addresses the finding."""
     task = draft["ledger_fix_task"]
-    extensions = asked_extensions(settings)
+    extensions = asked_extensions(settings, view)
     fuel = any(item.name == "fuel" for item in extensions)
     entry = {
         key: value
@@ -489,7 +489,9 @@ def ledger_fix_prompt(settings, draft):
         else f"{task['title']}: {task['summary']}"
     )
     finding = re.sub("hledger", "Ledger check", finding, flags=re.IGNORECASE)
-    declared = guarded_json(settings.ledger / "data/accounts.json")["accounts"]
+    declared = guarded_json((view or settings.ledger) / "data/accounts.json")[
+        "accounts"
+    ]
     accounts = {account: meta.get("currency") for account, meta in declared.items()}
     return "\n\n".join(
         filter(

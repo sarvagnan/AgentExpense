@@ -1,4 +1,4 @@
-"""Format 3 review saves through the seam (R7): publication, replay, crash recovery and history."""
+"""Format 3 review saves through the seam (R7, R8): publication, replay, crash recovery and history."""
 
 from contextlib import redirect_stdout
 import io
@@ -13,6 +13,18 @@ from store import dump, read_json
 from test_ledger_writer import WriterFixture, needs_core
 import test_review
 import test_weekly_review_batch as batch_tests
+import test_weekly_review_decisions as decision_tests
+
+
+class Crash(BaseException):
+    """A stop right after the commit; the seam's hooks swallow only ordinary errors."""
+
+
+def stop(_settings):
+    def committed(result, current):
+        raise Crash()
+
+    return committed
 
 
 @needs_core
@@ -22,6 +34,7 @@ class Format3ReviewTests(WriterFixture):
     answer = batch_tests.WeeklyReviewBatchTests.answer
     reviewer = batch_tests.WeeklyReviewBatchTests.reviewer
     run_batch = batch_tests.WeeklyReviewBatchTests.run_batch
+    review_suggestions = decision_tests.WeeklyReviewDecisionTests.review_suggestions
     seed, body, decide = (
         test_review.ReviewTests.seed,
         test_review.ReviewTests.body,
@@ -122,10 +135,17 @@ class Format3ReviewTests(WriterFixture):
         self.assertEqual(
             info["message"], "Record earlier hand changes in the audit log"
         )
-        from format3_review import revision_info
+        from format3_review import parent_diff, revision_info, source
 
         change = next(r for r in lines if r["kind"] == "change")
         self.assertEqual(revision_info(self.ledger, change["id"])["commit"], hand)
+        # The attribution kept the diff and evidence its recovery copy had.
+        self.assertIn(
+            "+++ b/Bills/receipt-1.md", parent_diff(self.ledger, change["id"], 0)
+        )
+        self.assertEqual(
+            source(self.ledger, hand, "Bills/receipt-1.md"), b"Fictional evidence"
+        )
 
     def change_messages(self):
         tables = json.loads((self.view / "ledger-format3.json").read_bytes())["tables"]
@@ -277,3 +297,187 @@ class Format3ReviewTests(WriterFixture):
             with self.assertRaisesRegex(ValueError, "make upgrade-ledger"):
                 sqlite_identity(self.ledger, standalone=standalone)
         self.assertIn("schema 2", OLD_SCHEMA)
+
+    def stopped_edit(self, drafts, url, body):
+        """Save an Edit as its route does, stopping after the commit and before the draft update."""
+        from corrections import apply
+
+        entry_id, operation = url.split("/")[-3], url[-32:]
+        draft = drafts.get(body["draft_id"])
+        draft["correction_save"] = operation
+        drafts.put(draft)
+        with (
+            patch("format3_server.settle_correction", side_effect=Crash),
+            self.assertRaises(Crash),
+        ):
+            apply(self.settings, entry_id, operation, body, drafts=drafts)
+
+    def suggestions(self):
+        """A pending entry, a rule and reviewer suggestions for both, then activation."""
+        from copy import deepcopy
+
+        from corrections import wire_entry
+        from rules_service import EDIT_FIELDS
+        from support import posting, rule
+
+        entry = self.seed()[0]
+        recurring = rule(
+            "a" * 16,
+            "2026-12-01",
+            "Fictional membership",
+            [posting("Expenses:Food", "10.00"), posting("Assets:Cash", "-10.00")],
+        )
+        dump(self.ledger / "data/forecast.json", [recurring])
+        answer = wire_entry(self.settings, entry)
+        answer["entry"]["description"] = "Willow Workshop admission"
+        form = {key: deepcopy(recurring[key]) for key in EDIT_FIELDS}
+        form["description"] = "Willow membership"
+        entry_line = self.add(entry_id=entry["id"])
+        rule_line = self.add(rule_id=recurring["id"])
+        findings = self.review_suggestions(
+            (entry_line, dict(kind="entry", target=entry["id"], answer=answer)),
+            (rule_line, dict(kind="rule", target=recurring["id"], form=form)),
+            rules=[
+                dict(
+                    rule=recurring["id"],
+                    verdict="propose-removal",
+                    reason="Check the renewal",
+                )
+            ],
+        )
+        self.activate_any()
+        return entry, recurring, findings[entry_line], findings[rule_line]
+
+    def test_a_ledger_fix_publishes_replays_and_completes_after_a_stop(self):
+        from corrections import open_form
+        from format3_server import initialize
+
+        rows = self.seed()
+        self.activate_any()
+        seen, hook = self.published()
+        with hook, self.client(worker=False) as client:
+            drafts = client.app.state.drafts
+
+            def fix(row, words):
+                draft = open_form(self.settings, drafts, row["id"])
+                draft.update(
+                    state="question",
+                    ledger_fix=dict(state="ready", title="Fictional check"),
+                )
+                draft["correction"]["reason"] = "Ledger check: Fictional check"
+                drafts.put(draft)
+                claim = client.post(f"/api/drafts/{draft['id']}/claim", json={})
+                proposal = claim.json()["form"]
+                proposal["entry"]["description"] = words
+                url = f"/api/entries/{row['id']}/corrections/{secrets.token_hex(16)}"
+                body = dict(
+                    version=draft["correction"]["version"],
+                    proposal=proposal,
+                    sources=row["evidence"],
+                    approved_accounts=[],
+                    reason=draft["correction"]["reason"],
+                    draft_id=draft["id"],
+                )
+                return url, body, draft["id"]
+
+            url, body, identity = fix(rows[0], "Fixed for the fictional check")
+            saved = client.post(url, json=body)
+            self.assertEqual(saved.status_code, 200, saved.text)
+            head = self.head()
+            self.assertEqual(seen[-1], head)
+            count = len(seen)
+            again = client.post(url, json=body)
+            self.assertEqual(again.status_code, 200, again.text)
+            self.assertTrue(again.json()["replayed"])
+            self.assertEqual((seen[count:], self.head()), ([head], head))
+            self.assertEqual(drafts.get(identity)["state"], "added")
+
+            # A stop after the commit and before the draft update: startup completes it.
+            url, body, identity = fix(rows[1], "Fixed before a stop")
+            self.stopped_edit(drafts, url, body)
+            head = self.head()
+            self.assertEqual(drafts.get(identity)["correction_save"], url[-32:])
+            initialize(self.ledger, drafts)
+            saved = drafts.get(identity)
+            self.assertEqual(saved["state"], "added")
+            self.assertNotIn("correction_save", saved)
+            self.assertEqual(self.head(), head)
+        corrections = [r for r in audit.records(self.view) if r["kind"] == "correction"]
+        self.assertEqual(len(corrections), 2)
+        self.assertEqual(saved["result"]["audit_id"], corrections[-1]["id"])
+        self.assertIn('Reason: "Ledger check: Fictional check"', self.change_messages())
+
+    def test_suggestions_save_through_edit_and_rules_and_replay_after_a_stop(self):
+        from format3_server import initialize
+        from rules_service import operate
+
+        entry, recurring, entry_issue, rule_issue = self.suggestions()
+        seen, hook = self.published()
+        with hook, self.client(worker=False) as client:
+            drafts = client.app.state.drafts
+
+            def opened(issue):
+                suggestion = issue["suggestion"]
+                response = client.get(
+                    f"/api/review/issues/{issue['id']}/suggestion/{suggestion['id']}"
+                )
+                self.assertEqual(response.status_code, 200, response.text)
+                link = dict(
+                    review_issue_id=issue["id"], review_suggestion_id=suggestion["id"]
+                )
+                return link, response.json()
+
+            link, suggestion = opened(entry_issue)
+            draft = client.post(
+                f"/api/entries/{entry['id']}/correction-form", json=link
+            ).json()
+            claim = client.post(f"/api/drafts/{draft['id']}/claim", json={}).json()
+            url = f"/api/entries/{entry['id']}/corrections/{secrets.token_hex(16)}"
+            body = dict(
+                link,
+                version=suggestion["version"],
+                proposal=claim["form"],
+                sources=entry["evidence"],
+                approved_accounts=[],
+                draft_id=draft["id"],
+            )
+            self.stopped_edit(drafts, url, body)
+            head = self.head()
+            initialize(self.ledger, drafts)
+            self.assertEqual(drafts.get(draft["id"])["state"], "added")
+            count = len(seen)
+            again = client.post(url, json=body)
+            self.assertEqual(again.status_code, 200, again.text)
+            self.assertTrue(again.json()["replayed"])
+            self.assertEqual((seen[count:], self.head()), ([head], head))
+            stale = client.post(url[:-32] + secrets.token_hex(16), json=body)
+            self.assertEqual(stale.status_code, 409, stale.text)
+            self.assertIn("Suggestion is out of date", stale.text)
+
+            link, suggestion = opened(rule_issue)
+            url = f"/api/rules/operations/{secrets.token_hex(16)}"
+            body = dict(
+                link,
+                action="edited",
+                rule_id=recurring["id"],
+                version=suggestion["version"],
+                rule=suggestion["form"],
+            )
+            with patch("format3_server.after_commit", stop), self.assertRaises(Crash):
+                operate(self.settings, url[-32:], body)
+            head = self.head()
+            count = len(seen)
+            again = client.post(url, json=body)
+            self.assertEqual(again.status_code, 200, again.text)
+            self.assertTrue(again.json()["replayed"])
+            self.assertEqual((seen[count:], self.head()), ([head], head))
+            queue = client.get("/api/drafts?include_review=true").json()["review"]
+            listed = {item["id"] for item in queue["items"]}
+            self.assertFalse({entry_issue["id"], rule_issue["id"]} & listed)
+        linked = {
+            row["kind"]: row
+            for row in audit.records(self.view)
+            if row.get("review_issue_id") in (entry_issue["id"], rule_issue["id"])
+        }
+        self.assertEqual(set(linked), {"correction", "rule"})
+        self.assertFalse(linked["correction"]["review_suggestion_edited"])

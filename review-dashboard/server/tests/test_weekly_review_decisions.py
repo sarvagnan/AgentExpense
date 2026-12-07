@@ -4,7 +4,7 @@ from copy import deepcopy
 import json
 from secrets import token_hex
 
-from support import FORMAT3, Fixture, posting, rule, format2_only
+from support import FORMAT3, Fixture, posting, rule
 
 import audit
 from adapters.base import Result
@@ -111,7 +111,6 @@ class WeeklyReviewDecisionTests(Fixture):
         self.assertEqual(findings[entry_id]["form"], entry_form)
         self.assertRegex(findings[entry_id]["id"], "^[0-9a-f]{32}$")
 
-    @format2_only("review-suggestion")
     def test_review_suggestion_stale_at_open_or_save(self):
         entry = test_review.ReviewTests.seed(self)[0]
         original = wire_entry(self.settings, entry)
@@ -172,7 +171,6 @@ class WeeklyReviewDecisionTests(Fixture):
                 )
             )
 
-    @format2_only("review-suggestion")
     def test_queue_suggestion_direct_correction_is_exact_and_version_checked(self):
         from replacements import entry_hash
         from store import entries, load
@@ -226,13 +224,11 @@ class WeeklyReviewDecisionTests(Fixture):
                 json=dict(version=entry_hash(stale_entry), proposal=edited),
             )
             self.assertEqual(update.status_code, 200, update.text)
-            head = self.jj("log", "-r", "main", "--no-graph", "-T", "commit_id")
+            head = self.head()
             refused = client.post(url + token_hex(16), json=stale)
             self.assertEqual(refused.status_code, 409, refused.text)
             self.assertIn("Suggestion is out of date", refused.text)
-            self.assertEqual(
-                self.jj("log", "-r", "main", "--no-graph", "-T", "commit_id"), head
-            )
+            self.assertEqual(self.head(), head)
 
             op = token_hex(16)
             url = f"/api/entries/{accepted_entry['id']}/corrections/{op}"
@@ -252,16 +248,15 @@ class WeeklyReviewDecisionTests(Fixture):
         self.assertEqual(record["review_issue_id"], accepted["review_issue_id"])
         self.assertFalse(record["review_suggestion_edited"])
         saved = next(
-            e for e in entries(load(self.ledger)) if e["id"] == accepted_entry["id"]
+            e for e in entries(load(self.view)) if e["id"] == accepted_entry["id"]
         )
         self.assertEqual(
             saved, {**accepted_entry, "notes": accepted["proposal"]["entry"]["notes"]}
         )
-        message = self.jj("log", "-r", "main", "--no-graph", "-T", "description")
+        message = self.last_change()
         self.assertIn("Changed: notes:", message)
         self.assertIn("Added-by: user (correction)", message)
 
-    @format2_only("review-suggestion")
     def test_review_owner_actions_close_only_on_verified_commit(self):
         from threading import Event
         from unittest.mock import patch
@@ -360,10 +355,18 @@ class WeeklyReviewDecisionTests(Fixture):
             keep_issue = findings[keep_line]["id"]
             keep = f"/api/review/issues/{keep_issue}/keep/" + token_hex(16)
             note = dict(note="Confirmed the original details")
-            with patch.object(
-                Transaction,
-                "verified_commit",
-                side_effect=RuntimeError("Offline verifier refusal"),
+            # A save that fails before its commit: format 2's verifier, or format 3's last check.
+            with (
+                patch(
+                    "ledger_writer.Pins.check",
+                    side_effect=RuntimeError("Offline verifier refusal"),
+                )
+                if FORMAT3
+                else patch.object(
+                    Transaction,
+                    "verified_commit",
+                    side_effect=RuntimeError("Offline verifier refusal"),
+                )
             ):
                 self.assertEqual(client.post(correct, json=entry_body).status_code, 409)
                 self.assertEqual(client.post(keep, json=note).status_code, 409)
@@ -382,6 +385,9 @@ class WeeklyReviewDecisionTests(Fixture):
             )
 
             proposal_id = get_rule()["review"]["id"]
+            frozen = self.format3_files is not None
+            if frozen:  # The line waits in the root file for checkpoint() to seed it.
+                self.freeze(0o644)
             audit.append(
                 self.ledger,
                 audit.event(
@@ -394,6 +400,7 @@ class WeeklyReviewDecisionTests(Fixture):
                     batch=1,
                     rule_sources=[rule_line],
                 ),
+                lines=[] if frozen else None,
             )
             self.checkpoint("Fictional later automatic confirmation")
             before_edit = get_rule()

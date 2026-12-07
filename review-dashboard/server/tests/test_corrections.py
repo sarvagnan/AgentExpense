@@ -360,7 +360,6 @@ class CorrectionTests(Fixture):
             self.assertEqual(response.status_code, 409, response.text)
             self.assertIn("cancelled", response.text)
 
-    @format2_only("ledger-fix")
     def test_fix_discard_restore_keeps_agent_proposal_separate_from_owner_edits(self):
         e = self.seed()
         drafts = Drafts(self.ledger)
@@ -676,7 +675,6 @@ class CorrectionTests(Fixture):
                 self.assertNotIn("correction_save", drafts.get(healthy["id"]))
         self.assertTrue(any(op in message for message in logs.output), logs.output)
 
-    @format2_only("ledger-fix")
     def test_a_timed_out_fix_can_be_checked_saved_once_and_replayed(self):
         e = self.seed()
         drafts = Drafts(self.ledger)
@@ -708,7 +706,7 @@ class CorrectionTests(Fixture):
             )
             self.assertEqual(checked.status_code, 200, checked.text)
             self.assertTrue(checked.json()["ok"])
-            before = len(records(self.ledger))
+            before = len(records(self.view))
             op = secrets.token_hex(16)
             body = dict(
                 version=draft["correction"]["version"],
@@ -725,23 +723,21 @@ class CorrectionTests(Fixture):
             self.assertEqual(drafts.get(draft["id"])["state"], "added")
             self.assertNotIn("correction_save", drafts.get(draft["id"]))
             self.assertEqual(
-                next(row for row in entries(load(self.ledger)) if row["id"] == e["id"])[
+                next(row for row in entries(load(self.view)) if row["id"] == e["id"])[
                     "description"
                 ],
                 "Owner finished the timed-out fix",
             )
-            committed = self.jj("log", "-r", "@-", "--no-graph", "-T", "commit_id")
+            committed = self.head()
             replay = client.post(
                 "/api/entries/" + e["id"] + "/corrections/" + op, json=body
             )
             self.assertEqual(replay.status_code, 200, replay.text)
             self.assertTrue(replay.json()["replayed"])
-            self.assertEqual(len(records(self.ledger)), before + 1)
-            self.assertEqual(
-                self.jj("log", "-r", "@-", "--no-graph", "-T", "commit_id"), committed
-            )
+            self.assertEqual(len(records(self.view)), before + 1)
+            self.assertEqual(self.head(), committed)
             current = next(
-                row for row in entries(load(self.ledger)) if row["id"] == e["id"]
+                row for row in entries(load(self.view)) if row["id"] == e["id"]
             )
             ordinary = open_form(self.settings, drafts, e["id"])
             ordinary["state"] = "failed"
@@ -755,7 +751,6 @@ class CorrectionTests(Fixture):
             self.assertEqual(refused.status_code, 409, refused.text)
             self.assertIn("This correction draft cannot be used", refused.text)
 
-    @format2_only("ledger-fix")
     def test_retry_requires_confirmation_before_replacing_kept_fix_edits(self):
         e = self.seed()
         drafts = Drafts(self.ledger)
@@ -837,7 +832,6 @@ class CorrectionTests(Fixture):
             self.assertEqual(claim.status_code, 409, claim.text)
             self.assertIn("Save", claim.text)
 
-    @format2_only("ledger-fix")
     def test_discard_keeps_queued_fix_claim_until_its_skip_marker_is_recorded(self):
         from ledger_lock import LedgerLockTimeout
 
@@ -883,7 +877,7 @@ class CorrectionTests(Fixture):
             with patch.object(worker, "call", side_effect=check_flag):
                 response = client.request("DELETE", path, json=body)
             self.assertEqual(response.status_code, 204, response.text)
-            self.assertEqual(observed, [True])
+            self.assertEqual([bool(flag) for flag in observed], [True])
             saved = drafts.get(d["id"], include_discarded=True)
             self.assertTrue(saved["trashed_at"])
             self.assertFalse({"claim", "account_consent", "hand_checks"} & saved.keys())
@@ -912,7 +906,6 @@ class CorrectionTests(Fixture):
             self.assertEqual(records(self.view), audit)
             self.assertEqual(self.head(), before)
 
-    @format2_only("ledger-fix")
     def test_cancel_fix_preserves_proposal_and_releases_claim(self):
         e = self.seed()
         draft = open_form(self.settings, Drafts(self.ledger), e["id"])

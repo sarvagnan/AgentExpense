@@ -28,7 +28,7 @@ from replacements import (
 from currency_settings import SettingsRecords
 from rules_service import policy, digest, rule_changes
 from ledger_lock import ledger_lock
-from ledger_writer import LedgerWriter, NEEDS_WRITER
+from ledger_writer import LedgerWriter
 from store import load, entries
 from audit import event, records
 
@@ -210,12 +210,16 @@ def wire_entry(settings, entry):
 def open_form(settings, drafts, entry_id, *, review=None):
     with LedgerWriter(settings.ledger).session() as session:
         if review:
-            if session.format3:
-                raise ValueError(NEEDS_WRITER)
+            from dataclasses import replace
             from review_decisions import open_suggestion
 
+            # Format 3 reads the suggestion and checks it on the session's export.
             suggestion = open_suggestion(
-                settings, review, kind="entry", target=entry_id
+                replace(settings, ledger=session.export()),
+                review,
+                kind="entry",
+                target=entry_id,
+                export=session.format3,
             )
         documents = (
             session.absolute_documents() if session.format3 else load(settings.ledger)
@@ -388,12 +392,6 @@ def apply(
         accounts_path = root / "data/accounts.json"
         ready, lines = True, []
         if session.format3:
-            if {
-                "review_issue_id",
-                "review_suggestion_id",
-                "review_direct",
-            } & body.keys():
-                raise ValueError(NEEDS_WRITER)
             choice = body["receipt"]["choice"] if prepare_receipt else None
             key = (
                 digest([entry_id, choice])
@@ -475,8 +473,16 @@ def apply(
         request_hash = digest(dict(entry_id=entry_id, body=body))
         from review_decisions import STALE, save_link
 
+        link_rows = lines
+        if (
+            session.format3
+            and {"review_issue_id", "review_suggestion_id"} & body.keys()
+        ):
+            from read_cache import committed_inputs
+
+            link_rows = committed_inputs(root, [], audit=True)[2]
         link = save_link(
-            lines,
+            link_rows,
             body,
             "entry",
             entry_id,

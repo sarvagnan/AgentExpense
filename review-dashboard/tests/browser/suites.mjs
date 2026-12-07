@@ -1258,8 +1258,16 @@ export async function runSuite({
             stage.filedEvidence.push(source);
             record("Format 3: statement Continue and Apply acknowledge within 100 ms and save");
           }
+          // Every save is open on format 3. These review suites read the committed store;
+          // runReview and runWeeklyReviewIssue reseed through format 2 file controls.
+          await timed("runReviewLayout", () =>
+            runReviewLayout({ page, width, expect, go, overflow, snap, record, format3: true }),
+          );
+          await timed("runWeeklyReview", () =>
+            runWeeklyReview({ page, base, persona, theme, expect, record, snap }),
+          );
           console.log(
-            `  SKIP ${persona} ${engine} ${theme} ${width}: remaining suites include unopened format 3 saves (review)`,
+            `  SKIP ${persona} ${engine} ${theme} ${width}: Review actions and weekly review issues reseed through format 2 file controls (reset-review)`,
           );
           await quiesce();
           await directObserver.close();

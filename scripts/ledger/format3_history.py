@@ -191,9 +191,14 @@ def import_revisions(db, source, head, manifest, events):
         ),
     )
     if head and (source / ".jj").is_dir() and "auditStart" in manifest:
+        # Rows with a reason are history diagnostics, not commits anyone can attribute.
         db.executemany(
             "INSERT INTO unrecorded_revisions VALUES (?)",
-            ((row["commit"],) for row in unrecorded(source, events, revision=head)),
+            (
+                (row["commit"],)
+                for row in unrecorded(source, events, revision=head)
+                if not row.get("reason")
+            ),
         )
     return revisions
 

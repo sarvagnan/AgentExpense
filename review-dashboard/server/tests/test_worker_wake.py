@@ -90,7 +90,15 @@ class WorkerWakeTests(Fixture):
             with redirect_stdout(io.StringIO()):
                 activate(self.ledger)
             self.format3_files = ledger_files(self.ledger)
-        with self.client() as client:
+        import ledger_writer
+
+        # Every action saves on format 3 now; drop one to keep the guard covered.
+        with (
+            patch.object(
+                ledger_writer, "ACTIONS", ledger_writer.ACTIONS - {"ledger-fix"}
+            ),
+            self.client() as client,
+        ):
             worker, drafts = client.app.state.worker, client.app.state.drafts
             draft = drafts.create("Fictional ledger fix")
             draft.update(

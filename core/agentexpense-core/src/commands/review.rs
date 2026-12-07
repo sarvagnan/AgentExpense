@@ -215,6 +215,9 @@ pub struct RecordedChange {
     rules: Value,
     paths: Vec<Value>,
     note: Option<String>,
+    /// Format 3: the review diff and evidence read from the recovery copy; the store keeps them.
+    #[serde(default)]
+    review_capture: Option<Value>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -580,6 +583,9 @@ fn record_change(change: RecordedChange) -> Value {
     ]);
     if let Some(note) = change.note {
         row.insert("note".into(), json!(note));
+    }
+    if let Some(capture) = change.review_capture {
+        row.insert("review_capture".into(), capture);
     }
     Value::Object(row)
 }

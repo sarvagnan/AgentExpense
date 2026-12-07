@@ -766,7 +766,8 @@ def review_writer(settings):
 
 def attribute_format3(writer, commit, actor, stale):
     """Legacy facts come from the recovery checkpoint; the store links the row to its commit."""
-    from audit_changes import change_fields
+    from audit_changes import change_fields, identity
+    from format3_review import capture
     from ledger_manifest import ACTIVATION
     from review_write import audit_key, save_format3
 
@@ -778,8 +779,12 @@ def attribute_format3(writer, commit, actor, stale):
                 return dict(session.committed(done), replayed=True)
         if commit not in {row[0] for row in session.store.unattributed()}:
             raise ValueError(stale)
-        fields = change_fields(
-            writer.root / ACTIVATION / "recovery", commit, actor, recorded=True
+        recovery = writer.root / ACTIVATION / "recovery"
+        fields = change_fields(recovery, commit, actor, recorded=True)
+        # The weekly review reads this change's diff and evidence from the store.
+        (parent,) = identity(recovery, commit)["parents"]
+        fields["review_capture"] = capture(
+            recovery, writer.root, parent, commit, fields
         )
         row = audit.event("change")
         result = save_format3(

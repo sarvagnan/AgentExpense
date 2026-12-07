@@ -284,7 +284,9 @@ FORMAT3_ROUTES = {
     "/api/drafts": "add",
     "/api/review/actions": "review-action",
     "/api/review/weekly": "weekly-review",
+    "/api/ledger-check/fix": "ledger-fix",
 }
+FIRST_RUN_IMPORT = "Statement import during setup is not available on format 3."
 FORMAT3_REVIEW_ROUTE = re.compile(
     r"/api/review/(?:issues/[^/]+/(keep|answer|explain|retry)/[^/]+|(unattributed)/[^/]+)"
 )
@@ -923,7 +925,13 @@ def create_app(
                 or supported(action, True)
                 or request.scope.get("fixture_control")
             ):
-                return JSONResponse({"detail": NEEDS_WRITER}, status_code=409)
+                # First-run statement import stays on format 2: activation waits for setup.
+                detail = (
+                    FIRST_RUN_IMPORT
+                    if endpoint.startswith("/api/setup/")
+                    else NEEDS_WRITER
+                )
+                return JSONResponse({"detail": detail}, status_code=409)
         typing_route = TYPING_ROUTES.get(request.method)
         if at is not None:
             return await read_rules(request, call_next, arrived, at, failed)
@@ -1337,12 +1345,6 @@ def create_app(
                         )
                     # A format 3 receipt can outlive the edit draft.
                 else:
-                    if active_sqlite and (
-                        draft.get("ledger_fix")
-                        or {"review_issue_id", "review_suggestion_id", "review_direct"}
-                        & body.keys()
-                    ):
-                        raise HTTPException(409, NEEDS_WRITER)
                     if active_sqlite and (pending := draft.get("correction_save")):
                         if pending != operation_id:
                             raise HTTPException(
@@ -2872,8 +2874,6 @@ def create_app(
     def check_fix_retry(identity: str):
         from hand_finish import retry_check
 
-        if active_sqlite and not supported("ledger-fix", True):
-            raise HTTPException(409, NEEDS_WRITER)
         with drafts.mutex:
             draft = get(identity)
             require(draft, "failed")

@@ -1,10 +1,11 @@
 """Compare wire responses with and without the optional Rust reader."""
 
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
-from contextlib import closing
+from contextlib import closing, nullcontext, redirect_stdout
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from importlib.util import find_spec
+import io
 import json
 import os
 from pathlib import Path
@@ -19,6 +20,8 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 from app import create_app
 from audit import records
+from format3_activation import activate
+from format3_store import pinned_export
 from ledger_lock import ledger_lock
 from lookups import LookupStore
 from review_lookup import ReviewLookup, probe_grant
@@ -32,9 +35,7 @@ ASHA = APPLICATION / "fixtures/ledgers/asha"
 NOW = datetime(2026, 11, 1, 12, tzinfo=timezone.utc)
 
 
-@format2_only("sqlite-shadow")
-@unittest.skipUnless(find_spec("agentexpense_core"), "optional core wheel unavailable")
-class CoreReadsTests(unittest.TestCase):
+class ReadsFixture(unittest.TestCase):
     def setUp(self):
         work = TemporaryDirectory()
         self.addCleanup(work.cleanup)
@@ -93,6 +94,10 @@ class CoreReadsTests(unittest.TestCase):
         )
         return process.stdout
 
+
+@format2_only("format2-reader-modes")
+@unittest.skipUnless(find_spec("agentexpense_core"), "optional core wheel unavailable")
+class CoreReadsTests(ReadsFixture):
     def test_fixture_http_and_mcp_response_bytes(self):
         for source in sorted(ASHA.parent.iterdir()):
             if not (source / "ledger.json").is_file():
@@ -512,3 +517,107 @@ class CoreReadsTests(unittest.TestCase):
                 sqlite_refresh(root)
             self.assertIsNone(sqlite_read(root))
             self.assertEqual(view.account_details_json("Assets:Cash"), original)
+
+
+@unittest.skipUnless(find_spec("agentexpense_core"), "optional core wheel unavailable")
+class Format3ReadsTests(ReadsFixture):
+    """An activated copy of every persona answers HTTP and MCP reads with format 2's bytes."""
+
+    def save_and_mirror(self, roots, currency):
+        """Add an account on format 3 with its root files frozen as the F3 test mode does, so a
+        stray read of the old files fails, then copy the changed projection to the format 2 copy."""
+        for path in (roots[1] / "data").rglob("*"):
+            if path.is_file() and path.relative_to(roots[1]).parts[:2] != (
+                "data",
+                "trash-files",
+            ):
+                path.chmod(0)
+        for path in (roots[1] / "extensions").rglob("*"):
+            if path.is_file():
+                path.chmod(0)
+        body = dict(kind="cash", name="Format three float", currency=currency)
+        response = self.client(roots[1]).post("/api/accounts", json=body)
+        self.assertEqual(201, response.status_code, response.text)
+        changed = []
+        with pinned_export(roots[1]) as view:
+            for path in sorted((view / "data").rglob("*")):
+                target = roots[0] / path.relative_to(view)
+                if path.is_file() and (
+                    not target.is_file() or target.read_bytes() != path.read_bytes()
+                ):
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(path, target)
+                    changed.append(path.relative_to(view).as_posix())
+        self.assertIn("data/accounts.json", changed)
+
+    def test_activated_fixture_http_and_mcp_response_bytes(self):
+        for source in sorted(ASHA.parent.iterdir()):
+            if not (source / "ledger.json").is_file():
+                continue
+            with self.subTest(persona=source.name):
+                roots = [self.copy(source, f"{source.name}-{n}") for n in (2, 3)]
+                with redirect_stdout(io.StringIO()):
+                    activate(roots[1])
+                declared = load(roots[0])[roots[0] / "data/accounts.json"]["accounts"]
+                currency = next(
+                    (d["currency"] for d in declared.values() if d.get("currency")),
+                    "USD",
+                )
+                with patch.dict(os.environ, EXPENSES_CORE="1"):
+                    self.save_and_mirror(roots, currency)
+                documents = load(roots[0])
+                accounts = documents[roots[0] / "data/accounts.json"]["accounts"]
+                self.assertIn("Assets:Cash:Format three float", accounts)
+                actual = entries(documents)
+                audit = records(roots[0])
+                calls = [("list_accounts", {}), ("list_accounts", {"contains": "cash"})]
+                if actual:
+                    calls += [
+                        ("search_entries", {"query": actual[0]["description"]}),
+                        ("review_entry", {"entry_id": actual[0]["id"]}),
+                    ]
+                calls += [("review_entry", {"entry_id": "0" * 16})]
+                ids = [entry["id"] for entry in actual[:3]] + ["0" * 16]
+                results = []
+                for root, pinned in zip(
+                    roots, (nullcontext, pinned_export), strict=True
+                ):
+                    with (
+                        patch.dict(os.environ, EXPENSES_CORE="1"),
+                        patch(
+                            "rules_service.today", return_value=NOW.date().isoformat()
+                        ),
+                        patch(
+                            "store.secrets.token_hex",
+                            side_effect=lambda n: "e" * (n * 2),
+                        ),
+                    ):
+                        client = self.client(root)
+                        responses = [
+                            client.get(
+                                "/api/accounts/details", params={"account": account}
+                            )
+                            for account, data in accounts.items()
+                            if data.get("currency")
+                        ]
+                        responses += [
+                            client.get("/api/rules/from-entry/" + identity)
+                            for identity in ids
+                        ]
+                    # The agent's lookup server reads a pinned export of a format 3 ledger.
+                    with pinned(root) as view:
+                        grant = replace(
+                            probe_grant(view),
+                            lines=tuple(row["id"] for row in audit[:1]),
+                        )
+                        config = self.work / "grant.json"
+                        config.write_text(
+                            json.dumps(dict(grant=asdict(grant), visuals={}))
+                        )
+                        reply = self.mcp(
+                            view, "1", ["--review-grant", str(config)], calls
+                        )
+                    results.append(
+                        ([(r.status_code, r.content) for r in responses], reply)
+                    )
+                self.assertEqual(results[0], results[1])

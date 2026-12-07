@@ -1,5 +1,6 @@
 """Daily rebuild decisions use an injected clock, never real delays or agents."""
 
+from datetime import date, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 import gzip
@@ -10,8 +11,10 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from dashboard_data import public_data
 from daily_refresh import DailyRefresh, local_today
 from ledger_lock import ledger_lock
+from support import Fixture
 
 
 class DailyRefreshTests(unittest.TestCase):
@@ -228,3 +231,22 @@ class DailyRefreshTests(unittest.TestCase):
         with patch.dict(os.environ, {"DASHBOARD_TODAY": "2026-02-30"}):
             with self.assertRaises(ValueError):
                 local_today()
+
+
+class ServerDailyRefreshTests(Fixture):
+    """The day change rebuilds through the server's data job (from the store on format 3)."""
+
+    def test_local_day_change_rebuilds_the_published_data(self):
+        with self.client(worker=False) as client:
+            settings = client.app.state.settings
+            job = client.app.state.data_refresh
+            self.assertTrue(job.wait_idle(60))
+            path = public_data(settings.dashboard_data) / "dashboard.json.gz"
+            day = json.loads(gzip.decompress(path.read_bytes()))["meta"]["today"]
+            later = (date.fromisoformat(day) + timedelta(days=1)).isoformat()
+            with patch.dict(os.environ, DASHBOARD_TODAY=later):
+                DailyRefresh(settings, clock=lambda: 0).tick()
+                self.assertTrue(job.wait_idle(60))
+            self.assertFalse(job.status()["data_stale"], job.status())
+            published = json.loads(gzip.decompress(path.read_bytes()))
+            self.assertEqual(published["meta"]["today"], later)

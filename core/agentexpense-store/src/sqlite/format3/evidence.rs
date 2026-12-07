@@ -582,8 +582,11 @@ fn archive(root: &Path, path: &Path, digest: &str, size: u64) -> Result<()> {
     let parent = target.parent().expect("review object path has a parent");
     dirs(parent)?;
     if !link_export(path, &target)? {
-        fs::copy(path, &target)?;
-        File::open(&target)?.sync_all()?;
+        // Copy under a temporary name, so a stop mid-copy never leaves a short object at the final name.
+        let partial = target.with_extension("partial");
+        fs::copy(path, &partial)?;
+        File::open(&partial)?.sync_all()?;
+        fs::rename(&partial, &target)?;
     }
     File::open(parent)?.sync_all()?;
     Ok(())
