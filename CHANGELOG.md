@@ -12,6 +12,8 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-08
+
 ### Added
 
 - Activated format 3 ledgers save Add, Hand add, Usual payments, receipt-only Continue and draft outcomes.
