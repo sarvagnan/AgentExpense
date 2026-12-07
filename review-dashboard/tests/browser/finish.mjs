@@ -111,9 +111,10 @@ export async function runFinish({
   const newAccount = `Expenses:Food:Copper Finch ${engine} ${width}`;
   await posting.getByLabel("Account", { exact: true }).fill(newAccount);
   await save.click();
+  // The heading follows the server's hand-form check (4.6 s on a loaded 2-vCPU box).
   await expect(
     form.getByRole("heading", { name: "These accounts will be created", exact: true }),
-  ).toBeVisible();
+  ).toBeVisible({ timeout: 30000 });
   const consent = form.getByRole("checkbox", { name: "Create " + newAccount, exact: true });
   await expect(consent).toBeFocused();
   await expect(consent).not.toBeChecked();

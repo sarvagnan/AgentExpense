@@ -480,10 +480,24 @@ export function directAction({ page, base, expect, snap = async () => {}, record
           .locator(`[data-action-id="${savedId}"][data-action-state="saved"]:visible`)
           .first();
         if (beforeSavedCheck) await beforeSavedCheck();
-        if (requireAcknowledgement || (await acknowledged.count())) {
-          await expect(acknowledged).toContainText("Saved.");
-          visibleSaved = "Owned Saved. acknowledgement";
-        } else {
+        // An optional acknowledgement may be replaced by its destination at any moment (setup
+        // import unmounts its step): wait until it says Saved. or is gone, then check that outcome.
+        let owned = requireAcknowledgement;
+        if (requireAcknowledgement) await expect(acknowledged).toContainText("Saved.");
+        else if (await acknowledged.count()) {
+          let seen;
+          await expect
+            .poll(async () => {
+              if (!(await acknowledged.count())) return (seen = "gone");
+              const text = await acknowledged.textContent({ timeout: 1000 }).catch(() => null);
+              seen = text === null ? "gone" : text.includes("Saved.") ? "saved" : "pending";
+              return seen;
+            })
+            .not.toBe("pending");
+          owned = seen === "saved";
+        }
+        if (owned) visibleSaved = "Owned Saved. acknowledgement";
+        else {
           if (
             originalContainer &&
             allowContinuation &&

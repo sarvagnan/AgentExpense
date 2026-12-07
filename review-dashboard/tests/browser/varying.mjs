@@ -58,7 +58,8 @@ export async function runVarying({
     ]);
     assert.ok(response.ok(), await response.text());
     const draft = await response.json();
-    await expect(words()).toHaveValue("");
+    // Words clear at the committed result: 6-8 s after the click on a loaded 2-vCPU box.
+    await expect(words()).toHaveValue("", { timeout: 30000 });
     await expect
       .poll(async () => (await get("drafts/" + draft.id)).state, { timeout: 180000 })
       .toBe("added");

@@ -159,6 +159,34 @@ export async function runSuite({
               }),
           );
       });
+      // BROWSER_NET_LOG=1: log API requests that failed, answered >= 400 or took over 3 s (the
+      // page's own save-progress holds and aborts excepted), and those open when a case fails.
+      const openApi = new Map(),
+        netLog = process.env.BROWSER_NET_LOG === "1";
+      const netEntry = (request, started) => ({
+        method: request.method(),
+        url: request.url().slice(base.length),
+        ms: Math.round(performance.now() - started),
+      });
+      if (netLog) {
+        const done = (request, outcome) => {
+          const started = openApi.get(request);
+          if (!openApi.delete(request)) return;
+          const entry = { ...netEntry(request, started), outcome, at: new Date().toISOString() };
+          const progress = entry.url.startsWith("api/save-progress");
+          if (outcome >= 400 || (!progress && (typeof outcome === "string" || entry.ms > 3000)))
+            console.log("NET " + JSON.stringify(entry));
+        };
+        page.on("request", (request) => {
+          if (request.url().startsWith(base + "api/")) openApi.set(request, performance.now());
+        });
+        page.on("requestfinished", async (request) =>
+          done(request, (await request.response().catch(() => null))?.status() ?? 0),
+        );
+        page.on("requestfailed", (request) =>
+          done(request, "failed: " + request.failure()?.errorText),
+        );
+      }
       await page.route("**/*", (route) => {
         const url = route.request().url();
         return url.startsWith(base) || url.startsWith("blob:") || url.startsWith("data:")
@@ -3511,6 +3539,14 @@ export async function runSuite({
         await context.close();
         await checkpoint();
       } catch (error) {
+        // Firefox never reports some page-aborted save-progress polls; skip those old entries.
+        if (netLog)
+          console.log(
+            "NET_OPEN_AT_FAILURE " +
+              JSON.stringify(
+                [...openApi].map(([r, at]) => netEntry(r, at)).filter((e) => e.ms < 60000),
+              ),
+          );
         await page
           .screenshot({
             path: join(stage.root, `failure-${engine}-${theme}-${width}.png`),

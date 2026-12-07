@@ -153,7 +153,8 @@ async function checkRules({
     await configure();
     await expect(guess().getByRole("button", { name: "Add as usual", exact: true })).toBeEnabled();
     await guess().getByRole("button", { name: "Add as usual", exact: true }).click();
-    await expect(words()).toHaveValue("");
+    // Words clear at the committed result: 6-8 s after the click on a loaded 2-vCPU box.
+    await expect(words()).toHaveValue("", { timeout: 30000 });
     const draft = await expect
       .poll(async () => (await get("drafts?include_added=true")).find((d) => d.text === text)?.id)
       .toBeTruthy()

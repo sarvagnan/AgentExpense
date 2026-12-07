@@ -428,7 +428,8 @@ export async function runAdd({
   await expect(button).toBeEnabled();
   await shots("encrypted-ready");
   await button.click();
-  await expect(words).toBeFocused();
+  // Focus returns when Continue answers; reading a locked PDF took 4.5 s on a loaded 2-vCPU box.
+  await expect(words).toBeFocused({ timeout: 30000 });
   await expect(list).toContainText("Locked-statement.pdf");
   await expect
     .poll(

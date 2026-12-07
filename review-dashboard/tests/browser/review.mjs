@@ -230,8 +230,13 @@ export async function runReviewPoll({ page, base, width, expect, control, quiesc
     await expect(dialog).toHaveCount(0, { timeout: 180000 });
     await expect(opener).toHaveCount(0);
     await expect(page.locator('div[tabindex="-1"]:has(> .server-review-content)')).toBeFocused();
-    const { entries } = await (await fetch(detailsUrl)).json();
-    assert.deepEqual(entries[pending.id].notes, ["The fictional entry has been checked."]);
+    // While a writer holds the lock, format 2 Review answers its last reply marked fresh:false.
+    await expect
+      .poll(async () => {
+        const details = await (await fetch(detailsUrl)).json();
+        return details.fresh === false ? "not fresh" : details.entries[pending.id].notes;
+      })
+      .toEqual(["The fictional entry has been checked."]);
   } finally {
     await heldPoll.release();
   }
