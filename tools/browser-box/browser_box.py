@@ -56,13 +56,13 @@ def is_stopping():
 
 PINS = {
     "fnm": "1.39.0",
-    "uv": "0.13.10",
+    "uv": "0.13.13",
     "python": "3.15.2",
     "hledger": "1.52.4",
     "jj": "0.47.1",
     "playwright": "1.64.1",
     "fnm_sha256": "7807664f39d39fc518da1c35ba0181e4b3267603c4b1dedeb4b5fc6ae440a224",  # pragma: allowlist secret (public release checksum)
-    "uv_sha256": "bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c",  # pragma: allowlist secret (public release checksum)
+    "uv_sha256": "f5721ccf97321af0b405ca7d615a830a332848e3dfb293bcd93e95c829ab37a9",  # pragma: allowlist secret (public release checksum)
     "jj_sha256": "d4b657f622ee50929c8916466dfa3d6a6c17a0a32b50e7b2c793707ec9ebcad7",
 }  # pragma: allowlist secret (public release checksum)
 LOCKS = (
