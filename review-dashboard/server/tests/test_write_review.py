@@ -121,6 +121,7 @@ class WriteReview(Fixture):
             fixture_refresh=lambda value: value,
             shutil=shutil,
             ledger_lock=ledger_lock,
+            FORMAT3=False,
         )
         exec(
             compile(ast.Module(body=[function], type_ignores=[]), str(source), "exec"),
