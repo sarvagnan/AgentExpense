@@ -61,7 +61,11 @@ pub(super) fn review_source(
         .and_then(|(incarnation, number)| Some((incarnation, number.parse::<i64>().ok()?)))
     {
         let known = db
-            .query_row("SELECT incarnation=? FROM changes WHERE number=?", params![incarnation, number], |r| r.get::<_, bool>(0))
+            .query_row(
+                "SELECT incarnation=? FROM changes WHERE number=?",
+                params![incarnation, number],
+                |r| r.get::<_, bool>(0),
+            )
             .optional()?;
         if known != Some(true) {
             return Err(invalid("invalid_revision"));
@@ -458,11 +462,19 @@ fn review_capture(db: &Connection, id: &str, capture: &Value) -> Result<()> {
     for item in rows::items(&capture["evidence"]) {
         let digest = item["sha256"].as_str();
         if let (Some(digest), Some(size)) = (digest, item["size"].as_u64()) {
-            db.execute("INSERT OR IGNORE INTO review_objects VALUES (?,?)", params![digest, size])?;
+            db.execute(
+                "INSERT OR IGNORE INTO review_objects VALUES (?,?)",
+                params![digest, size],
+            )?;
         }
         db.execute(
             "INSERT OR IGNORE INTO review_evidence VALUES (?,?,?,?)",
-            params![rows::text(&item["revision"])?, rows::text(&item["path"])?, digest, rows::text(&item["status"])?],
+            params![
+                rows::text(&item["revision"])?,
+                rows::text(&item["path"])?,
+                digest,
+                rows::text(&item["status"])?
+            ],
         )?;
     }
     Ok(())

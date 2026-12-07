@@ -514,7 +514,10 @@ pub(super) fn recover(
             }
             // Retired bytes stay readable by revision token (`native_source`) and travel with backups.
             if switched && checked_path(root, &format!("{REVIEW_OBJECTS}/{digest}"))?.exists() {
-                tx.execute("INSERT OR IGNORE INTO review_objects VALUES (?,?)", params![digest, size])?;
+                tx.execute(
+                    "INSERT OR IGNORE INTO review_objects VALUES (?,?)",
+                    params![digest, size],
+                )?;
             }
         }
         unlink(&stage)?;
@@ -593,7 +596,12 @@ fn archive(root: &Path, path: &Path, digest: &str, size: u64) -> Result<()> {
 }
 
 /// The bytes of `path` as of change `number`: live files are read in place, retired ones from the archive.
-pub(super) fn native_source(db: &Connection, root: &Path, path: &str, number: i64) -> Result<Option<Vec<u8>>> {
+pub(super) fn native_source(
+    db: &Connection,
+    root: &Path,
+    path: &str,
+    number: i64,
+) -> Result<Option<Vec<u8>>> {
     let row = db.query_row(
         "SELECT sha256,byte_size,lifecycle FROM evidence_files WHERE path=?1 AND created_change<=?2
          AND coalesce(retired_change>?2,1) ORDER BY id DESC LIMIT 1",
@@ -610,7 +618,9 @@ pub(super) fn native_source(db: &Connection, root: &Path, path: &str, number: i6
     {
         return Ok(Some(bytes));
     }
-    review_object(root, &digest, size).map(Some).map_err(|_| invalid("evidence_unavailable"))
+    review_object(root, &digest, size)
+        .map(Some)
+        .map_err(|_| invalid("evidence_unavailable"))
 }
 
 pub(super) fn review_object(root: &Path, digest: &str, size: u64) -> Result<Vec<u8>> {
@@ -622,7 +632,11 @@ pub(super) fn review_object(root: &Path, digest: &str, size: u64) -> Result<Vec<
     {
         return Err(invalid("Invalid review evidence identity"));
     }
-    verified(&checked_path(root, &format!("{REVIEW_OBJECTS}/{digest}"))?, digest, size)
+    verified(
+        &checked_path(root, &format!("{REVIEW_OBJECTS}/{digest}"))?,
+        digest,
+        size,
+    )
 }
 
 fn verified(path: &Path, digest: &str, size: u64) -> Result<Vec<u8>> {
@@ -838,9 +852,15 @@ mod tests {
             "finished"
         );
         // The retired bytes were archived before the unlink and are indexed for backups.
-        assert!(root.join(format!("{REVIEW_OBJECTS}/ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")).is_file());
+        assert!(
+            root.join(format!(
+                "{REVIEW_OBJECTS}/ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+            ))
+            .is_file()
+        );
         assert_eq!(
-            db.query_row("SELECT count(*) FROM review_objects", [], |r| r.get::<_, i64>(0))
+            db.query_row("SELECT count(*) FROM review_objects", [], |r| r
+                .get::<_, i64>(0))
                 .unwrap(),
             1
         );
@@ -868,7 +888,10 @@ mod tests {
         let archived = root.join(format!("{REVIEW_OBJECTS}/{ABC}"));
         fs::create_dir_all(archived.parent().unwrap()).unwrap();
         fs::write(&archived, b"abc").unwrap();
-        assert_eq!(native_source(&db, &root, "Bills/a", 1).unwrap().unwrap(), b"abc");
+        assert_eq!(
+            native_source(&db, &root, "Bills/a", 1).unwrap().unwrap(),
+            b"abc"
+        );
         assert!(native_source(&db, &root, "Bills/a", 2).is_err());
         db.execute(
             "INSERT INTO evidence_files(path,sha256,byte_size,lifecycle,created_change) VALUES ('Bills/a',?,3,'live',3)",
@@ -877,7 +900,10 @@ mod tests {
         .unwrap();
         fs::write(root.join("Bills/a"), b"abc").unwrap();
         fs::remove_file(&archived).unwrap();
-        assert_eq!(native_source(&db, &root, "Bills/a", 3).unwrap().unwrap(), b"abc");
+        assert_eq!(
+            native_source(&db, &root, "Bills/a", 3).unwrap().unwrap(),
+            b"abc"
+        );
         assert!(native_source(&db, &root, "Bills/a", 1).is_err());
         fs::remove_dir_all(root).unwrap();
     }
