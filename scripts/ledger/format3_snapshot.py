@@ -4,6 +4,7 @@ import argparse
 from contextlib import closing, contextmanager
 import fcntl
 from datetime import datetime, timezone
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -29,12 +30,17 @@ from ledger_manifest import (
 )
 
 MANIFEST = "snapshot-manifest.json"
-INPUTS = ("AGENTS.md", "readers", "checks", ACTIVATION + "/recovery")
+# Finder adds this wherever a Mac shows a folder; snapshots and restore leave it out.
+FINDER = ".DS_Store"
+INPUTS = ("AGENTS.md", "readers", "checks")
+RECOVERY = ACTIVATION + "/recovery"  # Unchanged after activation; backups only.
 EVIDENCE = ("Bills", "data/trash-files", REVIEW_OBJECTS)
 DASHBOARD_CHECKPOINT = "dashboard-checkpoint.json"
 SNAPSHOT_NAME = re.compile(r"[0-9a-f-]{36}-[0-9]{20}-[0-9a-f]{16}")
 # The sync folder's record of the revision its snapshot holds ("last mirrored change").
 MIRRORED = "mirrored.json"
+# The sync folder's snapshot, updated in place so unchanged files keep their path and mtime.
+MIRROR = "snapshot"
 
 
 def inventory(root):
@@ -42,7 +48,7 @@ def inventory(root):
     for path in sorted(root.rglob("*")):
         if path.is_symlink():
             raise CandidateError("Snapshot inputs must not contain symbolic links")
-        if path.is_file() and path != root / MANIFEST:
+        if path.is_file() and path != root / MANIFEST and path.name != FINDER:
             files[path.relative_to(root).as_posix()] = dict(
                 size=path.stat().st_size, sha256=Compatibility.file_sha256(path)
             )
@@ -73,48 +79,57 @@ def staging(destination):
             yield Path(work)
 
 
+def stage_snapshot(root, work, *, release=False, recovery=True):
+    """A generation in `work`, a private copy: `manifest_body` can hash it after the lock."""
+    generation = Path(connect(root).backup(work))
+    for name in INPUTS + ((RECOVERY,) if recovery else ()):
+        source, target = root / name, generation / name
+        if source.is_dir():
+            shutil.copytree(source, target, symlinks=True)
+        elif source.is_file():
+            shutil.copy2(source, target, follow_symlinks=False)
+    configuration = read_manifest(generation, check_format=False)
+    reference = module_settings(configuration)["history"]["oldLedger"]
+    older = (
+        (root / reference).resolve()
+        if reference
+        and not Path(reference).is_absolute()
+        and not reference.startswith("~")
+        else None
+    )
+    if older and older.is_relative_to(root) and older.is_file():
+        target = generation / older.relative_to(root)
+        if not target.exists():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(older, target)
+    if release and (record := root / "drafts/data-refresh.json").is_file():
+        shutil.copyfile(record, generation / DASHBOARD_CHECKPOINT)
+    return generation
+
+
+def manifest_body(generation):
+    """The checked state and every file's hash, as the manifest's bytes (not yet written)."""
+    state = database_state(generation / SQLITE_DATABASE)
+    return (
+        json.dumps(
+            dict(
+                format=3,
+                state=state,
+                application_version=app_version(),
+                files=inventory(generation),
+            ),
+            sort_keys=True,
+        ).encode()
+        + b"\n"
+    )
+
+
 def publish_snapshot(root, destination, *, release=False):
     root, destination = root.resolve(), destination.resolve()
     destination.mkdir(mode=0o700, parents=True, exist_ok=True)
     with staging(destination) as work:
-        generation = Path(connect(root).backup(work))
-        for name in INPUTS:
-            source, target = root / name, generation / name
-            if source.is_dir():
-                shutil.copytree(source, target, symlinks=True)
-            elif source.is_file():
-                shutil.copy2(source, target, follow_symlinks=False)
-        configuration = read_manifest(generation, check_format=False)
-        reference = module_settings(configuration)["history"]["oldLedger"]
-        older = (
-            (root / reference).resolve()
-            if reference
-            and not Path(reference).is_absolute()
-            and not reference.startswith("~")
-            else None
-        )
-        if older and older.is_relative_to(root) and older.is_file():
-            target = generation / older.relative_to(root)
-            if not target.exists():
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(older, target)
-        if release and (record := root / "drafts/data-refresh.json").is_file():
-            shutil.copyfile(record, generation / DASHBOARD_CHECKPOINT)
-        state = database_state(generation / SQLITE_DATABASE)
-        body = (
-            json.dumps(
-                dict(
-                    format=3,
-                    state=state,
-                    application_version=app_version(),
-                    files=inventory(generation),
-                ),
-                sort_keys=True,
-            ).encode()
-            + b"\n"
-        )
-        import hashlib
-
+        generation = stage_snapshot(root, work, release=release)
+        body = manifest_body(generation)
         final = destination / (
             generation.name + "-" + hashlib.sha256(body).hexdigest()[:16]
         )
@@ -152,10 +167,16 @@ def prune_snapshots(destination, keep, current):
 
 
 def mirror(root, folder):
-    """One checked snapshot in a sync folder, with the revision it holds; older ones go.
+    """Bring `folder/snapshot` to the current revision in place and record it in `mirrored.json`.
 
-    Raises BlockingIOError while a writer or another mirror holds the ledger: the backup's
-    pins would make that writer's planned save stale."""
+    It holds a checked snapshot without the recovery copy. Unchanged files keep their path and
+    mtime, so a sync tool sends the database and what changed. The ledger lock covers only the
+    staging; hashing and comparing come after it, and the changed files are known before the
+    claims go, so only removals, renames and directory fsyncs run while it has no manifest and
+    no `mirrored.json`. A second mirror of the same folder waits on its staging lock.
+
+    Raises BlockingIOError while a writer holds the ledger: the backup's pins would make that
+    writer's planned save stale."""
     folder = Path(folder).absolute()
     try:  # Only the last part: a folder on an unmounted volume is refused, not created.
         folder.mkdir(mode=0o700, exist_ok=True)
@@ -163,21 +184,62 @@ def mirror(root, folder):
         raise CandidateError(
             f"{folder.parent} is missing; is its volume mounted?"
         ) from None
-    with ledger_lock(root, blocking=False):
-        snapshot = publish_snapshot(root, folder)
-        _, incarnation, number = json.loads((snapshot / MANIFEST).read_bytes())["state"]
+    with staging(folder) as work:
+        with ledger_lock(root, blocking=False):
+            generation = stage_snapshot(root.resolve(), work, recovery=False)
+        body = manifest_body(generation)
+        manifest = json.loads(body)
+        _, incarnation, number = manifest["state"]
         revision = f"{incarnation}-{number:020}"
+        snapshot = folder / MIRROR
+        snapshot.mkdir(mode=0o700, exist_ok=True)
+        files = manifest["files"]
+        changed = [
+            relative
+            for relative, expected in files.items()
+            if not (
+                (target := snapshot / relative).is_file()
+                and not target.is_symlink()
+                and target.stat().st_size == expected["size"]
+                and Compatibility.file_sha256(target) == expected["sha256"]
+            )
+        ]
+        for relative in changed:
+            sync(generation / relative)
+        for claim in (folder / MIRRORED, snapshot / MANIFEST):
+            claim.unlink(missing_ok=True)
+        sync(snapshot)
+        sync(folder)
+        for path in sorted(snapshot.rglob("*"), reverse=True):  # Children first.
+            relative = path.relative_to(snapshot).as_posix()
+            if path.is_dir() and not path.is_symlink():
+                if not any(path.iterdir()):
+                    path.rmdir()
+            elif relative not in files:
+                path.unlink()
+        for relative in changed:
+            target = snapshot / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            (generation / relative).replace(target)
+        for directory in (snapshot, *snapshot.rglob("*")):
+            if directory.is_dir() and not directory.is_symlink():
+                sync(directory)
+        atomic_write(snapshot / MANIFEST, body)
         record = dict(
             revision=revision,
-            snapshot=snapshot.name,
+            snapshot=MIRROR,
             mirrored_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
         )
         atomic_write(folder / MIRRORED, (json.dumps(record) + "\n").encode())
-        prune_snapshots(folder, 1, snapshot)
+        prune_snapshots(folder, 1, snapshot)  # Per-revision folders from 0.3.0.
         return revision
 
 
 def verify_snapshot(snapshot):
+    if not (snapshot / MANIFEST).is_file():
+        raise CandidateError(
+            f"{snapshot} has no {MANIFEST}: it is incomplete or still being written"
+        )
     expected = json.loads((snapshot / MANIFEST).read_bytes())
     if expected["format"] != 3 or expected["files"] != inventory(snapshot):
         raise CandidateError("Snapshot manifest or file hashes differ")
@@ -242,7 +304,7 @@ def install_snapshot(snapshot, root, *, replacing=False):
                 sync(target.parent)
             if source.is_dir():
                 prepared = stage / name
-                shutil.copytree(source, prepared)
+                shutil.copytree(source, prepared, ignore=shutil.ignore_patterns(FINDER))
                 sync_tree(prepared)
                 target.parent.mkdir(exist_ok=True, parents=True)
                 prepared.rename(target)
@@ -328,15 +390,16 @@ def main():
                     "ledger-format3.json",
                     "expense_ledger.ledger",
                     DASHBOARD_CHECKPOINT,
+                    FINDER,
                 ):
                     continue
                 if source.is_dir():
                     shutil.copytree(
                         source,
                         root / name,
-                        ignore=shutil.ignore_patterns("trash-files")
-                        if name == "data"
-                        else None,
+                        ignore=shutil.ignore_patterns(
+                            FINDER, *(("trash-files",) if name == "data" else ())
+                        ),
                     )
                 elif source.is_file():
                     shutil.copy2(source, root / name)

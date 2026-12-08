@@ -395,7 +395,7 @@ class DoctorTests(DoctorFixture):
         for manifest, status, words in [
             (None, "warn", "format 0"),
             (dict(format=CURRENT_FORMAT), "ok", f"format {CURRENT_FORMAT}"),
-            (dict(format=CURRENT_FORMAT + 1), "warn", f"format {CURRENT_FORMAT + 1}"),
+            (dict(format=CURRENT_FORMAT + 2), "warn", f"format {CURRENT_FORMAT + 2}"),
             ('{"format": ', "FAIL", "unreadable"),
             ('{"format": "1"}', "FAIL", "unreadable"),
         ]:
@@ -417,6 +417,42 @@ class DoctorTests(DoctorFixture):
             "warn",
         )
         shutil.rmtree(self.base / "ledger-folder")
+
+    def test_an_activated_format_3_ledger_is_current(self):
+        from contextlib import closing
+        import sqlite3
+        from ledger_manifest import SQLITE_APPLICATION_ID, SQLITE_SCHEMA_VERSION
+
+        ledger, incarnation = (
+            "3f0c9a52-7d1e-4b8a-9c6f-2e5d8b1a4c70",
+            "9b2e6d14-5a3c-4f7e-8d1b-6c0a2f9e3b58",
+        )
+        root = Path(self.ledger(dict(format=3, id=ledger)))
+        row = self.rows(LEDGER_DIR=str(root))["Ledger"]
+        self.assertEqual(row.status, "warn")
+        self.assertIn("format 3 at", row.detail)
+        with closing(sqlite3.connect(root / "ledger.sqlite3")) as db:
+            db.execute(f"PRAGMA application_id={SQLITE_APPLICATION_ID}")
+            db.execute(f"PRAGMA user_version={SQLITE_SCHEMA_VERSION}")
+            db.execute("PRAGMA journal_mode=WAL")
+            db.execute(
+                "CREATE TABLE ledger_state(singleton,format,schema_version,uuid,incarnation,change_number)"
+            )
+            db.execute(
+                "INSERT INTO ledger_state VALUES (1,3,?,?,?,2)",
+                (SQLITE_SCHEMA_VERSION, ledger, incarnation),
+            )
+            db.commit()
+        row = self.rows(LEDGER_DIR=str(root))["Ledger"]
+        self.assertEqual(
+            (row.status, row.detail, row.fix),
+            ("ok", f"format 3 at {root}, jj repository, SQLite store", ""),
+        )
+        (root / ".format3").mkdir()
+        (root / ".format3/pending").write_text("restore\n")
+        row = self.rows(LEDGER_DIR=str(root))["Ledger"]
+        self.assertEqual(row.status, "warn")
+        self.assertIn("activation or restore is incomplete", row.detail)
 
     def test_git_only_ledger_warns_because_saves_need_jj(self):
         root = self.ledger(dict(format=CURRENT_FORMAT), repository=".git")

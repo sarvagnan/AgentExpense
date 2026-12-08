@@ -764,6 +764,12 @@ def review_writer(settings):
     return LedgerWriter(settings.ledger, post_commit=(after_commit(settings),))
 
 
+NO_RECOVERY_COPY = (
+    "Recorded without its diff: this ledger has no format 2 recovery copy "
+    "(it was restored from the sync snapshot)."
+)
+
+
 def attribute_format3(writer, commit, actor, stale):
     """Legacy facts come from the recovery checkpoint; the store links the row to its commit."""
     from audit_changes import change_fields, identity
@@ -777,15 +783,29 @@ def attribute_format3(writer, commit, actor, stale):
             if row["request_hash"] == key:
                 done = dict(audit_id=row["audit"]["id"], actor=row["audit"]["actor"])
                 return dict(session.committed(done), replayed=True)
-        if commit not in {row[0] for row in session.store.unattributed()}:
+        waiting = {row[0]: row for row in session.store.unattributed()}
+        if commit not in waiting:
             raise ValueError(stale)
         recovery = writer.root / ACTIVATION / "recovery"
-        fields = change_fields(recovery, commit, actor, recorded=True)
-        # The weekly review reads this change's diff and evidence from the store.
-        (parent,) = identity(recovery, commit)["parents"]
-        fields["review_capture"] = capture(
-            recovery, writer.root, parent, commit, fields
-        )
+        if recovery.is_dir():
+            fields = change_fields(recovery, commit, actor, recorded=True)
+            # The weekly review reads this change's diff and evidence from the store.
+            (parent,) = identity(recovery, commit)["parents"]
+            fields["review_capture"] = capture(
+                recovery, writer.root, parent, commit, fields
+            )
+        else:  # Restored from the sync snapshot: the store has the commit, not its diff.
+            _, change_id, message = waiting[commit]
+            fields = dict(
+                actor=actor,
+                message=message.rstrip("\n"),
+                change_id=change_id or "",
+                commit=commit,
+                entries=[],
+                rules=[],
+                paths=[],
+                note=NO_RECOVERY_COPY,
+            )
         row = audit.event("change")
         result = save_format3(
             session,

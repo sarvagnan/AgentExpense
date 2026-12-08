@@ -443,6 +443,143 @@ class Format3ToolsTests(Fixture):
         (snapshot,) = [path for path in folder.iterdir() if path.is_dir()]
         self.assertEqual(self.restore(snapshot), "Fern Ledger")
 
+    def test_the_sync_snapshot_rewrites_only_what_changed(self):
+        import format3_snapshot
+        from format3_candidate import CandidateError
+        from format3_snapshot import MANIFEST, MIRROR, MIRRORED, mirror
+        from format3_snapshot import publish_snapshot, verify_snapshot
+        from ledger_writer import LedgerWriter
+
+        evidence = [f"Bills/2026-10-05/fictional-receipt-{n}.md" for n in range(3)]
+        for n, name in enumerate(evidence):
+            (self.ledger / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.ledger / name).write_text(f"Fictional receipt {n}\n" * 2000)
+        self.checkpoint("Fictional evidence")
+        self.activate_any()
+        folder = self.base / "sync"
+        older = publish_snapshot(self.ledger, folder)  # What 0.3.0 left in the folder.
+        snapshot = folder / MIRROR
+
+        def files():
+            return {
+                path.relative_to(snapshot).as_posix(): (
+                    path.stat().st_ino,
+                    path.stat().st_size,
+                    path.stat().st_mtime_ns,
+                )
+                for path in snapshot.rglob("*")
+                if path.is_file()
+            }
+
+        def save(name):
+            with LedgerWriter(self.ledger).session() as session:
+                rename(session, name)()
+
+        first = mirror(self.ledger, folder)
+        self.assertFalse(older.exists())
+        self.assertFalse((snapshot / ".format3/recovery").exists())
+        before = files()
+        self.assertLessEqual(set(evidence), set(before))
+        save("River Ledger")
+        second = mirror(self.ledger, folder)
+        self.assertNotEqual(first, second)
+        after = files()
+        changed = {path for path in after if after[path] != before.get(path)}
+        self.assertIn("ledger.sqlite3", changed)
+        self.assertIn(MANIFEST, changed)
+        self.assertFalse(changed & set(evidence), changed)
+        self.assertEqual([p.name for p in folder.iterdir() if p.is_dir()], [MIRROR])
+        record = json.loads((folder / MIRRORED).read_text())
+        self.assertEqual((record["revision"], record["snapshot"]), (second, MIRROR))
+        for finder in (snapshot / ".DS_Store", snapshot / "Bills/.DS_Store"):
+            finder.write_bytes(
+                b"Finder metadata"
+            )  # What a Mac adds; restore ignores it.
+        verify_snapshot(snapshot)
+        self.assertEqual(self.restore(snapshot), "River Ledger")
+        # An update cut short claims nothing, and restore refuses it; the next one completes it.
+        save("Cedar Ledger")
+        with (
+            patch.object(format3_snapshot, "atomic_write", side_effect=OSError("cut")),
+            self.assertRaisesRegex(OSError, "cut"),
+        ):
+            mirror(self.ledger, folder)
+        self.assertFalse((folder / MIRRORED).exists())
+        with self.assertRaisesRegex(CandidateError, "incomplete"):
+            verify_snapshot(snapshot)
+        self.assertEqual(mirror(self.ledger, folder), self.head())
+        self.assertEqual(self.restore(snapshot), "Cedar Ledger")
+        self.assertEqual(
+            {path: after[path] for path in evidence},
+            {path: files()[path] for path in evidence},
+        )
+
+    def test_a_0_3_0_sync_record_is_mirrored_into_snapshot_after_the_update(self):
+        from format3_server import Mirror, sync_snapshot
+        from format3_snapshot import MANIFEST, MIRROR, MIRRORED, publish_snapshot
+
+        self.activate_any()
+        folder = self.base / "sync"
+        older = publish_snapshot(self.ledger, folder)
+        record = dict(revision=self.head(), snapshot=older.name, mirrored_at="")
+        (folder / MIRRORED).write_text(json.dumps(record) + "\n")  # As 0.3.0 left it.
+        self.assertIsNone(Mirror(self.ledger, folder, 0).requested)
+        overrides = dict(snapshot_folder=str(folder), snapshot_delay=0)
+        sync_snapshot(replace(self.settings, **overrides))
+        wait_for(lambda: (folder / MIRROR / MANIFEST).is_file() and not older.exists())
+        wait_for(lambda: (folder / MIRRORED).is_file())
+        self.assertEqual(Mirror(self.ledger, folder, 0).requested, self.head())
+
+    def test_audit_list_reads_the_committed_store_and_writes_refuse(self):
+        from contextlib import redirect_stderr
+        from audit import main
+
+        def audit(*args):
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                try:
+                    main(["--root", str(self.ledger), *args])
+                    code = 0
+                except SystemExit as exc:
+                    code = exc.code
+            return code, out.getvalue(), err.getvalue()
+
+        def save(name):  # Through the route, which saves on either format.
+            with self.client(worker=False) as client:
+                response = client.post("/api/settings/name", json={"name": name})
+                self.assertEqual(response.status_code, 200, response.text)
+
+        listings = [
+            ("list",),
+            ("list", "--since", "1d"),
+            ("list", "--since", "1d", "--json"),
+            ("list", "--unreviewed"),
+            ("list", "--unreviewed", "--json"),
+        ]
+        save("River Ledger")
+        format2 = [audit(*args)[:2] for args in listings]
+        self.assertEqual(len(json.loads(format2[2][1])), 1)
+        if (
+            self.format3_files is None
+        ):  # Format 3 test mode activates at the first client.
+            self.activate_any()
+        self.assertEqual([audit(*args)[:2] for args in listings], format2)
+        self.assertNotIn("format 2", audit("list", "--unreviewed")[2])
+        save(
+            "Cedar Ledger"
+        )  # Read from the store: the frozen root files are unreadable.
+        self.assertEqual(len(json.loads(audit("list", "--json")[1])), 2)
+        verdicts = self.base / "verdicts.json"
+        verdicts.write_text("[]")
+        for args, words in (
+            (("record", "--commit", "0" * 40, "--actor", "user"), "make hand-edit"),
+            (("review", "--verdicts", str(verdicts), "--reviewer", "x"), "weekly"),
+        ):
+            code, _, error = audit(*args)
+            self.assertEqual(code, 2)
+            self.assertIn("writes format 2 ledgers only", error)
+            self.assertIn(words, error)
+
 
 class SnapshotSettingsTests(unittest.TestCase):
     def test_local_json_names_an_absolute_folder_and_a_delay(self):

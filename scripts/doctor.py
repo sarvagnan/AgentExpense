@@ -354,7 +354,7 @@ def check_ledger(application, environ):
             "Point LEDGER_DIR at an existing ledger.",
         )
     try:
-        from ledger_manifest import CURRENT_FORMAT
+        from ledger_manifest import CURRENT_FORMAT, sqlite_identity
 
         manifest = root / "ledger.json"
         value = (
@@ -373,6 +373,18 @@ def check_ledger(application, environ):
         "jj" if (root / ".jj").is_dir() else "git" if (root / ".git").exists() else None
     )
     where = f"{root}" + (f", {repository} repository" if repository else "")
+    # An activated SQLite ledger is current while the app reads format 2; it saves without jj.
+    if value == 3 and CURRENT_FORMAT == 2:
+        try:
+            sqlite_identity(root, standalone=True)
+        except ValueError as exc:
+            return Row(
+                "Ledger",
+                WARN,
+                f"format 3 at {where}; {exc}",
+                "See Format 3 rehearsals in migrations/README.md.",
+            )
+        return Row("Ledger", OK, f"format 3 at {where}, SQLite store")
     if value < CURRENT_FORMAT:
         return Row(
             "Ledger",

@@ -12,6 +12,22 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+### Changed
+
+- The server's sync snapshot (`local.json` `snapshots`) is now one `snapshot` folder updated in place: after a save only the database and the files that changed are rewritten, so a folder-sync tool sends roughly the changed bytes instead of the whole ledger. It leaves out the format 2 recovery copy, which `make snapshot` backups keep. While it changes it has no manifest and `mirrored.json` is absent; `restore` refuses it until it is complete. Snapshots and `restore` leave out Finder's `.DS_Store` files.
+
+### Fixed
+
+- `make doctor` reports an activated format 3 ledger as current instead of warning that the app reads format 2.
+- On a ledger restored from the sync snapshot (no recovery copy), answering **Who made this change?** records the answer with a note that the diff is not available, instead of failing and leaving the item in Queue.
+- `audit.py list` (with `--since`, `--unreviewed` and `--json`) reads the audit of an activated format 3 ledger from the committed store. `audit.py record` and `review` refuse on format 3 and name what to use instead.
+
+### Upgrade notes
+
+1. If the server keeps a sync snapshot (`snapshots` in `local.json`), its first snapshot after the update (on the server's first maintenance check, without waiting for a save) is written to `snapshot/` in the sync folder, and the per-revision folder from 0.3.0 is then removed, so the sync tool sends the ledger once more. Restore from `/path/to/sync/expenses/snapshot` from then on, and add `ignore = Name .*.format3-tmp` to a unison profile (docs/deploy/snapshots.md).
+2. The sync snapshot no longer carries the format 2 recovery copy, and the 0.3.0 folder that held it is removed from the sync folder and its copies. Keep at least one `make snapshot DEST=…` backup, which has it, somewhere other than the server. Format 2 ledgers need nothing.
+3. If you roll an installation back to 0.3.0, delete `snapshot/` from the sync folder: 0.3.0 does not update it, and it would still pass `restore`'s checks while growing older.
+
 ## [0.3.0] - 2026-12-08
 
 ### Added

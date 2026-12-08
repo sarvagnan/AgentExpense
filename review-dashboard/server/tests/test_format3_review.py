@@ -147,6 +147,30 @@ class Format3ReviewTests(WriterFixture):
             source(self.ledger, hand, "Bills/receipt-1.md"), b"Fictional evidence"
         )
 
+    def test_who_made_this_change_without_the_recovery_copy(self):
+        """A ledger restored from the sync snapshot records the answer without the diff."""
+        import shutil
+        from format3_review import parent_diff
+        from review_decisions import NO_RECOVERY_COPY
+
+        _, hand, _, _ = self.seed_review()
+        shutil.rmtree(self.ledger / ".format3/recovery")
+        with self.client(worker=False) as client:
+            queue = client.get("/api/drafts?include_review=true").json()["review"]
+            self.assertIn(hand, [item["id"] for item in queue["items"]])
+            saved = client.post(
+                f"/api/review/unattributed/{hand}", json=dict(actor="user")
+            )
+            self.assertEqual(saved.status_code, 200, saved.text)
+            queue = client.get("/api/drafts?include_review=true").json()["review"]
+            self.assertNotIn(hand, [item["id"] for item in queue["items"]])
+        change = next(r for r in audit.records(self.view) if r["kind"] == "change")
+        self.assertEqual(
+            (change["actor"], change["note"], change["paths"]),
+            ("user", NO_RECOVERY_COPY, []),
+        )
+        self.assertIsNone(parent_diff(self.ledger, change["id"], 0))
+
     def change_messages(self):
         tables = json.loads((self.view / "ledger-format3.json").read_bytes())["tables"]
         return "\n".join(row["message"] for row in tables["changes"])

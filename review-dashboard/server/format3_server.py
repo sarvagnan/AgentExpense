@@ -68,15 +68,17 @@ class Mirror:
     """The sync folder's snapshot (local.json `snapshots`), taken once saves stay quiet for `delay`."""
 
     def __init__(self, root, folder, delay):
-        from format3_snapshot import MIRRORED
+        from format3_snapshot import MIRROR, MIRRORED
 
         self.root, self.folder, self.delay = root, Path(folder), delay
         self.mutex, self.running, self.timer = threading.Lock(), threading.Lock(), None
         self.failures, self.error, self.wait = 0, None, 0.0
         try:  # A restart does not snapshot again a revision the folder already holds.
-            self.requested = json.loads((self.folder / MIRRORED).read_bytes())[
-                "revision"
-            ]
+            record = json.loads((self.folder / MIRRORED).read_bytes())
+            # A 0.3.0 record names a per-revision folder: mirror into snapshot/ once.
+            self.requested = (
+                record["revision"] if record["snapshot"] == MIRROR else None
+            )
         except (OSError, ValueError, KeyError, TypeError):
             self.requested = None
 

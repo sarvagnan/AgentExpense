@@ -625,6 +625,37 @@ def warn_unrecorded(root, lines):
         )
 
 
+def warn_unattributed(root, _lines):
+    """Format 3: legacy commits imported without an actor; the store records the answer."""
+    from format3_review import unattributed
+
+    try:
+        missing = unattributed(root)
+    except (ValueError, OSError) as exc:
+        print(f"WARNING: couldn't check unrecorded commits: {exc}", file=sys.stderr)
+        return
+    for commit, change, message in missing:
+        print(
+            f"WARNING: unrecorded ledger commit {commit} (change {change or 'unknown'}): "
+            + json.dumps(message.rstrip("\n")),
+            file=sys.stderr,
+        )
+        print(
+            "Answer Who made this change? for it in the dashboard's Queue, under Needs you.",
+            file=sys.stderr,
+        )
+
+
+# audit.py writes format 2 audit files; format 3 saves these through the store.
+FORMAT3_WRITES = dict(
+    record="audit.py record writes format 2 ledgers only. On format 3, make hand-edit and "
+    "make commit record their own change line, and an earlier commit without an actor "
+    "is attributed by answering Who made this change? in the dashboard's Queue.",
+    review="audit.py review writes format 2 ledgers only. On format 3, the server's weekly "
+    "review records verdicts (review-dashboard/server/WEEKLY-REVIEW.md).",
+)
+
+
 def review(
     root,
     verdicts,
@@ -936,27 +967,36 @@ def main(argv=None):
     recording.add_argument("--note")
     args = parser.parse_args(argv)
     root = args.root.resolve()
+    from ledger_manifest import activated, read_manifest, sqlite_identity
+
+    format3 = activated(root)
     # A checkout without the ledger (such as an application worktree) must not read as an empty log.
-    if not (root / "data").is_dir():
+    if not format3 and not (root / "data").is_dir():
         parser.error(
             f"No ledger at {root}: run from the project root, or set LEDGER_DIR"
         )
-    from ledger_manifest import read_manifest
-
+    if format3 and args.command != "list":
+        parser.error(FORMAT3_WRITES[args.command])
     try:
-        read_manifest(root)
+        sqlite_identity(root) if format3 else read_manifest(root)
     except ValueError as exc:
         parser.error(str(exc))
     if args.command == "list":
         try:
-            lines = records(root)
+            if format3:  # The committed store, read as format 2 files.
+                from format3_store import pinned_export
+
+                with pinned_export(root) as export:
+                    lines = records(export)
+            else:
+                lines = records(root)
         except (ValueError, OSError) as exc:
             print("WARNING: cannot read audit records: " + str(exc), file=sys.stderr)
             if args.json:
                 print("[]")
             return
         if args.unreviewed:
-            warn_unrecorded(root, lines)
+            (warn_unattributed if format3 else warn_unrecorded)(root, lines)
             lines = unreviewed(lines)
         if args.since or not args.unreviewed:
             lines = [
