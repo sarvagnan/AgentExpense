@@ -12,6 +12,8 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-08
+
 ### Changed
 
 - The server's sync snapshot (`local.json` `snapshots`) is now one `snapshot` folder updated in place: after a save only the database and the files that changed are rewritten, so a folder-sync tool sends roughly the changed bytes instead of the whole ledger. It leaves out the format 2 recovery copy, which `make snapshot` backups keep. While it changes it has no manifest and `mirrored.json` is absent; `restore` refuses it until it is complete. Snapshots and `restore` leave out Finder's `.DS_Store` files.
