@@ -16,12 +16,14 @@ export function FilePreview({
 }) {
   const document = !file.media_type.startsWith("image/");
   const kind = document ? file.original_name.split(".").at(-1)?.toUpperCase() || "File" : "Image";
+  const src = completedUrl || fileUrl(id, file.id);
+  const thumbSrc = `${src}${src.includes("?") ? "&" : "?"}thumb=1`;
   return (
     <>
       {!completed || completedUrl ? (
         <a
           className="attachment-preview"
-          href={completedUrl || fileUrl(id, file.id)}
+          href={src}
           target="_blank"
           rel="noopener"
           aria-label={`Open ${file.original_name}`}
@@ -32,7 +34,7 @@ export function FilePreview({
               {kind}
             </span>
           ) : (
-            <img src={completedUrl || fileUrl(id, file.id)} alt="" />
+            <img src={thumbSrc} loading="lazy" decoding="async" alt="" />
           )}
         </a>
       ) : (

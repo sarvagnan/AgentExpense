@@ -1674,3 +1674,216 @@ class HttpCachingAndCompressionTests(Fixture):
             self.assertEqual(small.status_code, 200)
             self.assertLess(len(small.content), 1024)
             self.assertNotIn("content-encoding", small.headers)
+
+    def test_receipt_thumbnails_for_draft_files_and_bills(self):
+        import io
+        from PIL import Image, ImageDraw
+
+        def make_receipt_jpeg(width=1200, height=1600):
+            img = Image.new("RGB", (width, height), (248, 246, 240))
+            draw = ImageDraw.Draw(img)
+            for y in range(40, height - 40, 28):
+                tone = (y * 13) % 180
+                draw.rectangle(
+                    (60, y, width - 60 - (y % 240), y + 12),
+                    fill=(tone, (tone + 40) % 200, (tone + 90) % 220),
+                )
+            buf = io.BytesIO()
+            img.save(buf, format="JPEG", quality=92)
+            return buf.getvalue()
+
+        def make_rgba_png(width=600, height=800):
+            import random
+
+            rng = random.Random(42)
+            # Transparent border around a textured center so PNG stays realistic in size.
+            img = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+            center = Image.frombytes(
+                "RGBA",
+                (width - 120, height - 120),
+                rng.randbytes((width - 120) * (height - 120) * 4),
+            )
+            img.paste(center, (60, 60))
+            buf = io.BytesIO()
+            img.save(buf, format="PNG")
+            return buf.getvalue()
+
+        def make_tiny_png():
+            buf = io.BytesIO()
+            Image.new("RGB", (1, 1), "white").save(buf, format="PNG")
+            return buf.getvalue()
+
+        def make_pdf():
+            buf = io.BytesIO()
+            Image.new("RGB", (200, 200), "white").save(buf, format="PDF")
+            return buf.getvalue()
+
+        receipt_jpg = make_receipt_jpeg()
+        rgba_png = make_rgba_png()
+        tiny_png = make_tiny_png()
+        sample_pdf = make_pdf()
+
+        dash = self.application / "review-dashboard"
+        dist = dash / "dist"
+        dist.mkdir(parents=True, exist_ok=True)
+        (self.ledger / "Bills").mkdir(exist_ok=True)
+        (dist / "bills").symlink_to(self.ledger / "Bills")
+        (self.ledger / "Bills/receipt.jpg").write_bytes(receipt_jpg)
+        (self.ledger / "Bills/statement.pdf").write_bytes(sample_pdf)
+        (self.ledger / "Bills/broken.jpg").write_bytes(b"not-a-real-jpeg-image")
+
+        with self.client(worker=False) as client:
+            draft = client.post("/api/drafts", json={"text": "Thumbnail test"}).json()
+            draft_id = draft["id"]
+
+            def upload(name, payload):
+                resp = client.post(
+                    f"/api/drafts/{draft_id}/files",
+                    files={"files": (name, payload)},
+                )
+                self.assertEqual(resp.status_code, 201, resp.text)
+                return resp.json()["files"][-1]["id"]
+
+            jpg_id = upload("receipt.jpg", receipt_jpg)
+            rgba_id = upload("alpha.png", rgba_png)
+            tiny_id = upload("tiny.png", tiny_png)
+            pdf_id = upload("statement.pdf", sample_pdf)
+
+            # 1. Draft receipt thumbnail: WebP negotiation, caching headers, byte savings, 304 before Pillow.
+            jpg_url = f"/api/drafts/{draft_id}/files/{jpg_id}"
+            webp = client.get(
+                f"{jpg_url}?thumb=1",
+                headers={"Accept": "image/avif,image/webp,image/apng,*/*;q=0.8"},
+            )
+            self.assertEqual(webp.status_code, 200)
+            self.assertEqual(webp.headers["content-type"], "image/webp")
+            self.assertEqual(webp.headers["vary"], "Accept")
+            self.assertEqual(webp.headers["cache-control"], "private, max-age=3600")
+            self.assertIn("etag", webp.headers)
+            self.assertLess(len(webp.content), len(receipt_jpg) // 4)
+            with Image.open(io.BytesIO(webp.content)) as thumb_img:
+                self.assertEqual(thumb_img.format, "WEBP")
+                self.assertLessEqual(max(thumb_img.size), 320)
+
+            with patch("app.Image.open", side_effect=AssertionError("opened Pillow")):
+                webp_304 = client.get(
+                    f"{jpg_url}?thumb=1",
+                    headers={
+                        "Accept": "image/webp",
+                        "If-None-Match": webp.headers["etag"],
+                    },
+                )
+            self.assertEqual(webp_304.status_code, 304)
+            self.assertEqual(webp_304.content, b"")
+            self.assertEqual(webp_304.headers["etag"], webp.headers["etag"])
+            self.assertEqual(webp_304.headers["cache-control"], "private, max-age=3600")
+            self.assertEqual(webp_304.headers["vary"], "Accept")
+
+            # 2. JPEG fallback when WebP is not accepted, plus white-background alpha flattening.
+            jpeg = client.get(
+                f"{jpg_url}?thumb=1",
+                headers={"Accept": "image/png, image/jpeg;q=0.9"},
+            )
+            self.assertEqual(jpeg.status_code, 200)
+            self.assertEqual(jpeg.headers["content-type"], "image/jpeg")
+            self.assertEqual(jpeg.headers["vary"], "Accept")
+            self.assertEqual(jpeg.headers["cache-control"], "private, max-age=3600")
+            self.assertNotEqual(jpeg.headers["etag"], webp.headers["etag"])
+            self.assertLess(len(jpeg.content), len(receipt_jpg) // 4)
+            with Image.open(io.BytesIO(jpeg.content)) as thumb_img:
+                self.assertEqual(thumb_img.format, "JPEG")
+                self.assertLessEqual(max(thumb_img.size), 320)
+
+            alpha_jpeg = client.get(
+                f"/api/drafts/{draft_id}/files/{rgba_id}?thumb=1",
+                headers={"Accept": "image/jpeg"},
+            )
+            self.assertEqual(alpha_jpeg.status_code, 200)
+            self.assertEqual(alpha_jpeg.headers["content-type"], "image/jpeg")
+            with Image.open(io.BytesIO(alpha_jpeg.content)) as flattened:
+                self.assertEqual(flattened.mode, "RGB")
+                pixel = flattened.getpixel((0, 0))
+                self.assertIsInstance(pixel, tuple)
+                assert isinstance(pixel, tuple)
+                self.assertGreaterEqual(min(pixel), 250)
+
+            # 3. Without ?thumb=1, exact lossless original bytes and no-store remain unchanged.
+            original = client.get(jpg_url, headers={"Accept": "image/webp"})
+            self.assertEqual(original.status_code, 200)
+            self.assertEqual(original.headers["cache-control"], "no-store")
+            self.assertEqual(original.content, receipt_jpg)
+
+            # 4. Tiny images (smaller than thumbnail) and non-image PDFs fall back cleanly to original bytes.
+            tiny_resp = client.get(
+                f"/api/drafts/{draft_id}/files/{tiny_id}?thumb=1",
+                headers={"Accept": "image/jpeg"},
+            )
+            self.assertEqual(tiny_resp.status_code, 200)
+            self.assertEqual(tiny_resp.headers["content-type"], "image/png")
+            self.assertEqual(tiny_resp.content, tiny_png)
+
+            tiny_webp_buf = io.BytesIO()
+            Image.new("RGB", (1, 1), "white").save(
+                tiny_webp_buf, format="WEBP", quality=75, method=4
+            )
+            tiny_webp = tiny_webp_buf.getvalue()
+            tiny_webp_id = upload("tiny.webp", tiny_webp)
+            tiny_webp_resp = client.get(
+                f"/api/drafts/{draft_id}/files/{tiny_webp_id}?thumb=1",
+                headers={"Accept": "image/webp"},
+            )
+            self.assertEqual(tiny_webp_resp.status_code, 200)
+            self.assertEqual(tiny_webp_resp.headers["content-type"], "image/webp")
+            self.assertEqual(tiny_webp_resp.headers["cache-control"], "no-store")
+            self.assertEqual(tiny_webp_resp.content, tiny_webp)
+
+            pdf_resp = client.get(
+                f"/api/drafts/{draft_id}/files/{pdf_id}?thumb=1",
+                headers={"Accept": "image/webp"},
+            )
+            self.assertEqual(pdf_resp.status_code, 200)
+            self.assertEqual(pdf_resp.headers["content-type"], "application/pdf")
+            self.assertEqual(pdf_resp.content, sample_pdf)
+
+            # 5. /bills/* supports ?thumb=1 with private, no-cache + 304 and clean fallbacks.
+            bill_thumb = client.get(
+                "/bills/receipt.jpg?thumb=1",
+                headers={"Accept": "image/webp"},
+            )
+            self.assertEqual(bill_thumb.status_code, 200)
+            self.assertEqual(bill_thumb.headers["content-type"], "image/webp")
+            self.assertEqual(bill_thumb.headers["cache-control"], "private, no-cache")
+            self.assertEqual(bill_thumb.headers["vary"], "Accept")
+            self.assertLess(len(bill_thumb.content), len(receipt_jpg) // 4)
+
+            with patch("app.Image.open", side_effect=AssertionError("opened Pillow")):
+                bill_304 = client.get(
+                    "/bills/receipt.jpg?thumb=1",
+                    headers={
+                        "Accept": "image/webp",
+                        "If-None-Match": bill_thumb.headers["etag"],
+                    },
+                )
+            self.assertEqual(bill_304.status_code, 304)
+            self.assertEqual(bill_304.content, b"")
+            self.assertEqual(bill_304.headers["vary"], "Accept")
+            self.assertEqual(bill_304.headers["cache-control"], "private, no-cache")
+
+            bill_orig = client.get(
+                "/bills/receipt.jpg", headers={"Accept": "image/webp"}
+            )
+            self.assertEqual(bill_orig.status_code, 200)
+            self.assertEqual(bill_orig.content, receipt_jpg)
+
+            bill_pdf = client.get(
+                "/bills/statement.pdf?thumb=1", headers={"Accept": "image/webp"}
+            )
+            self.assertEqual(bill_pdf.status_code, 200)
+            self.assertEqual(bill_pdf.headers["content-type"], "application/pdf")
+            self.assertEqual(bill_pdf.content, sample_pdf)
+
+            bill_broken = client.get(
+                "/bills/broken.jpg?thumb=1", headers={"Accept": "image/webp"}
+            )
+            self.assertEqual(bill_broken.status_code, 200)
+            self.assertEqual(bill_broken.content, b"not-a-real-jpeg-image")

@@ -41,7 +41,7 @@ from fastapi import (
 from fastapi.responses import FileResponse, JSONResponse
 from starlette.datastructures import Headers
 from starlette.concurrency import run_in_threadpool
-from PIL import Image
+from PIL import Image, ImageOps
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from starlette.middleware.gzip import (
     DEFAULT_EXCLUDED_CONTENT_TYPES,
@@ -484,6 +484,117 @@ def static_file_response(
         media_type=resolved_media_type,
         stat_result=served_stat,
     )
+
+
+THUMBNAIL_MAX_SIDE = 320
+
+
+def accepts_webp(request: Request) -> bool:
+    accept = request.headers.get("accept", "").lower()
+    if "image/webp" not in accept:
+        return False
+    for item in accept.split(","):
+        media, *params = item.split(";")
+        if media.strip() != "image/webp":
+            continue
+        q = 1.0
+        for param in params:
+            key, sep, raw = param.partition("=")
+            if sep and key.strip() == "q":
+                try:
+                    q = float(raw.strip())
+                except ValueError:
+                    q = 0.0
+        if q > 0.0:
+            return True
+    return False
+
+
+@lru_cache(maxsize=64)
+def _encode_thumbnail(
+    path_str: str, mtime_ns: int, size: int, fmt: str
+) -> bytes | None:
+    try:
+        with Image.open(path_str) as opened:
+            img = ImageOps.exif_transpose(opened)
+            try:
+                img.thumbnail(
+                    (THUMBNAIL_MAX_SIDE, THUMBNAIL_MAX_SIDE),
+                    Image.Resampling.LANCZOS,
+                )
+                out = io.BytesIO()
+                has_alpha = img.mode in ("RGBA", "LA") or (
+                    img.mode == "P" and "transparency" in img.info
+                )
+                if fmt == "JPEG":
+                    if has_alpha:
+                        rgba = img.convert("RGBA")
+                        canvas = Image.new("RGB", rgba.size, (255, 255, 255))
+                        canvas.paste(rgba, mask=rgba.getchannel("A"))
+                        canvas.save(out, format="JPEG", quality=80)
+                    else:
+                        rgb = img if img.mode == "RGB" else img.convert("RGB")
+                        rgb.save(out, format="JPEG", quality=80)
+                else:
+                    if has_alpha:
+                        encoded_img = img if img.mode == "RGBA" else img.convert("RGBA")
+                    else:
+                        encoded_img = img if img.mode == "RGB" else img.convert("RGB")
+                    encoded_img.save(out, format="WEBP", quality=75, method=4)
+            finally:
+                if img is not opened:
+                    img.close()
+    except (OSError, ValueError, Image.DecompressionBombError):
+        return None
+    data = out.getvalue()
+    if not data or len(data) >= size:
+        return None
+    return data
+
+
+def thumbnail_response(
+    request: Request,
+    path: Path,
+    media_type: str | None,
+    *,
+    cache_control: str,
+) -> Response | None:
+    if not media_type or not media_type.startswith("image/"):
+        return None
+    try:
+        st = path.stat()
+    except OSError:
+        raise HTTPException(404) from None
+    if not stat.S_ISREG(st.st_mode):
+        raise HTTPException(404)
+
+    if accepts_webp(request):
+        fmt, out_media_type = "WEBP", "image/webp"
+    else:
+        fmt, out_media_type = "JPEG", "image/jpeg"
+
+    tag = sha256(
+        f"{st.st_mtime_ns}-{st.st_size}-thumb{THUMBNAIL_MAX_SIDE}-{fmt}".encode()
+    ).hexdigest()[:16]
+    etag = f'"{tag}"'
+    headers = {
+        "ETag": etag,
+        "Cache-Control": cache_control,
+        "Vary": "Accept",
+    }
+    if etag_matches(request.headers.get("if-none-match"), etag):
+        return Response(status_code=304, headers=headers)
+
+    data = _encode_thumbnail(str(path), st.st_mtime_ns, st.st_size, fmt)
+    if data is None:
+        return None
+    if request.method == "HEAD":
+        return Response(
+            b"",
+            media_type=out_media_type,
+            headers={**headers, "Content-Length": str(len(data))},
+        )
+    return Response(data, media_type=out_media_type, headers=headers)
 
 
 class ZstdResponder(IdentityResponder):
@@ -2454,14 +2565,23 @@ def create_app(
             return public(draft)
 
     @app.get("/api/drafts/{identity}/files/{file_id}")
-    def read_file(identity: str, file_id: str):
+    def read_file(identity: str, file_id: str, request: Request, thumb: bool = False):
         draft = get(identity)
         if draft["state"] == "added" and not draft.get("statement_file"):
             raise HTTPException(404, "Unknown file")
         file = next((f for f in draft["files"] if f["id"] == file_id), None)
         path = drafts.folder(identity) / "files" / file["name"] if file else None
-        if not path or not path.is_file() or path.is_symlink():
+        if not file or not path or not path.is_file() or path.is_symlink():
             raise HTTPException(404, "Unknown file")
+        if thumb:
+            thumb_resp = thumbnail_response(
+                request,
+                path,
+                file["media_type"],
+                cache_control="private, max-age=3600",
+            )
+            if thumb_resp is not None:
+                return thumb_resp
         return FileResponse(
             path, media_type=file["media_type"], headers={"Cache-Control": "no-store"}
         )
@@ -3980,6 +4100,18 @@ def create_app(
                 headers={"Cache-Control": "no-store"},
             )
         if is_bill or is_statement:
+            if is_bill and request.query_params.get("thumb", "").lower() in TRUE_QUERY:
+                resolved_media_type = (
+                    mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+                )
+                thumb_resp = thumbnail_response(
+                    request,
+                    target,
+                    resolved_media_type,
+                    cache_control="private, no-cache",
+                )
+                if thumb_resp is not None:
+                    return thumb_resp
             return static_file_response(
                 request,
                 target,

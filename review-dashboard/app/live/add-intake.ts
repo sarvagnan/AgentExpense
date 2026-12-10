@@ -60,6 +60,7 @@ export function intakeView(
   const expenseWords = (interpretation.value ?? interpretation.preview)?.expense_words;
   return { words, files, statement, wordsOnlyStatement, checking, expenseWords };
 }
+const EMPTY_INTERPRETATION: Interpretation = { words: { kind: "expense" }, files: [] };
 export function useAddInterpretation(
   id: string | null,
   text: string,
@@ -81,6 +82,7 @@ export function useAddInterpretation(
   // Autosave assigning an ID does not change words-only recognition. Keeping
   // that reading stable also keeps Continue enabled during a pointer click.
   const sourceId = files ? id : null;
+  const empty = !sourceId && !text.trim();
   const input = [sourceId, text, files];
   const signature = JSON.stringify([...input, choices, passwords]);
   function chooseReceiptFile(fileId: string) {
@@ -109,6 +111,10 @@ export function useAddInterpretation(
     }
     // Resuming after a save must keep the settled layout for unchanged input.
     if (paused) return;
+    if (empty) {
+      checked.current = signature;
+      return;
+    }
     if (checked.current === signature) {
       setBusy(false);
       return;
@@ -169,12 +175,12 @@ export function useAddInterpretation(
       clearTimeout(timer);
       controller.abort();
     };
-  }, [signature, active, paused]);
+  }, [signature, active, paused, empty]);
   return {
-    value: result?.signature === signature ? result.value : null,
+    value: empty ? EMPTY_INTERPRETATION : result?.signature === signature ? result.value : null,
     preview: sourceId && result?.sourceId === sourceId ? result.value : null,
-    busy,
-    error,
+    busy: empty ? false : busy,
+    error: empty ? "" : error,
     chooseReceiptFile,
   };
 }

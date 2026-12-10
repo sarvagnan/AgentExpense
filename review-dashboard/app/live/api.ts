@@ -140,6 +140,7 @@ export type Draft = {
   client_time?: string;
   client_zone?: string;
   created_at: string;
+  updated_at?: string;
   saved_at: string | null;
   queued_at: string | null;
   files: Attachment[];
@@ -823,27 +824,33 @@ export const api = {
     if (value.trashed_at && !isRemovalPending(id)) rememberRemoved(value);
     return removedItem<Draft>(id) || keepPendingItems("drafts", [value])[0];
   },
-  create: (text: string, pieces: unknown, client_updated_at = 0, declined_rules: string[] = []) =>
+  create: (text: string, pieces: unknown, client_updated_at = 0, declined_rules?: string[]) =>
     request<Draft>(
       "drafts",
-      json("POST", { text, pieces, client_updated_at, declined_rules, ...clientTime() }),
+      json("POST", {
+        text,
+        pieces,
+        client_updated_at,
+        ...(declined_rules?.length ? { declined_rules } : {}),
+        ...clientTime(),
+      }),
     ),
   edit: (
     id: string,
-    text: string,
-    pieces: unknown,
-    client_updated_at = 0,
-    declined_rules: string[] = [],
+    text?: string,
+    pieces?: unknown,
+    client_updated_at?: number,
+    declined_rules?: string[],
     file_choices?: Draft["file_choices"],
   ) =>
     request<Draft>(
       `drafts/${id}`,
       json("PATCH", {
-        text,
-        pieces,
-        client_updated_at,
-        declined_rules,
-        file_choices,
+        ...(text !== undefined ? { text } : {}),
+        ...(pieces !== undefined ? { pieces } : {}),
+        ...(client_updated_at !== undefined ? { client_updated_at } : {}),
+        ...(declined_rules !== undefined ? { declined_rules } : {}),
+        ...(file_choices !== undefined ? { file_choices } : {}),
         ...clientTime(),
       }),
     ),

@@ -137,9 +137,11 @@ test("Add autosave waits 350ms, serializes held edits, and preserves newer words
     await h.settle();
     f.type("First meal");
     await h.advance(349);
+    assert.equal(f.record.text, "");
     assert.equal(f.calls.length, 0);
     await h.advance(1);
-    assert.equal(f.calls.at(-1), "First meal");
+    assert.equal(f.record.text, "First meal");
+    assert.equal(f.calls.length, 0, "Initial create already synced First meal");
     const held = deferred();
     let entered = false;
     f.api.edit = async (_id, text) => {
@@ -1399,12 +1401,15 @@ test("A usual-payment retry keeps its original words and a shelf completion pres
       },
     }),
     { h } = f;
+  const writes = [];
   f.api.create = async (text) => {
     f.record = { ...f.record, id: ++created === 1 ? id : "b".repeat(32), text };
+    writes.push({ draftId: f.record.id, text });
     return { ...f.record };
   };
   f.api.edit = async (draftId, text) => {
     edits.push({ draftId, text });
+    writes.push({ draftId, text });
     f.record = { ...f.record, text };
     return { ...f.record };
   };
@@ -1427,8 +1432,13 @@ test("A usual-payment retry keeps its original words and a shelf completion pres
       null,
       "New item feedback cannot show the earlier payment’s job",
     );
+    assert.deepEqual(
+      edits.filter((item) => item.draftId === id),
+      [],
+      "Already-synced original payment needs no follow-up PATCH",
+    );
     assert.equal(
-      edits.filter((item) => item.draftId === id).at(-1).text,
+      writes.findLast((item) => item.draftId === id).text,
       "Original usual payment",
       "Newer autosave must never change the original audit words",
     );
@@ -1622,21 +1632,31 @@ test("An autosave resumed after usual Retry must not put next-expense words on t
     await h.advance(350);
     assert.equal(await h.current.save({ rule_id: "rent", date: "2026-11-02" }), false);
     await h.settle();
-    const reading = deferred();
-    let readStarted = false;
-    f.api.get = () => {
-      readStarted = true;
-      return reading.promise;
+    let reads = 0,
+      editsAfterFail = 0;
+    f.api.get = async () => {
+      reads++;
+      return { ...f.record };
+    };
+    f.api.edit = async () => {
+      editsAfterFail++;
+      return { ...f.record };
     };
     await h.advance(350);
-    assert.ok(readStarted, "The earlier draft read is held before Retry");
+    assert.equal(reads, 0, "Autosave skips redundant draft reads on a failed usual payment");
+    assert.equal(editsAfterFail, 0, "Autosave skips edits on a failed usual payment");
     retry = h.current.retrySave();
     await h.settle();
     assert.equal(submitted, 2);
+    const nextId = "b".repeat(32);
+    f.api.create = async (text) => ({ ...f.record, id: nextId, text });
     f.type("Birch rent today next expense");
     assert.equal(h.current.form.id, null, "New words belong to a new composer draft");
-    reading.resolve({ ...f.record });
+    reply.resolve({ ...f.record, state: "queued" });
+    await retry;
     await h.settle();
+    await h.advance(350);
+    assert.equal(h.current.form.id, nextId, "Next expense autosaves to its own draft");
     assert.equal(
       f.record.text,
       "Birch rent today",
@@ -1946,6 +1966,210 @@ test("fetchAddPatterns deduplicates per data generation, invalidates on publish 
     const gen2 = { patterns: {}, people: [], accounts: [], rules: [{ id: "v2" }] };
     pending[2].resolve(gen2);
     assert.equal(await retried, gen2);
+  } finally {
+    h.close();
+  }
+});
+
+test("Autosave and Save skip redundant draft GET/PATCH calls and send partial PATCH payloads", async () => {
+  const counts = { get: 0, create: 0, edit: 0, save: 0 };
+  const editArgs = [];
+  const f = composerFixture({
+      api: {
+        get: async () => {
+          counts.get++;
+          return { ...f.record };
+        },
+        create: async (text) => {
+          counts.create++;
+          f.record = { ...f.record, text };
+          return { ...f.record };
+        },
+        edit: async (_id, text, pieces, clientUpdatedAt, declinedRules, fileChoices) => {
+          counts.edit++;
+          editArgs.push({ text, pieces, clientUpdatedAt, declinedRules, fileChoices });
+          f.record = {
+            ...f.record,
+            text,
+            ...(declinedRules ? { declined_rules: declinedRules } : {}),
+            ...(fileChoices ? { file_choices: fileChoices } : {}),
+          };
+          return { ...f.record };
+        },
+        save: async () => {
+          counts.save++;
+          return { ...f.record, state: "queued" };
+        },
+      },
+    }),
+    { h } = f;
+  try {
+    await h.settle();
+    f.type("Coffee 50");
+    await h.advance(350);
+    assert.deepEqual(counts, { get: 0, create: 1, edit: 0, save: 0 });
+    assert.equal(h.current.serverSaved, true);
+
+    // Waiting another autosave window after form.id is assigned must not GET or PATCH.
+    await h.advance(350);
+    assert.deepEqual(counts, { get: 0, create: 1, edit: 0, save: 0 });
+
+    // Editing text sends PATCH without GET and omits empty declined_rules / file_choices.
+    f.type("Coffee 60");
+    await h.advance(350);
+    assert.deepEqual(counts, { get: 0, create: 1, edit: 1, save: 0 });
+    assert.equal(editArgs[0].text, "Coffee 60");
+    assert.equal(editArgs[0].declinedRules, undefined);
+    assert.equal(editArgs[0].fileChoices, undefined);
+
+    // Declining a rule without changing text/pieces omits unchanged pieces.
+    h.current.update({ ...h.current.form, declined_rules: ["a".repeat(16)] });
+    h.render();
+    await h.advance(350);
+    assert.deepEqual(counts, { get: 0, create: 1, edit: 2, save: 0 });
+    assert.equal(editArgs[1].pieces, undefined, "Unchanged pieces are omitted from partial PATCH");
+    assert.deepEqual([...editArgs[1].declinedRules], ["a".repeat(16)]);
+    assert.equal(editArgs[1].fileChoices, undefined);
+
+    // Saving an already-synced draft skips both GET and PATCH.
+    assert.equal(await h.current.save(), true);
+    await h.settle();
+    assert.deepEqual(counts, { get: 0, create: 1, edit: 2, save: 1 });
+  } finally {
+    h.close();
+  }
+});
+
+test("api.edit omits undefined partial fields while preserving client time metadata", async () => {
+  const bodies = [];
+  const api = hookHarness(
+    "../app/live/api.ts",
+    {
+      "../date-time": {
+        clientTime: () => ({ client_time: "2026-11-02T10:00:00+00:00", client_zone: "UTC" }),
+      },
+    },
+    {
+      Error,
+      fetch: async (_url, init) => {
+        bodies.push(JSON.parse(init.body));
+        return Response.json({ id, state: "editing", text: "Updated", files: [] });
+      },
+    },
+  );
+  try {
+    await api.exports.api.edit(id, "Updated", undefined, 123, undefined, undefined);
+    assert.deepEqual(Object.keys(bodies[0]).sort(), [
+      "client_time",
+      "client_updated_at",
+      "client_zone",
+      "text",
+    ]);
+    await api.exports.api.edit(id, "Updated", null, 124, ["a".repeat(16)], {
+      receipt: { kind: "receipt" },
+    });
+    assert.deepEqual(bodies[1].declined_rules, ["a".repeat(16)]);
+    assert.deepEqual(bodies[1].file_choices, { receipt: { kind: "receipt" } });
+  } finally {
+    api.close();
+  }
+});
+
+test("upload, cancelUpload and remove reuse returned Draft without extra GET and keep concurrent uploads monotonic", async () => {
+  let gets = 0;
+  const firstUpload = deferred(),
+    secondUpload = deferred(),
+    secondFile = { ...file, id: "receipt2", original_name: "Second.png" };
+  let uploadCalls = 0;
+  const f = composerFixture({
+      api: {
+        get: async () => {
+          gets++;
+          return { ...f.record };
+        },
+        remove: async (_id, fileId) => {
+          f.record = {
+            ...f.record,
+            updated_at: "2026-11-02T10:00:03+00:00",
+            files: f.record.files.filter((item) => item.id !== fileId),
+          };
+          return { ...f.record };
+        },
+      },
+      transport: {
+        upload: async () => (++uploadCalls === 1 ? firstUpload.promise : secondUpload.promise),
+      },
+    }),
+    { h } = f;
+  try {
+    await h.settle();
+    f.type("Receipt lunch");
+    h.current.pick([new File(["a"], "First.png"), new File(["b"], "Second.png")]);
+    await h.settle();
+
+    // Newer server response arrives first, then stale earlier response arrives second.
+    secondUpload.resolve({
+      ...f.record,
+      updated_at: "2026-11-02T10:00:02+00:00",
+      files: [file, secondFile],
+    });
+    await h.settle();
+    assert.equal(h.current.draft.files.length, 2);
+
+    firstUpload.resolve({
+      ...f.record,
+      updated_at: "2026-11-02T10:00:01+00:00",
+      files: [file],
+    });
+    await h.settle();
+    assert.equal(
+      h.current.draft.files.length,
+      2,
+      "Stale concurrent upload response cannot drop a newer file",
+    );
+    f.record = { ...h.current.draft };
+
+    await h.current.remove(secondFile);
+    await h.settle();
+    assert.equal(h.current.draft.files.length, 1);
+    assert.equal(h.current.draft.files[0].id, file.id);
+    assert.equal(gets, 0, "Draft returned by upload/remove avoids extra GET /api/drafts/{id}");
+  } finally {
+    h.close();
+  }
+});
+
+test("Empty Add input skips POST /api/add/interpret and settles locally", async () => {
+  const requests = [];
+  const h = hookHarness("../app/live/add-intake.ts", {
+    "../data": {},
+    "./api": {
+      request: (path, options) => {
+        requests.push({ path, options });
+        return Promise.resolve({ kind: "expense" });
+      },
+    },
+  });
+  const args = [null, "   ", "", {}, {}, true];
+  const render = () => h.render((m) => m.useAddInterpretation(...args));
+  try {
+    render();
+    await h.settle();
+    assert.equal(h.current.busy, false);
+    assert.deepEqual(JSON.parse(JSON.stringify(h.current.value)), {
+      words: { kind: "expense" },
+      files: [],
+    });
+    await h.advance(500);
+    assert.equal(requests.length, 0, "Blank input with no files must not hit /api/add/interpret");
+
+    args[1] = "Coffee 50";
+    render();
+    await h.advance(249);
+    assert.equal(requests.length, 0);
+    await h.advance(1);
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].path, "add/interpret");
   } finally {
     h.close();
   }
