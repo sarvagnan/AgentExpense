@@ -47,7 +47,11 @@ return read.call(this,file,...args); }; syncBuiltinESMExports();`,
     const output = join(copy.application, "output", name);
     for (const folder of ["app/data", "public/data"])
       await mkdir(join(output, folder), { recursive: true });
-    for (const file of ["app/data/fuel-log.json", "public/data/fuel-log.json.gz"])
+    for (const file of [
+      "app/data/fuel-log.json",
+      "public/data/fuel-log.json.gz",
+      "public/data/fuel-log.json.br",
+    ])
       await writeFile(join(output, file), "stale");
     const env = { ...copy.env, LEDGER_DIR: root, DASHBOARD_DATA_DIR: output };
     for (const script of [
@@ -64,7 +68,11 @@ return read.call(this,file,...args); }; syncBuiltinESMExports();`,
         { env, stdio: "pipe" },
       );
     }
-    for (const file of ["app/data/fuel-log.json", "public/data/fuel-log.json.gz"])
+    for (const file of [
+      "app/data/fuel-log.json",
+      "public/data/fuel-log.json.gz",
+      "public/data/fuel-log.json.br",
+    ])
       await assert.rejects(readFile(join(output, file)), { code: "ENOENT" });
     const data = JSON.parse(await readFile(join(output, "app/data/dashboard.json"), "utf8"));
     assert.equal(data.prices.length, 0);

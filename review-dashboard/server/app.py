@@ -1,14 +1,17 @@
 """Live expense backend. Run from this directory with uv run app.py."""
 
+from compression import zstd
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, asynccontextmanager, contextmanager, nullcontext
 import asyncio
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
+from email.utils import formatdate, parsedate_to_datetime
 from functools import cache, lru_cache
 from gzip import compress
 from hashlib import sha256
 from itertools import count
+import mimetypes
 import re
 import io
 import json
@@ -17,11 +20,13 @@ import os
 from pathlib import Path
 import secrets
 import shutil
+import stat
 from threading import Lock
 import time
 from typing import Literal
 from urllib.parse import unquote, urlsplit
 
+import anyio.to_thread
 from fastapi import (
     FastAPI,
     HTTPException,
@@ -38,7 +43,12 @@ from starlette.datastructures import Headers
 from starlette.concurrency import run_in_threadpool
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from starlette.middleware.gzip import GZipMiddleware, GZipResponder, IdentityResponder
+from starlette.middleware.gzip import (
+    DEFAULT_EXCLUDED_CONTENT_TYPES,
+    GZipMiddleware,
+    GZipResponder,
+    IdentityResponder,
+)
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 import pypdfium2 as pdfium
 import route_timing
@@ -76,6 +86,29 @@ def error_detail(exc):
     return getattr(exc, "refusal", None) or str(exc)
 
 
+def etag_matches(header: str | None, etag: str) -> bool:
+    if not header:
+        return False
+    target = etag.strip().removeprefix("W/")
+    for candidate in header.split(","):
+        token = candidate.strip()
+        if token == "*" or token.removeprefix("W/") == target:
+            return True
+    return False
+
+
+def not_modified_since(header: str | None, mtime: float) -> bool:
+    if not header:
+        return False
+    try:
+        since = parsedate_to_datetime(header)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    if since.tzinfo is None:
+        since = since.replace(tzinfo=timezone.utc)
+    return int(mtime) <= int(since.timestamp())
+
+
 def conditional_json(request, value, *, revision=None):
     # Live lists have independent changes outside their cached ledger data.
     # Fingerprint their final representation, including worker status and expiry.
@@ -85,10 +118,7 @@ def conditional_json(request, value, *, revision=None):
         revision = sha256(response.body).hexdigest()
     tag = f'"{revision}"'
     headers = {"ETag": f"W/{tag}", "Cache-Control": "private, no-store"}
-    candidates = request.headers.get("if-none-match", "").split(",")
-    if any(
-        candidate.strip().removeprefix("W/") in (tag, "*") for candidate in candidates
-    ):
+    if etag_matches(request.headers.get("if-none-match"), tag):
         return Response(status_code=304, headers=headers)
     if response is None:
         return JSONResponse(value, headers=headers)
@@ -317,32 +347,217 @@ FORMAT3_READS = frozenset(
 )
 
 
-def accepts_gzip(headers):
-    accepted = {}
+def parse_accept_encoding(headers) -> dict[str, float]:
+    """Parse Accept-Encoding header(s) into {coding: q} with strict q=0 rejection."""
+    qualities: dict[str, float] = {}
     for value in headers.getlist("accept-encoding"):
         for item in value.split(","):
             name, *parameters = item.lower().split(";")
             name = name.strip()
-            if name not in ("gzip", "*"):
+            if not name:
                 continue
-            allowed = accepted.get(name, True)
+            q = 1.0
             for parameter in parameters:
-                key, _, quality = parameter.partition("=")
-                if key.strip() == "q":
+                key, sep, raw_q = parameter.partition("=")
+                if sep and key.strip() == "q":
                     try:
-                        allowed = allowed and 0 < float(quality) <= 1
+                        parsed = float(raw_q.strip())
                     except ValueError:
-                        allowed = False
-            accepted[name] = allowed
-    return accepted.get("gzip", accepted.get("*", False))
+                        q = 0.0
+                    else:
+                        q = parsed if 0.0 < parsed <= 1.0 else 0.0
+            if name in qualities:
+                if qualities[name] == 0.0 or q == 0.0:
+                    qualities[name] = 0.0
+                else:
+                    qualities[name] = max(qualities[name], q)
+            else:
+                qualities[name] = q
+    return qualities
+
+
+def negotiate_encoding(
+    headers,
+    supported: tuple[str, ...],
+    *,
+    wildcard: tuple[str, ...] = ("gzip",),
+) -> str | None:
+    """Pick the highest-q acceptable encoding from `supported` (tie-break by order)."""
+    qualities = parse_accept_encoding(headers)
+    if not qualities:
+        return None
+    star = qualities.get("*", 0.0)
+    best: str | None = None
+    best_q = 0.0
+    for encoding in supported:
+        if encoding in qualities:
+            q = qualities[encoding]
+        elif encoding in wildcard:
+            q = star
+        else:
+            q = 0.0
+        if q > best_q:
+            best = encoding
+            best_q = q
+    return best
+
+
+def accepts_gzip(headers):
+    return negotiate_encoding(headers, ("gzip",)) == "gzip"
+
+
+def static_file_response(
+    request: Request,
+    target: Path,
+    *,
+    cache_control: str | None = None,
+    media_type: str | None = None,
+    precompressed: bool = False,
+    vary_encoding: bool = False,
+) -> Response:
+    try:
+        st = target.stat()
+    except OSError:
+        raise HTTPException(404) from None
+    if not stat.S_ISREG(st.st_mode):
+        raise HTTPException(404)
+
+    base_tag = sha256(f"{st.st_mtime_ns}-{st.st_size}".encode()).hexdigest()[:16]
+    served_path = target
+    served_stat = st
+    encoding: str | None = None
+    etag = f'"{base_tag}"'
+
+    if precompressed:
+        parent_resolved = target.parent.resolve()
+        candidates: dict[str, tuple[Path, os.stat_result, str]] = {}
+        for enc, suffix, tag_suffix in (
+            ("br", ".br", "-br"),
+            ("gzip", ".gz", "-gz"),
+        ):
+            sidecar = target.with_name(target.name + suffix)
+            try:
+                if sidecar.is_symlink() and not sidecar.resolve().is_relative_to(
+                    parent_resolved
+                ):
+                    continue
+                sidecar_stat = sidecar.stat()
+            except OSError:
+                continue
+            if (
+                stat.S_ISREG(sidecar_stat.st_mode)
+                and sidecar_stat.st_mtime_ns >= st.st_mtime_ns
+            ):
+                candidates[enc] = (sidecar, sidecar_stat, tag_suffix)
+        if candidates:
+            chosen = negotiate_encoding(request.headers, tuple(candidates))
+            if chosen is not None:
+                served_path, served_stat, tag_suffix = candidates[chosen]
+                encoding = chosen
+                etag = f'"{base_tag}{tag_suffix}"'
+
+    headers: dict[str, str] = {
+        "ETag": etag,
+        "Last-Modified": formatdate(st.st_mtime, usegmt=True),
+    }
+    if cache_control:
+        headers["Cache-Control"] = cache_control
+    if precompressed or vary_encoding:
+        headers["Vary"] = "Accept-Encoding"
+
+    if_none_match = request.headers.get("if-none-match")
+    if if_none_match is not None:
+        if etag_matches(if_none_match, etag):
+            return Response(status_code=304, headers=headers)
+    elif not_modified_since(request.headers.get("if-modified-since"), st.st_mtime):
+        return Response(status_code=304, headers=headers)
+
+    if encoding is not None:
+        headers["Content-Encoding"] = encoding
+
+    resolved_media_type = (
+        media_type or mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+    )
+    return FileResponse(
+        served_path,
+        headers=headers,
+        media_type=resolved_media_type,
+        stat_result=served_stat,
+    )
+
+
+class ZstdResponder(IdentityResponder):
+    content_encoding = "zstd"
+
+    def __init__(
+        self,
+        app,
+        minimum_size: int,
+        level: int = 6,
+        *,
+        thread_minimum_size: int = 128 * 1024,
+        exclude_content_types: tuple[str, ...] = DEFAULT_EXCLUDED_CONTENT_TYPES,
+    ) -> None:
+        super().__init__(app, minimum_size, exclude_content_types=exclude_content_types)
+        self.level = level
+        self.thread_minimum_size = thread_minimum_size
+        self._compressor: zstd.ZstdCompressor | None = None
+
+    @property
+    def compressor(self) -> zstd.ZstdCompressor:
+        if self._compressor is None:
+            self._compressor = zstd.ZstdCompressor(level=self.level)
+        return self._compressor
+
+    async def apply_compression(self, body: bytes, *, more_body: bool) -> bytes:
+        if len(body) >= self.thread_minimum_size:
+            return await anyio.to_thread.run_sync(self._compress_body, body, more_body)
+        return self._compress_body(body, more_body)
+
+    def _compress_body(self, body: bytes, more_body: bool) -> bytes:
+        if more_body:
+            return self.compressor.compress(body) + self.compressor.flush(
+                zstd.ZstdCompressor.FLUSH_BLOCK
+            )
+        if self._compressor is None:
+            return zstd.compress(body, level=self.level)
+        return self.compressor.compress(body) + self.compressor.flush()
 
 
 class DashboardGZipMiddleware(GZipMiddleware):
+    def __init__(
+        self,
+        app,
+        minimum_size: int = 500,
+        compresslevel: int = 6,
+        zstd_level: int = 6,
+        thread_minimum_size: int = 128 * 1024,
+        *,
+        exclude_content_types: tuple[str, ...] = DEFAULT_EXCLUDED_CONTENT_TYPES,
+    ) -> None:
+        super().__init__(
+            app,
+            minimum_size=minimum_size,
+            compresslevel=compresslevel,
+            thread_minimum_size=thread_minimum_size,
+            exclude_content_types=exclude_content_types,
+        )
+        self.zstd_level = zstd_level
+
     async def __call__(self, scope, receive, send):
-        if scope["type"] != "http" or scope["path"].endswith(".gz"):
+        if scope["type"] != "http" or scope["path"].endswith((".gz", ".br")):
             await self.app(scope, receive, send)
             return
-        if accepts_gzip(Headers(scope=scope)):
+        encoding = negotiate_encoding(Headers(scope=scope), ("zstd", "gzip"))
+        if encoding == "zstd":
+            responder = ZstdResponder(
+                self.app,
+                self.minimum_size,
+                level=self.zstd_level,
+                thread_minimum_size=self.thread_minimum_size,
+                exclude_content_types=self.exclude_content_types,
+            )
+        elif encoding == "gzip":
             responder = GZipResponder(
                 self.app,
                 self.minimum_size,
@@ -458,17 +673,21 @@ def create_app(
     def encode_snapshot(body, stale):
         if stale:
             body = body[:-1] + (b"," if body != b"{}" else b"") + b'"fresh":false}'
-        zipped = (
-            compress(body, compresslevel=1) if len(body) >= GZIP_MINIMUM_SIZE else None
-        )
-        return body, zipped, sha256(body).hexdigest()
+        encoded = {}
+        if len(body) >= GZIP_MINIMUM_SIZE:
+            encoded["zstd"] = zstd.compress(body, level=6)
+            encoded["gzip"] = compress(body, compresslevel=6)
+        return body, encoded, sha256(body).hexdigest()
 
     def snapshot_response(request, body, revision=None, *, stale=False):
-        body, zipped, tag = encode_snapshot(body, stale)
+        body, encoded, tag = encode_snapshot(body, stale)
         headers = {}
-        if zipped is not None and accepts_gzip(request.headers):
-            body = zipped
-            headers = {"Content-Encoding": "gzip", "Vary": "Accept-Encoding"}
+        if encoded:
+            headers["Vary"] = "Accept-Encoding"
+            encoding = negotiate_encoding(request.headers, ("zstd", "gzip"))
+            if encoding:
+                body = encoded[encoding]
+                headers["Content-Encoding"] = encoding
         value = Response(body, media_type="application/json", headers=headers)
         return conditional_json(request, value, revision=revision or tag)
 
@@ -669,7 +888,7 @@ def create_app(
             raise HTTPException(409, str(exc)) from exc
 
     @app.get("/api/data/{generation}/{name}")
-    def data_generation(generation: str, name: str):
+    def data_generation(generation: str, name: str, request: Request):
         if not re.fullmatch(r"[0-9a-f]{32}", generation) or name not in (
             "dashboard.json.gz",
             "pending-transactions.json.gz",
@@ -677,18 +896,49 @@ def create_app(
             "add-patterns.json.gz",
         ):
             raise HTTPException(404)
-        path = data_refresh.folder / generation / "public/data" / name
-        try:
-            content = path.read_bytes()
-        except FileNotFoundError:
+        folder = data_refresh.folder / generation / "public/data"
+        gz_path = folder / name
+        br_path = folder / (name.removesuffix(".gz") + ".br")
+        use_br = (
+            name.endswith(".json.gz")
+            and negotiate_encoding(request.headers, ("br",), wildcard=()) == "br"
+            and br_path.is_file()
+        )
+        if not use_br and not gz_path.is_file():
             raise HTTPException(404)
+        etag = f'"{generation}-{name}-br"' if use_br else f'"{generation}-{name}"'
+        headers = {
+            "Cache-Control": "private, max-age=31536000, immutable",
+            "ETag": etag,
+            "Vary": "Accept-Encoding",
+        }
+        if etag_matches(request.headers.get("if-none-match"), etag):
+            return Response(status_code=304, headers=headers)
+        if use_br:
+            try:
+                content = br_path.read_bytes()
+            except FileNotFoundError:
+                pass
+            else:
+                return Response(
+                    content,
+                    media_type="application/json; charset=utf-8",
+                    headers={**headers, "Content-Encoding": "br"},
+                )
+        try:
+            content = gz_path.read_bytes()
+        except FileNotFoundError:
+            raise HTTPException(404) from None
+        headers["ETag"] = f'"{generation}-{name}"'
         return Response(
             content,
             media_type="application/gzip",
-            headers={"Cache-Control": "no-store"},
+            headers=headers,
         )
 
-    app.add_middleware(DashboardGZipMiddleware, minimum_size=GZIP_MINIMUM_SIZE)
+    app.add_middleware(
+        DashboardGZipMiddleware, minimum_size=GZIP_MINIMUM_SIZE, compresslevel=6
+    )
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(settings.hosts))
 
     @app.exception_handler(LedgerLockTimeout)
@@ -1730,12 +1980,11 @@ def create_app(
                 @cache
                 def details():
                     raw = JSONResponse(result).body
-                    compressed = (
-                        compress(raw, compresslevel=1)
-                        if len(raw) >= GZIP_MINIMUM_SIZE
-                        else None
-                    )
-                    return raw, compressed, sha256(raw).hexdigest()
+                    encoded = {}
+                    if len(raw) >= GZIP_MINIMUM_SIZE:
+                        encoded["zstd"] = zstd.compress(raw, level=6)
+                        encoded["gzip"] = compress(raw, compresslevel=6)
+                    return raw, encoded, sha256(raw).hexdigest()
 
                 return (result, details), start, end
 
@@ -1749,14 +1998,17 @@ def create_app(
                 return conditional_json(
                     request, {field: result[field] for field in fields}
                 )
-            raw, compressed, tag = details()
-            headers = None
-            if compressed is not None and accepts_gzip(request.headers):
-                raw = compressed
-                headers = {"Content-Encoding": "gzip", "Vary": "Accept-Encoding"}
+            raw, encoded, tag = details()
+            headers = {}
+            if encoded:
+                headers["Vary"] = "Accept-Encoding"
+                encoding = negotiate_encoding(request.headers, ("zstd", "gzip"))
+                if encoding:
+                    raw = encoded[encoding]
+                    headers["Content-Encoding"] = encoding
             return conditional_json(
                 request,
-                Response(raw, media_type="application/json", headers=headers),
+                Response(raw, media_type="application/json", headers=headers or None),
                 revision=tag,
             )
 
@@ -3616,11 +3868,13 @@ def create_app(
         return session
 
     @app.api_route("/{path:path}", methods=["GET", "HEAD"])
-    def static(path: str):
+    def static(path: str, request: Request):
         dash = settings.application / "review-dashboard"
         parts = Path(path).parts
         if any(part.startswith(".") for part in parts):
             raise HTTPException(404)
+        is_bill = False
+        is_statement = False
         if path.startswith("data/"):
             base = public_data(settings.dashboard_data)
             target = base / path.removeprefix("data/")
@@ -3629,6 +3883,7 @@ def create_app(
             base = dash / "dist"
             target = base / path
             if path == "bills" or path.startswith("bills/"):
+                is_bill = True
                 link = base / "bills"
                 allowed = (
                     (settings.ledger / "Bills")
@@ -3644,6 +3899,7 @@ def create_app(
                 ".xls",
                 ".xlsx",
             ):
+                is_statement = True
                 name = parts[1] if len(parts) == 2 else ""
                 link = base / "statements" / name
                 allowed = (
@@ -3664,8 +3920,6 @@ def create_app(
             # A save's rebuild replaces these small files while they are served. Read one
             # opened version, so its length and bytes always agree (FileResponse stats the
             # path, then opens it again).
-            import mimetypes
-
             try:
                 content = target.read_bytes()
             except FileNotFoundError:
@@ -3675,7 +3929,23 @@ def create_app(
                 media_type=mimetypes.guess_type(target.name)[0] or "text/plain",
                 headers={"Cache-Control": "no-store"},
             )
-        return FileResponse(target)
+        if is_bill or is_statement:
+            return static_file_response(
+                request,
+                target,
+                cache_control="private, no-cache",
+                precompressed=False,
+            )
+        rel = target.resolve().relative_to(base.resolve())
+        is_hashed_asset = len(rel.parts) >= 2 and rel.parts[0] == "assets"
+        return static_file_response(
+            request,
+            target,
+            cache_control=(
+                "public, max-age=31536000, immutable" if is_hashed_asset else "no-cache"
+            ),
+            precompressed=not target.name.endswith((".br", ".gz")),
+        )
 
     route_timing.install(app, settings.base_path)
     return app

@@ -236,14 +236,15 @@ export async function fetchGzipJson<T>(
   fence(visit, signal);
   const response = await fetch(
     `${import.meta.env.BASE_URL}${generation ? `api/data/${generation}/` : "data/"}${name}.json.gz`,
-    { cache: "no-store", keepalive: true, signal },
+    generation ? { keepalive: true, signal } : { cache: "no-store", keepalive: true, signal },
   );
   fence(visit, signal);
   if (!response.ok) throw new Error(`${name}: HTTP ${response.status}`);
   const buffer = await response.arrayBuffer();
   fence(visit, signal);
   const bytes = new Uint8Array(buffer);
-  // Static servers send .gz as application/gzip; if one decoded it already, the gzip magic bytes are gone.
+  // Static servers send .gz as application/gzip; if the server sent Content-Encoding (br or gzip),
+  // the browser already decoded the response to plain UTF-8 JSON and the gzip magic bytes are gone.
   const gzipped = bytes[0] === 0x1f && bytes[1] === 0x8b;
   // WebKit may back Blob.stream() with a document-bound blob URL. A refresh
   // finishing during navigation must decode bytes without that retired origin.

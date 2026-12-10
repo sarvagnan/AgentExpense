@@ -1231,3 +1231,313 @@ class RouteTimingTests(Fixture):
             for record in logs.records
         ]
         self.assertEqual([row["lock_wait_ms"] for row in rows], [25, 0])
+
+
+class HttpCachingAndCompressionTests(Fixture):
+    def test_static_caching_precompressed_negotiation_and_conditional_304(self):
+        from gzip import compress as gzip_compress
+
+        dash = self.application / "review-dashboard"
+        dist = dash / "dist"
+        assets = dist / "assets"
+        assets.mkdir(parents=True)
+        (dist / "statements").mkdir()
+        (self.ledger / "Bills").mkdir(exist_ok=True)
+        (dist / "bills").symlink_to(self.ledger / "Bills")
+        receipt = self.ledger / "Bills/receipt.png"
+        receipt.write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 64)
+        workbook = self.ledger / "Bank.xlsx"
+        workbook.write_bytes(b"PK\x03\x04workbook")
+        (dist / "statements/Bank.xlsx").symlink_to(workbook)
+
+        js_plain = ("export const value = " + repr("x" * 2048) + ";\n").encode()
+        js_br = b"FAKE_BROTLI_ASSET_PAYLOAD"
+        js_gz = gzip_compress(js_plain, compresslevel=6)
+        js_path = assets / "app-abc12345.js"
+        js_path.write_bytes(js_plain)
+        (assets / "app-abc12345.js.br").write_bytes(js_br)
+        (assets / "app-abc12345.js.gz").write_bytes(js_gz)
+        # Ensure sidecar mtime >= source mtime.
+        base_ns = js_path.stat().st_mtime_ns
+        os.utime(assets / "app-abc12345.js.br", ns=(base_ns, base_ns))
+        os.utime(assets / "app-abc12345.js.gz", ns=(base_ns, base_ns))
+
+        html_plain = b"<!doctype html><html><body>dashboard</body></html>"
+        html_br = b"FAKE_BROTLI_INDEX"
+        index_path = dist / "index.html"
+        index_path.write_bytes(html_plain)
+        (dist / "index.html.br").write_bytes(html_br)
+        idx_ns = index_path.stat().st_mtime_ns
+        os.utime(dist / "index.html.br", ns=(idx_ns, idx_ns))
+
+        (dist / "favicon.svg").write_bytes(b"<svg/>")
+
+        with self.client(worker=False) as client:
+            # 1. Content-hashed asset: prefers .br, immutable, Vary, no double-compression.
+            with client.stream(
+                "GET",
+                "/assets/app-abc12345.js",
+                headers={"Accept-Encoding": "gzip, deflate, br, zstd"},
+            ) as br_resp:
+                self.assertEqual(br_resp.status_code, 200)
+                self.assertEqual(
+                    br_resp.headers["cache-control"],
+                    "public, max-age=31536000, immutable",
+                )
+                self.assertEqual(br_resp.headers["content-encoding"], "br")
+                self.assertIn("Accept-Encoding", br_resp.headers["vary"])
+                self.assertIn("javascript", br_resp.headers["content-type"])
+                self.assertTrue(br_resp.headers["etag"].endswith('-br"'))
+                self.assertIn("last-modified", br_resp.headers)
+                self.assertEqual(b"".join(br_resp.iter_raw()), js_br)
+                br_etag = br_resp.headers["etag"]
+                last_modified = br_resp.headers["last-modified"]
+
+            # 2. If-None-Match (strong, weak, *) returns 304 without body or Content-Encoding.
+            for inm in (br_etag, f"W/{br_etag}", "*"):
+                with self.subTest(if_none_match=inm):
+                    not_mod = client.get(
+                        "/assets/app-abc12345.js",
+                        headers={
+                            "Accept-Encoding": "br, gzip",
+                            "If-None-Match": inm,
+                        },
+                    )
+                    self.assertEqual(not_mod.status_code, 304)
+                    self.assertEqual(not_mod.content, b"")
+                    self.assertEqual(not_mod.headers["etag"], br_etag)
+                    self.assertEqual(
+                        not_mod.headers["cache-control"],
+                        "public, max-age=31536000, immutable",
+                    )
+                    self.assertIn("Accept-Encoding", not_mod.headers["vary"])
+                    self.assertNotIn("content-encoding", not_mod.headers)
+
+            # 3. If-Modified-Since without If-None-Match returns 304; mismatched ETag beats IMS.
+            ims = client.get(
+                "/assets/app-abc12345.js",
+                headers={
+                    "Accept-Encoding": "br",
+                    "If-Modified-Since": last_modified,
+                },
+            )
+            self.assertEqual(ims.status_code, 304)
+            with client.stream(
+                "GET",
+                "/assets/app-abc12345.js",
+                headers={
+                    "Accept-Encoding": "br",
+                    "If-None-Match": '"different-tag"',
+                    "If-Modified-Since": last_modified,
+                },
+            ) as superseded:
+                self.assertEqual(superseded.status_code, 200)
+                self.assertEqual(b"".join(superseded.iter_raw()), js_br)
+
+            # 4. Higher q-value selects gzip over br, and gzip-only selects .gz.
+            for ae in ("gzip", "br;q=0.4, gzip;q=0.9"):
+                with self.subTest(accept_encoding=ae):
+                    with client.stream(
+                        "GET",
+                        "/assets/app-abc12345.js",
+                        headers={"Accept-Encoding": ae},
+                    ) as gz_resp:
+                        self.assertEqual(gz_resp.status_code, 200)
+                        self.assertEqual(gz_resp.headers["content-encoding"], "gzip")
+                        self.assertTrue(gz_resp.headers["etag"].endswith('-gz"'))
+                        self.assertEqual(b"".join(gz_resp.iter_raw()), js_gz)
+
+            # 5. Identity gets plain bytes with Vary and unsuffixed ETag.
+            with client.stream(
+                "GET",
+                "/assets/app-abc12345.js",
+                headers={"Accept-Encoding": "identity"},
+            ) as plain_resp:
+                self.assertEqual(plain_resp.status_code, 200)
+                self.assertNotIn("content-encoding", plain_resp.headers)
+                self.assertIn("Accept-Encoding", plain_resp.headers["vary"])
+                self.assertFalse(plain_resp.headers["etag"].endswith(('-br"', '-gz"')))
+                self.assertEqual(b"".join(plain_resp.iter_raw()), js_plain)
+
+            # 6. Stale .br sidecar is skipped in favor of fresh .gz.
+            os.utime(
+                assets / "app-abc12345.js.br",
+                ns=(base_ns - 5_000_000_000, base_ns - 5_000_000_000),
+            )
+            with client.stream(
+                "GET",
+                "/assets/app-abc12345.js",
+                headers={"Accept-Encoding": "br, gzip"},
+            ) as fallback:
+                self.assertEqual(fallback.status_code, 200)
+                self.assertEqual(fallback.headers["content-encoding"], "gzip")
+                self.assertEqual(b"".join(fallback.iter_raw()), js_gz)
+
+            # 7. Root HTML and favicon use no-cache and support precompressed .br.
+            with client.stream(
+                "GET", "/", headers={"Accept-Encoding": "br, gzip"}
+            ) as html_resp:
+                self.assertEqual(html_resp.status_code, 200)
+                self.assertEqual(html_resp.headers["cache-control"], "no-cache")
+                self.assertEqual(html_resp.headers["content-encoding"], "br")
+                self.assertIn("text/html", html_resp.headers["content-type"])
+                self.assertEqual(b"".join(html_resp.iter_raw()), html_br)
+
+            fav = client.get("/favicon.svg", headers={"Accept-Encoding": "identity"})
+            self.assertEqual(fav.status_code, 200)
+            self.assertEqual(fav.headers["cache-control"], "no-cache")
+            self.assertIn("Accept-Encoding", fav.headers["vary"])
+
+            # 8. Evidence files under /bills/* and /statements/* use private, no-cache + 304, no precompression.
+            for evidence_path in ("/bills/receipt.png", "/statements/Bank.xlsx"):
+                with self.subTest(evidence=evidence_path):
+                    first = client.get(
+                        evidence_path, headers={"Accept-Encoding": "br, gzip"}
+                    )
+                    self.assertEqual(first.status_code, 200)
+                    self.assertEqual(
+                        first.headers["cache-control"], "private, no-cache"
+                    )
+                    self.assertNotIn("content-encoding", first.headers)
+                    again = client.get(
+                        evidence_path,
+                        headers={"If-None-Match": first.headers["etag"]},
+                    )
+                    self.assertEqual(again.status_code, 304)
+
+    def test_generation_data_immutable_caching_brotli_negotiation_and_304(self):
+        from gzip import compress as gzip_compress
+
+        generation = "a" * 32
+        payload = json.dumps({"meta": {"ok": True}}).encode()
+        gz_bytes = gzip_compress(payload, compresslevel=6)
+        br_bytes = b"FAKE_BROTLI_DASHBOARD_JSON"
+
+        with self.client(worker=False) as client:
+            folder = client.app.state.data_refresh.folder / generation / "public/data"
+            folder.mkdir(parents=True)
+            (folder / "dashboard.json.gz").write_bytes(gz_bytes)
+            (folder / "dashboard.json.br").write_bytes(br_bytes)
+            url = f"/api/data/{generation}/dashboard.json.gz"
+
+            # Client accepting br gets .json.br with JSON content-type, Content-Encoding: br, immutable.
+            with client.stream(
+                "GET", url, headers={"Accept-Encoding": "gzip, deflate, br, zstd"}
+            ) as br_resp:
+                self.assertEqual(br_resp.status_code, 200)
+                self.assertEqual(
+                    br_resp.headers["content-type"], "application/json; charset=utf-8"
+                )
+                self.assertEqual(br_resp.headers["content-encoding"], "br")
+                self.assertEqual(
+                    br_resp.headers["cache-control"],
+                    "private, max-age=31536000, immutable",
+                )
+                self.assertIn("Accept-Encoding", br_resp.headers["vary"])
+                self.assertEqual(b"".join(br_resp.iter_raw()), br_bytes)
+                br_etag = br_resp.headers["etag"]
+
+            # Matching If-None-Match returns 304.
+            br_304 = client.get(
+                url,
+                headers={"Accept-Encoding": "br", "If-None-Match": br_etag},
+            )
+            self.assertEqual(br_304.status_code, 304)
+            self.assertEqual(br_304.content, b"")
+            self.assertEqual(
+                br_304.headers["cache-control"],
+                "private, max-age=31536000, immutable",
+            )
+            self.assertNotIn("content-encoding", br_304.headers)
+
+            # Client sending gzip only (or br;q=0) gets raw .json.gz with NO Content-Encoding.
+            for ae in ("gzip, deflate", "br;q=0, gzip"):
+                with self.subTest(accept_encoding=ae):
+                    gz_resp = client.get(url, headers={"Accept-Encoding": ae})
+                    self.assertEqual(gz_resp.status_code, 200)
+                    self.assertEqual(
+                        gz_resp.headers["content-type"], "application/gzip"
+                    )
+                    self.assertNotIn("content-encoding", gz_resp.headers)
+                    self.assertEqual(
+                        gz_resp.headers["cache-control"],
+                        "private, max-age=31536000, immutable",
+                    )
+                    self.assertIn("Accept-Encoding", gz_resp.headers["vary"])
+                    self.assertEqual(decompress(gz_resp.content), payload)
+                    gz_etag = gz_resp.headers["etag"]
+                    self.assertNotEqual(gz_etag, br_etag)
+                    gz_304 = client.get(
+                        url,
+                        headers={"Accept-Encoding": ae, "If-None-Match": gz_etag},
+                    )
+                    self.assertEqual(gz_304.status_code, 304)
+
+            # Without sibling .json.br, even br client gets raw .json.gz cleanly.
+            (folder / "dashboard.json.br").unlink()
+            fallback = client.get(url, headers={"Accept-Encoding": "br, gzip"})
+            self.assertEqual(fallback.status_code, 200)
+            self.assertEqual(fallback.headers["content-type"], "application/gzip")
+            self.assertNotIn("content-encoding", fallback.headers)
+            self.assertEqual(decompress(fallback.content), payload)
+
+    def test_dynamic_api_zstd_negotiation_and_gzip_fallback(self):
+        from compression import zstd
+        from store import dump
+
+        dump(
+            self.ledger / "data/expenses/2026.json",
+            [
+                entry(
+                    f"{i:016x}",
+                    "2026-10-29",
+                    f"Willow lunch {i}",
+                    [
+                        posting("Assets:Cash", "-20.00"),
+                        posting("Expenses:Food", "20.00"),
+                    ],
+                    status="pending",
+                )
+                for i in range(1, 6)
+            ],
+        )
+        # Test both pre-encoded snapshot route and middleware-compressed route.
+        with self.client(worker=False) as client:
+            for route in ("/api/review/details", "/api/review"):
+                identity = client.get(route, headers={"Accept-Encoding": "identity"})
+                self.assertEqual(identity.status_code, 200)
+                self.assertGreaterEqual(len(identity.content), 1024)
+                for header, expected_enc in (
+                    ("gzip, deflate, br, zstd", "zstd"),
+                    ("zstd", "zstd"),
+                    ("zstd;q=0.9, gzip;q=0.4", "zstd"),
+                    ("zstd;q=0.4, gzip;q=0.9", "gzip"),
+                    ("zstd;q=0, gzip", "gzip"),
+                    ("zstd;q=0, *", "gzip"),
+                    ("zstd;q=0, gzip;q=0", None),
+                    ("zstd;q=0, zstd;q=1", None),
+                ):
+                    with self.subTest(route=route, accept_encoding=header):
+                        with client.stream(
+                            "GET", route, headers={"Accept-Encoding": header}
+                        ) as resp:
+                            self.assertEqual(resp.status_code, 200)
+                            self.assertEqual(
+                                resp.headers.get("content-encoding"), expected_enc
+                            )
+                            self.assertIn("Accept-Encoding", resp.headers["vary"])
+                            wire = b"".join(resp.iter_raw())
+                            if expected_enc == "zstd":
+                                self.assertEqual(
+                                    zstd.decompress(wire), identity.content
+                                )
+                            elif expected_enc == "gzip":
+                                self.assertEqual(decompress(wire), identity.content)
+                            else:
+                                self.assertEqual(wire, identity.content)
+
+            # Small response stays uncompressed even when zstd is accepted.
+            small = client.get("/api/health", headers={"Accept-Encoding": "zstd, gzip"})
+            self.assertEqual(small.status_code, 200)
+            self.assertLess(len(small.content), 1024)
+            self.assertNotIn("content-encoding", small.headers)

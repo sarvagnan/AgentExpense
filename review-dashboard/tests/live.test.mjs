@@ -359,6 +359,56 @@ test("API URLs, action errors, timeouts and atomic concurrent data reload", asyn
     await assert.rejects(m.reloadData(), /HTTP 500/);
     assert.equal(m.dashboard, prior);
     assert.equal(notified, 2, "A failed read publishes nothing");
+
+    // Generation-addressed data fetches allow immutable HTTP caching; unversioned fallback keeps no-store.
+    const seen = [];
+    const generation = "a".repeat(32);
+    globalThis.fetch = async (url, init) => {
+      seen.push({ url, cache: init?.cache });
+      if (String(url).endsWith("api/data-status")) {
+        return Response.json({
+          version: 1,
+          epoch: "cache-test",
+          generation,
+          data_stale: false,
+          updating: false,
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          tag: "immutable",
+          url,
+          meta: { ledger: { extensions: {} } },
+        }),
+      );
+    };
+    await m.reloadData();
+    const statusFetch = seen.find((item) => String(item.url).endsWith("api/data-status"));
+    const immutableFetches = seen.filter((item) =>
+      String(item.url).includes(`/api/data/${generation}/`),
+    );
+    assert.equal(statusFetch?.cache, "no-store", "api/data-status always bypasses browser cache");
+    assert.equal(
+      immutableFetches.length,
+      2,
+      "dashboard and pending-transactions load from generation URL",
+    );
+    for (const item of immutableFetches) {
+      assert.equal(
+        item.cache,
+        undefined,
+        "Generation-addressed data fetches omit cache: no-store so HTTP immutable caching applies",
+      );
+    }
+    seen.length = 0;
+    await m.fetchGzipJson("dashboard", null);
+    assert.equal(seen.length, 1);
+    assert.match(String(seen[0].url), /\/data\/dashboard\.json\.gz$/);
+    assert.equal(
+      seen[0].cache,
+      "no-store",
+      "Unversioned static /data/*.json.gz fallback retains cache: no-store",
+    );
     off();
   } finally {
     globalThis.fetch = original;

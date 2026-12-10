@@ -1,37 +1,63 @@
 import { dashboardDataPath, guardDashboardData } from "../../scripts/dashboard-data.mjs";
 guardDashboardData();
 import { mkdir, readFile, writeFile, rename, rm } from "node:fs/promises";
-import { gzipSync } from "node:zlib";
+import { brotliCompressSync, constants, gzipSync } from "node:zlib";
 
 import { hasExtension, readManifest } from "./ledger-manifest.mjs";
 const fuel = hasExtension(await readManifest(), "fuel");
-if (!fuel) await rm(dashboardDataPath("public/data/fuel-log.json.gz"), { force: true });
+if (!fuel) {
+  await Promise.all([
+    rm(dashboardDataPath("public/data/fuel-log.json.gz"), { force: true }),
+    rm(dashboardDataPath("public/data/fuel-log.json.br"), { force: true }),
+  ]);
+}
 
-// Tailscale Serve sends static files uncompressed, so publish gzip copies for the app to fetch and decompress.
+// Tailscale Serve sends static files uncompressed, so publish gzip copies for the app to fetch and decompress,
+// and Brotli sidecars for the live server to stream directly when the client accepts br.
 const target = dashboardDataPath("public/data/");
 await mkdir(target, { recursive: true });
 
-let total = 0;
-for (const name of [
-  "dashboard",
-  "pending-transactions",
-  ...(fuel ? ["fuel-log"] : []),
-  "add-patterns",
-]) {
-  const json = JSON.stringify(
-    JSON.parse(await readFile(dashboardDataPath("app/data", `${name}.json`), "utf8")),
-  );
-  const gzipped = gzipSync(json, { level: 6 });
-  // The live server streams these files while a save rebuilds them: replace each one whole.
-  const destination = dashboardDataPath("public/data", `${name}.json.gz`),
-    temporary = `${destination}.${process.pid}.tmp`;
+// The live server streams these files while a save rebuilds them: replace each one whole.
+async function writeAtomic(destination, bytes) {
+  const temporary = `${destination}.${process.pid}.tmp`;
   try {
-    await writeFile(temporary, gzipped);
+    await writeFile(temporary, bytes);
     await rename(temporary, destination);
   } finally {
     await rm(temporary, { force: true });
   }
-  total += gzipped.length;
-  console.log(`Wrote public/data/${name}.json.gz (${(gzipped.length / 1024).toFixed(1)} KB)`);
 }
-console.log(`Compressed dashboard data: ${(total / 1024).toFixed(1)} KB total`);
+
+const names = ["dashboard", "pending-transactions", ...(fuel ? ["fuel-log"] : []), "add-patterns"];
+
+const results = await Promise.all(
+  names.map(async (name) => {
+    const source = await readFile(dashboardDataPath("app/data", `${name}.json`), "utf8");
+    const raw = Buffer.from(JSON.stringify(JSON.parse(source)), "utf8");
+    const gzipped = gzipSync(raw, { level: 6 });
+    const brotli = brotliCompressSync(raw, {
+      params: {
+        [constants.BROTLI_PARAM_QUALITY]: 6,
+        [constants.BROTLI_PARAM_SIZE_HINT]: raw.length,
+      },
+    });
+    await Promise.all([
+      writeAtomic(dashboardDataPath("public/data", `${name}.json.gz`), gzipped),
+      writeAtomic(dashboardDataPath("public/data", `${name}.json.br`), brotli),
+    ]);
+    return { name, gz: gzipped.length, br: brotli.length };
+  }),
+);
+
+let totalGz = 0;
+let totalBr = 0;
+for (const { name, gz, br } of results) {
+  totalGz += gz;
+  totalBr += br;
+  console.log(
+    `Wrote public/data/${name}.json.gz (${(gz / 1024).toFixed(1)} KB) and .br (${(br / 1024).toFixed(1)} KB)`,
+  );
+}
+console.log(
+  `Compressed dashboard data: ${(totalGz / 1024).toFixed(1)} KB gz, ${(totalBr / 1024).toFixed(1)} KB br`,
+);

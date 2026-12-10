@@ -16,6 +16,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { brotliDecompressSync, gunzipSync } from "node:zlib";
 
 // The live server streams public/data while a save rebuilds it. A reader that opened the
 // previous file must keep getting that whole version, never a truncated or growing one.
@@ -26,10 +27,14 @@ test("Rebuilding dashboard data replaces each published file whole, even under a
     for (const name of ["dashboard", "pending-transactions", "fuel-log", "add-patterns"])
       writeFileSync(join(out, "app/data", name + ".json"), JSON.stringify({ fictional: name }));
     mkdirSync(join(out, "public/data"), { recursive: true });
-    const published = join(out, "public/data/dashboard.json.gz"),
-      previous = Buffer.from("previous complete version");
-    writeFileSync(published, previous);
-    const reader = openSync(published, "r");
+    const publishedGz = join(out, "public/data/dashboard.json.gz"),
+      publishedBr = join(out, "public/data/dashboard.json.br"),
+      previousGz = Buffer.from("previous complete gzip version"),
+      previousBr = Buffer.from("previous complete brotli version");
+    writeFileSync(publishedGz, previousGz);
+    writeFileSync(publishedBr, previousBr);
+    const readerGz = openSync(publishedGz, "r");
+    const readerBr = openSync(publishedBr, "r");
     try {
       const script = fileURLToPath(
         new URL("../scripts/compress-dashboard-data.mjs", import.meta.url),
@@ -39,17 +44,49 @@ test("Rebuilding dashboard data replaces each published file whole, even under a
         encoding: "utf8",
       });
       assert.equal(run.status, 0, run.stderr);
-      const held = Buffer.alloc(fstatSync(reader).size);
-      readSync(reader, held, 0, held.length, 0);
-      assert.deepEqual(held, previous, "The open reader still sees the whole previous file");
-      assert.notDeepEqual(readFileSync(published), previous, "New readers get the rebuilt file");
+      const heldGz = Buffer.alloc(fstatSync(readerGz).size);
+      readSync(readerGz, heldGz, 0, heldGz.length, 0);
+      assert.deepEqual(heldGz, previousGz, "The open gz reader still sees the whole previous file");
+      const heldBr = Buffer.alloc(fstatSync(readerBr).size);
+      readSync(readerBr, heldBr, 0, heldBr.length, 0);
+      assert.deepEqual(heldBr, previousBr, "The open br reader still sees the whole previous file");
+      assert.notDeepEqual(
+        readFileSync(publishedGz),
+        previousGz,
+        "New gz readers get the rebuilt file",
+      );
+      assert.notDeepEqual(
+        readFileSync(publishedBr),
+        previousBr,
+        "New br readers get the rebuilt file",
+      );
+      const published = readdirSync(join(out, "public/data")).sort();
       assert.deepEqual(
-        readdirSync(join(out, "public/data")).filter((name) => !name.endsWith(".json.gz")),
+        published.filter((name) => !name.endsWith(".json.gz") && !name.endsWith(".json.br")),
         [],
         "No temporary files are left behind",
       );
+      const gzNames = published
+        .filter((name) => name.endsWith(".json.gz"))
+        .map((name) => name.slice(0, -".json.gz".length));
+      const brNames = published
+        .filter((name) => name.endsWith(".json.br"))
+        .map((name) => name.slice(0, -".json.br".length));
+      assert.deepEqual(brNames, gzNames, "Every .json.gz has a matching .json.br sidecar");
+      for (const name of gzNames) {
+        const expected = readFileSync(join(out, "app/data", `${name}.json`), "utf8");
+        const fromGz = gunzipSync(
+          readFileSync(join(out, "public/data", `${name}.json.gz`)),
+        ).toString("utf8");
+        const fromBr = brotliDecompressSync(
+          readFileSync(join(out, "public/data", `${name}.json.br`)),
+        ).toString("utf8");
+        assert.equal(fromGz, expected, `${name}.json.gz decompresses to canonical JSON`);
+        assert.equal(fromBr, expected, `${name}.json.br decompresses to identical JSON`);
+      }
     } finally {
-      closeSync(reader);
+      closeSync(readerGz);
+      closeSync(readerBr);
     }
   } finally {
     rmSync(out, { recursive: true, force: true });
