@@ -8,19 +8,32 @@ import { deferred, hookHarness } from "./hook-harness.mjs";
 class BusyApiError extends Error {
   status = 503;
 }
-function reviewHarness(detailed = true) {
+function reviewHarness(detailed = true, options = {}) {
   const requests = [];
-  const h = hookHarness("../app/review/api.ts", {
-    "../data": { subscribeData: () => () => {} },
-    "../live/api": {
-      ApiError: BusyApiError,
-      readSnapshot: (path, previous, signal, timeout) => {
-        const hold = deferred();
-        requests.push({ path, previous, signal, timeout, ...hold });
-        return hold.promise;
+  const h = hookHarness(
+    "../app/review/api.ts",
+    {
+      "../data": {
+        dashboard: options.dashboard,
+        subscribeData: () => () => {},
+      },
+      "../../scripts/account-metadata.mjs": {
+        reviewKeys: (ledger) => ({
+          decisions: `agentexpense-review-v2:${ledger.id}`,
+          drafts: `agentexpense-review-drafts-v1:${ledger.id}`,
+        }),
+      },
+      "../live/api": {
+        ApiError: BusyApiError,
+        readSnapshot: (path, previous, signal, timeout) => {
+          const hold = deferred();
+          requests.push({ path, previous, signal, timeout, ...hold });
+          return hold.promise;
+        },
       },
     },
-  });
+    options.globals,
+  );
   h.render((m) => m.useReview(detailed));
   const answer = async (index, data) => {
     requests[index].resolve({ etag: "poll-" + index, value: data });
@@ -223,6 +236,71 @@ test("A held Review poll that fails after a newer refresh shows no error", async
     await h.settle();
     assert.equal(h.current.error, "");
     assert.equal(h.current.data.count, 0);
+  } finally {
+    h.close();
+  }
+});
+
+test("Review details passes legacy decision IDs only when present and clears stale ETag when removed", async () => {
+  const storage = new Map([
+    [
+      "agentexpense-review-v2:fictional",
+      JSON.stringify({
+        "bbbbbbbbbbbbbbbb-INR": {
+          status: "resolved",
+          account: "Expenses:Food",
+          label: "",
+          notes: "",
+          updatedAt: "",
+        },
+        aaaaaaaaaaaaaaaa: {
+          status: "followup",
+          account: "",
+          label: "",
+          notes: "Check",
+          updatedAt: "",
+        },
+        bbbbbbbbbbbbbbbb: {
+          status: "resolved",
+          account: "Expenses:Food",
+          label: "",
+          notes: "",
+          updatedAt: "",
+        },
+      }),
+    ],
+  ]);
+  const { h, requests } = reviewHarness(true, {
+    dashboard: { meta: { ledger: { id: "fictional" } } },
+    globals: {
+      localStorage: {
+        getItem: (key) => storage.get(key) ?? null,
+      },
+    },
+  });
+  try {
+    assert.equal(
+      h.exports.reviewDetailsPath(true),
+      "review/details?fresh=true&ids=aaaaaaaaaaaaaaaa,bbbbbbbbbbbbbbbb",
+    );
+    requests[0].resolve({ etag: "poll-1", value: { count: 1, important: 0 } });
+    await h.settle();
+    assert.equal(requests[1].path, "review/details?ids=aaaaaaaaaaaaaaaa,bbbbbbbbbbbbbbbb");
+    assert.equal(requests[1].previous, undefined);
+    requests[1].resolve({ etag: "details-1", value: snapshot(1, ["a"]) });
+    await h.settle();
+
+    // Clearing legacy decisions switches back to plain review/details without reusing the ?ids= ETag.
+    storage.delete("agentexpense-review-v2:fictional");
+    assert.equal(h.exports.reviewDetailsPath(true), "review/details?fresh=true");
+    const refreshed = h.current.refresh();
+    requests[2].resolve(requests[2].previous);
+    await h.settle();
+    assert.equal(requests[3].path, "review/details");
+    assert.equal(requests[3].previous, undefined);
+    requests[3].resolve({ etag: "details-2", value: snapshot(1, ["a"]) });
+    await refreshed;
+    await h.settle();
   } finally {
     h.close();
   }
@@ -2599,13 +2677,23 @@ test("Working to Added shows the receipt date until the post-commit Rules list a
   const element = (type, props) => ({ type, props });
   const requests = [],
     feed = hookHarness("../app/live/rules-api.ts", {
-      "../data": { fetchGzipJson: async () => ({ rules: [] }) },
+      "../data": {},
+      "./add-patterns": { fetchAddPatterns: async () => ({ rules: [] }) },
       "../date-time": {},
       "./use-drafts": {},
       "./api": {
-        request: () => {
+        readSnapshot: (path) => {
+          assert.equal(path, "rules?compact=1");
           const reply = deferred();
-          requests.push(reply);
+          requests.push({
+            resolve: (value) =>
+              reply.resolve({
+                etag: value.fresh === false ? null : `W/"p${value.projection ?? 0}"`,
+                value,
+                ...(value.fresh === false ? { fresh: false } : {}),
+              }),
+            reject: reply.reject,
+          });
           return reply.promise;
         },
       },

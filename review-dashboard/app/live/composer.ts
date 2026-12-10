@@ -5,7 +5,7 @@ import { clientTime } from "../date-time";
 import { dashboard } from "../data";
 import { paymentAccounts } from "../../scripts/account-metadata.mjs";
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
-import { fetchGzipJson } from "../data";
+import { fetchAddPatterns } from "./add-patterns";
 import { announce } from "../ui";
 import {
   api,
@@ -204,7 +204,7 @@ export function useComposer(active: boolean) {
   useEffect(() => {
     if (!active) return;
     let alive = true;
-    void fetchGzipJson<PatternData>("add-patterns").then(
+    void fetchAddPatterns().then(
       (x) => {
         if (alive) setPatterns(x);
       },

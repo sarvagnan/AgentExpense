@@ -30,10 +30,44 @@ async function writeAtomic(destination, bytes) {
 
 const names = ["dashboard", "pending-transactions", ...(fuel ? ["fuel-log"] : []), "add-patterns"];
 
+function slimRulePayment(payment) {
+  if (!payment || typeof payment !== "object") return null;
+  return {
+    id: payment.id,
+    date: payment.date,
+    ...(payment.rule ? { rule: payment.rule } : {}),
+  };
+}
+
+function recentRulePayments(payments) {
+  if (payments.length <= 3) return payments;
+  const indexed = payments.map((payment, index) => ({ payment, index }));
+  indexed.sort(
+    (a, b) =>
+      String(a.payment?.date || "").localeCompare(String(b.payment?.date || "")) ||
+      a.index - b.index,
+  );
+  return indexed.slice(-3).map(({ payment }) => payment);
+}
+
+// Keep app/data/add-patterns.json canonical while trimming full-history rule payment arrays
+// and full last_payment entries from the wire files fetched by the browser.
+function wirePayload(name, parsed) {
+  if (name !== "add-patterns" || !parsed || !Array.isArray(parsed.rules)) return parsed;
+  return {
+    ...parsed,
+    rules: parsed.rules.map((rule) => ({
+      ...rule,
+      last_payment: slimRulePayment(rule.last_payment),
+      ...(Array.isArray(rule.payments) ? { payments: recentRulePayments(rule.payments) } : {}),
+    })),
+  };
+}
+
 const results = await Promise.all(
   names.map(async (name) => {
     const source = await readFile(dashboardDataPath("app/data", `${name}.json`), "utf8");
-    const raw = Buffer.from(JSON.stringify(JSON.parse(source)), "utf8");
+    const raw = Buffer.from(JSON.stringify(wirePayload(name, JSON.parse(source))), "utf8");
     const gzipped = gzipSync(raw, { level: 6 });
     const brotli = brotliCompressSync(raw, {
       params: {

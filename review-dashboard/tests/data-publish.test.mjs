@@ -92,3 +92,126 @@ test("Rebuilding dashboard data replaces each published file whole, even under a
     rmSync(out, { recursive: true, force: true });
   }
 });
+
+test("Compressing add-patterns slims wire rule history while leaving app/data/add-patterns.json canonical", () => {
+  const out = mkdtempSync(join(process.env.EXPENSES_TEST_TMP || "/tmp", "expense-patterns-slim-"));
+  try {
+    mkdirSync(join(out, "app/data"), { recursive: true });
+    for (const name of ["dashboard", "pending-transactions", "fuel-log"])
+      writeFileSync(join(out, "app/data", name + ".json"), JSON.stringify({ fictional: name }));
+    const canonical = {
+      patterns: { dining: { count: 2 } },
+      people: [],
+      accounts: ["Assets:Cash"],
+      payments: {},
+      merchants: {},
+      rules: [
+        {
+          id: "fixed-rule",
+          description: "Birch rent",
+          date: "2026-12-01",
+          next_due: "2026-12-01",
+          amount: "fixed",
+          postings: [{ account: "Expenses:Rent", amount: "100.00", commodity: "USD" }],
+          last_payment: {
+            id: "pay-4",
+            date: "2026-11-01",
+            description: "Birch rent",
+            postings: [{ account: "Expenses:Rent", amount: 100 }],
+            notes: ["Full entry payload"],
+            rule: { id: "fixed-rule", occurrence: "2026-11-01" },
+          },
+          payments: [
+            { id: "pay-1", date: "2026-08-01" },
+            { id: "pay-2", date: "2026-09-01" },
+            { id: "pay-3", date: "2026-10-01" },
+            {
+              id: "pay-4",
+              date: "2026-11-01",
+              rule: { id: "fixed-rule", occurrence: "2026-11-01" },
+            },
+          ],
+        },
+        {
+          id: "varying-rule",
+          description: "Hearth Energy",
+          date: "2026-12-10",
+          next_due: "2026-12-10",
+          amount: "varies",
+          bill: null,
+          postings: [{ account: "Expenses:Utilities", amount: "50.00", commodity: "USD" }],
+          last_payment: {
+            id: "var-4",
+            date: "2026-11-10",
+            description: "Hearth Energy",
+            postings: [{ account: "Expenses:Utilities", amount: 55 }],
+          },
+          // Varying rules in add-patterns.mjs are sorted newest-first.
+          payments: [
+            { id: "var-4", date: "2026-11-10" },
+            { id: "var-3", date: "2026-10-10" },
+            { id: "var-2", date: "2026-09-10" },
+            { id: "var-1", date: "2026-08-10" },
+          ],
+          varying: {
+            history: [{ id: "var-4", date: "2026-11-10", amount: "55" }],
+            min: "50",
+            max: "60",
+          },
+        },
+        {
+          id: "unpaid-rule",
+          description: "New club",
+          date: "2026-12-15",
+          last_payment: null,
+          payments: [],
+        },
+      ],
+    };
+    const canonicalPath = join(out, "app/data/add-patterns.json");
+    const canonicalText = JSON.stringify(canonical, null, 2);
+    writeFileSync(canonicalPath, canonicalText);
+    const script = fileURLToPath(
+      new URL("../scripts/compress-dashboard-data.mjs", import.meta.url),
+    );
+    const run = spawnSync(process.execPath, [script], {
+      env: { ...process.env, DASHBOARD_DATA_DIR: out },
+      encoding: "utf8",
+    });
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(
+      readFileSync(canonicalPath, "utf8"),
+      canonicalText,
+      "app/data/add-patterns.json stays canonical on disk",
+    );
+    const fromGz = JSON.parse(
+      gunzipSync(readFileSync(join(out, "public/data/add-patterns.json.gz"))).toString("utf8"),
+    );
+    const fromBr = JSON.parse(
+      brotliDecompressSync(readFileSync(join(out, "public/data/add-patterns.json.br"))).toString(
+        "utf8",
+      ),
+    );
+    assert.deepEqual(fromBr, fromGz);
+    assert.deepEqual(fromGz.rules[0].last_payment, {
+      id: "pay-4",
+      date: "2026-11-01",
+      rule: { id: "fixed-rule", occurrence: "2026-11-01" },
+    });
+    assert.deepEqual(
+      fromGz.rules[0].payments.map((p) => p.id),
+      ["pay-2", "pay-3", "pay-4"],
+    );
+    assert.deepEqual(fromGz.rules[1].last_payment, { id: "var-4", date: "2026-11-10" });
+    assert.deepEqual(
+      fromGz.rules[1].payments.map((p) => p.id),
+      ["var-2", "var-3", "var-4"],
+      "Descending varying payments keep the 3 most recent entries",
+    );
+    assert.deepEqual(fromGz.rules[1].varying, canonical.rules[1].varying);
+    assert.equal(fromGz.rules[2].last_payment, null);
+    assert.deepEqual(fromGz.rules[2].payments, []);
+  } finally {
+    rmSync(out, { recursive: true, force: true });
+  }
+});

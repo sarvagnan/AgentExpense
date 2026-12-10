@@ -44,7 +44,7 @@ export async function openLiveRules({ page, base, expect }) {
     unavailable = (route) =>
       route.fulfill({ status: 200, contentType: "application/json", body: '{"ok":false}' });
   const track = (request) => {
-    if (request.url() === base + "api/rules") requested = true;
+    if (request.url() === base + "api/rules?compact=1") requested = true;
   };
   await page.route(pattern, deferred);
   page.on("request", track);

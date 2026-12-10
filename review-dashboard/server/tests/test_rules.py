@@ -2454,3 +2454,141 @@ class RuleTests(Fixture):
         self.assertEqual(
             load(self.ledger)[self.ledger / "data/forecast.json"][0]["notes"], notes
         )
+
+    def test_rules_compact_mode_slims_payload_and_supports_etag(self):
+        fixed = payment_rule(day="2026-11-15")
+        varying = store_rule(
+            "f000000000000002",
+            "2026-11-20",
+            "Willow power",
+            [posting("Expenses:Utilities", "80.00"), posting("Assets:Cash", "-80.00")],
+            amount="varies",
+            lifecycle="active",
+            origin={
+                "kind": "owner",
+                "words": None,
+                "entry-ids": [],
+                "came-back": False,
+            },
+        )
+        declarations = read_json(self.ledger / "data/accounts.json")
+        declarations["accounts"]["Expenses:Utilities"] = {"category": None}
+        dump(self.ledger / "data/accounts.json", declarations)
+        months = ("2026-06", "2026-07", "2026-08", "2026-09", "2026-10")
+        actual = []
+        for idx, month in enumerate(months, 1):
+            actual.append(
+                as_entry(
+                    fixed,
+                    id=f"a00000000000000{idx}",
+                    date=f"{month}-15",
+                    rule=dict(id=fixed["id"], occurrence=f"{month}-15"),
+                )
+            )
+            amount = f"{70 + idx * 5}.00"
+            actual.append(
+                store_entry(
+                    f"b00000000000000{idx}",
+                    f"{month}-20",
+                    varying["description"],
+                    [
+                        posting("Expenses:Utilities", amount),
+                        posting("Assets:Cash", "-" + amount),
+                    ],
+                    rule=dict(id=varying["id"], occurrence=f"{month}-20"),
+                )
+            )
+        dump(self.ledger / "data/forecast.json", [fixed, varying])
+        dump(self.ledger / "data/expenses/2026.json", actual)
+        append(
+            self.ledger,
+            event(
+                "rule",
+                rule_action="made",
+                rule_id=fixed["id"],
+                request_id=secrets.token_hex(16),
+                request_hash="a" * 64,
+                rule_changes=[],
+            ),
+        )
+        self.checkpoint("Seed fixed and varying rules with 5 payments each")
+        with (
+            patch("rules_service.snapshot", wraps=snapshot) as build,
+            self.client(worker=False) as client,
+        ):
+            compact_resp = client.get("/api/rules?compact=1")
+            self.assertEqual(compact_resp.status_code, 200)
+            full_resp = client.get("/api/rules")
+            self.assertEqual(full_resp.status_code, 200)
+            # Both full and compact share one rules projection.
+            self.assertEqual(build.call_count, 1)
+
+            compact = compact_resp.json()
+            full = full_resp.json()
+            self.assertNotIn("history", compact)
+            self.assertTrue(full["history"])
+            self.assertNotEqual(compact_resp.headers["etag"], full_resp.headers["etag"])
+            self.assertEqual(compact["defaultCurrency"], full["defaultCurrency"])
+            self.assertEqual(compact["stamp"], full["stamp"])
+            self.assertEqual(compact["projection"], full["projection"])
+
+            by_id = {r["id"]: r for r in compact["rules"]}
+            full_by_id = {r["id"]: r for r in full["rules"]}
+
+            # Fixed rule keeps the 3 most recent payments in chronological order.
+            c_fixed = by_id[fixed["id"]]
+            self.assertEqual(len(full_by_id[fixed["id"]]["payments"]), 5)
+            self.assertEqual(
+                [p["date"] for p in c_fixed["payments"]],
+                ["2026-08-15", "2026-09-15", "2026-10-15"],
+            )
+            self.assertEqual(
+                c_fixed["last_payment"],
+                dict(
+                    id="a000000000000005",
+                    date="2026-10-15",
+                    rule=dict(id=fixed["id"], occurrence="2026-10-15"),
+                ),
+            )
+            self.assertIn("postings", full_by_id[fixed["id"]]["last_payment"])
+
+            # Varying rule keeps the 3 most recent payments (newest-first) and preserves varying details.
+            c_varying = by_id[varying["id"]]
+            self.assertEqual(len(full_by_id[varying["id"]]["payments"]), 5)
+            self.assertEqual(
+                [p["date"] for p in c_varying["payments"]],
+                ["2026-10-20", "2026-09-20", "2026-08-20"],
+            )
+            self.assertEqual(
+                c_varying["last_payment"],
+                dict(
+                    id="b000000000000005",
+                    date="2026-10-20",
+                    rule=dict(id=varying["id"], occurrence="2026-10-20"),
+                ),
+            )
+            self.assertEqual(c_varying["varying"], full_by_id[varying["id"]]["varying"])
+            for field in (
+                "description",
+                "date",
+                "next_due",
+                "rule_status",
+                "version",
+                "postings",
+                "schedule",
+                "lifecycle",
+                "review",
+                "review_state",
+                "bill",
+                "amount",
+            ):
+                self.assertEqual(c_varying[field], full_by_id[varying["id"]][field])
+
+            # Conditional GET returns 304 Not Modified on matching ETag.
+            unchanged = client.get(
+                "/api/rules?compact=1",
+                headers={"If-None-Match": compact_resp.headers["etag"]},
+            )
+            self.assertEqual((unchanged.status_code, unchanged.content), (304, b""))
+            self.assertEqual(unchanged.headers["etag"], compact_resp.headers["etag"])
+            self.assertEqual(build.call_count, 1)

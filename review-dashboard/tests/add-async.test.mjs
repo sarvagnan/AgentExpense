@@ -49,7 +49,9 @@ function composerFixture(overrides = {}) {
     "../date-time": { clientTime: () => ({}) },
     "../data": {
       dashboard: { meta: { ledger: { modules: {} }, accounts: {} } },
-      fetchGzipJson: async () => ({ patterns: {}, people: [], accounts: [] }),
+    },
+    "./add-patterns": {
+      fetchAddPatterns: async () => ({ patterns: {}, people: [], accounts: [] }),
     },
     "../../scripts/account-metadata.mjs": { paymentAccounts: () => ({}) },
     "../ui": { announce() {} },
@@ -400,13 +402,25 @@ test("Interpretation waits 250ms and ignores held stale words, receipt, password
 test("Live rule refresh waits 30s and rejects an older held snapshot after a newer refresh", async () => {
   const requests = [],
     h = hookHarness("../app/live/rules-api.ts", {
-      "../data": { dashboard: {}, fetchGzipJson: async () => ({ rules: [] }) },
+      "../data": { dashboard: {} },
+      "./add-patterns": { fetchAddPatterns: async () => ({ rules: [] }) },
       "../date-time": {},
       "./use-drafts": {},
       "./api": {
-        request: () => {
+        readSnapshot: (path, previous) => {
+          assert.equal(path, "rules?compact=1");
           const hold = deferred();
-          requests.push(hold);
+          requests.push({
+            previous,
+            resolve: (value) =>
+              hold.resolve({
+                etag: value.projection ? `W/"p${value.projection}"` : null,
+                value,
+                ...(value.fresh === false ? { fresh: false } : {}),
+              }),
+            resolveRaw: hold.resolve,
+            reject: hold.reject,
+          });
           return hold.promise;
         },
       },
@@ -455,15 +469,27 @@ test("Successful rule operation publishes the saved rule before a later held rea
       projection: description === "Hawthorn dues" ? 1 : 2,
     });
   const h = hookHarness("../app/live/rules-api.ts", {
-    "../data": { reloadData: async () => {}, fetchGzipJson: async () => ({ rules: [] }) },
+    "../data": { reloadData: async () => {} },
+    "./add-patterns": { fetchAddPatterns: async () => ({ rules: [] }) },
     "../date-time": { clientTime: () => ({}) },
     "./use-drafts": { draftsChanged() {} },
     "./api": {
-      request(path) {
-        if (path !== "rules") return post.promise;
+      readSnapshot(path) {
+        assert.equal(path, "rules?compact=1");
         const hold = deferred();
-        reads.push(hold);
+        reads.push({
+          resolve: (value) =>
+            hold.resolve({
+              etag: value.projection ? `W/"p${value.projection}"` : null,
+              value,
+              ...(value.fresh === false ? { fresh: false } : {}),
+            }),
+          reject: hold.reject,
+        });
         return hold.promise;
+      },
+      request() {
+        return post.promise;
       },
     },
   });
@@ -513,13 +539,22 @@ test("Successful rule operation publishes the saved rule before a later held rea
 test("A save releases the editor and shows a refresh error after bounded stale retries", async () => {
   let reads = 0;
   const h = hookHarness("../app/live/rules-api.ts", {
-    "../data": { reloadData: async () => {}, fetchGzipJson: async () => ({ rules: [] }) },
+    "../data": { reloadData: async () => {} },
+    "./add-patterns": { fetchAddPatterns: async () => ({ rules: [] }) },
     "../date-time": { clientTime: () => ({}) },
     "./use-drafts": { draftsChanged() {} },
     "./api": {
-      async request(path) {
-        if (path !== "rules") return {};
-        return { rules: [], fresh: ++reads > 1 ? false : undefined };
+      async readSnapshot(path) {
+        assert.equal(path, "rules?compact=1");
+        const fresh = ++reads > 1 ? false : undefined;
+        return {
+          etag: fresh === false ? null : 'W/"1"',
+          value: { rules: [], fresh },
+          ...(fresh === false ? { fresh: false } : {}),
+        };
+      },
+      async request() {
+        return {};
       },
     },
   });
@@ -648,9 +683,8 @@ test("History suggestions arriving after navigation cannot replace the current A
   const requests = [],
     f = composerFixture({
       dependencies: {
-        "../data": {
-          dashboard: { meta: { ledger: { modules: {} }, accounts: {} } },
-          fetchGzipJson: () => {
+        "./add-patterns": {
+          fetchAddPatterns: () => {
             const hold = deferred();
             requests.push(hold);
             return hold.promise;
@@ -1157,6 +1191,7 @@ test("Just added rule actions keep operation identity while held and reject dupl
   const requests = [],
     h = hookHarness("../app/live/rules-api.ts", {
       "../data": { reloadData: async () => {} },
+      "./add-patterns": { fetchAddPatterns: async () => ({ rules: [] }) },
       "../date-time": { clientTime: () => ({}) },
       "./use-drafts": { draftsChanged() {} },
       "./api": {
@@ -1800,3 +1835,118 @@ for (const completion of ["before", "after"])
       h.close();
     }
   });
+
+test("useRules requests compact rules with If-None-Match and reuses cached data on 304", async () => {
+  const calls = [];
+  const api = hookHarness(
+    "../app/live/api.ts",
+    { "../date-time": { clientTime: () => ({}) } },
+    {
+      Error,
+      fetch: async (url, init) => {
+        calls.push({ url, ifNoneMatch: init.headers?.["If-None-Match"] });
+        if (calls.length === 1)
+          return Response.json(
+            { rules: [{ id: "rent", description: "Birch rent" }], suggestions: [], projection: 1 },
+            { headers: { ETag: 'W/"rules-1"' } },
+          );
+        if (calls.length === 2) return new Response(null, { status: 304 });
+        if (calls.length === 3)
+          return Response.json({
+            rules: [{ id: "rent", description: "Birch rent" }],
+            suggestions: [],
+            projection: 1,
+            fresh: false,
+          });
+        return new Response(null, { status: 304 });
+      },
+    },
+  );
+  const h = hookHarness("../app/live/rules-api.ts", {
+    "../data": { reloadData: async () => {} },
+    "./add-patterns": { fetchAddPatterns: async () => ({ rules: [] }) },
+    "../date-time": { clientTime: () => ({}) },
+    "./use-drafts": { draftsChanged() {} },
+    "./api": api.exports,
+  });
+  try {
+    h.render((m) => m.useRules(true));
+    await h.settle();
+    const initial = h.current.data;
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, "/expenses/api/rules?compact=1");
+    assert.equal(calls[0].ifNoneMatch, undefined);
+    assert.equal(initial.rules[0].id, "rent");
+
+    await h.advance(30000);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].url, "/expenses/api/rules?compact=1");
+    assert.equal(calls[1].ifNoneMatch, 'W/"rules-1"');
+    assert.equal(h.current.data, initial, "304 reuses the parsed RuleData object");
+
+    const retryRefresh = h.current.refresh();
+    await h.settle();
+    assert.equal(calls.length, 3);
+    assert.equal(calls[2].ifNoneMatch, 'W/"rules-1"');
+    assert.equal(h.current.data.fresh, false);
+    await h.advance(400);
+    await retryRefresh;
+    assert.equal(calls.length, 4);
+    assert.equal(
+      calls[3].ifNoneMatch,
+      'W/"rules-1"',
+      "A stale reply keeps the last fresh ETag for the retry",
+    );
+    assert.equal(h.current.data, initial);
+  } finally {
+    h.close();
+    api.close();
+  }
+});
+
+test("fetchAddPatterns deduplicates per data generation, invalidates on publish and retries errors", async () => {
+  let version = 1;
+  const listeners = new Set();
+  const pending = [];
+  const h = hookHarness("../app/live/add-patterns.ts", {
+    "../data": {
+      dataVersion: () => version,
+      subscribeData: (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      fetchGzipJson: (name) => {
+        assert.equal(name, "add-patterns");
+        const hold = deferred();
+        pending.push(hold);
+        return hold.promise;
+      },
+    },
+  });
+  try {
+    const first = h.exports.fetchAddPatterns();
+    const second = h.exports.fetchAddPatterns();
+    assert.equal(pending.length, 1, "Concurrent calls share one in-flight fetch");
+    const gen1 = { patterns: {}, people: [], accounts: [], rules: [{ id: "v1" }] };
+    pending[0].resolve(gen1);
+    assert.equal(await first, gen1);
+    assert.equal(await second, gen1);
+    assert.equal(await h.exports.fetchAddPatterns(), gen1, "Repeated calls reuse cached snapshot");
+    assert.equal(pending.length, 1);
+
+    version = 2;
+    for (const listener of listeners) listener();
+    const failing = h.exports.fetchAddPatterns();
+    assert.equal(pending.length, 2, "Publishing a new generation invalidates the cache");
+    pending[1].reject(new Error("Temporary network error"));
+    await assert.rejects(failing, /Temporary network error/);
+
+    const retried = h.exports.fetchAddPatterns();
+    assert.equal(pending.length, 3, "Failed fetches are not pinned in cache");
+    const gen2 = { patterns: {}, people: [], accounts: [], rules: [{ id: "v2" }] };
+    pending[2].resolve(gen2);
+    assert.equal(await retried, gen2);
+  } finally {
+    h.close();
+  }
+});

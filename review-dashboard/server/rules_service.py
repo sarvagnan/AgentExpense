@@ -1176,6 +1176,45 @@ def _snapshot(root, day, documents, lines):
     )
 
 
+COMPACT_PAYMENTS_LIMIT = 3
+
+
+def compact_rule(rule):
+    compact = dict(rule)
+    last = compact.get("last_payment")
+    if isinstance(last, dict):
+        compact["last_payment"] = dict(
+            id=last["id"],
+            date=last["date"],
+            **({"rule": last["rule"]} if last.get("rule") else {}),
+        )
+    payments = compact.get("payments")
+    if isinstance(payments, list) and len(payments) > COMPACT_PAYMENTS_LIMIT:
+        if compact.get("amount") == "varies":
+            compact["payments"] = payments[:COMPACT_PAYMENTS_LIMIT]
+        else:
+            newest = {
+                idx
+                for idx, _ in sorted(
+                    enumerate(payments),
+                    key=lambda pair: (pair[1]["date"], pair[0]),
+                    reverse=True,
+                )[:COMPACT_PAYMENTS_LIMIT]
+            }
+            compact["payments"] = [
+                payment for idx, payment in enumerate(payments) if idx in newest
+            ]
+    return compact
+
+
+def compact_snapshot(state):
+    return {
+        key: ([compact_rule(rule) for rule in value] if key == "rules" else value)
+        for key, value in state.items()
+        if key != "history"
+    }
+
+
 def read_match_inputs(root, *, raw=(None, None, None)):
     from store_models import Accounts, Forecast
 

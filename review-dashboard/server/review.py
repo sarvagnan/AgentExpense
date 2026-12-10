@@ -36,6 +36,25 @@ PLACEHOLDER_CATEGORIES = {
     "unknown",
     "suspense",
 }
+ENTRY_ID_RE = re.compile(r"^([0-9a-f]{16})(?:-[A-Z]{3})?$")
+MAX_EXTRA_IDS = 500
+
+
+def parse_extra_ids(raw):
+    if not raw:
+        return ()
+    seen = set()
+    for part in str(raw).split(","):
+        token = part.strip()
+        if not token:
+            continue
+        match = ENTRY_ID_RE.match(token)
+        if not match:
+            continue
+        seen.add(match.group(1))
+        if len(seen) >= MAX_EXTRA_IDS:
+            break
+    return tuple(sorted(seen))
 
 
 def digest(value):
@@ -274,7 +293,7 @@ def statement_members(documents, root):
     }
 
 
-def timed_snapshot(root, at, *, base=None, documents=None, lines=None):
+def timed_snapshot(root, at, *, base=None, documents=None, lines=None, extra_ids=None):
     lines = records(root) if lines is None else lines
     times = (
         datetime.fromisoformat(line["time"])
@@ -290,13 +309,30 @@ def timed_snapshot(root, at, *, base=None, documents=None, lines=None):
     start = max((change for change in changes if change <= at), default=None)
     end = min((change for change in changes if change > at), default=None)
     return (
-        snapshot(root, clock=lambda: at, documents=documents, lines=lines, base=base),
+        snapshot(
+            root,
+            clock=lambda: at,
+            documents=documents,
+            lines=lines,
+            base=base,
+            full_entries=False,
+            extra_ids=extra_ids,
+        ),
         start,
         end,
     )
 
 
-def snapshot(root, *, clock=None, documents=None, lines=None, base=None):
+def snapshot(
+    root,
+    *,
+    clock=None,
+    documents=None,
+    lines=None,
+    base=None,
+    full_entries=True,
+    extra_ids=None,
+):
     documents = load(root) if documents is None else documents
     actual = entries(documents)
     lines = records(root) if lines is None else lines
@@ -308,10 +344,21 @@ def snapshot(root, *, clock=None, documents=None, lines=None, base=None):
         for change in line["changes"]
     }
     accounts = documents[root / "data/accounts.json"]["accounts"]
-    public = {e["id"]: summary(e, accounts, touched) for e in actual}
+    by_id = {e["id"]: e for e in actual}
     bank_members = statement_members(documents, root)
-    for identity in bank_members:
-        public[identity]["statement"] = True
+    public = {}
+
+    def entry_summary(identity):
+        if identity not in public:
+            item = summary(by_id[identity], accounts, touched)
+            if identity in bank_members:
+                item["statement"] = True
+            public[identity] = item
+        return public[identity]
+
+    if full_entries:
+        for identity in by_id:
+            entry_summary(identity)
     at = clock() if clock else datetime.now(timezone.utc)
     cutoff = at - DOUBT_WINDOW
     reviewed = {
@@ -333,7 +380,7 @@ def snapshot(root, *, clock=None, documents=None, lines=None, base=None):
         if line["id"] not in accepted_audits
         and line["kind"] == "draft"
         and line.get("outcome") == "added"
-        and line.get("entry_id") in public
+        and line.get("entry_id") in by_id
         and line.get("doubts")
         and cutoff <= datetime.fromisoformat(line["time"]) <= at
         and line["entry_id"] not in reviewed
@@ -350,7 +397,7 @@ def snapshot(root, *, clock=None, documents=None, lines=None, base=None):
     )
     for entry in actual:
         for link in entry.get("possible-duplicate-of", []):
-            other = public[link["id"]]
+            other = entry_summary(link["id"])
             items.append(
                 dict(
                     id="pair:" + entry["id"] + ":" + other["id"],
@@ -360,12 +407,12 @@ def snapshot(root, *, clock=None, documents=None, lines=None, base=None):
                     machineReason=link["reason"],
                     kept_id=merge_order(
                         entry,
-                        next(e for e in actual if e["id"] == other["id"]),
+                        by_id[other["id"]],
                         lines,
                         root,
                         documents=documents,
                     )[0]["id"],
-                    entries=[public[entry["id"]], other],
+                    entries=[entry_summary(entry["id"]), other],
                 )
             )
             paired.update((entry["id"], other["id"]))
@@ -373,11 +420,12 @@ def snapshot(root, *, clock=None, documents=None, lines=None, base=None):
         identity = entry["id"]
         if identity in paired or (
             entry["status"] == "pending"
-            and kept_pending.get(identity) == public[identity]["version"]
+            and identity in kept_pending
+            and kept_pending[identity] == entry_summary(identity)["version"]
         ):
             continue
         pending = (
-            pending_details(entry, public[identity], accounts)
+            pending_details(entry, entry_summary(identity), accounts)
             if entry["status"] == "pending"
             else {}
         )
@@ -390,7 +438,7 @@ def snapshot(root, *, clock=None, documents=None, lines=None, base=None):
                     reason="Added this week — the agent wasn’t sure",
                     doubts=doubts[identity]["doubts"],
                     added_at=doubts[identity]["time"],
-                    entries=[public[identity]],
+                    entries=[entry_summary(identity)],
                     **pending,
                 )
             )
@@ -401,7 +449,7 @@ def snapshot(root, *, clock=None, documents=None, lines=None, base=None):
                     kind="pending",
                     important=False,
                     reason=pending["pendingReason"],
-                    entries=[public[identity]],
+                    entries=[entry_summary(identity)],
                     **pending,
                 )
             )
@@ -419,7 +467,8 @@ def snapshot(root, *, clock=None, documents=None, lines=None, base=None):
                         row_serial=row["serial"],
                         row=row,
                         entries=[
-                            public[identity] for identity in row["review-candidates"]
+                            entry_summary(identity)
+                            for identity in row["review-candidates"]
                         ],
                     )
                 )
@@ -427,36 +476,64 @@ def snapshot(root, *, clock=None, documents=None, lines=None, base=None):
     history = [
         {**line, "canUndo": False} for line in lines if line["kind"] == "review-action"
     ]
-    export_entries = deepcopy(public)
-    originals = {}
-    for line in history:
-        for change in line["changes"]:
-            if change.get("original") and change["entry_id"] not in originals:
-                originals[change["entry_id"]] = change["original"]
-    export_entries.update(
-        {
-            identity: original
-            for identity, original in originals.items()
-            if identity in public
-        }
-    )
     weekly_history = []
     if base:
         from review_decisions import display_event, source_title
 
-        by_id = {line["id"]: line for line in lines}
+        by_line_id = {line["id"]: line for line in lines}
         for line in reversed(lines):
             if line.get("review_issue_id") and line["kind"] in (
                 "review-resolution",
                 "correction",
                 "rule",
             ):
-                issue = by_id.get(line["review_issue_id"], {})
+                issue = by_line_id.get(line["review_issue_id"], {})
                 history_item = display_event(line, base)
                 history_item["title"] = history_item["title"] or source_title(
-                    by_id.get(issue.get("line_id"), {})
+                    by_line_id.get(issue.get("line_id"), {})
                 )
                 weekly_history.append(history_item)
+    if full_entries:
+        scoped_entries = public
+    else:
+        referenced = set()
+        for item in items:
+            for entry_item in item.get("entries", ()):
+                referenced.add(entry_item["id"])
+        for key in decisions:
+            referenced.add(key)
+            if match := ENTRY_ID_RE.match(key):
+                referenced.add(match.group(1))
+        for line in lines:
+            if line["kind"] != "review-action":
+                continue
+            for change in line["changes"]:
+                for field in ("entry_id", "kept_id", "removed_id", "other_id"):
+                    if value := change.get(field):
+                        referenced.add(value)
+        for item in weekly_history:
+            if value := item.get("entry_id"):
+                referenced.add(value)
+        if extra_ids:
+            for value in extra_ids:
+                if match := ENTRY_ID_RE.match(str(value)):
+                    referenced.add(match.group(1))
+        scoped_entries = {
+            identity: entry_summary(identity)
+            for identity in by_id
+            if identity in referenced
+        }
+    originals = {}
+    for line in history:
+        for change in line["changes"]:
+            if change.get("original") and change["entry_id"] not in originals:
+                originals[change["entry_id"]] = change["original"]
+    export_entries = {
+        identity: deepcopy(originals[identity])
+        if identity in originals
+        else deepcopy(entry_value)
+        for identity, entry_value in scoped_entries.items()
+    }
     return dict(
         weekly_history=weekly_history,
         export_entries=export_entries,
@@ -464,7 +541,7 @@ def snapshot(root, *, clock=None, documents=None, lines=None, base=None):
         important=sum(i["important"] for i in items),
         items=items,
         decisions=decisions,
-        entries=public,
+        entries=scoped_entries,
         accounts=list(accounts),
         history=list(reversed(history)),
     )

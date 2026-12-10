@@ -669,7 +669,7 @@ def create_app(
     answers_lock = Lock()
     captures = count(time.time_ns() // 1000)
 
-    @lru_cache(maxsize=4)
+    @lru_cache(maxsize=16)
     def encode_snapshot(body, stale):
         if stale:
             body = body[:-1] + (b"," if body != b"{}" else b"") + b'"fresh":false}'
@@ -1080,8 +1080,13 @@ def create_app(
             if FORMAT2_GET.fullmatch(endpoint) and (
                 endpoint != "/api/drafts" or review
             ):
-                summary = params.get("summary", "").lower() in TRUE_QUERY
-                request.state.snapshot_key = endpoint, summary
+                from review import parse_extra_ids
+
+                if endpoint != "/api/review/details" or not parse_extra_ids(
+                    params.get("ids")
+                ):
+                    summary = params.get("summary", "").lower() in TRUE_QUERY
+                    request.state.snapshot_key = endpoint, summary
         match_route = request.method == "GET" and endpoint == "/api/rules/match"
         rules_route = request.method == "GET" and endpoint == "/api/rules"
         at = rules_clock() if rules_route else None
@@ -1337,7 +1342,7 @@ def create_app(
         return [public(d, receipt_lines=receipt_lines) for d in values]
 
     def build_rules(at):
-        from rules_service import snapshot
+        from rules_service import compact_snapshot, snapshot
         from store import file_signature, ledger_models, validate
 
         root = settings.ledger
@@ -1370,22 +1375,25 @@ def create_app(
                 }
                 validate(documents, root, manifest=manifest, models=models)
                 lines = records(root, captured=lines)
-            return JSONResponse(
-                dict(
-                    snapshot(settings, clock=lambda: at, inputs=(documents, lines)),
-                    stamp=stamp,
-                    projection=next(captures),
-                    defaultCurrency=manifest["defaultCurrency"],
-                )
-            ).body
+            payload = dict(
+                snapshot(settings, clock=lambda: at, inputs=(documents, lines)),
+                stamp=stamp,
+                projection=next(captures),
+                defaultCurrency=manifest["defaultCurrency"],
+            )
+            return (
+                JSONResponse(payload).body,
+                JSONResponse(compact_snapshot(payload)).body,
+            )
 
         return rules_cache.snapshot(project, key=at.date().isoformat(), pin=pin)
 
     @app.get("/api/rules")
-    async def list_rules(request: Request):
+    async def list_rules(request: Request, compact: bool = False):
         if (reply := getattr(request.state, "rules_reply", None)) is not None:
-            return snapshot_response(request, reply[0], stale=reply[1])
-        day, captured, body = await run_in_threadpool(
+            bodies, stale = reply
+            return snapshot_response(request, bodies[1 if compact else 0], stale=stale)
+        day, captured, bodies = await run_in_threadpool(
             build_rules, request.state.rules_at
         )
         try:
@@ -1395,7 +1403,7 @@ def create_app(
             )
         except (ValueError, OSError):
             stale = True
-        return snapshot_response(request, body, stale=stale)
+        return snapshot_response(request, bodies[1 if compact else 0], stale=stale)
 
     def build_typing(*, blocking):
         from recurring import match_index
@@ -1957,7 +1965,7 @@ def create_app(
         worker.wake.set()
         return dict(sessions=queued)
 
-    def review_snapshot(request, fields=None):
+    def review_snapshot(request, fields=None, extra_ids=()):
         from review import timed_snapshot
 
         at = review_clock() if review_clock else datetime.now(timezone.utc)
@@ -1998,6 +2006,19 @@ def create_app(
                 return conditional_json(
                     request, {field: result[field] for field in fields}
                 )
+            if extra_ids and any(
+                identity not in result["entries"] for identity in extra_ids
+            ):
+                _, documents, rows, *_ = committed_inputs(settings.ledger, audit=True)
+                scoped, _, _ = timed_snapshot(
+                    settings.ledger,
+                    at,
+                    base=settings.base_path,
+                    documents=documents,
+                    lines=rows,
+                    extra_ids=extra_ids,
+                )
+                return conditional_json(request, scoped)
             raw, encoded, tag = details()
             headers = {}
             if encoded:
@@ -2013,6 +2034,18 @@ def create_app(
             )
 
         root = settings.ledger
+        if extra_ids:
+            with ledger_read(root):
+                documents, lines = load(root), records(root)
+            scoped, _, _ = timed_snapshot(
+                root,
+                at,
+                base=settings.base_path,
+                documents=documents,
+                lines=lines,
+                extra_ids=extra_ids,
+            )
+            return conditional_json(request, scoped)
         with capture_snapshot(
             request, allow_stale=not request.query_params.get("fresh")
         ) as (lease, previous):
@@ -2047,8 +2080,10 @@ def create_app(
         return review_snapshot(request, fields)
 
     @app.get("/api/review/details")
-    def review_details(request: Request):
-        return review_snapshot(request)
+    def review_details(request: Request, ids: str | None = None):
+        from review import parse_extra_ids
+
+        return review_snapshot(request, extra_ids=parse_extra_ids(ids))
 
     @app.get("/api/review/weekly")
     def weekly_status(

@@ -160,11 +160,25 @@ test("A stale rule version shows the server's refusal on that rule's row", async
     posts = [],
     queue = hookHarness("../app/live/direct-writes.ts", {}, { Error }),
     api = hookHarness("../app/live/rules-api.ts", {
-      "../data": { reloadData: async () => {}, fetchGzipJson: async () => ({ rules: [] }) },
+      "../data": { reloadData: async () => {} },
+      "./add-patterns": { fetchAddPatterns: async () => ({ rules: [] }) },
       "../date-time": { clientTime: () => ({}) },
       "./use-drafts": { draftsChanged() {} },
       "./pending-actions": { useWriteOwner: (key) => ({ id: "owner", key }) },
       "./api": {
+        readSnapshot(path) {
+          assert.equal(path, "rules?compact=1");
+          const hold = deferred();
+          reads.push({
+            resolve: (value) =>
+              hold.resolve({
+                etag: value.projection ? `W/"p${value.projection}"` : null,
+                value,
+              }),
+            reject: hold.reject,
+          });
+          return hold.promise;
+        },
         request(path, options) {
           if (options.method === "POST")
             return queue.exports.enqueueWrite(path, options, async () => {

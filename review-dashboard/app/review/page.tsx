@@ -11,6 +11,7 @@ import { formatTimestamp } from "../date-time";
 import {
   postReview,
   requestId,
+  reviewDetailsPath,
   type Decision,
   type NoteEdit,
   type Entry,
@@ -371,7 +372,7 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
   };
   const exportWork = async () =>
     saveFile({
-      ...exportPayload(await request<Snapshot>("review/details?fresh=true").catch(() => data)),
+      ...exportPayload(await request<Snapshot>(reviewDetailsPath(true)).catch(() => data)),
       exportedAt: new Date().toISOString(),
       sourceLedger: "data/expenses/*.json",
       recovery: { request: outbox },

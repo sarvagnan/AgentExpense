@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReviewEvent } from "./weekly-api";
 import { readSnapshot, request, type ApiError, type SnapshotRead } from "../live/api";
 import { dashboard, subscribeData } from "../data";
+import { reviewKeys } from "../../scripts/account-metadata.mjs";
 export type NoteEdit = { index: number; before: string; after: string };
 export type Decision = {
   status: "resolved" | "followup" | "unreviewed";
@@ -90,6 +91,32 @@ export type Preview = {
   token: string;
 };
 type Counts = Pick<Snapshot, "count" | "important">;
+export function legacyDecisionIds(): string[] {
+  if (typeof localStorage === "undefined" || !dashboard?.meta?.ledger) return [];
+  try {
+    const raw = localStorage.getItem(reviewKeys(dashboard.meta.ledger).decisions);
+    if (!raw) return [];
+    const stored = JSON.parse(raw);
+    if (!stored || typeof stored !== "object" || Array.isArray(stored)) return [];
+    const ids = new Set<string>();
+    for (const id of Object.keys(stored)) {
+      const base = id.match(/^([0-9a-f]{16})-[A-Z]{3}$/)?.[1] || id;
+      if (base) ids.add(base);
+    }
+    return [...ids].sort();
+  } catch {
+    return [];
+  }
+}
+
+export function reviewDetailsPath(fresh = false): string {
+  const parts: string[] = [];
+  if (fresh) parts.push("fresh=true");
+  const ids = legacyDecisionIds();
+  if (ids.length) parts.push("ids=" + ids.map(encodeURIComponent).join(","));
+  return parts.length ? `review/details?${parts.join("&")}` : "review/details";
+}
+
 export type ReviewedVersion = { version: string; ticket: number };
 export function useReview(detailed: boolean, ready = true) {
   const [projection, setProjection] = useState<{ data: Snapshot; ticket: number } | null>(null),
@@ -99,7 +126,8 @@ export function useReview(detailed: boolean, ready = true) {
   // Overlapping polls and post-action reads publish in ticket order.
   const issued = useRef(0),
     shown = useRef(0),
-    latest = useRef<SnapshotRead<Snapshot> | undefined>(undefined);
+    latest = useRef<SnapshotRead<Snapshot> | undefined>(undefined),
+    latestPath = useRef("");
   // Save receipts outlive the Entries view, which unmounts when another Review section opens.
   const [receipts] = useState(() => {
     let saved: Record<string, ReviewedVersion> = {};
@@ -122,9 +150,16 @@ export function useReview(detailed: boolean, ready = true) {
       }
       // Read the complete Review state only after a changed poll. Both reads
       // have to succeed before we remember the poll tag, so a failure can retry.
+      const detailsPath = detailed ? reviewDetailsPath() : "";
+      const detailsChanged = detailed && latestPath.current !== detailsPath;
       const details =
-        detailed && next !== poll.current?.result
-          ? await readSnapshot<Snapshot>("review/details", latest.current, signal, 120000)
+        detailed && (next !== poll.current?.result || detailsChanged)
+          ? await readSnapshot<Snapshot>(
+              detailsPath,
+              detailsChanged ? undefined : latest.current,
+              signal,
+              120000,
+            )
           : latest.current;
       if (signal.aborted || ticket < shown.current) return latest.current?.value ?? null;
       if (details?.fresh === false) {
@@ -133,6 +168,7 @@ export function useReview(detailed: boolean, ready = true) {
       }
       shown.current = ticket;
       poll.current = { path, result: next };
+      if (detailed) latestPath.current = detailsPath;
       latest.current = details;
       const { count, important } = detailed && details ? details.value : next.value;
       setCounts((old) =>
