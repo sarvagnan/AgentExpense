@@ -238,32 +238,32 @@ export async function initialAssets({ page, base, expect, record }) {
   const fresh = await page.context().newPage(),
     assets = new Set();
   const entry = await holdShared(fresh, "**/assets/index-*.js");
-  const dashboard = await holdShared(fresh, "**/assets/dashboard-*.js");
+  const review = await holdShared(fresh, "**/assets/page-*.js");
   fresh.on("request", (request) => {
-    const match = request.url().match(/\/assets\/dashboard-[^/]+\.(js|css)$/);
+    const match = request.url().match(/\/assets\/page-[^/]+\.(js|css)$/);
     if (match) assets.add(match[1]);
   });
   try {
     await fresh.goto(base + "review/", { waitUntil: "commit" });
     await entry.ready;
-    await expect.poll(() => [...assets].sort(), { timeout: 1000 }).toEqual(["css", "js"]);
     await entry.release();
-    await dashboard.ready;
-    await expect(fresh.locator("main.loading-state")).toContainText("Loading ledger data…");
-    await dashboard.release();
+    await review.ready;
+    await expect.poll(() => [...assets].sort(), { timeout: 1000 }).toEqual(["css", "js"]);
+    await expect(fresh.locator(".loading-state")).toContainText("Loading");
+    await review.release();
     await expect(fresh.getByRole("heading", { name: "Review", level: 1 })).toBeVisible();
   } finally {
     await entry.release();
-    await dashboard.release();
+    await review.release();
     await fresh.close();
   }
-  record("initial load: Dashboard assets start in parallel and the entry paints a loader");
+  record("initial load: lazy Review assets load on demand while the shell paints a loader");
 }
 
 export async function initialAssetRetry({ page, base, expect, record }) {
   for (const suffix of ["js", "css"]) {
     const broken = await page.context().newPage();
-    const pattern = "**/assets/dashboard-*." + suffix;
+    const pattern = "**/assets/page-*." + suffix;
     let refetch;
     await broken.route(pattern, (route) => route.abort());
     try {
@@ -289,7 +289,7 @@ export async function initialAssetRetry({ page, base, expect, record }) {
       await broken.close();
     }
   }
-  record("initial load: Retry shows loading within 100 ms and recovers both Dashboard assets");
+  record("initial load: Retry shows loading within 100 ms and recovers both Review assets");
 }
 
 export async function initialRetryFocus({ page, base, expect, record }) {

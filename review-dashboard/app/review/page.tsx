@@ -22,6 +22,7 @@ import {
   type Snapshot,
   type useReview,
 } from "./api";
+import "../styles/live.css";
 import "../styles/server-review.css";
 import { ReviewEvents } from "./weekly-history";
 import { WeeklyReview } from "./weekly";

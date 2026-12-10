@@ -1,5 +1,7 @@
-import Rules from "./rules";
+import "./styles/live.css";
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useRef,
@@ -8,6 +10,7 @@ import {
   type PointerEvent,
   type ReactNode,
 } from "react";
+const Rules = lazy(() => import("./rules"));
 import { dashboard as data, type DashboardData } from "./data";
 import { moneyWhole as formatWhole, axisMoney as formatAxis, compactMoney } from "./formatting";
 import { comparisonWindows, defaultComparisonWindow, niceScale, placeLabels } from "./chart-scale";
@@ -84,7 +87,14 @@ export default function Forecast({
       </button>
     </nav>
   );
-  const content = section === "rules" ? <Rules online={online} /> : <ForecastOverview />;
+  const content =
+    section === "rules" ? (
+      <Suspense fallback={null}>
+        <Rules online={online} />
+      </Suspense>
+    ) : (
+      <ForecastOverview />
+    );
   return (
     <>
       {sections}

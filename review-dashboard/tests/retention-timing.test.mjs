@@ -115,6 +115,32 @@ function component(file, name, dependencies = {}) {
       });
       return result;
     }
+    if (key.endsWith("/retention-notice") && !(key in dependencies)) {
+      if (dependencies["./live/retention"]) return dependencies["./live/retention"];
+      const result = {};
+      vm.runInNewContext(compile("../app/live/retention-notice.tsx"), {
+        exports: result,
+        require: (dep) => {
+          if (dep === "./api")
+            return Object.entries(dependencies).find(([k]) => k.endsWith("/api"))?.[1] || {};
+          if (dep === "../date-time")
+            return (
+              Object.entries(dependencies).find(([k]) => k.endsWith("/date-time"))?.[1] || {
+                clientTime: () => ({}),
+              }
+            );
+          if (dep === "../ui")
+            return Object.entries(dependencies).find(([k]) => k.endsWith("/ui"))?.[1] || {};
+          return require(dep);
+        },
+        window,
+        Event,
+        CustomEvent,
+        crypto,
+        location: { pathname: "/" },
+      });
+      return result;
+    }
     return dependencies[key] || {};
   };
   vm.runInNewContext(compile(file), {

@@ -1,14 +1,26 @@
 import { editOverviewOnLoad, watchEditRestores } from "../scripts/edit-navigation.mjs";
 import { sidebarSearch } from "../scripts/sidebar-navigation.mjs";
 import { PendingActions } from "./live/pending-actions";
-import { StrictMode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { flushSync } from "react-dom";
+import {
+  Component,
+  lazy,
+  StrictMode,
+  Suspense,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { createRoot } from "react-dom/client";
-import type { View } from "./dashboard";
+import Dashboard, { type View } from "./dashboard";
 import { announce, sessionRead, sessionWrite, useAppearance } from "./ui";
 import { dashboard, loadData } from "./data";
-import FirstRun, { needsFirstRun } from "./first-run";
+import { needsFirstRun } from "./first-run-state";
 import "./globals.css";
+
+const FirstRun = lazy(() => import("./first-run"));
 
 const basePath = import.meta.env.BASE_URL.replace(/\/$/, "");
 const routes: Record<string, View> = {
@@ -43,7 +55,7 @@ let initialRead: Promise<void> | undefined = loadData({
 // The app takes over both outcomes when it mounts.
 void initialRead.catch(() => {});
 
-function App({ Dashboard }: { Dashboard: typeof import("./dashboard").default }) {
+function App() {
   // Loading and recovery use the same remembered appearance as the dashboard.
   useAppearance();
   // A reload keeps the form's recovery but returns to the Queue overview.
@@ -217,7 +229,9 @@ function App({ Dashboard }: { Dashboard: typeof import("./dashboard").default })
       <>
         {load.state === "ready" && <PendingActions />}
         {setup ? (
-          <FirstRun onDone={finishSetup} />
+          <Suspense fallback={<LoadScreen />}>
+            <FirstRun onDone={finishSetup} />
+          </Suspense>
         ) : (
           <Dashboard
             view={view}
@@ -264,32 +278,39 @@ function LoadScreen({ message, retry }: { message?: string; retry?: () => void }
   );
 }
 
-let retryingAssets = false;
-async function retryAssets() {
-  if (retryingAssets) return;
-  retryingAssets = true;
-  flushSync(() => root.render(<LoadScreen />));
-  // WebKit can retain failed preloads across a reload.
-  const assets = document.querySelectorAll<HTMLLinkElement>("link[as=script], link[as=style]");
-  const options = { cache: "reload", signal: AbortSignal.timeout(12_000) } as const;
-  await Promise.allSettled(
-    [...assets].map(({ href }) => fetch(href, options).then((response) => response.arrayBuffer())),
-  );
-  location.reload();
+class AssetBoundary extends Component<
+  { children: ReactNode },
+  { error: string | null; retrying: boolean }
+> {
+  state = { error: null as string | null, retrying: false };
+  static getDerivedStateFromError(error: unknown) {
+    return { error: error instanceof Error ? error.message : String(error), retrying: false };
+  }
+  retry = () => {
+    if (this.state.retrying) return;
+    this.setState({ retrying: true });
+    // WebKit can retain failed module or stylesheet loads across a reload.
+    const assets = document.querySelectorAll<HTMLLinkElement>("link[as=script], link[as=style]");
+    const options = { cache: "reload", signal: AbortSignal.timeout(12_000) } as const;
+    void Promise.allSettled(
+      [...assets].map(({ href }) =>
+        fetch(href, options).then((response) => response.arrayBuffer()),
+      ),
+    ).finally(() => location.reload());
+  };
+  render() {
+    if (this.state.retrying) return <LoadScreen />;
+    if (this.state.error !== null)
+      return <LoadScreen message={this.state.error} retry={this.retry} />;
+    return this.props.children;
+  }
 }
 
-// Load the view code in parallel with the initial data request.
 const root = createRoot(document.getElementById("root")!);
-flushSync(() => root.render(<LoadScreen />));
-void import("./dashboard").then(
-  ({ default: Dashboard }) =>
-    root.render(
-      <StrictMode>
-        <App Dashboard={Dashboard} />
-      </StrictMode>,
-    ),
-  (error: unknown) => {
-    initialAttempt.abort();
-    root.render(<LoadScreen message={String(error)} retry={() => void retryAssets()} />);
-  },
+root.render(
+  <StrictMode>
+    <AssetBoundary>
+      <App />
+    </AssetBoundary>
+  </StrictMode>,
 );

@@ -1,3 +1,4 @@
+import "../styles/live.css";
 import {
   REVIEW_REPLY_FAILED,
   ReviewIssue,
@@ -39,7 +40,7 @@ import Correction from "./correction";
 import CurrencyForm from "./currency-form";
 import StatementDetail from "./statement-detail";
 import { statementHref, type StatementSession } from "./statements-api";
-import { FilePreview } from "./add";
+import { FilePreview } from "./file-preview";
 import { StatementHandover } from "./statement-handover";
 import { LABELS, SOURCES } from "./builder";
 import { isRunning, type LiveDrafts } from "./use-drafts";

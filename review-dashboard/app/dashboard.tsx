@@ -3,7 +3,6 @@ import { showEntryChangedNotice } from "../scripts/edit-navigation.mjs";
 import { calendarDayAverage } from "../scripts/daily-average.mjs";
 import { lockModalPage, setPageNotice } from "./ui";
 import { api as liveApi } from "./live/api";
-import { SettingsDialog } from "./settings-dialog";
 import { refreshUpdateStatus } from "./live/update-notice";
 import { hasExtension, moduleSettings } from "../scripts/ledger-modules.mjs";
 import { ExtensionFacts } from "./extensions";
@@ -11,6 +10,8 @@ import { money as amountMoney, axisMoney } from "./formatting";
 import { today, calendarMonths, formatTimestamp } from "./date-time";
 import { reviewKeys } from "../scripts/account-metadata.mjs";
 import {
+  lazy,
+  Suspense,
   useCallback,
   useContext,
   useEffect,
@@ -24,20 +25,15 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { dashboard as data, reloadData, type DashboardData } from "./data";
-import Review from "./review/page";
-import { ReviewHistory } from "./review/weekly-history";
 import { useReview } from "./review/api";
-import Add from "./live/add";
-import { clearFirstRunDone } from "./first-run";
+import { clearFirstRunDone } from "./first-run-state";
 import { useAnswerGuard } from "./live/answers";
 import { useLiveFocus } from "./live/focus";
-import Drafts, { isCorrectionId } from "./live/drafts";
-import { LedgerCheckBanner } from "./live/ledger-check";
-import Trash, { DeleteEntry, RetentionNotice } from "./live/retention";
+import { LedgerCheckBanner } from "./live/ledger-check-banner";
+import { RetentionNotice } from "./live/retention-notice";
 setPageNotice(RetentionNotice);
 import { useDrafts } from "./live/use-drafts";
 import { LiveDraftsContext } from "./live/context";
-import ReceiptReading from "./live/receipt-reading";
 import {
   subscribeData,
   dataVersion,
@@ -52,14 +48,30 @@ const useDataVersion = (ready = true) => {
   const snapshot = ready ? dataVersion : initialDataVersion;
   return useSyncExternalStore(ready ? subscribeData : ignoreDataUpdates, snapshot, snapshot);
 };
-import AccountSummary from "./account-summary";
 import { displayAccountLabel, summarizeAccounts } from "./account-labels";
 import { paymentSide } from "./payment-side";
 import { commodityAmount } from "../scripts/formatting.mjs";
 import { niceScale, trendMonths } from "./chart-scale";
 import { useEntryTextTooltip } from "./entry-text-tooltip";
-import Forecast from "./forecast";
 import { sortTransactions, type SortKey, type SortDirection } from "./transaction-sort";
+
+const AccountSummary = lazy(() => import("./account-summary"));
+const Forecast = lazy(() => import("./forecast"));
+const Review = lazy(() => import("./review/page"));
+const ReviewHistory = lazy(() =>
+  import("./review/weekly-history").then((module) => ({ default: module.ReviewHistory })),
+);
+const Add = lazy(() => import("./live/add"));
+const Drafts = lazy(() => import("./live/drafts"));
+const Trash = lazy(() => import("./live/retention"));
+const DeleteEntry = lazy(() =>
+  import("./live/retention").then((module) => ({ default: module.DeleteEntry })),
+);
+const ReceiptReading = lazy(() => import("./live/receipt-reading"));
+const SettingsDialog = lazy(() =>
+  import("./settings-dialog").then((module) => ({ default: module.SettingsDialog })),
+);
+const isCorrectionId = (id: string) => /^[a-f0-9]{16}$/.test(id);
 import {
   EntryLink,
   entryUrl,
@@ -1002,21 +1014,25 @@ function EntryDetails({
           </section>
           {receiptDraft && live && (
             <section className="inspector-section">
-              <ReceiptReading
-                draft={receiptDraft}
-                onAction={async () => {
-                  await reloadData();
-                  await live.refresh();
-                }}
-              />
+              <Suspense fallback={null}>
+                <ReceiptReading
+                  draft={receiptDraft}
+                  onAction={async () => {
+                    await reloadData();
+                    await live.refresh();
+                  }}
+                />
+              </Suspense>
             </section>
           )}
           {correctionOnline && (
-            <ReviewHistory
-              key={transaction.id}
-              entry={transaction.storeId || transaction.id.split("-")[0]}
-              revision={live?.review?.revision}
-            />
+            <Suspense fallback={null}>
+              <ReviewHistory
+                key={transaction.id}
+                entry={transaction.storeId || transaction.id.split("-")[0]}
+                revision={live?.review?.revision}
+              />
+            </Suspense>
           )}
           {transaction.provenance && (
             <section className="inspector-section" aria-label="Added from the live page">
@@ -1096,10 +1112,12 @@ function EntryDetails({
             )}
           </section>
           {correctionOnline && (
-            <DeleteEntry
-              id={transaction.storeId || transaction.id.split("-")[0]}
-              onDeleted={onClose}
-            />
+            <Suspense fallback={null}>
+              <DeleteEntry
+                id={transaction.storeId || transaction.id.split("-")[0]}
+                onDeleted={onClose}
+              />
+            </Suspense>
           )}
         </div>
       </aside>
@@ -2757,8 +2775,25 @@ function loadingPage(view: View, message: string, title = TITLES[view]) {
   );
 }
 
+function LazyViewFallback({ view, message = "Loading view…" }: { view: View; message?: string }) {
+  useEffect(() => {
+    return () => {
+      requestAnimationFrame(() => {
+        if (
+          document.activeElement === document.body &&
+          !document.querySelector('[aria-modal="true"]')
+        )
+          document.querySelector<HTMLElement>(".content h1")?.focus({ preventScroll: true });
+      });
+    };
+  }, []);
+  return loadingPage(view, message);
+}
+
 export default function Dashboard({ view, loading }: { view: View; loading?: string }) {
   const ready = !loading;
+  const [addMounted, setAddMounted] = useState(view === "add");
+  if (view === "add" && !addMounted) setAddMounted(true);
   const [month, setMonth] = useQueryState(
     "month",
     defaultMonth(),
@@ -2935,15 +2970,37 @@ export default function Dashboard({ view, loading }: { view: View; loading?: str
             </span>
             <Identity ready={ready} onSettings={() => setSettingsOpen(true)} />
           </header>
-          {ready && <Add live={live} active={view === "add"} />}
+          {ready && addMounted && (
+            <Suspense fallback={view === "add" ? <LazyViewFallback view="add" /> : null}>
+              <Add live={live} active={view === "add"} />
+            </Suspense>
+          )}
           {view === "forecast" ? (
-            <Forecast online={live.online} loading={placeholder} />
+            <Suspense
+              fallback={
+                placeholder ? (
+                  placeholder(
+                    new URLSearchParams(location.search).get("section") === "rules"
+                      ? "Rules"
+                      : "Forecast",
+                  )
+                ) : (
+                  <LazyViewFallback view="forecast" />
+                )
+              }
+            >
+              <Forecast online={live.online} loading={placeholder} />
+            </Suspense>
           ) : placeholder ? (
             placeholder()
           ) : view === "add" ? null : view === "queue" ? (
-            <Drafts live={live} />
+            <Suspense fallback={<LazyViewFallback view="queue" />}>
+              <Drafts live={live} />
+            </Suspense>
           ) : view === "trash" ? (
-            <Trash />
+            <Suspense fallback={<LazyViewFallback view="trash" />}>
+              <Trash />
+            </Suspense>
           ) : (
             <div key={view}>
               {view === "explorer" ? (
@@ -2957,15 +3014,19 @@ export default function Dashboard({ view, loading }: { view: View; loading?: str
                   <EmptyMonth title="Journal" month={month} setMonth={setMonth} />
                 )
               ) : view === "accounts" ? (
-                <AccountSummary />
+                <Suspense fallback={<LazyViewFallback view="accounts" />}>
+                  <AccountSummary />
+                </Suspense>
               ) : (
-                <Review
-                  live={reviewLive}
-                  section={reviewSection}
-                  setSection={setReviewSection}
-                  agent={live.agent}
-                  foreground={live.drafts.some((d) => d.state === "queued")}
-                />
+                <Suspense fallback={<LazyViewFallback view="review" />}>
+                  <Review
+                    live={reviewLive}
+                    section={reviewSection}
+                    setSection={setReviewSection}
+                    agent={live.agent}
+                    foreground={live.drafts.some((d) => d.state === "queued")}
+                  />
+                </Suspense>
               )}
             </div>
           )}
@@ -3101,13 +3162,15 @@ export default function Dashboard({ view, loading }: { view: View; loading?: str
           </div>
         )}
         {ready && settingsOpen && (
-          <SettingsDialog
-            agent={live.agent}
-            onClose={() => {
-              setSettingsOpen(false);
-              setSettingsQuery("", "replace");
-            }}
-          />
+          <Suspense fallback={null}>
+            <SettingsDialog
+              agent={live.agent}
+              onClose={() => {
+                setSettingsOpen(false);
+                setSettingsQuery("", "replace");
+              }}
+            />
+          </Suspense>
         )}
         {shortcutsOpen && <HelpDialog onClose={() => setShortcutsOpen(false)} />}
       </main>

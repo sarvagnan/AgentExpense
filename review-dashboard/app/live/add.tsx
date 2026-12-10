@@ -1,8 +1,10 @@
+import "../styles/live.css";
 import { useActionGuard } from "./interaction";
 import { ActionFeedback } from "./pending-actions";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Icon, PageHeader, PanelHeader, Dialog, copyAndAnnounce, money } from "../ui";
-import { api, fileUrl, type Attachment } from "./api";
+import { api, type Attachment } from "./api";
+import { FilePreview } from "./file-preview";
 import { dashboard } from "../data";
 import { formatTimestamp } from "../date-time";
 import type { LiveDrafts } from "./use-drafts";
@@ -13,8 +15,9 @@ import { BalanceNotice } from "./balance-refusal";
 import type { Draft } from "./api";
 import type { StatementSession } from "./statements-api";
 import { intakeView } from "./add-intake";
-import { firstRunDone } from "../first-run";
+import { firstRunDone } from "../first-run-state";
 import { AgentNotice, type AgentStatus } from "./agent-status";
+export { FilePreview };
 /** The save bar never reads as ready while the agent or the connection keeps Continue disabled. */
 export function blockedSaveText(
   agent: AgentStatus,
@@ -36,59 +39,6 @@ export function blockedSaveText(
   if (agent.state === "paused")
     return ["Add is paused", "Your words stay here until AgentExpense supports the agent update."];
   return null;
-}
-export function FilePreview({
-  id,
-  file,
-  completed = false,
-  completedUrl,
-  note,
-}: {
-  id: string;
-  file: Attachment;
-  completed?: boolean;
-  completedUrl?: string | null;
-  note?: string;
-}) {
-  const document = !file.media_type.startsWith("image/");
-  const kind = document ? file.original_name.split(".").at(-1)?.toUpperCase() || "File" : "Image";
-  return (
-    <>
-      {!completed || completedUrl ? (
-        <a
-          className="attachment-preview"
-          href={completedUrl || fileUrl(id, file.id)}
-          target="_blank"
-          rel="noopener"
-          aria-label={`Open ${file.original_name}`}
-        >
-          {document ? (
-            <span className="pdf-page">
-              <Icon name="source" />
-              {kind}
-            </span>
-          ) : (
-            <img src={completedUrl || fileUrl(id, file.id)} alt="" />
-          )}
-        </a>
-      ) : (
-        <span className="pdf-page">
-          <Icon name="source" />
-          {document ? "PDF" : "Image"}
-        </span>
-      )}
-      <span className="attachment-name">
-        <span className="attachment-file" title={file.original_name}>
-          {file.original_name}
-        </span>
-        <small>
-          {Math.ceil(file.size / 1024)} KB
-          {completed ? " · upload filed or removed after completion" : " · uploaded"}
-        </small>
-        {note && <small>{note}</small>}
-      </span>
-    </>
-  );
 }
 // The composer survives route changes, independently of shell and Queue rendering.
 export default function Add({ live, active }: { live: LiveDrafts; active: boolean }) {

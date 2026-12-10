@@ -18,7 +18,8 @@ import {
   useQueryState,
 } from "./ui";
 import { request } from "./live/api";
-import { retentionOperation, type Limits } from "./live/retention";
+import "./styles/live.css";
+import { retentionOperation, type Limits } from "./live/retention-notice";
 import { AgentNotice, agentIdentity, type AgentStatus } from "./live/agent-status";
 import { UpdateNotice, knownUpdateStatus, refreshUpdateStatus } from "./live/update-notice";
 

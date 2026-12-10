@@ -92,6 +92,26 @@ export function hookHarness(file, dependencies = {}, globals = {}) {
     useSyncExternalStore(_subscribe, getSnapshot) {
       return getSnapshot();
     },
+    Component: class Component {
+      constructor(props) {
+        this.props = props;
+      }
+      setState(update) {
+        this.state = {
+          ...this.state,
+          ...(typeof update === "function" ? update(this.state) : update),
+        };
+      }
+    },
+    StrictMode({ children }) {
+      return children;
+    },
+    lazy(load) {
+      return load;
+    },
+    Suspense({ children }) {
+      return children;
+    },
   };
   const schedule = (fn, delay, interval = false) => {
     const id = ++sequence;
@@ -134,6 +154,130 @@ export function hookHarness(file, dependencies = {}, globals = {}) {
     ...globals,
     require: function requireModule(name) {
       if (name === "react") return hooks;
+      if (name.endsWith(".css") && !(name in dependencies)) return {};
+      if (name.endsWith("/first-run-state") && !(name in dependencies)) {
+        const result = {};
+        const code = ts.transpileModule(
+          readFileSync(new URL("../app/first-run-state.ts", import.meta.url), "utf8"),
+          { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } },
+        ).outputText;
+        vm.runInNewContext(code, {
+          exports: result,
+          window: globals.window || events,
+          localStorage: globals.localStorage,
+          URLSearchParams,
+          require: (dep) =>
+            dep === "./data"
+              ? Object.entries(dependencies).find(([key]) => key.endsWith("/data"))?.[1] || {
+                  dashboard: { transactions: [], meta: { ledger: { id: "" }, accounts: {} } },
+                }
+              : requireModule(dep),
+        });
+        return result;
+      }
+      if (
+        name.endsWith("/entry-links") &&
+        (!(name in dependencies) || !Object.keys(dependencies[name] || {}).length)
+      ) {
+        const result = {};
+        const code = ts.transpileModule(
+          readFileSync(new URL("../app/entry-links.ts", import.meta.url), "utf8").replaceAll(
+            "import.meta.env.BASE_URL",
+            JSON.stringify("/expenses/"),
+          ),
+          { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } },
+        ).outputText;
+        vm.runInNewContext(code, {
+          exports: result,
+          require: (dep) => {
+            if (dep === "./data")
+              return (
+                Object.entries(dependencies).find(([key]) => key.endsWith("/data"))?.[1] || {
+                  dashboard: { transactions: [] },
+                }
+              );
+            if (dep === "./date-time")
+              return (
+                Object.entries(dependencies).find(([key]) => key.endsWith("/date-time"))?.[1] || {
+                  localDate: () => "2026-11-01",
+                }
+              );
+            return requireModule(dep);
+          },
+        });
+        return result;
+      }
+      if (name.endsWith("/ledger-check-banner") && !(name in dependencies)) {
+        const result = {};
+        const code = ts.transpileModule(
+          readFileSync(
+            new URL("../app/live/ledger-check-banner.tsx", import.meta.url),
+            "utf8",
+          ).replaceAll("import.meta.env.BASE_URL", JSON.stringify("/expenses/")),
+          {
+            compilerOptions: {
+              module: ts.ModuleKind.CommonJS,
+              target: ts.ScriptTarget.ES2022,
+              jsx: ts.JsxEmit.ReactJSX,
+            },
+          },
+        ).outputText;
+        vm.runInNewContext(code, {
+          exports: result,
+          require: (dep) =>
+            dep === "../ui"
+              ? Object.entries(dependencies).find(([key]) => key.endsWith("/ui"))?.[1] || {
+                  Icon: "icon",
+                }
+              : requireModule(dep),
+        });
+        return result;
+      }
+      if (
+        name.endsWith("/retention-notice") &&
+        (!(name in dependencies) || !Object.keys(dependencies[name] || {}).length)
+      ) {
+        const result = {};
+        const code = ts.transpileModule(
+          readFileSync(
+            new URL("../app/live/retention-notice.tsx", import.meta.url),
+            "utf8",
+          ).replaceAll("import.meta.env.BASE_URL", JSON.stringify("/expenses/")),
+          {
+            compilerOptions: {
+              module: ts.ModuleKind.CommonJS,
+              target: ts.ScriptTarget.ES2022,
+              jsx: ts.JsxEmit.ReactJSX,
+            },
+          },
+        ).outputText;
+        vm.runInNewContext(code, {
+          exports: result,
+          window: events,
+          Event,
+          CustomEvent,
+          crypto: globalThis.crypto,
+          location: globals.location || { pathname: "/" },
+          require: (dep) => {
+            if (dep === "./api")
+              return Object.entries(dependencies).find(([key]) => key.endsWith("/api"))?.[1] || {};
+            if (dep === "../date-time")
+              return (
+                Object.entries(dependencies).find(([key]) => key.endsWith("/date-time"))?.[1] || {
+                  clientTime: () => ({}),
+                }
+              );
+            if (dep === "../ui")
+              return (
+                Object.entries(dependencies).find(([key]) => key.endsWith("/ui"))?.[1] || {
+                  Icon: "icon",
+                }
+              );
+            return requireModule(dep);
+          },
+        });
+        return result;
+      }
       if (name.endsWith("/write-completion") && !(name in dependencies)) {
         const completion = {};
         const code = ts.transpileModule(
