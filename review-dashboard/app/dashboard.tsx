@@ -23,7 +23,7 @@ import {
   Fragment,
 } from "react";
 import { createPortal } from "react-dom";
-import { dashboard as data, reloadData, review as reviewData, type DashboardData } from "./data";
+import { dashboard as data, reloadData, type DashboardData } from "./data";
 import Review from "./review/page";
 import { ReviewHistory } from "./review/weekly-history";
 import { useReview } from "./review/api";

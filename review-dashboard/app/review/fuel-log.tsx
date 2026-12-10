@@ -1,11 +1,46 @@
-import { useState, useRef, useEffect } from "react";
-import { dashboard as dashboardData, fuel as fuelData } from "../data";
+import { useCallback, useState, useRef, useEffect, useSyncExternalStore } from "react";
+import {
+  dashboard as dashboardData,
+  dataVersion,
+  fuel as fuelData,
+  isFuelLogLoaded,
+  loadFuelLog,
+  subscribeData,
+} from "../data";
 import { fuelLedgerEntry } from "../fuel-links";
 import { useColumnWidths, Icon, dayLabel, money } from "../ui";
 type FuelEntry = (typeof fuelData.entries)[number];
 type FuelSort = "date" | "cost" | "litres" | "tripKm";
 /** The fuel log, as a panel that stays open beside the entries while you classify fuel charges. */
 export default function FuelLog({ onClose }: { onClose: () => void }) {
+  useSyncExternalStore(subscribeData, dataVersion, dataVersion);
+  const loaded = isFuelLogLoaded();
+  const [error, setError] = useState("");
+  const requestRef = useRef<AbortController | null>(null);
+  const startLoad = useCallback(() => {
+    requestRef.current?.abort();
+    const controller = new AbortController();
+    requestRef.current = controller;
+    void loadFuelLog(controller.signal).then(
+      () => {
+        if (!controller.signal.aborted) setError("");
+      },
+      (err) => {
+        if (!controller.signal.aborted)
+          setError(err instanceof Error ? err.message : "Could not load the fuel log.");
+      },
+    );
+    return controller;
+  }, []);
+  useEffect(() => {
+    if (loaded) return;
+    const controller = startLoad();
+    return () => {
+      controller.abort();
+      if (requestRef.current === controller) requestRef.current = null;
+    };
+  }, [loaded, startLoad]);
+  useEffect(() => () => requestRef.current?.abort(), []);
   const { widths, resizer } = useColumnWidths(
     "ledger-fuel-columns",
     { cost: 84, litres: 48, tripKm: 56 },
@@ -31,11 +66,13 @@ export default function FuelLog({ onClose }: { onClose: () => void }) {
   }, []);
   const value = (entry: FuelEntry) =>
     sort.key === "date" ? entry.date || "" : (entry[sort.key] ?? -1);
-  const entries = [...fuelData.entries].sort((a, b) => {
-    const x = value(a),
-      y = value(b);
-    return (x < y ? -1 : x > y ? 1 : 0) * (sort.ascending ? 1 : -1);
-  });
+  const entries = loaded
+    ? [...fuelData.entries].sort((a, b) => {
+        const x = value(a),
+          y = value(b);
+        return (x < y ? -1 : x > y ? 1 : 0) * (sort.ascending ? 1 : -1);
+      })
+    : [];
   const heading = (key: FuelSort, label: string, numeric = false) => (
     <th
       className={numeric ? "th-num" : ""}
@@ -89,72 +126,98 @@ export default function FuelLog({ onClose }: { onClose: () => void }) {
           <Icon name="close" />
         </button>
       </div>
-      <div className="table-scroll" tabIndex={0} aria-label="Fuel log entries">
-        <table className="data-table fuel-table">
-          <colgroup>
-            <col />
-            <col style={{ width: widths.cost }} />
-            <col style={{ width: widths.litres }} />
-            <col style={{ width: widths.tripKm }} />
-          </colgroup>
-          <thead>
-            <tr>
-              {heading("date", "Date / Ledger")}
-              {heading("cost", "Cost", true)}
-              {heading("litres", "L", true)}
-              {heading("tripKm", "km", true)}
-            </tr>
-          </thead>
-          <tbody>
-            {entries.map((item) => {
-              const linked = fuelLedgerEntry(
-                item,
-                dashboardData.transactions,
-                dashboardData.meta.ledger,
-              );
-              return (
-                <tr key={item.id}>
-                  <td className="date">
-                    {item.date ? dayLabel(item.date) : "No date"}
-                    <span className="fuel-match">
-                      {item.ledgerStatus === "Linked" ? (
-                        linked ? (
-                          <a
-                            className="fuel-entry-link"
-                            href={`${import.meta.env.BASE_URL}explorer/?month=${linked.month}&entry=${linked.id}`}
-                            target="_blank"
-                            rel="noopener"
-                            title={linked.description}
-                            aria-label={`Open linked ledger entry ${linked.sequence + 1}: ${linked.description}`}
-                          >
-                            <Icon name="check" />
-                            Entry {linked.sequence + 1}
-                          </a>
+      {!loaded ? (
+        <div className="panel-body">
+          {error ? (
+            <p className="message error" role="alert">
+              {error}{" "}
+              <button
+                type="button"
+                className="button"
+                onClick={() => {
+                  setError("");
+                  startLoad();
+                }}
+              >
+                Retry
+              </button>
+            </p>
+          ) : (
+            <p className="live-hint" role="status">
+              Loading fuel log…
+            </p>
+          )}
+        </div>
+      ) : (
+        <div className="table-scroll" tabIndex={0} aria-label="Fuel log entries">
+          <table className="data-table fuel-table">
+            <colgroup>
+              <col />
+              <col style={{ width: widths.cost }} />
+              <col style={{ width: widths.litres }} />
+              <col style={{ width: widths.tripKm }} />
+            </colgroup>
+            <thead>
+              <tr>
+                {heading("date", "Date / Ledger")}
+                {heading("cost", "Cost", true)}
+                {heading("litres", "L", true)}
+                {heading("tripKm", "km", true)}
+              </tr>
+            </thead>
+            <tbody>
+              {entries.map((item) => {
+                const linked = fuelLedgerEntry(
+                  item,
+                  dashboardData.transactions,
+                  dashboardData.meta.ledger,
+                );
+                return (
+                  <tr key={item.id}>
+                    <td className="date">
+                      {item.date ? dayLabel(item.date) : "No date"}
+                      <span className="fuel-match">
+                        {item.ledgerStatus === "Linked" ? (
+                          linked ? (
+                            <a
+                              className="fuel-entry-link"
+                              href={`${import.meta.env.BASE_URL}explorer/?month=${linked.month}&entry=${linked.id}`}
+                              target="_blank"
+                              rel="noopener"
+                              title={linked.description}
+                              aria-label={`Open linked ledger entry ${linked.sequence + 1}: ${linked.description}`}
+                            >
+                              <Icon name="check" />
+                              Entry {linked.sequence + 1}
+                            </a>
+                          ) : (
+                            <span className="status pending">
+                              Marked linked · reference unavailable
+                            </span>
+                          )
                         ) : (
                           <span className="status pending">
-                            Marked linked · reference unavailable
+                            <Icon name="pending" />
+                            {item.ledgerStatus}
                           </span>
-                        )
-                      ) : (
-                        <span className="status pending">
-                          <Icon name="pending" />
-                          {item.ledgerStatus}
-                        </span>
-                      )}
-                    </span>
-                    <span className="fuel-payment">Paid with {item.payment || "not recorded"}</span>
-                  </td>
-                  <td className="num">
-                    {item.cost === null ? "—" : money(item.cost, item.currency)}
-                  </td>
-                  <td className="num">{item.litres === null ? "—" : item.litres.toFixed(2)}</td>
-                  <td className="num">{item.tripKm === null ? "—" : item.tripKm.toFixed(1)}</td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
+                        )}
+                      </span>
+                      <span className="fuel-payment">
+                        Paid with {item.payment || "not recorded"}
+                      </span>
+                    </td>
+                    <td className="num">
+                      {item.cost === null ? "—" : money(item.cost, item.currency)}
+                    </td>
+                    <td className="num">{item.litres === null ? "—" : item.litres.toFixed(2)}</td>
+                    <td className="num">{item.tripKm === null ? "—" : item.tripKm.toFixed(1)}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
     </aside>
   );
 }

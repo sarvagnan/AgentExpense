@@ -612,9 +612,11 @@ test("Delete and Restore wait for a new dashboard snapshot after a held pre-writ
         ? { moduleSettings: () => ({}), hasExtension: () => false }
         : name.includes("account-metadata")
           ? { setCurrentAccounts() {} }
-          : name.includes("formatting")
-            ? { setMoneySettings() {} }
-            : { setDateLocale() {} },
+          : name.includes("dashboard-wire")
+            ? { unpackDashboard: (data) => data }
+            : name.includes("formatting")
+              ? { setMoneySettings() {} }
+              : { setDateLocale() {} },
   });
   const before = exports.reloadData();
   let completed = false;

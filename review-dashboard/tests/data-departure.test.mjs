@@ -13,6 +13,7 @@ test("Data reads use keepalive and a retired document never decodes a late respo
     {
       "../scripts/ledger-modules.mjs": { hasExtension: () => false },
       "../scripts/account-metadata.mjs": { setCurrentAccounts() {} },
+      "../scripts/dashboard-wire.mjs": { unpackDashboard: (data) => data },
       "./formatting": { setMoneySettings() {} },
       "./date-time": { setDateLocale() {} },
       "./live/api": { waitForDataProgress: async () => undefined },

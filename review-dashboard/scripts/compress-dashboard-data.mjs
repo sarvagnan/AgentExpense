@@ -4,6 +4,7 @@ import { mkdir, readFile, writeFile, rename, rm } from "node:fs/promises";
 import { brotliCompressSync, constants, gzipSync } from "node:zlib";
 
 import { hasExtension, readManifest } from "./ledger-manifest.mjs";
+import { packDashboard } from "./dashboard-wire.mjs";
 const fuel = hasExtension(await readManifest(), "fuel");
 if (!fuel) {
   await Promise.all([
@@ -50,9 +51,10 @@ function recentRulePayments(payments) {
   return indexed.slice(-3).map(({ payment }) => payment);
 }
 
-// Keep app/data/add-patterns.json canonical while trimming full-history rule payment arrays
-// and full last_payment entries from the wire files fetched by the browser.
+// Keep app/data/*.json canonical while encoding compact dashboard wire data and trimming
+// full-history rule payment arrays from the wire files fetched by the browser.
 function wirePayload(name, parsed) {
+  if (name === "dashboard") return packDashboard(parsed);
   if (name !== "add-patterns" || !parsed || !Array.isArray(parsed.rules)) return parsed;
   return {
     ...parsed,

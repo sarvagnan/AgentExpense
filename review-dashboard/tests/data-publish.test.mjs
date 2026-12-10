@@ -17,6 +17,8 @@ import {
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { brotliDecompressSync, gunzipSync } from "node:zlib";
+import { DASHBOARD_WIRE_VERSION, unpackDashboard } from "../scripts/dashboard-wire.mjs";
+import { sourceApplication } from "./test-isolation.mjs";
 
 // The live server streams public/data while a save rebuilds it. A reader that opened the
 // previous file must keep getting that whole version, never a truncated or growing one.
@@ -211,6 +213,69 @@ test("Compressing add-patterns slims wire rule history while leaving app/data/ad
     assert.deepEqual(fromGz.rules[1].varying, canonical.rules[1].varying);
     assert.equal(fromGz.rules[2].last_payment, null);
     assert.deepEqual(fromGz.rules[2].payments, []);
+  } finally {
+    rmSync(out, { recursive: true, force: true });
+  }
+});
+
+test("Compressing canonical dashboard.json publishes compact wire v2 while leaving app/data canonical", () => {
+  const out = mkdtempSync(join(process.env.EXPENSES_TEST_TMP || "/tmp", "expense-dashboard-wire-"));
+  try {
+    const ledger = join(sourceApplication, "fixtures/ledgers/asha");
+    const env = { ...process.env, LEDGER_DIR: ledger, DASHBOARD_DATA_DIR: out };
+    const scriptsDir = fileURLToPath(new URL("../scripts/", import.meta.url));
+    for (const name of [
+      "copy-fuel-log.mjs",
+      "build-dashboard-data.mjs",
+      "build-review-data.mjs",
+      "build-add-patterns.mjs",
+    ]) {
+      const build = spawnSync(process.execPath, [join(scriptsDir, name)], {
+        env,
+        encoding: "utf8",
+      });
+      assert.equal(build.status, 0, build.stderr);
+    }
+    const canonicalPath = join(out, "app/data/dashboard.json");
+    const canonicalText = readFileSync(canonicalPath, "utf8");
+    const canonical = JSON.parse(canonicalText);
+
+    const run = spawnSync(process.execPath, [join(scriptsDir, "compress-dashboard-data.mjs")], {
+      env,
+      encoding: "utf8",
+    });
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(
+      readFileSync(canonicalPath, "utf8"),
+      canonicalText,
+      "app/data/dashboard.json stays canonical on disk",
+    );
+
+    const fromGzText = gunzipSync(
+      readFileSync(join(out, "public/data/dashboard.json.gz")),
+    ).toString("utf8");
+    const fromBrText = brotliDecompressSync(
+      readFileSync(join(out, "public/data/dashboard.json.br")),
+    ).toString("utf8");
+    assert.equal(fromBrText, fromGzText, "dashboard.json.br and .gz carry identical wire JSON");
+
+    const wire = JSON.parse(fromGzText);
+    assert.equal(wire.v, DASHBOARD_WIRE_VERSION);
+    assert.equal(Object.hasOwn(wire, "months"), false, "months omitted in wire format");
+    assert.equal(
+      Object.hasOwn(wire, "forecast"),
+      false,
+      "duplicate forecast omitted in wire format",
+    );
+    assert.equal(
+      Object.hasOwn(wire.meta, "currencyMinorUnits"),
+      false,
+      "default currencyMinorUnits omitted in wire format",
+    );
+    for (const tx of canonical.transactions) {
+      assert.ok(fromGzText.includes(tx.id), `wire payload retains entry id ${tx.id} verbatim`);
+    }
+    assert.deepStrictEqual(unpackDashboard(wire), canonical);
   } finally {
     rmSync(out, { recursive: true, force: true });
   }

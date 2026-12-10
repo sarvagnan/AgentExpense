@@ -331,8 +331,10 @@ test("API URLs, action errors, timeouts and atomic concurrent data reload", asyn
     let notified = 0;
     const off = m.subscribeData(() => notified++);
     let calls = 0;
+    const fetchedUrls = [];
     globalThis.fetch = async (url, init) => {
       calls++;
+      fetchedUrls.push(String(url));
       assert.equal(init.cache, "no-store");
       return new Response(
         JSON.stringify({
@@ -350,8 +352,13 @@ test("API URLs, action errors, timeouts and atomic concurrent data reload", asyn
     await Promise.all([a, b]);
     assert.equal(
       calls,
-      8,
-      "Two status reads and two whole snapshots: the first read and one shared follow-up",
+      4,
+      "Two status reads and two dashboard reads: the first read and one shared follow-up",
+    );
+    assert.equal(
+      fetchedUrls.some((url) => url.includes("pending-transactions") || url.includes("fuel-log")),
+      false,
+      "reloadData fetches only dashboard eagerly (no pending-transactions or fuel-log)",
     );
     assert.equal(notified, 2);
     const prior = m.dashboard;
@@ -388,11 +395,8 @@ test("API URLs, action errors, timeouts and atomic concurrent data reload", asyn
       String(item.url).includes(`/api/data/${generation}/`),
     );
     assert.equal(statusFetch?.cache, "no-store", "api/data-status always bypasses browser cache");
-    assert.equal(
-      immutableFetches.length,
-      2,
-      "dashboard and pending-transactions load from generation URL",
-    );
+    assert.equal(immutableFetches.length, 1, "only dashboard loads eagerly from generation URL");
+    assert.match(String(immutableFetches[0].url), /\/dashboard\.json\.gz$/);
     for (const item of immutableFetches) {
       assert.equal(
         item.cache,

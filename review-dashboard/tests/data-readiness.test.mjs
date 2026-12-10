@@ -51,16 +51,18 @@ vm.runInNewContext(source, {
       ? { hasExtension: () => false }
       : name.includes("account-metadata")
         ? { setCurrentAccounts() {} }
-        : name.includes("formatting")
-          ? { setMoneySettings() {} }
-          : name.includes("live/api")
-            ? {
-                waitForDataProgress: async () => {
-                  progressStarts++;
-                  return progressHold;
-                },
-              }
-            : { setDateLocale() {} },
+        : name.includes("dashboard-wire")
+          ? { unpackDashboard: (data) => data }
+          : name.includes("formatting")
+            ? { setMoneySettings() {} }
+            : name.includes("live/api")
+              ? {
+                  waitForDataProgress: async () => {
+                    progressStarts++;
+                    return progressHold;
+                  },
+                }
+              : { setDateLocale() {} },
   fetch: async (url) => {
     if (url.endsWith("data-status")) {
       statusReads++;
@@ -322,7 +324,7 @@ assert.deepEqual(
     fileUrls.filter((url) => url.includes("/pushed/")).length,
     publications,
   ],
-  [1, 2, 1],
+  [1, 1, 1],
   "Health echoes share the held wait and publish one whole generation",
 );
 assert.equal(
