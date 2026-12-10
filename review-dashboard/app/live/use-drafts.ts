@@ -66,6 +66,7 @@ export function useDrafts(ready = true) {
     reloaded = useRef(new Set<string>()),
     busy = useRef<Promise<void> | null>(null),
     again = useRef(false),
+    passiveInFlight = useRef(false),
     mounted = useRef(false);
   const leaving = useRef(false),
     controller = useRef<AbortController | null>(null);
@@ -73,13 +74,17 @@ export function useDrafts(ready = true) {
   // the quick follow-up check decides, and nothing on screen changes in between.
   const failures = useRef(0),
     stale = useRef(false),
-    retry = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const refresh = useCallback(async () => {
+    retry = useRef<ReturnType<typeof setTimeout> | undefined>(undefined),
+    retryRun = useRef<() => void>(() => {});
+  const runRefresh = useCallback(async (passive: boolean) => {
     if (leaving.current || document.hidden) return;
     if (busy.current) {
+      if (passive && passiveInFlight.current) return busy.current;
+      passiveInFlight.current = false;
       again.current = true;
       return busy.current;
     }
+    passiveInFlight.current = passive;
     busy.current = (async () => {
       do {
         again.current = false;
@@ -108,13 +113,18 @@ export function useDrafts(ready = true) {
                 stale.current = result.fresh === false;
                 return result;
               }),
-              request<AgentStatus>("agent-status", { signal: controller.current.signal }),
+              request<AgentStatus>("agent-status", {
+                signal: controller.current.signal,
+                conditional: true,
+              }),
               statementsApi.list(controller.current.signal),
               request<{ items: unknown[]; fresh?: false }>("trash", {
                 signal: controller.current.signal,
+                conditional: true,
               }),
               request<LedgerCheckStatus>("ledger-check", {
                 signal: controller.current.signal,
+                conditional: true,
               }).catch(() => latestCheck.current ?? NO_CHECK),
             ]);
           // A write/focus refresh queued while these reads were in flight. Publish
@@ -178,7 +188,7 @@ export function useDrafts(ready = true) {
               clearTimeout(retry.current);
               retry.current = setTimeout(() => {
                 retry.current = undefined;
-                void refresh();
+                retryRun.current();
               }, OFFLINE_RETRY_MS);
             }
           }
@@ -186,10 +196,13 @@ export function useDrafts(ready = true) {
       } while (again.current && mounted.current && !leaving.current && !document.hidden);
     })().finally(() => {
       busy.current = null;
+      passiveInFlight.current = false;
     });
     return busy.current;
   }, []);
+  const refresh = useCallback(() => runRefresh(false), [runRefresh]);
   useEffect(() => {
+    retryRun.current = () => void runRefresh(false);
     mounted.current = true;
     leaving.current = false;
     return () => {
@@ -199,7 +212,7 @@ export function useDrafts(ready = true) {
       clearTimeout(retry.current);
       retry.current = undefined;
     };
-  }, [refresh]);
+  }, [runRefresh]);
   const running =
     !!reviewWaiting(review) ||
     drafts.some(isRunning) ||
@@ -210,17 +223,20 @@ export function useDrafts(ready = true) {
     let timer: ReturnType<typeof setTimeout>;
     let active = true,
       generation = 0;
-    const tick = async () => {
-      const run = ++generation;
-      clearTimeout(timer);
+    const tick = async (passive = true) => {
       if (document.hidden || leaving.current) {
+        generation++;
+        clearTimeout(timer);
         controller.current?.abort();
         return;
       }
-      await refresh();
+      if (passive && busy.current && passiveInFlight.current) return;
+      const run = ++generation;
+      clearTimeout(timer);
+      await runRefresh(passive);
       if (active && run === generation && !document.hidden)
         timer = setTimeout(
-          tick,
+          () => void tick(true),
           stale.current
             ? 400
             : pollDelay(
@@ -232,7 +248,10 @@ export function useDrafts(ready = true) {
         );
     };
     const focus = () => {
-      void tick();
+      void tick(true);
+    };
+    const changed = () => {
+      void tick(false);
     };
     const hide = () => {
       leaving.current = true;
@@ -242,14 +261,14 @@ export function useDrafts(ready = true) {
     };
     const show = () => {
       leaving.current = false;
-      void tick();
+      void tick(true);
     };
-    void tick();
+    void tick(true);
     window.addEventListener("pagehide", hide);
     window.addEventListener("pageshow", show);
     window.addEventListener("focus", focus);
     document.addEventListener("visibilitychange", focus);
-    window.addEventListener("drafts-changed", focus);
+    window.addEventListener("drafts-changed", changed);
     return () => {
       active = false;
       generation++;
@@ -258,10 +277,10 @@ export function useDrafts(ready = true) {
       window.removeEventListener("pageshow", show);
       window.removeEventListener("focus", focus);
       document.removeEventListener("visibilitychange", focus);
-      window.removeEventListener("drafts-changed", focus);
+      window.removeEventListener("drafts-changed", changed);
     };
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- A change in running work restarts the poll immediately.
-  }, [ready, refresh, running]);
+  }, [ready, runRefresh, running]);
   useEffect(() => {
     const restored = () => setDiscarded("");
     window.addEventListener("item-restored", restored);

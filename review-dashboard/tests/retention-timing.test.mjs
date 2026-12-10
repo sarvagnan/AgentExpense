@@ -71,6 +71,9 @@ function component(file, name, dependencies = {}) {
         });
       }
     },
+    useContext(context) {
+      return context && "value" in context ? context.value : null;
+    },
   };
   const window = new EventTarget(),
     exports = {};

@@ -103,6 +103,7 @@ export const rulesApi = {
       { signal },
     ),
 };
+let cachedRulesSnapshot: SnapshotRead<RuleData> | undefined;
 export function useRules(online: boolean | null) {
   const [data, setData] = useState<RuleData>({ rules: [], suggestions: [] }),
     [error, setError] = useState(""),
@@ -122,12 +123,19 @@ export function useRules(online: boolean | null) {
     try {
       const value = await rulesApi.list(signal, async () => {
         sent = ++live.started;
-        const reply = await readSnapshot<RuleData>("rules?compact=1", live.snapshot, signal);
+        const reply = await readSnapshot<RuleData>(
+          "rules?compact=1",
+          live.snapshot ?? cachedRulesSnapshot,
+          signal,
+        );
         const answer = reply.value;
         // The higher projection wins: a late reply never replaces a newer projection.
         if (!signal.aborted && (answer.projection ?? 0) >= (live.value?.projection ?? 0)) {
           live.value = answer;
-          if (reply.fresh !== false) live.snapshot = reply;
+          if (reply.fresh !== false) {
+            live.snapshot = reply;
+            if (connection.current === live) cachedRulesSnapshot = reply;
+          }
           if (connection.current === live) {
             receivedLive.current = true;
             setData(answer);

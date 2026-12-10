@@ -1686,29 +1686,32 @@ def create_app(
             raise HTTPException(409, error_detail(exc)) from exc
 
     @app.get("/api/health")
-    async def health():
+    async def health(request: Request):
         held = int(time.monotonic() - lock_seen_at) if lock_seen_at is not None else 0
-        return {
-            "ok": True,
-            "base_path": settings.base_path,
-            "worker": bool(worker.thread and worker.thread.is_alive()),
-            "agent": gate.status(),
-            "agent_pause": worker.pause.status(),
-            "data": data_refresh.status(),
-            "ledger_lock": {"held_seconds": held}
-            if lock_seen_at is not None and held >= LOCK_WARNING_SECONDS
-            else None,
-        }
+        return conditional_json(
+            request,
+            {
+                "ok": True,
+                "base_path": settings.base_path,
+                "worker": bool(worker.thread and worker.thread.is_alive()),
+                "agent": gate.status(),
+                "agent_pause": worker.pause.status(),
+                "data": data_refresh.status(),
+                "ledger_lock": {"held_seconds": held}
+                if lock_seen_at is not None and held >= LOCK_WARNING_SECONDS
+                else None,
+            },
+        )
 
     @app.get("/api/update")
-    def update_status():
+    def update_status(request: Request):
         # Reading the notice never contacts the remote; the worker checks at most daily.
-        return update_notice.status()
+        return conditional_json(request, update_notice.status())
 
     @app.get("/api/ledger-check")
-    def ledger_check_status():
+    def ledger_check_status(request: Request):
         # Reading never starts a check; the background check records its own result.
-        return ledger_check.status()
+        return conditional_json(request, ledger_check.status())
 
     @app.post("/api/ledger-check/run")
     def ledger_check_again():
@@ -1736,7 +1739,7 @@ def create_app(
         return public(draft)
 
     @app.get("/api/agent-status")
-    def agent_status():
+    def agent_status(request: Request):
         # Reading status must never start a check or run an agent.
         from adapters import status_details
 
@@ -1746,18 +1749,21 @@ def create_app(
             for key in (selector, "EXPENSES_AGENT_MODEL", "EXPENSES_AGENT_EFFORT")
             if os.environ.get(key)
         ]
-        return {
-            **gate.status(),
-            **status_details(settings),
-            "agent_pause": worker.pause.status(),
-            "profile_overrides": overrides,
-            "reviewer": {
-                **review_gate.status(),
-                **status_details(reviewer),
-                "inherited": settings.review_profile is None,
-                "agent_pause": worker.review_pause.status(),
+        return conditional_json(
+            request,
+            {
+                **gate.status(),
+                **status_details(settings),
+                "agent_pause": worker.pause.status(),
+                "profile_overrides": overrides,
+                "reviewer": {
+                    **review_gate.status(),
+                    **status_details(reviewer),
+                    "inherited": settings.review_profile is None,
+                    "agent_pause": worker.review_pause.status(),
+                },
             },
-        }
+        )
 
     @app.get("/api/settings")
     def committed_settings(account: str | None = None):
@@ -1812,7 +1818,7 @@ def create_app(
             raise HTTPException(409, str(exc)) from exc
 
     @app.get("/api/accounts/details")
-    def account_details_read(account: str):
+    def account_details_read(request: Request, account: str):
         from currency_settings import account_details
 
         def build():
@@ -1839,10 +1845,11 @@ def create_app(
                 )
             else:
                 result = account_details_cache.get(build, key=account)
-            return (
+            return conditional_json(
+                request,
                 Response(result, media_type="application/json")
                 if isinstance(result, bytes)
-                else result
+                else result,
             )
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
@@ -2087,10 +2094,12 @@ def create_app(
 
     @app.get("/api/review/weekly")
     def weekly_status(
-        offset: int = Query(0, ge=0), limit: int = Query(20, ge=1, le=100)
+        request: Request,
+        offset: int = Query(0, ge=0),
+        limit: int = Query(20, ge=1, le=100),
     ):
         try:
-            return worker.weekly.status(offset, limit)
+            return conditional_json(request, worker.weekly.status(offset, limit))
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
 
@@ -3334,15 +3343,18 @@ def create_app(
             for item in result["items"]:
                 if item["kind"] != "entry":
                     item["version"] = item["removed_at"]
-        return snapshot_reply(request, result, conditional=False)
+        return snapshot_reply(request, result)
 
     @app.get("/api/settings/retention")
-    def retention_settings():
+    def retention_settings(request: Request):
         from retention_service import limits
 
-        if active_sqlite:
-            return committed_trash()[1]
-        return limits(read_manifest(settings.ledger))
+        value = (
+            committed_trash()[1]
+            if active_sqlite
+            else limits(read_manifest(settings.ledger))
+        )
+        return conditional_json(request, value)
 
     def committed_retention():
         from retention_service import history_from_origins, limits
@@ -3576,7 +3588,10 @@ def create_app(
             root = settings.ledger
             documents = load(root) if documents is None else documents
             return dict(
-                filed=documents[root / "data/card-statements.json"],
+                filed=[
+                    {k: v for k, v in s.items() if k != "members"}
+                    for s in documents[root / "data/card-statements.json"]
+                ],
                 accounts=list(documents[root / "data/accounts.json"]["accounts"]),
             )
 

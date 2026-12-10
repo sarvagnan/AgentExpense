@@ -343,12 +343,22 @@ async function pollSaveProgress() {
   }
   progressPoll = undefined;
 }
+export type RequestOptions = WriteOptions & { conditional?: boolean };
 export async function request<T>(
   path: string,
-  options: WriteOptions = {},
+  options: RequestOptions = {},
   timeout = REQUEST_TIMEOUT_MS,
 ): Promise<T> {
   if (departing) throw new DOMException("Request cancelled", "AbortError");
+  const method = (options.method || "GET").toUpperCase();
+  if (options.conditional && method === "GET") {
+    const init: RequestOptions = { ...options };
+    delete init.conditional;
+    delete init.writeOwner;
+    delete init.writeHref;
+    delete init.clearRetained;
+    return readConditional<T>(path, init, timeout);
+  }
   return enqueueWrite(path, options, (retry = false, accepted, waiting, id) => {
     if (id && /^(drafts|statements)\/[^/]+(\/restore)?$/.test(path)) {
       const headers = new Headers(options.headers);
@@ -552,6 +562,61 @@ async function readJson<T>(response: Response): Promise<T> {
 }
 
 export type SnapshotRead<T> = { etag: string | null; value: T; fresh?: false };
+const conditionalCache = new Map<string, SnapshotRead<unknown>>();
+const conditionalOrder = new Map<string, { issued: number; shown: number }>();
+export function clearConditionalCache() {
+  conditionalCache.clear();
+  conditionalOrder.clear();
+}
+function withIfNoneMatch(
+  headers: HeadersInit | undefined,
+  etag: string | null | undefined,
+): HeadersInit | undefined {
+  if (!etag) return headers;
+  if (!headers) return { "If-None-Match": etag };
+  if (typeof Headers !== "undefined" && headers instanceof Headers) {
+    const next = new Headers(headers);
+    if (!next.has("If-None-Match")) next.set("If-None-Match", etag);
+    return next;
+  }
+  if (Array.isArray(headers)) return [...headers, ["If-None-Match", etag]];
+  return { "If-None-Match": etag, ...headers };
+}
+async function readConditional<T>(
+  path: string,
+  options: RequestInit,
+  timeout: number,
+  shouldCache: (value: T) => boolean = () => true,
+): Promise<T> {
+  if (departing) throw new DOMException("Request cancelled", "AbortError");
+  let order = conditionalOrder.get(path);
+  if (!order) {
+    order = { issued: 0, shown: 0 };
+    conditionalOrder.set(path, order);
+  }
+  const ticket = ++order.issued;
+  const previous = conditionalCache.get(path) as SnapshotRead<T> | undefined;
+  const next = await transport<SnapshotRead<T>>(
+    path,
+    { ...options, headers: withIfNoneMatch(options.headers, previous?.etag) },
+    timeout,
+    async (response) => {
+      if (response.status === 304 && previous) return previous;
+      const value = await readJson<T & { fresh?: boolean }>(response);
+      return {
+        etag: response.headers.get("etag"),
+        value,
+        ...(value?.fresh === false ? { fresh: false } : {}),
+      };
+    },
+  );
+  if (!options.signal?.aborted && ticket >= order.shown && next.fresh !== false) {
+    if (shouldCache(next.value) && next.etag) conditionalCache.set(path, next);
+    else conditionalCache.delete(path);
+    order.shown = ticket;
+  }
+  return next.value;
+}
 export function readSnapshot<T>(
   path: string,
   previous?: SnapshotRead<T>,
@@ -711,6 +776,7 @@ const json = (method: string, body?: unknown): RequestInit => ({
     ? {}
     : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
 });
+const readList = conditionalList<Draft[]>("drafts?include_added=true");
 const readQueue = conditionalList<{ drafts: Draft[]; review: ReviewQueue }>(
   "drafts?include_added=true&include_review=true",
   true,
@@ -738,13 +804,13 @@ export const api = {
     ),
   // A small health request gets a short deadline so a lost connection shows promptly.
   health: (signal?: AbortSignal) =>
-    request<{ ok: boolean; data?: import("../data").DataStatus }>(
+    readConditional<{ ok: boolean; data?: import("../data").DataStatus }>(
       "health",
       { signal, keepalive: true },
       5000,
+      (value) => value.ok === true,
     ),
-  list: async (signal?: AbortSignal) =>
-    keepPendingItems("drafts", await request<Draft[]>("drafts?include_added=true", { signal })),
+  list: async (signal?: AbortSignal) => keepPendingItems("drafts", await readList(signal)),
   queue: async (signal?: AbortSignal) => {
     const value = await readQueue(signal);
     return { ...value, drafts: keepPendingItems("drafts", value.drafts) };

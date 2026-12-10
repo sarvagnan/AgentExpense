@@ -491,7 +491,7 @@ class CommittedReadTests(Fixture):
         with self.client(worker=False) as client:
             route = "/api/trash"
             before = client.get(route)
-            self.assertNotIn("etag", before.headers)
+            self.assertIn("etag", before.headers)
             monotonic = time.monotonic
             with (
                 external_locks(self.ledger / ".lock"),
@@ -526,7 +526,7 @@ class CommittedReadTests(Fixture):
             dump(year, rows)
             statement_path = self.ledger / "data/card-statements.json"
             updated = read_json(statement_path)
-            updated[0]["members"][0]["citation"]["line"] += 10
+            updated[0]["reader"] = "custom-csv"
             dump(statement_path, updated)
             result = subprocess.run(
                 ["make", "commit", "m=Fictional hand edit", "by=user"],
@@ -548,8 +548,13 @@ class CommittedReadTests(Fixture):
                 client.get(review).json()["entries"][recent["id"]]["description"],
                 rows[-1]["description"],
             )
-            self.assertNotEqual(filed, updated)
-            self.assertEqual(client.get("/api/statements").json()["filed"], updated)
+            expected_filed = [
+                {k: v for k, v in s.items() if k != "members"} for s in updated
+            ]
+            self.assertNotEqual(filed, expected_filed)
+            self.assertEqual(
+                client.get("/api/statements").json()["filed"], expected_filed
+            )
             changed = dict(before, trash_days=14)
             saved = client.post(
                 "/api/retention/operations/" + "a" * 32,
@@ -652,7 +657,10 @@ class CommittedReadTests(Fixture):
                         row for row in rows if row["id"] == added["id"]
                     ),
                     "/api/statements": dict(
-                        filed=documents[exported / "data/card-statements.json"],
+                        filed=[
+                            {k: v for k, v in s.items() if k != "members"}
+                            for s in documents[exported / "data/card-statements.json"]
+                        ],
                         accounts=list(
                             documents[exported / "data/accounts.json"]["accounts"]
                         ),
@@ -679,8 +687,12 @@ class CommittedReadTests(Fixture):
                 )
                 self.assertTrue(expected["/api/trash"]["items"])
                 self.assertEqual(
-                    len(expected["/api/statements"]["filed"][0]["members"]), 2
+                    len(
+                        documents[exported / "data/card-statements.json"][0]["members"]
+                    ),
+                    2,
                 )
+                self.assertNotIn("members", expected["/api/statements"]["filed"][0])
         no_lock = AssertionError(
             "Committed reads must not acquire a ledger or export lock"
         )
@@ -1051,6 +1063,127 @@ class CommittedReadTests(Fixture):
             with external_locks(self.ledger / ".format3/export.lock"):
                 self.assertEqual(client.get(limits).json(), changed)
                 self.assertEqual(client.get("/api/trash").json()["limits"], changed)
+
+    def test_live_get_endpoints_emit_etag_and_return_304(self):
+        at = datetime(2026, 11, 1, tzinfo=timezone.utc)
+        cash, _, _, _ = self.seed_identity(at)
+        self.checkpoint("Seed live ETag routes")
+        routes = (
+            "/api/health",
+            "/api/agent-status",
+            "/api/ledger-check",
+            "/api/trash",
+            "/api/update",
+            "/api/review/weekly",
+            "/api/settings/retention",
+            f"/api/accounts/details?account={cash}",
+        )
+        with self.client(worker=False) as client:
+            for route in routes:
+                with self.subTest(route=route):
+                    first = client.get(route)
+                    self.assertEqual(first.status_code, 200, first.text)
+                    etag = first.headers.get("etag")
+                    self.assertTrue(etag, f"missing ETag on {route}")
+                    self.assertEqual(
+                        first.headers.get("cache-control"), "private, no-store"
+                    )
+                    unchanged = client.get(route, headers={"If-None-Match": etag})
+                    self.assertEqual(
+                        (unchanged.status_code, unchanged.content), (304, b"")
+                    )
+                    self.assertEqual(unchanged.headers.get("etag"), etag)
+                    mismatched = client.get(
+                        route, headers={"If-None-Match": '"different-tag"'}
+                    )
+                    self.assertEqual(mismatched.status_code, 200)
+                    self.assertEqual(mismatched.content, first.content)
+
+            # Mutating retention settings updates ETag for both /api/settings/retention and /api/trash.
+            prefs_before = client.get("/api/settings/retention")
+            trash_before = client.get("/api/trash")
+            changed = dict(prefs_before.json(), trash_days=14)
+            saved = client.post(
+                "/api/retention/operations/" + token_hex(16),
+                json=dict(action="settings", limits=changed),
+            )
+            self.assertEqual(saved.status_code, 200, saved.text)
+            prefs_after = client.get(
+                "/api/settings/retention",
+                headers={"If-None-Match": prefs_before.headers["etag"]},
+            )
+            self.assertEqual(prefs_after.status_code, 200)
+            self.assertNotEqual(
+                prefs_after.headers["etag"], prefs_before.headers["etag"]
+            )
+            self.assertEqual(prefs_after.json(), changed)
+            trash_after = client.get(
+                "/api/trash",
+                headers={"If-None-Match": trash_before.headers["etag"]},
+            )
+            self.assertEqual(trash_after.status_code, 200)
+            self.assertNotEqual(
+                trash_after.headers["etag"], trash_before.headers["etag"]
+            )
+            self.assertEqual(trash_after.json()["limits"], changed)
+
+    def test_statements_list_omits_members_while_filed_detail_retains_them(self):
+        from reconcile_statement import reconciliation_path
+        from store import dump, load
+
+        at = datetime(2026, 11, 1, tzinfo=timezone.utc)
+        _, bank, _, _ = self.seed_identity(at)
+        docs = load(self.ledger)
+        stored = docs[self.ledger / "data/card-statements.json"][0]
+        rec_path = reconciliation_path(
+            self.ledger,
+            stored["end"],
+            bank,
+            docs[self.ledger / "data/accounts.json"]["accounts"][bank],
+        )
+        rec_path.parent.mkdir(parents=True, exist_ok=True)
+        dump(
+            rec_path,
+            dict(
+                rows=[
+                    dict(
+                        serial=m["serial"],
+                        date=m["date"],
+                        description=m["description"],
+                        amount=m["amount"],
+                        direction=m["direction"],
+                    )
+                    for m in stored["members"]
+                ]
+            ),
+        )
+        self.checkpoint("Seed statement reconciliation rows")
+        with self.client(worker=False) as client:
+            listing = client.get("/api/statements")
+            self.assertEqual(listing.status_code, 200, listing.text)
+            filed = listing.json()["filed"]
+            self.assertEqual(len(filed), 1)
+            self.assertNotIn("members", filed[0])
+            self.assertEqual(
+                filed[0],
+                {k: v for k, v in stored.items() if k != "members"},
+            )
+            unchanged = client.get(
+                "/api/statements",
+                headers={"If-None-Match": listing.headers["etag"]},
+            )
+            self.assertEqual((unchanged.status_code, unchanged.content), (304, b""))
+
+            detail = client.get(
+                f"/api/statements/filed/{stored['end']}",
+                params={"account": bank},
+            )
+            self.assertEqual(detail.status_code, 200, detail.text)
+            payload = detail.json()
+            self.assertEqual(payload["summary"], stored)
+            self.assertEqual(len(payload["summary"]["members"]), 2)
+            self.assertEqual(len(payload["rows"]), 2)
+            self.assertTrue(all(r["entry_id"] for r in payload["rows"]))
 
 
 class RouteTimingTests(Fixture):

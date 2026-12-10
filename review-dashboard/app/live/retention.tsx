@@ -2,8 +2,9 @@ import "../styles/live.css";
 import { useWriteCompletion, useCommittedError } from "./write-completion";
 import { retryWrite, writeSnapshot, type DirectWrite } from "./direct-writes";
 import { ActionFeedback } from "./pending-actions";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { request, forgetRemoved } from "./api";
+import { LiveDraftsContext } from "./context";
 import { formatTimestamp } from "../date-time";
 import { Dialog, PageHeader, Icon, plural } from "../ui";
 import { useInteractionSnapshot } from "./interaction";
@@ -212,6 +213,8 @@ export function DeleteEntry({ id, onDeleted }: { id: string; onDeleted: () => vo
   );
 }
 export default function Trash() {
+  const live = useContext(LiveDraftsContext);
+  const hasLive = !!live;
   const [items, setItems] = useState<TrashItem[]>([]),
     [loaded, setLoaded] = useState(false),
     [error, setError] = useCommittedError((write) =>
@@ -249,15 +252,18 @@ export default function Trash() {
       );
     },
   );
-  async function load() {
+  const loadRef = useRef<() => void>(() => {});
+  const load = useCallback(async () => {
     clearTimeout(retryPoll.current);
     if (acting.current) return;
     const run = ++generation.current;
     try {
-      const result = await request<{ items: TrashItem[]; fresh?: false }>("trash");
+      const result = await request<{ items: TrashItem[]; fresh?: false }>("trash", {
+        conditional: true,
+      });
       if (alive.current && run === generation.current) {
         if (result.fresh === false) {
-          retryPoll.current = setTimeout(() => void load(), 400);
+          retryPoll.current = setTimeout(() => loadRef.current(), 400);
           return;
         }
         setItems((previous) => {
@@ -274,21 +280,29 @@ export default function Trash() {
     } catch (e) {
       if (alive.current && run === generation.current) setError((e as Error).message);
     }
-  }
+  }, [setError]);
   useEffect(() => {
+    loadRef.current = () => void load();
     alive.current = true;
     void load();
     const changed = () => void load();
-    const timer = setInterval(changed, 30000);
+    const timer = hasLive ? undefined : setInterval(changed, 30000);
     window.addEventListener("drafts-changed", changed);
     return () => {
       alive.current = false;
       generation.current++;
-      clearInterval(timer);
+      if (timer !== undefined) clearInterval(timer);
       clearTimeout(retryPoll.current);
       window.removeEventListener("drafts-changed", changed);
     };
-  }, []);
+  }, [hasLive, load]);
+  const seenTrashCount = useRef<number | undefined>(live?.trashCount);
+  useEffect(() => {
+    if (!hasLive) return;
+    if (seenTrashCount.current === live?.trashCount) return;
+    seenTrashCount.current = live?.trashCount;
+    void load();
+  }, [hasLive, live?.trashCount, load]);
   async function act(body: object, retry?: DirectWrite) {
     const payload = body as { item_id?: string; items?: string[] },
       ids = payload.items || [payload.item_id!],
