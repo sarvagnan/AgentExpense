@@ -1,3 +1,4 @@
+import * as React from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { reloadData, observeDataStatus, savedViewRevision } from "../data";
 import { api, type ApiError, type Draft, request, isRemoved, rememberRemoved } from "./api";
@@ -5,6 +6,12 @@ import type { ReviewQueue } from "../review/weekly-api";
 import type { AgentStatus } from "./agent-status";
 import { statementsApi, type StatementSession } from "./statements-api";
 import type { LedgerCheckStatus } from "./ledger-check";
+
+const useStableMemo: typeof React.useMemo =
+  typeof React.useMemo === "function" ? React.useMemo : (factory) => factory();
+const payloadSignature = (value: unknown) =>
+  value === undefined ? "undefined" : JSON.stringify(value);
+const INITIAL_AGENT: AgentStatus = { state: "checking", reason: null };
 export const statementNeedsAttention = (s: StatementSession) =>
   [
     "account_needed",
@@ -50,14 +57,20 @@ const NO_CHECK: LedgerCheckStatus = { available: false, checking: false, item: n
 export const OFFLINE_RETRY_MS = 2000;
 export function useDrafts(ready = true) {
   const [review, setReview] = useState<ReviewQueue>(),
-    latestReview = useRef<ReviewQueue | undefined>(undefined);
-  const [agent, setAgent] = useState<AgentStatus>({ state: "checking", reason: null });
-  const [statements, setStatements] = useState<StatementSession[]>([]);
+    latestReview = useRef<ReviewQueue | undefined>(undefined),
+    lastReviewSig = useRef(payloadSignature(undefined));
+  const [agent, setAgent] = useState<AgentStatus>(INITIAL_AGENT),
+    lastAgentSig = useRef(payloadSignature(INITIAL_AGENT));
+  const [statements, setStatements] = useState<StatementSession[]>([]),
+    lastStatementsSig = useRef("[]");
   const [ledgerCheck, setLedgerCheck] = useState<LedgerCheckStatus | null>(null),
-    latestCheck = useRef<LedgerCheckStatus | null>(null);
+    latestCheck = useRef<LedgerCheckStatus | null>(null),
+    lastCheckSig = useRef("null");
   const [discarded, setDiscarded] = useState(""),
-    [trashCount, setTrashCount] = useState(0);
+    [trashCount, setTrashCount] = useState(0),
+    lastTrashCount = useRef(0);
   const [drafts, setDrafts] = useState<Draft[]>([]),
+    lastDraftsSig = useRef("[]"),
     [online, setOnline] = useState<boolean | null>(null),
     [error, setError] = useState("");
   const [reloadError, setReloadError] = useState("");
@@ -140,23 +153,47 @@ export function useDrafts(ready = true) {
           for (const d of listed) if (d.trashed_at) rememberRemoved(d);
           stale.current ||= statementList.fresh === false || trash.fresh === false;
           const next = newestFirst(listed.filter((d) => !d.trashed_at && !isRemoved(d.id)));
+          const nextStatements = statementList.sessions.filter(
+            (s) => !s.trashed_at && !isRemoved(s.id),
+          );
           if (mounted.current) {
-            if (trash.fresh !== false) setTrashCount(trash.items.length);
-            setAgent(status);
+            if (trash.fresh !== false && trash.items.length !== lastTrashCount.current) {
+              lastTrashCount.current = trash.items.length;
+              setTrashCount(trash.items.length);
+            }
+            const agentSig = payloadSignature(status);
+            if (agentSig !== lastAgentSig.current) {
+              lastAgentSig.current = agentSig;
+              setAgent(status);
+            }
             latestCheck.current = check;
-            setLedgerCheck(check);
-            setStatements(statementList.sessions.filter((s) => !s.trashed_at && !isRemoved(s.id)));
-            latestStatements.current = statementList.sessions.filter(
-              (s) => !s.trashed_at && !isRemoved(s.id),
-            );
+            const checkSig = payloadSignature(check);
+            if (checkSig !== lastCheckSig.current) {
+              lastCheckSig.current = checkSig;
+              setLedgerCheck(check);
+            }
+            latestStatements.current = nextStatements;
+            const statementsSig = payloadSignature(nextStatements);
+            if (statementsSig !== lastStatementsSig.current) {
+              lastStatementsSig.current = statementsSig;
+              setStatements(nextStatements);
+            }
           }
           if (!mounted.current) return;
-          setOnline(true);
-          setError("");
+          setOnline((prev) => (prev === true ? prev : true));
+          setError((prev) => (prev === "" ? prev : ""));
           latest.current = next;
-          setDrafts(next);
+          const draftsSig = payloadSignature(next);
+          if (draftsSig !== lastDraftsSig.current) {
+            lastDraftsSig.current = draftsSig;
+            setDrafts(next);
+          }
           latestReview.current = review;
-          setReview(review);
+          const reviewSig = payloadSignature(review);
+          if (reviewSig !== lastReviewSig.current) {
+            lastReviewSig.current = reviewSig;
+            setReview(review);
+          }
           const additions = next.filter(
             (d) => d.state === "added" && d.result?.entry_id && !reloaded.current.has(d.id),
           );
@@ -286,42 +323,67 @@ export function useDrafts(ready = true) {
     window.addEventListener("item-restored", restored);
     return () => window.removeEventListener("item-restored", restored);
   }, []);
-  async function discard(id: string, claimToken?: string) {
-    const result = await api.discard(id, claimToken);
-    if (result?.trashed === false) {
+  const discard = useCallback(
+    async (id: string, claimToken?: string) => {
+      const result = await api.discard(id, claimToken);
+      if (result?.trashed === false) {
+        await refresh();
+        return result;
+      }
+      setDiscarded(id);
+      const next = latest.current.filter((d) => d.id !== id);
+      latest.current = next;
+      lastDraftsSig.current = payloadSignature(next);
+      setDrafts(next);
       await refresh();
-      return result;
-    }
-    setDiscarded(id);
-    latest.current = latest.current.filter((d) => d.id !== id);
-    setDrafts(latest.current);
-    await refresh();
-  }
-  async function restore(id: string) {
-    await api.restore(id);
-    setDiscarded("");
-    await refresh();
-  }
-  return {
-    agent,
-    review,
-    statements,
-    trashCount,
-    discarded,
-    discard,
-    restore,
-    drafts,
-    online,
-    error,
-    reloadError,
-    refresh,
-    ledgerCheck,
-    attention:
-      drafts.filter(needsAttention).length +
-      statements.filter(statementNeedsAttention).length +
-      (ledgerCheck?.item ? 1 : 0) +
-      (review?.needs_you || 0),
-  };
+    },
+    [refresh],
+  );
+  const restore = useCallback(
+    async (id: string) => {
+      await api.restore(id);
+      setDiscarded("");
+      await refresh();
+    },
+    [refresh],
+  );
+  return useStableMemo(
+    () => ({
+      agent,
+      review,
+      statements,
+      trashCount,
+      discarded,
+      discard,
+      restore,
+      drafts,
+      online,
+      error,
+      reloadError,
+      refresh,
+      ledgerCheck,
+      attention:
+        drafts.filter(needsAttention).length +
+        statements.filter(statementNeedsAttention).length +
+        (ledgerCheck?.item ? 1 : 0) +
+        (review?.needs_you || 0),
+    }),
+    [
+      agent,
+      review,
+      statements,
+      trashCount,
+      discarded,
+      discard,
+      restore,
+      drafts,
+      online,
+      error,
+      reloadError,
+      refresh,
+      ledgerCheck,
+    ],
+  );
 }
 export type LiveDrafts = ReturnType<typeof useDrafts>;
 export const draftsChanged = () => window.dispatchEvent(new Event("drafts-changed"));

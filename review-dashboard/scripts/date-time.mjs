@@ -1,10 +1,58 @@
 /** Calendar dates stay local; instants display in the viewer's zone. */
 /** @type {string | undefined} */
 let currentLocale;
+
+const DEFAULT_TIMESTAMP_OPTIONS = {
+  day: "numeric",
+  month: "short",
+  year: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+};
+const DEFAULT_CALENDAR_OPTIONS = {
+  day: "numeric",
+  month: "short",
+  year: "numeric",
+};
+
+const MAX_CALENDAR_CACHE = 8192;
+/** @type {Map<string, Intl.DateTimeFormat>} */
+const dateTimeFormats = new Map();
+/** @type {Map<string, string>} */
+const defaultCalendarCache = new Map();
+/** @type {Map<string, string>} */
+const calendarDateCache = new Map();
+
 /** @param {string | undefined} [locale] */
 export const setDateLocale = (locale) => {
   currentLocale = locale;
+  dateTimeFormats.clear();
+  defaultCalendarCache.clear();
+  calendarDateCache.clear();
 };
+
+/** @param {Intl.DateTimeFormatOptions} options */
+function optionsKey(options) {
+  let key = "";
+  let count = 0;
+  for (const prop in options) {
+    if (count++) key += "|";
+    key += `${prop}:${options[prop]}`;
+  }
+  return key;
+}
+
+/** @param {string | undefined} locale @param {Intl.DateTimeFormatOptions} options @param {string} optKey */
+function getDateTimeFormat(locale, options, optKey) {
+  const key = `${locale ?? ""}\0${optKey}`;
+  let formatter = dateTimeFormats.get(key);
+  if (formatter === undefined) {
+    formatter = new Intl.DateTimeFormat(locale, options);
+    dateTimeFormats.set(key, formatter);
+  }
+  return formatter;
+}
+
 /** @param {number} value */
 const pad = (value) => String(value).padStart(2, "0");
 export const localDate = (now = new Date()) =>
@@ -20,35 +68,50 @@ export function clientTime(now = new Date()) {
 }
 
 /** @param {string} value @param {Intl.DateTimeFormatOptions} [options] @param {string} [locale] */
-export function formatTimestamp(
-  value,
-  options = {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  },
-  locale = currentLocale,
-) {
-  return new Date(value).toLocaleString(locale, options);
+export function formatTimestamp(value, options, locale = currentLocale) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "Invalid Date";
+  if (options === undefined) {
+    return getDateTimeFormat(locale, DEFAULT_TIMESTAMP_OPTIONS, "ts").format(date);
+  }
+  const optKey = optionsKey(options);
+  if (!optKey) return date.toLocaleString(locale, options);
+  return getDateTimeFormat(locale, options, optKey).format(date);
 }
 
 /** @param {string} value @param {Intl.DateTimeFormatOptions} [options] @param {string} [locale] */
-export function formatCalendarDate(
-  value,
-  options = {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-  },
-  locale = currentLocale,
-) {
+export function formatCalendarDate(value, options, locale = currentLocale) {
+  if (options === undefined && locale === currentLocale) {
+    const cached = defaultCalendarCache.get(value);
+    if (cached !== undefined) return cached;
+    const [year, month, day = 1] = value.split("-").map(Number);
+    const date = new Date(0);
+    date.setFullYear(year, month - 1, day);
+    date.setHours(12, 0, 0, 0);
+    const formatted = Number.isNaN(date.getTime())
+      ? "Invalid Date"
+      : getDateTimeFormat(locale, DEFAULT_CALENDAR_OPTIONS, "cal").format(date);
+    if (defaultCalendarCache.size >= MAX_CALENDAR_CACHE) defaultCalendarCache.clear();
+    defaultCalendarCache.set(value, formatted);
+    return formatted;
+  }
+
+  const effectiveOptions = options === undefined ? DEFAULT_CALENDAR_OPTIONS : options;
+  const optKey = options === undefined ? "cal" : optionsKey(options);
+  const cacheKey = `${locale ?? ""}\0${optKey}\0${value}`;
+  const cached = calendarDateCache.get(cacheKey);
+  if (cached !== undefined) return cached;
+
   const [year, month, day = 1] = value.split("-").map(Number);
   const date = new Date(0);
   date.setFullYear(year, month - 1, day);
   date.setHours(12, 0, 0, 0);
-  return date.toLocaleDateString(locale, options);
+  const formatted = Number.isNaN(date.getTime())
+    ? "Invalid Date"
+    : getDateTimeFormat(locale, effectiveOptions, optKey).format(date);
+  if (calendarDateCache.size >= MAX_CALENDAR_CACHE) calendarDateCache.clear();
+  calendarDateCache.set(cacheKey, formatted);
+  return formatted;
 }
 
 /** Today's local calendar date, shared by the builder and the page. */

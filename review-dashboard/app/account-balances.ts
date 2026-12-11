@@ -27,45 +27,94 @@ export const isFund = (currency: string) => !isCurrency(currency) && !isPointsCu
 // Balances are summed in whole hundredths of a currency, or thousandths of a fund unit, to avoid float drift.
 const scale = (currency: string) =>
   isPointsCurrency(currency) ? 1 : isFund(currency) ? 1000 : 100;
+const isNominalAccount = (account: string) =>
+  account.startsWith("Expenses:") || account.startsWith("Income:") || account.startsWith("Equity:");
 export function balanceAccounts(
   entries: Entry[],
   asOf: string,
   metadata: Accounts = accountMetadata(),
 ) {
-  const accounts = new Map<
-    string,
-    { key: string; account: string; currency: string; balance: number; group: string }
-  >();
+  type Acc = {
+    key: string;
+    account: string;
+    currency: string;
+    balance: number;
+    group: string;
+    factor: number;
+    isPoints: boolean;
+  };
+  const byAccount = new Map<string, Acc>();
+  const extraByKey = new Map<string, Acc>();
+  const allAccounts: Acc[] = [];
+  const scaleCache = new Map<string, number>();
+  const getScale = (currency: string) => {
+    let factor = scaleCache.get(currency);
+    if (factor === undefined) {
+      factor = scale(currency);
+      scaleCache.set(currency, factor);
+    }
+    return factor;
+  };
+  const addAccount = (acct: string, currency: string, group: string) => {
+    const isPoints = group === "Points";
+    const acc: Acc = {
+      key: `${acct}\0${currency}`,
+      account: acct,
+      currency,
+      balance: 0,
+      group,
+      factor: isPoints ? 1 : getScale(currency),
+      isPoints,
+    };
+    allAccounts.push(acc);
+    if (!byAccount.has(acct)) {
+      byAccount.set(acct, acc);
+    } else {
+      extraByKey.set(acc.key, acc);
+    }
+    return acc;
+  };
   for (const [account, meta] of Object.entries(metadata)) {
     if (meta.kind !== "points" || !meta.currency) continue;
-    const key = [account, meta.currency].join("\0");
-    accounts.set(key, { key, account, currency: meta.currency, balance: 0, group: "Points" });
+    addAccount(account, meta.currency, "Points");
   }
-  for (const entry of entries) {
-    for (const posting of entry.postings) {
-      if (entry.date > asOf) continue;
-      if (/^(Expenses|Income|Equity):/.test(posting.account)) continue;
-      const key = `${posting.account}\0${posting.currency}`;
-      const value = accounts.get(key) || {
-        key,
-        account: posting.account,
-        currency: posting.currency,
-        balance: 0,
-        group: accountGroup(posting.account, metadata),
-      };
-      value.balance +=
-        value.group === "Points"
-          ? posting.amount
-          : Math.round(posting.amount * scale(posting.currency));
-      accounts.set(key, value);
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    if (entry.date > asOf) continue;
+    const postings = entry.postings;
+    for (let j = 0; j < postings.length; j++) {
+      const posting = postings[j];
+      const acct = posting.account;
+      if (isNominalAccount(acct)) continue;
+      const currency = posting.currency;
+      let acc = byAccount.get(acct);
+      if (acc === undefined) {
+        acc = addAccount(acct, currency, accountGroup(acct, metadata));
+      } else if (acc.currency !== currency) {
+        const key = `${acct}\0${currency}`;
+        let multi = extraByKey.get(key);
+        if (multi === undefined) {
+          multi = addAccount(acct, currency, acc.group);
+        }
+        acc = multi;
+      }
+      acc.balance += acc.isPoints ? posting.amount : Math.round(posting.amount * acc.factor);
     }
   }
-  return [...accounts.values()]
-    .map((value) => ({
-      ...value,
-      balance: value.group === "Points" ? value.balance : value.balance / scale(value.currency),
-    }))
-    .sort((a, b) => a.account.localeCompare(b.account) || a.currency.localeCompare(b.currency));
+  const result = [];
+  for (let i = 0; i < allAccounts.length; i++) {
+    const value = allAccounts[i];
+    result.push({
+      key: value.key,
+      account: value.account,
+      currency: value.currency,
+      balance: value.isPoints ? value.balance : value.balance / value.factor,
+      group: value.group,
+    });
+  }
+  return result.sort(
+    (a, b) => a.account.localeCompare(b.account) || a.currency.localeCompare(b.currency),
+  );
 }
 /**
  * An account's entries with the running balance. For fund units, `cost` is the account-currency cost of the units
@@ -81,55 +130,114 @@ export function accountActivity<T extends Entry>(
   let held = 0;
   let paise = 0;
   const declaredCurrency = accountMetadata()[account]?.currency;
-  const costCurrency =
-    (isCurrency(declaredCurrency) ? declaredCurrency : undefined) ||
-    entries
-      .flatMap((entry) => entry.postings)
-      .find((posting) => posting.account === account && posting.costCurrency)?.costCurrency;
+  let costCurrency = isCurrency(declaredCurrency) ? declaredCurrency : undefined;
+  if (!costCurrency) {
+    outer: for (let i = 0; i < entries.length; i++) {
+      const postings = entries[i].postings;
+      for (let j = 0; j < postings.length; j++) {
+        const posting = postings[j];
+        if (posting.account === account && posting.costCurrency) {
+          costCurrency = posting.costCurrency;
+          break outer;
+        }
+      }
+    }
+  }
+  let isSorted = true;
+  let prevDate = "";
+  let prevSeq = -Infinity;
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    if (entry.date < prevDate || (entry.date === prevDate && entry.sequence < prevSeq)) {
+      isSorted = false;
+      break;
+    }
+    prevDate = entry.date;
+    prevSeq = entry.sequence;
+  }
+  let ordered: readonly T[];
+  if (isSorted) {
+    ordered = entries;
+  } else {
+    const filtered: T[] = [];
+    for (let i = 0; i < entries.length; i++) {
+      if (entries[i].date <= asOf) filtered.push(entries[i]);
+    }
+    filtered.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.sequence - b.sequence));
+    ordered = filtered;
+  }
   const costs: Record<string, number> = {};
-  const events = entries
-    .filter((entry) => entry.date <= asOf)
-    .map((entry) => ({
-      entry,
-      date: entry.date,
-      postings: entry.postings.filter(
-        (posting) => posting.account === account && posting.currency === currency,
-      ),
-    }))
-    .filter((event) => event.postings.length)
-    .sort((a, b) => a.date.localeCompare(b.date) || a.entry.sequence - b.entry.sequence);
-  return events.map(({ entry, date, postings }) => {
-    const before = { held, paise, costs: { ...costs } };
-    for (const posting of postings) {
+  const costKeys: string[] = [];
+  const beforeVals: number[] = [];
+  const result = [];
+  for (let i = 0; i < ordered.length; i++) {
+    const entry = ordered[i];
+    if (entry.date > asOf) {
+      if (isSorted) break;
+      continue;
+    }
+    const rawPostings = entry.postings;
+    let firstMatch = -1;
+    for (let j = 0; j < rawPostings.length; j++) {
+      const posting = rawPostings[j];
+      if (posting.account === account && posting.currency === currency) {
+        firstMatch = j;
+        break;
+      }
+    }
+    if (firstMatch < 0) continue;
+    const beforeHeld = held;
+    const beforePaise = paise;
+    const prevKeyCount = costKeys.length;
+    for (let k = 0; k < prevKeyCount; k++) {
+      beforeVals[k] = costs[costKeys[k]];
+    }
+    for (let j = firstMatch; j < rawPostings.length; j++) {
+      const posting = rawPostings[j];
+      if (j !== firstMatch && (posting.account !== account || posting.currency !== currency)) {
+        continue;
+      }
       if (posting.amount === 0) continue;
       const change = Math.round(posting.amount * factor);
       const code = posting.costCurrency || costCurrency || currency;
-      if (change >= 0) costs[code] = (costs[code] || 0) + Math.round((posting.cost || 0) * 100);
-      else if (held)
-        for (const key of Object.keys(costs))
+      if (change >= 0) {
+        const existing = costs[code];
+        if (existing === undefined) {
+          costKeys.push(code);
+          costs[code] = Math.round((posting.cost || 0) * 100);
+        } else {
+          costs[code] = existing + Math.round((posting.cost || 0) * 100);
+        }
+      } else if (held) {
+        for (let k = 0; k < costKeys.length; k++) {
+          const key = costKeys[k];
           costs[key] += Math.round((costs[key] * change) / held);
+        }
+      }
       paise = costs[costCurrency || code] || 0;
       held += change;
     }
-    return {
+    const outCosts: Record<string, number> = {};
+    const outCostChanges: Record<string, number> = {};
+    for (let k = 0; k < costKeys.length; k++) {
+      const code = costKeys[k];
+      const amount = costs[code];
+      outCosts[code] = amount / 100;
+      outCostChanges[code] = (amount - (k < prevKeyCount ? beforeVals[k] : 0)) / 100;
+    }
+    result.push({
       entry,
-      date,
-      change: (held - before.held) / factor,
+      date: entry.date,
+      change: (held - beforeHeld) / factor,
       balance: held / factor,
-      costChange: (paise - before.paise) / 100,
+      costChange: (paise - beforePaise) / 100,
       cost: paise / 100,
       costCurrency,
-      costs: Object.fromEntries(
-        Object.entries(costs).map(([code, amount]) => [code, amount / 100]),
-      ),
-      costChanges: Object.fromEntries(
-        Object.entries(costs).map(([code, amount]) => [
-          code,
-          (amount - (before.costs[code] || 0)) / 100,
-        ]),
-      ),
-    };
-  });
+      costs: outCosts,
+      costChanges: outCostChanges,
+    });
+  }
+  return result;
 }
 /** The latest NAV on or before a day. */
 export function priceOn(series: PriceSeries | undefined, day: string) {
@@ -173,18 +281,22 @@ export function valueSeries(
       asOf,
     ]),
   ].sort();
-  return days.map((day) =>
-    holdings.reduce(
-      (point, { activity, prices }) => {
-        const row = activity.filter((item) => item.entry.date <= day).at(-1);
-        const price = priceOn(prices, day);
-        return {
-          day,
-          value: point.value + (row && price ? marketValue(row.balance, price.nav) : 0),
-          cost: point.cost + (row?.cost || 0),
-        };
-      },
-      { day, value: 0, cost: 0 },
-    ),
-  );
+  return days.map((day) => {
+    let value = 0;
+    let cost = 0;
+    for (let i = 0; i < holdings.length; i++) {
+      const { activity, prices } = holdings[i];
+      let row: (typeof activity)[number] | undefined;
+      for (let k = activity.length - 1; k >= 0; k--) {
+        if (activity[k].entry.date <= day) {
+          row = activity[k];
+          break;
+        }
+      }
+      const price = priceOn(prices, day);
+      if (row && price) value += marketValue(row.balance, price.nav);
+      if (row) cost += row.cost;
+    }
+    return { day, value, cost };
+  });
 }
