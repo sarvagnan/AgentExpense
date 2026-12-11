@@ -423,7 +423,9 @@ def static_file_response(
     if not stat.S_ISREG(st.st_mode):
         raise HTTPException(404)
 
-    base_tag = sha256(f"{st.st_mtime_ns}-{st.st_size}".encode()).hexdigest()[:16]
+    base_tag = sha256(
+        f"{st.st_dev}-{st.st_ino}-{st.st_ctime_ns}-{st.st_mtime_ns}-{st.st_size}".encode()
+    ).hexdigest()[:16]
     served_path = target
     served_stat = st
     encoding: str | None = None
@@ -513,7 +515,13 @@ def accepts_webp(request: Request) -> bool:
 
 @lru_cache(maxsize=64)
 def _encode_thumbnail(
-    path_str: str, mtime_ns: int, size: int, fmt: str
+    path_str: str,
+    dev: int,
+    ino: int,
+    ctime_ns: int,
+    mtime_ns: int,
+    size: int,
+    fmt: str,
 ) -> bytes | None:
     try:
         with Image.open(path_str) as opened:
@@ -575,7 +583,7 @@ def thumbnail_response(
         fmt, out_media_type = "JPEG", "image/jpeg"
 
     tag = sha256(
-        f"{st.st_mtime_ns}-{st.st_size}-thumb{THUMBNAIL_MAX_SIDE}-{fmt}".encode()
+        f"{st.st_dev}-{st.st_ino}-{st.st_ctime_ns}-{st.st_mtime_ns}-{st.st_size}-thumb{THUMBNAIL_MAX_SIDE}-{fmt}".encode()
     ).hexdigest()[:16]
     etag = f'"{tag}"'
     headers = {
@@ -586,7 +594,15 @@ def thumbnail_response(
     if etag_matches(request.headers.get("if-none-match"), etag):
         return Response(status_code=304, headers=headers)
 
-    data = _encode_thumbnail(str(path), st.st_mtime_ns, st.st_size, fmt)
+    data = _encode_thumbnail(
+        str(path),
+        st.st_dev,
+        st.st_ino,
+        st.st_ctime_ns,
+        st.st_mtime_ns,
+        st.st_size,
+        fmt,
+    )
     if data is None:
         return None
     if request.method == "HEAD":
@@ -1039,9 +1055,39 @@ def create_app(
             "add-patterns.json.gz",
         ):
             raise HTTPException(404)
-        folder = data_refresh.folder / generation / "public/data"
+        generation_root = data_refresh.folder / generation
+        folder = generation_root / "public/data"
         gz_path = folder / name
         br_path = folder / (name.removesuffix(".gz") + ".br")
+        vary = (
+            "Accept-Encoding, X-Dashboard-Wire"
+            if name == "dashboard.json.gz"
+            else "Accept-Encoding"
+        )
+        canonical_v1 = (
+            generation_root / "app/data/dashboard.json"
+            if name == "dashboard.json.gz"
+            and request.headers.get("x-dashboard-wire", "").strip() != "2"
+            else None
+        )
+        if canonical_v1 is not None and gz_path.is_file() and canonical_v1.is_file():
+            etag = f'"{generation}-{name}-v1"'
+            headers = {
+                "Cache-Control": "private, max-age=31536000, immutable",
+                "ETag": etag,
+                "Vary": vary,
+            }
+            if etag_matches(request.headers.get("if-none-match"), etag):
+                return Response(status_code=304, headers=headers)
+            try:
+                raw = canonical_v1.read_bytes()
+            except FileNotFoundError:
+                raise HTTPException(404) from None
+            return Response(
+                compress(raw, compresslevel=6),
+                media_type="application/gzip",
+                headers=headers,
+            )
         use_br = (
             name.endswith(".json.gz")
             and negotiate_encoding(request.headers, ("br",), wildcard=()) == "br"
@@ -1053,7 +1099,7 @@ def create_app(
         headers = {
             "Cache-Control": "private, max-age=31536000, immutable",
             "ETag": etag,
-            "Vary": "Accept-Encoding",
+            "Vary": vary,
         }
         if etag_matches(request.headers.get("if-none-match"), etag):
             return Response(status_code=304, headers=headers)
@@ -4236,6 +4282,23 @@ def create_app(
             # A save's rebuild replaces these small files while they are served. Read one
             # opened version, so its length and bytes always agree (FileResponse stats the
             # path, then opens it again).
+            headers = {"Cache-Control": "no-store"}
+            if path == "data/dashboard.json.gz":
+                headers["Vary"] = "Accept-Encoding, X-Dashboard-Wire"
+                canonical_v1 = settings.dashboard_data / "app/data/dashboard.json"
+                if (
+                    request.headers.get("x-dashboard-wire", "").strip() != "2"
+                    and canonical_v1.is_file()
+                ):
+                    try:
+                        raw = canonical_v1.read_bytes()
+                    except FileNotFoundError:
+                        raise HTTPException(404) from None
+                    return Response(
+                        compress(raw, compresslevel=6),
+                        media_type="application/gzip",
+                        headers=headers,
+                    )
             try:
                 content = target.read_bytes()
             except FileNotFoundError:
@@ -4243,7 +4306,7 @@ def create_app(
             return Response(
                 content,
                 media_type=mimetypes.guess_type(target.name)[0] or "text/plain",
-                headers={"Cache-Control": "no-store"},
+                headers=headers,
             )
         if is_bill or is_statement:
             if is_bill and request.query_params.get("thumb", "").lower() in TRUE_QUERY:

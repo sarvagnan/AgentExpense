@@ -155,3 +155,84 @@ class ReadonlyCacheTests(Fixture):
             self.assertEqual(len(docs_c[self.year]), 2)
         finally:
             store._model_memos.pop(self.root.resolve(), None)
+
+    def test_load_readonly_invalidates_on_symlink_target_edit_and_builtin_extension(
+        self,
+    ):
+        import store
+        import store_models
+
+        # Replace data/expenses/2026.json with a symlink to an external file.
+        external = self.root / "external-2026.json"
+        external.write_bytes(self.year.read_bytes())
+        self.year.unlink()
+        self.year.symlink_to(external)
+
+        first = store.load_readonly(self.root)
+        self.assertEqual(len(first[self.year]), 1)
+        self.assertIs(store.load_readonly(self.root), first)
+
+        # Edit the symlink target in place without touching the symlink itself.
+        updated_rows = [entry(), entry(identity="0000000000000002")]
+        external.write_text(canonical_text(updated_rows), encoding="utf-8")
+        refreshed = store.load_readonly(self.root)
+        self.assertIsNot(refreshed, first)
+        self.assertEqual(len(refreshed[self.year]), 2)
+
+        # Changing a built-in extension definition also invalidates load_readonly.
+        builtin_dir = self.root / "builtin-extensions"
+        builtin_dir.mkdir()
+        fuel_def = builtin_dir / "fuel.json"
+        fuel_def.write_bytes(store_models.built_in_extension("fuel").read_bytes())
+        with patch.object(store_models, "BUILT_IN_EXTENSIONS", builtin_dir):
+            before = store.load_readonly(self.root)
+            self.assertIs(store.load_readonly(self.root), before)
+            fuel_def.write_bytes(fuel_def.read_bytes() + b"\n")
+            after = store.load_readonly(self.root)
+            self.assertIsNot(after, before)
+
+    def test_format3_projection_complete_marker_validation(self):
+        import hashlib
+        import json
+        from format3_store import (
+            NO_EVIDENCE_MARKER,
+            PROJECTION_COMPLETE_MARKER,
+            _projection_complete,
+        )
+
+        gen = self.root / "00000000-0000-0000-0000-000000000001-00000000000000000001"
+        gen.mkdir()
+        table_bytes = b'{"format":3,"schema_version":3,"tables":{}}'
+        journal_bytes = b"; Generated journal\n"
+        (gen / "ledger-format3.json").write_bytes(table_bytes)
+        (gen / "expense_ledger.ledger").write_bytes(journal_bytes)
+
+        # Missing completion marker must be rejected.
+        self.assertFalse(_projection_complete(gen))
+
+        marker = {
+            "format": 3,
+            "mode": "full",
+            "ledger_format3_sha256": hashlib.sha256(table_bytes).hexdigest(),
+            "journal_sha256": hashlib.sha256(journal_bytes).hexdigest(),
+            "file_count": 3,
+            "total_bytes": len(table_bytes) + len(journal_bytes),
+        }
+        (gen / PROJECTION_COMPLETE_MARKER).write_text(
+            json.dumps(marker), encoding="utf-8"
+        )
+        self.assertTrue(_projection_complete(gen))
+
+        # Truncating ledger-format3.json fails validation.
+        (gen / "ledger-format3.json").write_bytes(b"")
+        self.assertFalse(_projection_complete(gen))
+        (gen / "ledger-format3.json").write_bytes(table_bytes)
+        self.assertTrue(_projection_complete(gen))
+
+        # Mismatched .no-evidence marker fails validation.
+        (gen / NO_EVIDENCE_MARKER).write_bytes(b"")
+        self.assertFalse(_projection_complete(gen))
+        (gen / PROJECTION_COMPLETE_MARKER).write_text(
+            json.dumps({**marker, "mode": "no-evidence"}), encoding="utf-8"
+        )
+        self.assertTrue(_projection_complete(gen))

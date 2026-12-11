@@ -1238,6 +1238,17 @@ def compact_rule(rule):
         )
     payments = compact.get("payments")
     if isinstance(payments, list) and len(payments) > COMPACT_PAYMENTS_LIMIT:
+        rule_id = compact.get("id")
+        periods = set()
+        for payment in payments:
+            linked = payment.get("rule")
+            if isinstance(linked, dict) and linked.get("id") == rule_id:
+                period = linked.get("occurrence")
+            else:
+                period = period_for(compact, payment["date"])
+            if period:
+                periods.add(period)
+        compact["paid_periods"] = sorted(periods)
         if compact.get("amount") == "varies":
             compact["payments"] = payments[:COMPACT_PAYMENTS_LIMIT]
         else:

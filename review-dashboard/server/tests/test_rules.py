@@ -2592,3 +2592,55 @@ class RuleTests(Fixture):
             self.assertEqual((unchanged.status_code, unchanged.content), (304, b""))
             self.assertEqual(unchanged.headers["etag"], compact_resp.headers["etag"])
             self.assertEqual(build.call_count, 1)
+
+    def test_compact_rule_exposes_all_paid_periods_for_backdated_payments(self):
+        from rules_service import compact_rule
+
+        fixed = payment_rule(day="2026-11-15")
+        history = [
+            # Oldest payment: unlinked confirmed payment resolved via period_for().
+            as_entry(fixed, id="c000000000000001", date="2026-06-16"),
+            # Remaining 4 payments: explicitly linked to the rule.
+            *[
+                as_entry(
+                    fixed,
+                    id=f"c00000000000000{i}",
+                    date=f"2026-{month:02d}-15",
+                    rule=dict(id=fixed["id"], occurrence=f"2026-{month:02d}-15"),
+                )
+                for i, month in enumerate((7, 8, 9, 10), start=2)
+            ],
+        ]
+        self.seed(fixed, history)
+
+        with self.client(worker=False) as client:
+            resp = client.get("/api/rules?compact=1")
+            self.assertEqual(resp.status_code, 200)
+            c_fixed = next(r for r in resp.json()["rules"] if r["id"] == fixed["id"])
+            # Wire payload keeps only the 3 most recent payments, while paid_periods covers all 5.
+            self.assertEqual(
+                [p["date"] for p in c_fixed["payments"]],
+                ["2026-08-15", "2026-09-15", "2026-10-15"],
+            )
+            self.assertEqual(
+                c_fixed["paid_periods"],
+                [
+                    "2026-06-15",
+                    "2026-07-15",
+                    "2026-08-15",
+                    "2026-09-15",
+                    "2026-10-15",
+                ],
+            )
+
+        # Rules with <= 3 payments do not attach redundant paid_periods.
+        short = compact_rule(
+            dict(
+                fixed,
+                payments=[
+                    dict(id="d1", date="2026-09-15"),
+                    dict(id="d2", date="2026-10-15"),
+                ],
+            )
+        )
+        self.assertNotIn("paid_periods", short)

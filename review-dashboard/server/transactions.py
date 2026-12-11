@@ -571,10 +571,17 @@ class Transaction:
             return (self.journal.parent / original["backup"]).read_bytes()
         return base64.b64decode(original["bytes"])
 
-    def _cleanup_backups(self):
+    def _cleanup_backups(self, journal=None):
         parent = self.journal.parent
         if not parent.is_dir():
             return
+        if isinstance(journal, dict) and isinstance(journal.get("files"), dict):
+            for original in journal["files"].values():
+                if isinstance(original, dict) and isinstance(
+                    backup := original.get("backup"), str
+                ):
+                    if backup and Path(backup).name == backup:
+                        (parent / backup).unlink(missing_ok=True)
         prefix = f"{self.journal.stem}.bak."
         for path in parent.iterdir():
             if path.name.startswith(prefix):
@@ -733,8 +740,8 @@ class Transaction:
             if defer_cleanup:
                 self.finish_saved()
             else:
+                self._cleanup_backups(journal)
                 self.journal.unlink()
-                self._cleanup_backups()
             return result
         parent = jj(self.root, "log", "-r", "@-", "--no-graph", "-T", "commit_id")
         changed = jj(self.root, "diff", "--name-only").splitlines()

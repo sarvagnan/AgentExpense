@@ -274,6 +274,80 @@ test("useDrafts dedupes overlapping focus + visibilitychange + pageshow while pr
   }
 });
 
+test("useDrafts resumes Queue polling after hide -> show while passive health fetch is in flight", async () => {
+  const healthDeferreds = [];
+  let queueCalls = 0;
+  const h = hookHarness("../app/live/use-drafts.ts", {
+    "../data": {
+      savedViewRevision: () => 0,
+      observeDataStatus() {},
+      reloadData: async () => {},
+    },
+    "./api": {
+      api: {
+        health: () => {
+          const d = deferred();
+          healthDeferreds.push(d);
+          return d.promise;
+        },
+        queue: async () => {
+          queueCalls++;
+          return { drafts: [], review: { revision: "r1", items: [], needs_you: 0 } };
+        },
+      },
+      isRemoved: () => false,
+      rememberRemoved() {},
+      request: async (path) =>
+        path === "trash"
+          ? { items: [] }
+          : path === "ledger-check"
+            ? { available: false, checking: false, item: null }
+            : { state: "ready", reason: null },
+    },
+    "./statements-api": { statementsApi: { list: async () => ({ sessions: [] }) } },
+  });
+  try {
+    h.render((m) => m.useDrafts());
+    await h.settle();
+    assert.equal(healthDeferreds.length, 1, "Initial passive health fetch starts");
+
+    // Hide the tab while health #1 is still in flight, then become visible BEFORE health #1 settles.
+    h.document.hidden = true;
+    h.document.dispatchEvent(new Event("visibilitychange"));
+    await h.settle();
+    assert.equal(h.timers.size, 0, "Hiding cancels polling timers");
+
+    h.document.hidden = false;
+    h.document.dispatchEvent(new Event("visibilitychange"));
+    await h.settle();
+    assert.equal(
+      healthDeferreds.length,
+      2,
+      "Becoming visible starts a fresh poll instead of being blocked by the aborted passive request",
+    );
+
+    // Late resolution of aborted health #1 must not clobber health #2 or call queue().
+    healthDeferreds[0].resolve({ ok: true });
+    await h.settle();
+    assert.equal(queueCalls, 0, "Aborted health #1 must not proceed to queue()");
+
+    // Completing health #2 fetches queue and schedules the next 30s poll timer.
+    healthDeferreds[1].resolve({ ok: true });
+    await h.settle();
+    assert.equal(queueCalls, 1);
+    assert.equal(h.timers.size, 1, "Fresh visible poll schedules the next polling timer");
+
+    // Advancing 30s fires the next poll, proving Queue polling did not stall.
+    await h.advance(30000);
+    assert.equal(healthDeferreds.length, 3, "Scheduled poll timer fires after hide -> show");
+    healthDeferreds[2].resolve({ ok: true });
+    await h.settle();
+    assert.equal(queueCalls, 2);
+  } finally {
+    h.close();
+  }
+});
+
 test("WeeklyReview slows to 30s when idle, switches to 2s when active, and resumes on visibilitychange", async () => {
   const reads = [];
   let status = {

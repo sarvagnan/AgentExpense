@@ -51,31 +51,91 @@ def _repo_state_signature(root):
     )
 
 
-def _read_blobs_batch(root, oids):
-    """Fetch multiple git blob objects in one ``git cat-file --batch`` invocation."""
+_BLOB_BATCH_CHUNK_SIZE = 64
+
+
+def _read_exact(stream, size):
+    chunks = []
+    remaining = size
+    while remaining > 0:
+        chunk = stream.read(remaining)
+        if not chunk:
+            raise ValueError(
+                f"Unexpected EOF from git cat-file --batch ({remaining} bytes remaining)"
+            )
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    return chunks[0] if len(chunks) == 1 else b"".join(chunks)
+
+
+def _read_blobs_batch(root, oids, *, chunk_size=_BLOB_BATCH_CHUNK_SIZE):
+    """Stream git blob objects from ``git cat-file --batch`` in bounded chunks.
+
+    Yields ``(oid, blob_bytes)`` one blob at a time so callers can parse and
+    discard each blob immediately without retaining all historical blobs in RAM.
+    Chunks stay small enough to never fill the OS pipe buffer and deadlock.
+    """
     if not oids:
-        return {}
-    payload = ("\n".join(oids) + "\n").encode("ascii")
-    raw = subprocess.check_output(
-        ["git", "-C", str(root), "cat-file", "--batch"],
-        input=payload,
+        return
+    if chunk_size < 1:
+        raise ValueError("chunk_size must be positive")
+    cmd = ["git", "-C", str(root), "cat-file", "--batch"]
+    proc = subprocess.Popen(
+        cmd,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
     )
-    blobs = {}
-    pos = 0
-    total = len(raw)
-    while pos < total:
-        nl = raw.index(b"\n", pos)
-        header = raw[pos:nl].decode("ascii")
-        parts = header.split(" ")
-        if len(parts) < 3 or parts[1] == "missing":
-            raise ValueError(f"Missing git object in batch read: {header}")
-        oid, obj_type, size = parts[0], parts[1], int(parts[2])
-        start = nl + 1
-        end = start + size
-        if obj_type == "blob":
-            blobs[oid] = raw[start:end]
-        pos = end + 1
-    return blobs
+    assert proc.stdin is not None and proc.stdout is not None
+    completed = False
+    try:
+        stdin = proc.stdin
+        stdout = proc.stdout
+        for start in range(0, len(oids), chunk_size):
+            batch = oids[start : start + chunk_size]
+            payload = ("\n".join(batch) + "\n").encode("ascii")
+            stdin.write(payload)
+            stdin.flush()
+            for _ in batch:
+                header_line = stdout.readline()
+                if not header_line:
+                    raise ValueError(
+                        "Unexpected EOF reading header from git cat-file --batch"
+                    )
+                header = header_line.rstrip(b"\r\n").decode("ascii")
+                parts = header.split(" ")
+                if len(parts) < 3 or parts[1] == "missing":
+                    raise ValueError(f"Missing git object in batch read: {header}")
+                oid, obj_type, size = parts[0], parts[1], int(parts[2])
+                body = _read_exact(stdout, size)
+                trailer = stdout.read(1)
+                if trailer != b"\n":
+                    raise ValueError(
+                        f"Expected newline after git object {oid} in batch read"
+                    )
+                if obj_type == "blob":
+                    yield oid, body
+        stdin.close()
+        returncode = proc.wait()
+        completed = True
+        if returncode != 0:
+            raise subprocess.CalledProcessError(returncode, cmd)
+    finally:
+        if not completed:
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+        try:
+            proc.stdout.close()
+        except OSError:
+            pass
 
 
 class AdditionTimes:
@@ -220,10 +280,9 @@ class AdditionTimes:
                         unique_oids.append(new_oid)
                     current_blobs.append(new_oid)
 
-            blobs = _read_blobs_batch(root, unique_oids)
             blob_ids = {
                 oid: [entry["id"] for entry in json.loads(body)]
-                for oid, body in blobs.items()
+                for oid, body in _read_blobs_batch(root, unique_oids)
             }
             known = set(self.times) | self.initial
             # History is visited only once per process/head, before eligibility uses it.

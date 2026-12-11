@@ -30,6 +30,7 @@ function reviewHarness(detailed = true, options = {}) {
           requests.push({ path, previous, signal, timeout, ...hold });
           return hold.promise;
         },
+        ...options.api,
       },
     },
     options.globals,
@@ -301,6 +302,82 @@ test("Review details passes legacy decision IDs only when present and clears sta
     requests[3].resolve({ etag: "details-2", value: snapshot(1, ["a"]) });
     await refreshed;
     await h.settle();
+  } finally {
+    h.close();
+  }
+});
+
+test("Review details chunks >500 legacy decision IDs and merges all returned entries", async () => {
+  const legacyEntries = {};
+  const totalIds = 505;
+  for (let i = 0; i < totalIds; i++) {
+    const id = i.toString(16).padStart(16, "0");
+    legacyEntries[id] = {
+      status: "resolved",
+      account: "Expenses:Food",
+      label: "",
+      notes: "",
+      updatedAt: "",
+    };
+  }
+  const storage = new Map([["agentexpense-review-v2:fictional", JSON.stringify(legacyEntries)]]);
+  const directRequests = [];
+  const { h, requests } = reviewHarness(true, {
+    dashboard: { meta: { ledger: { id: "fictional" } } },
+    api: {
+      request: async (path) => {
+        directRequests.push(path);
+        const query = new URLSearchParams(path.split("?")[1] || "");
+        const ids = (query.get("ids") || "").split(",").filter(Boolean);
+        const entries = Object.fromEntries(ids.map((id) => [id, { id, version: "v1" }]));
+        return {
+          ...snapshot(0, []),
+          entries,
+          export_entries: entries,
+        };
+      },
+    },
+    globals: {
+      localStorage: {
+        getItem: (key) => storage.get(key) ?? null,
+      },
+    },
+  });
+  try {
+    const paths = h.exports.reviewDetailsPaths(true);
+    assert.equal(paths.length, 2, "505 IDs split into two chunks (500 + 5)");
+    assert.equal(new URLSearchParams(paths[0].split("?")[1]).get("ids").split(",").length, 500);
+    assert.equal(new URLSearchParams(paths[1].split("?")[1]).get("ids").split(",").length, 5);
+
+    // useReview fetches both chunks and merges entries + export_entries into data
+    requests[0].resolve({ etag: "poll-1", value: { count: 0, important: 0 } });
+    await h.settle();
+    assert.equal(requests.length, 3, "Poll + 2 chunked review/details requests");
+    const ids1 = new URLSearchParams(requests[1].path.split("?")[1]).get("ids").split(",");
+    const ids2 = new URLSearchParams(requests[2].path.split("?")[1]).get("ids").split(",");
+    assert.equal(ids1.length, 500);
+    assert.equal(ids2.length, 5);
+    const entries1 = Object.fromEntries(ids1.map((id) => [id, { id, version: "v1" }]));
+    const entries2 = Object.fromEntries(ids2.map((id) => [id, { id, version: "v1" }]));
+    requests[1].resolve({
+      etag: "d-1",
+      value: { ...snapshot(0, []), entries: entries1, export_entries: entries1 },
+    });
+    requests[2].resolve({
+      etag: "d-2",
+      value: { ...snapshot(0, []), entries: entries2, export_entries: entries2 },
+    });
+    await h.settle();
+    assert.equal(Object.keys(h.current.data.entries).length, totalIds);
+    assert.equal(Object.keys(h.current.data.export_entries).length, totalIds);
+    const lastId = (totalIds - 1).toString(16).padStart(16, "0");
+    assert.ok(h.current.data.export_entries[lastId], "505th legacy ID is preserved");
+
+    // fetchReviewDetails(true) used by Export also chunks and merges all 505 entries
+    const exported = await h.exports.fetchReviewDetails(true);
+    assert.equal(directRequests.length, 2);
+    assert.equal(Object.keys(exported.export_entries).length, totalIds);
+    assert.ok(exported.export_entries[lastId], "Export preserves legacy decisions past 500");
   } finally {
     h.close();
   }

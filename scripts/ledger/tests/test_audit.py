@@ -580,3 +580,44 @@ class AuditTests(unittest.TestCase):
         path.write_text(json.dumps({**one, "unknown_field": 1}) + "\n")
         with self.assertRaises(UnknownAuditField):
             records(self.root)
+
+    def test_records_cache_isolates_nested_mutations_and_follows_symlinks(self):
+        from audit import line_bytes
+
+        one = draft()
+        self.add(one)
+
+        # Mutate nested list and dict on the cache-populating result.
+        first = records(self.root)
+        first[0]["files"].append(
+            {"original_name": "injected.pdf", "filed_path": "Bills/x"}
+        )
+        first[0]["files"][0]["original_name"] = "tampered.png"
+        first[0]["doubts"].append("tampered")
+
+        # Subsequent cache hit must remain completely untouched.
+        second = records(self.root)
+        self.assertEqual(second, [one])
+        # Mutate nested list/dict on a cache-hit result as well.
+        second[0]["files"].clear()
+        second[0]["doubts"].clear()
+        self.assertEqual(records(self.root), [one])
+
+        # Symlink target edits must invalidate the audit read cache.
+        log_file = audit_path(self.root, one)
+        target = self.root / "external-audit.jsonl"
+        target.write_bytes(log_file.read_bytes())
+        log_file.unlink()
+        log_file.symlink_to(target)
+
+        self.assertEqual(records(self.root), [one])
+        two = event(
+            "review",
+            line_id=one["id"],
+            verdict="ok",
+            note="Symlink target updated",
+            reviewer="Offline reviewer",
+        )
+        with target.open("ab") as stream:
+            stream.write(line_bytes(two))
+        self.assertEqual(records(self.root), [one, two])

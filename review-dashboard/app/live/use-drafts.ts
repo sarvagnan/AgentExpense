@@ -77,9 +77,14 @@ export function useDrafts(ready = true) {
   const latest = useRef<Draft[]>([]),
     latestStatements = useRef<StatementSession[]>([]),
     reloaded = useRef(new Set<string>()),
-    busy = useRef<Promise<void> | null>(null),
+    busy = useRef<{
+      token: number;
+      promise: Promise<void>;
+      passive: boolean;
+      aborted: boolean;
+    } | null>(null),
+    runToken = useRef(0),
     again = useRef(false),
-    passiveInFlight = useRef(false),
     mounted = useRef(false);
   const leaving = useRef(false),
     controller = useRef<AbortController | null>(null);
@@ -89,74 +94,81 @@ export function useDrafts(ready = true) {
     stale = useRef(false),
     retry = useRef<ReturnType<typeof setTimeout> | undefined>(undefined),
     retryRun = useRef<() => void>(() => {});
+  const abortActive = useCallback(() => {
+    runToken.current++;
+    if (busy.current) {
+      busy.current.aborted = true;
+      busy.current = null;
+    }
+    again.current = false;
+    controller.current?.abort();
+    controller.current = null;
+  }, []);
   const runRefresh = useCallback(async (passive: boolean) => {
     if (leaving.current || document.hidden) return;
-    if (busy.current) {
-      if (passive && passiveInFlight.current) return busy.current;
-      passiveInFlight.current = false;
+    if (busy.current && !busy.current.aborted) {
+      if (passive && busy.current.passive) return busy.current.promise;
+      busy.current.passive = false;
       again.current = true;
-      return busy.current;
+      return busy.current.promise;
     }
-    passiveInFlight.current = passive;
-    busy.current = (async () => {
+    const token = ++runToken.current;
+    const promise = (async () => {
       do {
         again.current = false;
-        controller.current = new AbortController();
+        const requestController = new AbortController();
+        controller.current = requestController;
+        const superseded = () =>
+          token !== runToken.current ||
+          !mounted.current ||
+          leaving.current ||
+          document.hidden ||
+          requestController.signal.aborted;
         try {
           // Let this cheap read finish across navigation. Aborting a health fetch
           // during document teardown can surface a WebKit access-control error.
           const revision = savedViewRevision();
           const health = await api.health();
+          if (token !== runToken.current) return;
           if (!health.ok) throw new Error("The live server is unavailable.");
           if (health.data) observeDataStatus(health.data, true, revision);
           // Any answered check ends a run of failures, even when a newer pass supersedes this one.
           failures.current = 0;
           clearTimeout(retry.current);
           retry.current = undefined;
-          if (
-            !mounted.current ||
-            leaving.current ||
-            document.hidden ||
-            controller.current.signal.aborted
-          )
-            continue;
+          if (superseded()) continue;
           const [{ drafts: listed, review }, status, statementList, trash, check] =
             await Promise.all([
-              api.queue(controller.current.signal).then((result) => {
-                stale.current = result.fresh === false;
+              api.queue(requestController.signal).then((result) => {
+                if (token === runToken.current) stale.current = result.fresh === false;
                 return result;
               }),
               request<AgentStatus>("agent-status", {
-                signal: controller.current.signal,
+                signal: requestController.signal,
                 conditional: true,
               }),
-              statementsApi.list(controller.current.signal),
+              statementsApi.list(requestController.signal),
               request<{ items: unknown[]; fresh?: false }>("trash", {
-                signal: controller.current.signal,
+                signal: requestController.signal,
                 conditional: true,
               }),
               request<LedgerCheckStatus>("ledger-check", {
-                signal: controller.current.signal,
+                signal: requestController.signal,
                 conditional: true,
               }).catch(() => latestCheck.current ?? NO_CHECK),
             ]);
+          if (token !== runToken.current) return;
           // A write/focus refresh queued while these reads were in flight. Publish
           // only the follow-up snapshot, never the older rows or receipt facts.
           if (again.current) continue;
-          if (
-            !mounted.current ||
-            leaving.current ||
-            document.hidden ||
-            controller.current.signal.aborted
-          )
-            return;
+          if (superseded()) return;
           for (const d of listed) if (d.trashed_at) rememberRemoved(d);
           stale.current ||= statementList.fresh === false || trash.fresh === false;
           const next = newestFirst(listed.filter((d) => !d.trashed_at && !isRemoved(d.id)));
           const nextStatements = statementList.sessions.filter(
             (s) => !s.trashed_at && !isRemoved(s.id),
           );
-          if (mounted.current) {
+          if (mounted.current && token === runToken.current) {
             if (trash.fresh !== false && trash.items.length !== lastTrashCount.current) {
               lastTrashCount.current = trash.items.length;
               setTrashCount(trash.items.length);
@@ -179,7 +191,7 @@ export function useDrafts(ready = true) {
               setStatements(nextStatements);
             }
           }
-          if (!mounted.current) return;
+          if (!mounted.current || token !== runToken.current) return;
           setOnline((prev) => (prev === true ? prev : true));
           setError((prev) => (prev === "" ? prev : ""));
           latest.current = next;
@@ -210,7 +222,12 @@ export function useDrafts(ready = true) {
             }
           }
         } catch (e) {
-          if (mounted.current && !again.current && !controller.current?.signal.aborted) {
+          if (
+            token === runToken.current &&
+            mounted.current &&
+            !again.current &&
+            !requestController.signal.aborted
+          ) {
             const responseError = e as ApiError | null;
             if (responseError?.status === 503) {
               setOnline((old) => (old === false ? null : old));
@@ -229,13 +246,21 @@ export function useDrafts(ready = true) {
               }, OFFLINE_RETRY_MS);
             }
           }
+        } finally {
+          if (controller.current === requestController) controller.current = null;
         }
-      } while (again.current && mounted.current && !leaving.current && !document.hidden);
+      } while (
+        again.current &&
+        token === runToken.current &&
+        mounted.current &&
+        !leaving.current &&
+        !document.hidden
+      );
     })().finally(() => {
-      busy.current = null;
-      passiveInFlight.current = false;
+      if (busy.current?.token === token) busy.current = null;
     });
-    return busy.current;
+    busy.current = { token, promise, passive, aborted: false };
+    return promise;
   }, []);
   const refresh = useCallback(() => runRefresh(false), [runRefresh]);
   useEffect(() => {
@@ -245,11 +270,11 @@ export function useDrafts(ready = true) {
     return () => {
       mounted.current = false;
       leaving.current = true;
-      controller.current?.abort();
+      abortActive();
       clearTimeout(retry.current);
       retry.current = undefined;
     };
-  }, [runRefresh]);
+  }, [abortActive, runRefresh]);
   const running =
     !!reviewWaiting(review) ||
     drafts.some(isRunning) ||
@@ -264,14 +289,13 @@ export function useDrafts(ready = true) {
       if (document.hidden || leaving.current) {
         generation++;
         clearTimeout(timer);
-        controller.current?.abort();
+        abortActive();
         return;
       }
-      if (passive && busy.current && passiveInFlight.current) return;
       const run = ++generation;
       clearTimeout(timer);
       await runRefresh(passive);
-      if (active && run === generation && !document.hidden)
+      if (active && run === generation && !document.hidden && !leaving.current)
         timer = setTimeout(
           () => void tick(true),
           stale.current
@@ -294,7 +318,7 @@ export function useDrafts(ready = true) {
       leaving.current = true;
       generation++;
       clearTimeout(timer);
-      controller.current?.abort();
+      abortActive();
     };
     const show = () => {
       leaving.current = false;
@@ -317,7 +341,7 @@ export function useDrafts(ready = true) {
       window.removeEventListener("drafts-changed", changed);
     };
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- A change in running work restarts the poll immediately.
-  }, [ready, runRefresh, running]);
+  }, [abortActive, ready, runRefresh, running]);
   useEffect(() => {
     const restored = () => setDiscarded("");
     window.addEventListener("item-restored", restored);

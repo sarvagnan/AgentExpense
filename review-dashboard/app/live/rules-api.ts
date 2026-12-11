@@ -44,6 +44,7 @@ export type Rule = {
   next_due?: string;
   last_payment?: { id: string; date: string; rule?: { id: string; occurrence: string } } | null;
   payments?: { id: string; date: string; rule?: { id: string; occurrence: string } }[];
+  paid_periods?: string[];
   rule_status?: string;
   review_state?: string;
   review?: { id: string; rule_verdict: string; reason: string } | null;

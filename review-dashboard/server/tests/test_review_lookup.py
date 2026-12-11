@@ -597,3 +597,56 @@ class CommittedReviewTests(Fixture):
             self.assertEqual(lookup.images(self.base), ())
         self.assertIsNone(lookup.evidence_pages("receipt"))
         self.assertEqual(lookup.evidence("receipt")["status"], "visual_unavailable")
+
+    def test_git_cat_blobs_avoids_pipe_deadlock_and_enforces_deadline(self):
+        from audit_changes import HistoryUnavailable, read_deadline
+        from review_lookup import git_cat_blobs
+
+        # Write a 4 KiB blob into the ledger's git object store and fetch it 600 times
+        # (24.6 KiB stdin > 16 KiB pipe buffer, 2.4 MiB stdout) to prove no pipe deadlock.
+        payload = b"ledger-blob-" * 342  # 4104 bytes
+        hashed = subprocess.run(
+            [
+                "git",
+                "--git-dir=" + str(self.ledger / ".git"),
+                "hash-object",
+                "-w",
+                "--stdin",
+            ],
+            input=payload,
+            check=True,
+            capture_output=True,
+        )
+        oid = hashed.stdout.decode().strip()
+        blobs = git_cat_blobs(self.ledger, [oid] * 600)
+        self.assertEqual(len(blobs), 600)
+        self.assertTrue(all(blob == payload for blob in blobs))
+
+        # A hanging subprocess that never reads stdin or writes stdout must hit the deadline
+        # even when stdin query exceeds the OS pipe buffer, and must be killed & reaped.
+        spawned = []
+        real_popen = subprocess.Popen
+
+        def hanging_popen(_command, **kwargs):
+            proc = real_popen(
+                [sys.executable, "-c", "import time; time.sleep(30)"], **kwargs
+            )
+            spawned.append(proc)
+            return proc
+
+        token = read_deadline.set(time.monotonic() + 0.15)
+        try:
+            started = time.monotonic()
+            with (
+                patch("review_lookup.subprocess.Popen", side_effect=hanging_popen),
+                self.assertRaises(HistoryUnavailable) as exc,
+            ):
+                git_cat_blobs(self.ledger, [oid] * 600)
+            elapsed = time.monotonic() - started
+        finally:
+            read_deadline.reset(token)
+
+        self.assertEqual(str(exc.exception), "history_limit")
+        self.assertLess(elapsed, 2.0)
+        self.assertEqual(len(spawned), 1)
+        self.assertIsNotNone(spawned[0].poll())

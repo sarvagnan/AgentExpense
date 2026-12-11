@@ -109,12 +109,45 @@ export function legacyDecisionIds(): string[] {
   }
 }
 
-export function reviewDetailsPath(fresh = false): string {
+export const REVIEW_DETAILS_ID_CHUNK = 500;
+
+function detailsPathForIds(fresh: boolean, ids: string[]): string {
   const parts: string[] = [];
   if (fresh) parts.push("fresh=true");
-  const ids = legacyDecisionIds();
   if (ids.length) parts.push("ids=" + ids.map(encodeURIComponent).join(","));
   return parts.length ? `review/details?${parts.join("&")}` : "review/details";
+}
+
+export function reviewDetailsPaths(fresh = false, ids = legacyDecisionIds()): string[] {
+  if (ids.length <= REVIEW_DETAILS_ID_CHUNK) return [detailsPathForIds(fresh, ids)];
+  const paths: string[] = [];
+  for (let i = 0; i < ids.length; i += REVIEW_DETAILS_ID_CHUNK) {
+    paths.push(detailsPathForIds(fresh, ids.slice(i, i + REVIEW_DETAILS_ID_CHUNK)));
+  }
+  return paths;
+}
+
+export function reviewDetailsPath(fresh = false): string {
+  return reviewDetailsPaths(fresh)[0];
+}
+
+export function mergeReviewDetails(snapshots: Snapshot[]): Snapshot {
+  const [first, ...rest] = snapshots;
+  if (!rest.length) return first;
+  const entries = { ...first.entries };
+  const export_entries = { ...first.export_entries };
+  for (const part of rest) {
+    Object.assign(entries, part.entries);
+    Object.assign(export_entries, part.export_entries);
+  }
+  return { ...first, entries, export_entries };
+}
+
+export async function fetchReviewDetails(fresh = false, ids?: string[]): Promise<Snapshot> {
+  const paths = reviewDetailsPaths(fresh, ids);
+  if (paths.length === 1) return request<Snapshot>(paths[0]);
+  const snapshots = await Promise.all(paths.map((detailsPath) => request<Snapshot>(detailsPath)));
+  return mergeReviewDetails(snapshots);
 }
 
 export type ReviewedVersion = { version: string; ticket: number };
@@ -127,6 +160,7 @@ export function useReview(detailed: boolean, ready = true) {
   const issued = useRef(0),
     shown = useRef(0),
     latest = useRef<SnapshotRead<Snapshot> | undefined>(undefined),
+    latestChunks = useRef<(SnapshotRead<Snapshot> | undefined)[]>([]),
     latestPath = useRef("");
   // Save receipts outlive the Entries view, which unmounts when another Review section opens.
   const [receipts] = useState(() => {
@@ -150,17 +184,36 @@ export function useReview(detailed: boolean, ready = true) {
       }
       // Read the complete Review state only after a changed poll. Both reads
       // have to succeed before we remember the poll tag, so a failure can retry.
-      const detailsPath = detailed ? reviewDetailsPath() : "";
-      const detailsChanged = detailed && latestPath.current !== detailsPath;
-      const details =
-        detailed && (next !== poll.current?.result || detailsChanged)
-          ? await readSnapshot<Snapshot>(
+      const detailsPaths = detailed ? reviewDetailsPaths() : [];
+      const detailsKey = detailsPaths.join("\n");
+      const detailsChanged = detailed && latestPath.current !== detailsKey;
+      let details = latest.current;
+      let detailsChunks = latestChunks.current;
+      if (detailed && (next !== poll.current?.result || detailsChanged)) {
+        const reads = await Promise.all(
+          detailsPaths.map((detailsPath, index) =>
+            readSnapshot<Snapshot>(
               detailsPath,
-              detailsChanged ? undefined : latest.current,
+              detailsChanged ? undefined : latestChunks.current[index],
               signal,
               120000,
-            )
-          : latest.current;
+            ),
+          ),
+        );
+        if (signal.aborted || ticket < shown.current) return latest.current?.value ?? null;
+        if (reads.some((read) => read.fresh === false)) {
+          retry.current?.();
+          return latest.current?.value ?? null;
+        }
+        detailsChunks = reads;
+        details =
+          reads.length === 1
+            ? reads[0]
+            : {
+                etag: reads.map((read) => read.etag || "").join("|"),
+                value: mergeReviewDetails(reads.map((read) => read.value)),
+              };
+      }
       if (signal.aborted || ticket < shown.current) return latest.current?.value ?? null;
       if (details?.fresh === false) {
         retry.current?.();
@@ -168,7 +221,10 @@ export function useReview(detailed: boolean, ready = true) {
       }
       shown.current = ticket;
       poll.current = { path, result: next };
-      if (detailed) latestPath.current = detailsPath;
+      if (detailed) {
+        latestPath.current = detailsKey;
+        latestChunks.current = detailsChunks;
+      }
       latest.current = details;
       const { count, important } = detailed && details ? details.value : next.value;
       setCounts((old) =>

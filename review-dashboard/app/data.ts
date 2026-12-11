@@ -324,9 +324,12 @@ export async function fetchGzipJson<T>(
     return withDataDeadline((readSignal) => fetchGzipJson<T>(name, generation, readSignal));
   const visit = departure;
   fence(visit, signal);
+  const headers = name === "dashboard" ? { "X-Dashboard-Wire": "2" } : undefined;
   const response = await fetch(
     `${import.meta.env.BASE_URL}${generation ? `api/data/${generation}/` : "data/"}${name}.json.gz`,
-    generation ? { keepalive: true, signal } : { cache: "no-store", keepalive: true, signal },
+    generation
+      ? { keepalive: true, signal, ...(headers ? { headers } : {}) }
+      : { cache: "no-store", keepalive: true, signal, ...(headers ? { headers } : {}) },
   );
   fence(visit, signal);
   if (!response.ok) throw new Error(`${name}: HTTP ${response.status}`);

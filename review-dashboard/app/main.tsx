@@ -14,12 +14,13 @@ import {
   type ReactNode,
 } from "react";
 import { createRoot } from "react-dom/client";
-import Dashboard, { type View } from "./dashboard";
+import type { View } from "./dashboard";
 import { announce, sessionRead, sessionWrite, useAppearance } from "./ui";
 import { dashboard, loadData } from "./data";
 import { needsFirstRun } from "./first-run-state";
 import "./globals.css";
 
+const Dashboard = lazy(() => import("./dashboard"));
 const FirstRun = lazy(() => import("./first-run"));
 
 const basePath = import.meta.env.BASE_URL.replace(/\/$/, "");
@@ -233,16 +234,18 @@ function App() {
             <FirstRun onDone={finishSetup} />
           </Suspense>
         ) : (
-          <Dashboard
-            view={view}
-            loading={
-              load.state === "loading"
-                ? load.retrying
-                  ? "Ledger data took too long to load. Trying again…"
-                  : "Loading ledger data…"
-                : undefined
-            }
-          />
+          <Suspense fallback={<LoadScreen />}>
+            <Dashboard
+              view={view}
+              loading={
+                load.state === "loading"
+                  ? load.retrying
+                    ? "Ledger data took too long to load. Trying again…"
+                    : "Loading ledger data…"
+                  : undefined
+              }
+            />
+          </Suspense>
         )}
       </>
     );

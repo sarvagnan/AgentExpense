@@ -324,14 +324,17 @@ export function periodFor(rule, day) {
     ? following
     : previous;
 }
-export const paymentInPeriod = (rule, day) =>
-  !/^\d{4}-\d{2}-\d{2}$/.test(day) || !Number.isFinite(Date.parse(day))
-    ? undefined
-    : (rule.payments || [rule.last_payment].filter(Boolean)).find((p) =>
-        p.rule?.id === rule.id
-          ? p.rule.occurrence === periodFor(rule, day)
-          : periodFor(rule, p.date) === periodFor(rule, day),
-      );
+export const paymentInPeriod = (rule, day) => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !Number.isFinite(Date.parse(day))) return undefined;
+  const period = periodFor(rule, day);
+  const direct = (rule.payments || [rule.last_payment].filter(Boolean)).find((p) =>
+    p.rule?.id === rule.id ? p.rule.occurrence === period : periodFor(rule, p.date) === period,
+  );
+  if (direct) return direct;
+  if (Array.isArray(rule.paid_periods) && rule.paid_periods.includes(period))
+    return { date: period, rule: { id: rule.id, occurrence: period } };
+  return undefined;
+};
 export const complexRule = (rule, accounts = {}) =>
   rule.postings.length !== 2 ||
   rule.postings.some((p) => p.cost) ||

@@ -3,7 +3,7 @@ import secrets
 import time
 import unittest
 from unittest.mock import patch
-from support import FORMAT3, Fixture, png, ready
+from support import FORMAT3, Fixture, format2_only, png, ready
 
 
 class RecoveryTests(Fixture):
@@ -590,3 +590,60 @@ class RecoveryTests(Fixture):
                     self.assertFalse(release.is_set())
                 finally:
                     release.set()
+
+    @format2_only("format2-transaction")
+    def test_committed_outcome_recovery_cleans_up_sidecar_backups(self):
+        import json
+        from audit import append, audit_path, records
+        from drafts import Drafts
+        from ledger_lock import ledger_lock
+        from outcomes import OutcomeTransaction, draft_event
+        from transactions import _SIDECAR_MIN_BYTES
+
+        drafts = Drafts(self.ledger)
+        draft = drafts.create("Large audit outcome recovery test")
+        record = draft_event(draft, "not_expense")
+        # Grow the audit file beyond _SIDECAR_MIN_BYTES so snapshot() writes a sidecar backup.
+        audit_file = audit_path(self.ledger, record)
+        seed_draft = drafts.create("Seed audit padding " + ("x" * 2048))
+        while not audit_file.exists() or audit_file.stat().st_size < _SIDECAR_MIN_BYTES:
+            append(self.ledger, draft_event(seed_draft, "not_expense"))
+        self.checkpoint("Seed large audit file for sidecar backup test")
+
+        tx = OutcomeTransaction(self.settings, drafts, draft, record)
+        message = (
+            f"Record dashboard draft outcome: not_expense\n\n"
+            f"{tx.marker}\nDraft: {draft['id']}\nAdded-by: dashboard audit recorder"
+        )
+
+        # Simulate an abrupt crash after make_commit succeeds, leaving journal + sidecar behind.
+        with (
+            patch.object(
+                tx, "finish_commit", side_effect=RuntimeError("crash after commit")
+            ),
+            patch.object(tx, "rollback") as skipped_rollback,
+            ledger_lock(self.ledger) as fd,
+            self.assertRaisesRegex(RuntimeError, "crash after commit"),
+        ):
+            tx.commit_record(fd, record, message)
+        skipped_rollback.assert_called_once()
+
+        draft_dir = drafts.folder(draft["id"])
+        self.assertTrue(tx.journal.exists())
+        saved_journal = json.loads(tx.journal.read_text())
+        backups = [
+            info["backup"]
+            for info in saved_journal["files"].values()
+            if isinstance(info, dict) and "backup" in info
+        ]
+        self.assertTrue(backups, "expected >= 16 KiB rollback sidecar backup")
+        for backup_name in backups:
+            self.assertTrue((draft_dir / backup_name).exists())
+
+        # Recovery sees the outcome is already committed and removes both sidecar(s) and journal.
+        OutcomeTransaction(self.settings, drafts, draft, record).recover_record()
+        self.assertFalse(tx.journal.exists())
+        for backup_name in backups:
+            self.assertFalse((draft_dir / backup_name).exists())
+        self.assertFalse(list(draft_dir.glob(f"{tx.journal.stem}.bak.*")))
+        self.assertTrue(any(row["id"] == record["id"] for row in records(self.ledger)))

@@ -1887,3 +1887,196 @@ class HttpCachingAndCompressionTests(Fixture):
             )
             self.assertEqual(bill_broken.status_code, 200)
             self.assertEqual(bill_broken.content, b"not-a-real-jpeg-image")
+
+    def test_equal_length_same_mtime_overwrite_invalidates_etag_and_thumbnail(self):
+        import io
+        from PIL import Image, ImageDraw
+
+        def make_striped_jpeg(tint):
+            img = Image.new("RGB", (800, 1000), tint)
+            draw = ImageDraw.Draw(img)
+            for y in range(20, 980, 24):
+                shade = (y * 17) % 180
+                color = (
+                    (tint[0] + shade) % 256,
+                    (tint[1] + shade) % 256,
+                    (tint[2] + shade) % 256,
+                )
+                draw.rectangle((40, y, 760 - (y % 180), y + 10), fill=color)
+            buf = io.BytesIO()
+            img.save(buf, format="JPEG", quality=92)
+            return buf.getvalue()
+
+        def pad_jpeg(raw, target_len):
+            assert raw.endswith(b"\xff\xd9")
+            # Insert a valid JPEG COM segment (FF FE + 2-byte length + payload) before EOI.
+            pad_bytes = target_len - len(raw) - 4
+            assert pad_bytes >= 0
+            com = b"\xff\xfe" + (pad_bytes + 2).to_bytes(2, "big") + (b"x" * pad_bytes)
+            return raw[:-2] + com + b"\xff\xd9"
+
+        raw_red = make_striped_jpeg((220, 30, 30))
+        raw_blue = make_striped_jpeg((30, 30, 220))
+        target_len = max(len(raw_red), len(raw_blue)) + 64
+        jpg_red = pad_jpeg(raw_red, target_len)
+        jpg_blue = pad_jpeg(raw_blue, target_len)
+        self.assertEqual(len(jpg_red), len(jpg_blue))
+        self.assertNotEqual(jpg_red, jpg_blue)
+
+        dash = self.application / "review-dashboard"
+        dist = dash / "dist"
+        dist.mkdir(parents=True, exist_ok=True)
+        (self.ledger / "Bills").mkdir(exist_ok=True)
+        (dist / "bills").symlink_to(self.ledger / "Bills")
+        receipt = self.ledger / "Bills/same-size.jpg"
+        receipt.write_bytes(jpg_red)
+
+        with self.client(worker=False) as client:
+            first_static = client.get("/bills/same-size.jpg")
+            self.assertEqual(first_static.status_code, 200)
+            self.assertEqual(first_static.content, jpg_red)
+            static_etag1 = first_static.headers["etag"]
+
+            first_thumb = client.get(
+                "/bills/same-size.jpg?thumb=1", headers={"Accept": "image/webp"}
+            )
+            self.assertEqual(first_thumb.status_code, 200)
+            self.assertEqual(first_thumb.headers["content-type"], "image/webp")
+            thumb_etag1 = first_thumb.headers["etag"]
+            thumb_bytes1 = first_thumb.content
+
+            before = receipt.stat()
+            time.sleep(0.005)
+            # Overwrite in place (same inode, same size) and restore exact mtime/atime.
+            with receipt.open("r+b") as handle:
+                handle.write(jpg_blue)
+            os.utime(receipt, ns=(before.st_atime_ns, before.st_mtime_ns))
+            after = receipt.stat()
+            self.assertEqual(after.st_ino, before.st_ino)
+            self.assertEqual(after.st_size, before.st_size)
+            self.assertEqual(after.st_mtime_ns, before.st_mtime_ns)
+            self.assertNotEqual(after.st_ctime_ns, before.st_ctime_ns)
+
+            # Static response produces a new ETag and returns 200 (not 304) with updated bytes.
+            second_static = client.get(
+                "/bills/same-size.jpg", headers={"If-None-Match": static_etag1}
+            )
+            self.assertEqual(second_static.status_code, 200)
+            self.assertNotEqual(second_static.headers["etag"], static_etag1)
+            self.assertEqual(second_static.content, jpg_blue)
+
+            # Thumbnail response produces a new ETag, returns 200 (not 304), and renders fresh bytes.
+            second_thumb = client.get(
+                "/bills/same-size.jpg?thumb=1",
+                headers={"Accept": "image/webp", "If-None-Match": thumb_etag1},
+            )
+            self.assertEqual(second_thumb.status_code, 200)
+            self.assertEqual(second_thumb.headers["content-type"], "image/webp")
+            self.assertNotEqual(second_thumb.headers["etag"], thumb_etag1)
+            self.assertNotEqual(second_thumb.content, thumb_bytes1)
+            with (
+                Image.open(io.BytesIO(thumb_bytes1)) as img1,
+                Image.open(io.BytesIO(second_thumb.content)) as img2,
+            ):
+                p1 = img1.convert("RGB").getpixel((5, 5))
+                p2 = img2.convert("RGB").getpixel((5, 5))
+                assert isinstance(p1, tuple) and isinstance(p2, tuple)
+                self.assertGreater(p1[0], p1[2])
+                self.assertGreater(p2[2], p2[0])
+
+    def test_dashboard_wire_version_negotiation_for_pre_upgrade_tabs(self):
+        from gzip import compress as gzip_compress
+
+        generation = "b" * 32
+        v1_payload = {
+            "meta": {"wire": 1},
+            "months": [{"month": "2026-10", "total": 100}],
+        }
+        v2_payload = {"wire": 2, "meta": {"wire": 2}}
+        v1_bytes = json.dumps(v1_payload).encode()
+        v2_gz_bytes = gzip_compress(json.dumps(v2_payload).encode(), compresslevel=6)
+        v2_br_bytes = b"FAKE_BROTLI_V2_DASHBOARD"
+
+        with self.client(worker=False) as client:
+            gen_root = client.app.state.data_refresh.folder / generation
+            (gen_root / "app/data").mkdir(parents=True)
+            (gen_root / "public/data").mkdir(parents=True)
+            (gen_root / "app/data/dashboard.json").write_bytes(v1_bytes)
+            (gen_root / "public/data/dashboard.json.gz").write_bytes(v2_gz_bytes)
+            (gen_root / "public/data/dashboard.json.br").write_bytes(v2_br_bytes)
+            url = f"/api/data/{generation}/dashboard.json.gz"
+
+            # (a) Upgraded client with X-Dashboard-Wire: 2 gets precompressed v2 .br / .gz.
+            with client.stream(
+                "GET",
+                url,
+                headers={"Accept-Encoding": "gzip, br", "X-Dashboard-Wire": "2"},
+            ) as v2_br_resp:
+                self.assertEqual(v2_br_resp.status_code, 200)
+                self.assertEqual(v2_br_resp.headers["content-encoding"], "br")
+                self.assertEqual(
+                    v2_br_resp.headers["vary"], "Accept-Encoding, X-Dashboard-Wire"
+                )
+                self.assertEqual(b"".join(v2_br_resp.iter_raw()), v2_br_bytes)
+                v2_br_etag = v2_br_resp.headers["etag"]
+
+            v2_gz_resp = client.get(
+                url, headers={"Accept-Encoding": "gzip", "X-Dashboard-Wire": "2"}
+            )
+            self.assertEqual(v2_gz_resp.status_code, 200)
+            self.assertEqual(v2_gz_resp.headers["content-type"], "application/gzip")
+            self.assertNotIn("content-encoding", v2_gz_resp.headers)
+            self.assertEqual(
+                v2_gz_resp.headers["vary"], "Accept-Encoding, X-Dashboard-Wire"
+            )
+            self.assertEqual(json.loads(decompress(v2_gz_resp.content)), v2_payload)
+            v2_gz_etag = v2_gz_resp.headers["etag"]
+
+            # (b) Pre-upgrade client without X-Dashboard-Wire: 2 gets canonical v1 JSON (with months).
+            for ae in ("gzip, deflate, br, zstd", "gzip"):
+                with self.subTest(accept_encoding=ae):
+                    v1_resp = client.get(url, headers={"Accept-Encoding": ae})
+                    self.assertEqual(v1_resp.status_code, 200)
+                    self.assertEqual(
+                        v1_resp.headers["content-type"], "application/gzip"
+                    )
+                    self.assertNotIn("content-encoding", v1_resp.headers)
+                    self.assertEqual(
+                        v1_resp.headers["vary"], "Accept-Encoding, X-Dashboard-Wire"
+                    )
+                    self.assertEqual(
+                        json.loads(decompress(v1_resp.content)), v1_payload
+                    )
+                    v1_etag = v1_resp.headers["etag"]
+                    self.assertNotIn(v1_etag, (v2_br_etag, v2_gz_etag))
+                    v1_304 = client.get(
+                        url, headers={"Accept-Encoding": ae, "If-None-Match": v1_etag}
+                    )
+                    self.assertEqual(v1_304.status_code, 304)
+                    self.assertEqual(
+                        v1_304.headers["vary"], "Accept-Encoding, X-Dashboard-Wire"
+                    )
+
+            # Static /data/dashboard.json.gz also negotiates wire version when canonical v1 exists.
+            static_root = self.settings.dashboard_data
+            assert static_root is not None
+            (static_root / "app/data").mkdir(parents=True, exist_ok=True)
+            (static_root / "public/data").mkdir(parents=True, exist_ok=True)
+            (static_root / "app/data/dashboard.json").write_bytes(v1_bytes)
+            (static_root / "public/data/dashboard.json.gz").write_bytes(v2_gz_bytes)
+
+            static_v1 = client.get("/data/dashboard.json.gz")
+            self.assertEqual(static_v1.status_code, 200)
+            self.assertEqual(
+                static_v1.headers["vary"], "Accept-Encoding, X-Dashboard-Wire"
+            )
+            self.assertEqual(json.loads(decompress(static_v1.content)), v1_payload)
+
+            static_v2 = client.get(
+                "/data/dashboard.json.gz", headers={"X-Dashboard-Wire": "2"}
+            )
+            self.assertEqual(static_v2.status_code, 200)
+            self.assertEqual(
+                static_v2.headers["vary"], "Accept-Encoding, X-Dashboard-Wire"
+            )
+            self.assertEqual(json.loads(decompress(static_v2.content)), v2_payload)

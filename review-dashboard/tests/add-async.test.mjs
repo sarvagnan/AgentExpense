@@ -2174,3 +2174,88 @@ test("Empty Add input skips POST /api/add/interpret and settles locally", async 
     h.close();
   }
 });
+
+test("Overlapping attachment removals serialize per draft and keep both files removed", async () => {
+  const fileA = {
+    id: "receipt-a",
+    original_name: "Receipt-A.png",
+    media_type: "image/png",
+    size: 20,
+  };
+  const fileB = {
+    id: "receipt-b",
+    original_name: "Receipt-B.png",
+    media_type: "image/png",
+    size: 30,
+  };
+  const removeCalls = [];
+  const f = composerFixture({
+    api: {
+      remove: (_draftId, fileId) => {
+        const hold = deferred();
+        removeCalls.push({ fileId, ...hold });
+        return hold.promise;
+      },
+    },
+  });
+  const { h } = f;
+  try {
+    await h.settle();
+    f.type("Dinner");
+    await h.advance(350);
+    f.record = { ...f.record, files: [fileA, fileB] };
+    await h.current.pick([new File(["a"], fileA.original_name)]);
+    await h.settle();
+
+    // Trigger removal of A and B back-to-back without awaiting A first.
+    const removeA = h.current.remove(fileA);
+    const removeB = h.current.remove(fileB);
+    await h.settle();
+    assert.deepEqual(
+      removeCalls.map((c) => c.fileId),
+      ["receipt-a"],
+      "Removal B must wait in queue until removal A finishes",
+    );
+
+    // Server finishes A first -> returns draft with only B remaining.
+    f.record = { ...f.record, files: [fileB] };
+    removeCalls[0].resolve({ ...f.record });
+    await removeA;
+    await h.settle();
+    assert.deepEqual(
+      h.current.draft.files.map((item) => item.id),
+      ["receipt-b"],
+    );
+    assert.deepEqual(
+      removeCalls.map((c) => c.fileId),
+      ["receipt-a", "receipt-b"],
+      "Removal B starts only after removal A completes",
+    );
+
+    // Server finishes B -> returns draft with no files remaining.
+    f.record = { ...f.record, files: [] };
+    removeCalls[1].resolve({ ...f.record });
+    await removeB;
+    await h.settle();
+    assert.deepEqual(h.current.draft.files, [], "Both A and B end up removed");
+
+    // Switching drafts mid-queue skips queued removals for the previous draft.
+    f.record = { ...f.record, files: [fileA, fileB] };
+    const staleA = h.current.remove(fileA);
+    const staleB = h.current.remove(fileB);
+    await h.settle();
+    assert.equal(removeCalls.length, 3);
+    h.current.forgetDiscarded(id);
+    await h.settle();
+    removeCalls[2].resolve({ ...f.record, files: [fileB] });
+    await Promise.all([staleA, staleB]);
+    await h.settle();
+    assert.equal(
+      removeCalls.length,
+      3,
+      "Queued removal B is skipped once the composer switches to a different draft",
+    );
+  } finally {
+    h.close();
+  }
+});

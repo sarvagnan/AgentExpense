@@ -163,19 +163,19 @@ def working_copy(root, run=None):
     (working,) = (row for row in rows if row["working"])
     bookmarks = [row["commit"] for row in rows if "main" in row["bookmarks"]]
     result = {**working, "main": bookmarks[0] if len(bookmarks) == 1 else None}
-    if cacheable and key is not None:
+    if cacheable and key is not None and stamp is not None:
         try:
             after_stamp = _working_copy_stamp(key)
         except OSError:
             after_stamp = None
-        if after_stamp is not None:
+        if after_stamp == stamp:
             stored = {
                 **result,
                 "bookmarks": list(working["bookmarks"]),
                 "parents": list(working["parents"]),
             }
             with _WC_CACHE_LOCK:
-                _WC_CACHE[key] = (after_stamp, stored)
+                _WC_CACHE[key] = (stamp, stored)
                 _WC_CACHE.move_to_end(key)
                 while len(_WC_CACHE) > _WC_CACHE_MAX:
                     _WC_CACHE.popitem(last=False)

@@ -374,11 +374,16 @@ class IncrementalAgreementTests(Base):
         warm = fingerprint(ledger.root)
         self.assertEqual(cold, warm)
 
+        # In-place edit of a file inside a Bills date directory is detected.
+        receipt.write_bytes(b"pdf-1-modified-in-place")
+        after_inplace = fingerprint(ledger.root)
+        self.assertNotEqual(after_inplace, warm)
+
         # Adding a file inside a Bills date directory changes its parent dir stat.
         second = date_dir / "receipt-2.pdf"
         second.write_bytes(b"pdf-2")
         after_add = fingerprint(ledger.root)
-        self.assertNotEqual(after_add, warm)
+        self.assertNotEqual(after_add, after_inplace)
 
         # Deleting a file inside a Bills date directory is detected.
         second.unlink()
@@ -425,3 +430,89 @@ class IncrementalAgreementTests(Base):
         )
         with self.assertRaisesRegex(ValueError, "ledger.json is not canonical"):
             commit.verify(ledger.root, index=index, emit=lambda *args: None)
+
+    def test_name_only_verify_regenerates_truncated_or_modified_journal(self):
+        import commit
+        import generate_ledger
+        from store import dump, read_json
+
+        ledger = self.copy("name-only-truncated-journal")
+        documents = load(ledger.root)
+        expected_journal = generate_ledger.render(documents, ledger.root)
+        journal = ledger.root / "expense_ledger.ledger"
+        journal.write_text(expected_journal, encoding="utf-8")
+        index = LedgerIndex(documents, ledger.root)
+        self.assertIsNotNone(index.journal_sig)
+
+        manifest_path = ledger.root / "ledger.json"
+        manifest = read_json(manifest_path)
+        dump(manifest_path, {**manifest, "name": "Renamed After Truncation"})
+
+        # Truncating expense_ledger.ledger must disable the fast path and regenerate it.
+        journal.write_text("", encoding="utf-8")
+        commit.verify(ledger.root, index=index, emit=lambda *args: None)
+        self.assertEqual(journal.read_text(encoding="utf-8"), expected_journal)
+
+        # Modifying expense_ledger.ledger in place must also regenerate it.
+        journal.write_text("; tampered journal\n", encoding="utf-8")
+        commit.verify(ledger.root, index=index, emit=lambda *args: None)
+        self.assertEqual(journal.read_text(encoding="utf-8"), expected_journal)
+
+    def test_working_copy_detects_bills_inplace_edit_and_avoids_toctou_caching(self):
+        import subprocess
+        import write_commands
+
+        ledger = self.copy("wc-bills-toctou")
+        bills = ledger.root / "Bills"
+        if bills.is_symlink():
+            bills.unlink()
+            bills.mkdir()
+        date_dir = bills / "2026-01-01"
+        date_dir.mkdir(parents=True, exist_ok=True)
+        receipt = date_dir / "receipt.pdf"
+        receipt.write_bytes(b"receipt-v1")
+
+        subprocess.run(
+            ["jj", "git", "init", "--colocate", str(ledger.root)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        subprocess.run(
+            ["jj", "-R", str(ledger.root), "commit", "-m", "Initial"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
+        # Populate and hit the working_copy cache on a clean tree.
+        first = write_commands.working_copy(ledger.root)
+        self.assertTrue(first["empty"])
+        self.assertIn(ledger.root.resolve(), write_commands._WC_CACHE)
+        cached = write_commands.working_copy(ledger.root)
+        self.assertEqual(cached, first)
+
+        # In-place edit to Bills/2026-01-01/receipt.pdf must invalidate working_copy cache.
+        receipt.write_bytes(b"receipt-v2-modified")
+        dirty = write_commands.working_copy(ledger.root)
+        self.assertFalse(dirty["empty"])
+
+        # Concurrent modification during jj log (stamp != after_stamp) must NOT be cached.
+        key = ledger.root.resolve()
+        with write_commands._WC_CACHE_LOCK:
+            write_commands._WC_CACHE.pop(key, None)
+
+        real_stamp = write_commands._working_copy_stamp
+        stamp_calls = []
+
+        def shifting_stamp(path):
+            stamp_calls.append(1)
+            base = real_stamp(path)
+            # First call returns before-stamp, second call returns a different after-stamp.
+            return (base, len(stamp_calls))
+
+        with patch.object(write_commands, "_working_copy_stamp", shifting_stamp):
+            write_commands.working_copy(ledger.root)
+        self.assertEqual(len(stamp_calls), 2)
+        with write_commands._WC_CACHE_LOCK:
+            self.assertNotIn(key, write_commands._WC_CACHE)

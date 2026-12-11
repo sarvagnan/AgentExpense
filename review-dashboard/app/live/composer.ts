@@ -656,20 +656,41 @@ export function useComposer(active: boolean) {
     changeUploads((xs) => xs.filter((p) => p.key !== item.key));
     pick([item.file]);
   }
-  async function remove(file: Attachment) {
-    const id = current.current.id!;
-    const ticket = ++fileRequest.current;
-    removalEpoch.current++;
-    const updated = await api.remove(id, file.id);
-    if (current.current.id === id && current.current.fileChoices?.[file.id]) {
-      const fileChoices = { ...current.current.fileChoices };
-      delete fileChoices[file.id];
-      update({ ...current.current, fileChoices }, true);
-    }
-    if (updated?.id) {
-      if (current.current.id === id && ticket === fileRequest.current) setDraftNow(updated);
-      draftsChanged();
-    } else await refreshFiles(id);
+  const removeQueues = useRef<Map<string, Promise<void>>>(new Map());
+  function remove(file: Attachment) {
+    const id = current.current.id;
+    if (!id) return Promise.resolve();
+    const prev = removeQueues.current.get(id) ?? Promise.resolve();
+    const mutation = prev.then(async () => {
+      if (current.current.id !== id) return { skipped: true as const };
+      const ticket = ++fileRequest.current;
+      removalEpoch.current++;
+      const updated = await api.remove(id, file.id);
+      if (current.current.id === id && current.current.fileChoices?.[file.id]) {
+        const fileChoices = { ...current.current.fileChoices };
+        delete fileChoices[file.id];
+        update({ ...current.current, fileChoices }, true);
+      }
+      if (updated?.id) {
+        if (current.current.id === id && ticket === fileRequest.current) setDraftNow(updated);
+        draftsChanged();
+      }
+      return { skipped: false as const, updated };
+    });
+    const cleanup = mutation
+      .then(
+        () => {},
+        () => {},
+      )
+      .then(() => {
+        if (removeQueues.current.get(id) === cleanup) removeQueues.current.delete(id);
+      });
+    removeQueues.current.set(id, cleanup);
+    return mutation.then(async (result) => {
+      if (!result.skipped && !result.updated?.id && current.current.id === id) {
+        await refreshFiles(id);
+      }
+    });
   }
   // The usual-payment card on show: a fixed card offers Add as usual first; a varying card needs a choice before anything is sent.
   const [directPath, setDirectPath] = useState<string | null>(null);

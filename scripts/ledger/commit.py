@@ -27,13 +27,14 @@ def jj(root, *args):
 
 def _is_name_only_change(root, baseline_index, manifest):
     """True when only ledger.json['name'] changed relative to a validated LedgerIndex."""
-    from incremental_check import _optional_file_sig
+    from incremental_check import _journal_fingerprint, _optional_file_sig
     from store import file_signature, settings_paths, store_paths
 
     if (
         baseline_index is None
         or baseline_index.manifest is None
         or baseline_index.store_files_sig is None
+        or baseline_index.journal_sig is None
     ):
         return False
     if manifest.get("name") == baseline_index.manifest.get("name"):
@@ -42,7 +43,7 @@ def _is_name_only_change(root, baseline_index, manifest):
         k: v for k, v in baseline_index.manifest.items() if k != "name"
     }:
         return False
-    if not (root / "expense_ledger.ledger").is_file():
+    if _journal_fingerprint(root) != baseline_index.journal_sig:
         return False
     try:
         if file_signature(store_paths(root)) != baseline_index.store_files_sig:

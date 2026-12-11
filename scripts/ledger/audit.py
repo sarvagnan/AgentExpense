@@ -1458,6 +1458,15 @@ def _fast_validate_record(record):
     return False
 
 
+def _clone_value(value):
+    t = type(value)
+    if t is dict:
+        return {k: _clone_value(v) for k, v in value.items()}
+    if t is list:
+        return [_clone_value(v) for v in value]
+    return value
+
+
 def audit_signature(root=ROOT):
     """Cheap stat signature of a ledger's audit JSONL files."""
     folder = Path(root) / "data/additions"
@@ -1465,10 +1474,16 @@ def audit_signature(root=ROOT):
         return ()
     entries = []
     for path in sorted(folder.glob("*.jsonl")):
-        s = path.lstat()
+        try:
+            s = os.stat(path)
+            followed = True
+        except OSError:
+            s = os.lstat(path)
+            followed = False
         entries.append(
             (
                 path.name,
+                followed,
                 s.st_dev,
                 s.st_ino,
                 s.st_size,
@@ -1634,7 +1649,7 @@ def records(root=ROOT, *, captured=None):
                 hit = _AUDIT_CACHE.get(resolved)
                 if hit is not None and hit[0] == sig:
                     _AUDIT_CACHE.move_to_end(resolved)
-                    return [dict(r) for r in hit[1]]
+                    return [_clone_value(r) for r in hit[1]]
         captured = (
             (path, None) for path in sorted((root / "data/additions").glob("*.jsonl"))
         )
@@ -1714,7 +1729,7 @@ def records(root=ROOT, *, captured=None):
             _AUDIT_CACHE.move_to_end(resolved)
             while len(_AUDIT_CACHE) > _AUDIT_CACHE_MAX:
                 _AUDIT_CACHE.popitem(last=False)
-        return [dict(r) for r in frozen]
+        return [_clone_value(r) for r in frozen]
     return result
 
 

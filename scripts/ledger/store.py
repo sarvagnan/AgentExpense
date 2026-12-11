@@ -923,21 +923,33 @@ def load(root: Path = ROOT) -> dict[Path, Any]:
     return load_parsed(root)[0]
 
 
-def _readonly_signature(root: Path, paths: list[Path]) -> tuple:
-    all_paths = [*paths, *settings_paths(root)]
-    return tuple(
-        (
-            path,
-            s.st_dev,
-            s.st_ino,
-            s.st_size,
-            s.st_mtime_ns,
-            s.st_ctime_ns,
-            s.st_mode,
-        )
-        for path in all_paths
-        for s in [os.lstat(path)]
+def _stat_entry(path: Path) -> tuple:
+    try:
+        s = os.stat(path)
+        followed = True
+    except OSError:
+        s = os.lstat(path)
+        followed = False
+    return (
+        path,
+        followed,
+        s.st_dev,
+        s.st_ino,
+        s.st_size,
+        s.st_mtime_ns,
+        s.st_ctime_ns,
+        s.st_mode,
     )
+
+
+def _builtin_extension_paths() -> list[Path]:
+    folder = m.BUILT_IN_EXTENSIONS
+    return sorted(folder.glob("*.json")) if folder.is_dir() else []
+
+
+def _readonly_signature(root: Path, paths: list[Path]) -> tuple:
+    all_paths = [*paths, *settings_paths(root), *_builtin_extension_paths()]
+    return tuple(_stat_entry(path) for path in all_paths)
 
 
 def load_readonly(root: Path = ROOT) -> dict[Path, Any]:

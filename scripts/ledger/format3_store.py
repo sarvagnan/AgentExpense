@@ -4,6 +4,7 @@ from contextlib import ExitStack, contextmanager
 from functools import lru_cache
 import fcntl
 from hashlib import file_digest
+import json
 import os
 from pathlib import Path
 import re
@@ -16,6 +17,54 @@ from project_paths import APPLICATION_ROOT
 
 
 GENERATION = re.compile(r"[0-9a-f-]{36}-[0-9]{20}")
+PROJECTION_COMPLETE_MARKER = ".projection-complete"
+NO_EVIDENCE_MARKER = ".no-evidence"
+
+
+def _projection_complete(generation: Path) -> bool:
+    """True only when a published projection directory has a valid completion marker."""
+    if not generation.is_dir() or generation.is_symlink():
+        return False
+    marker = generation / PROJECTION_COMPLETE_MARKER
+    table_file = generation / "ledger-format3.json"
+    journal_file = generation / "expense_ledger.ledger"
+    try:
+        for required in (marker, table_file, journal_file):
+            if (
+                required.is_symlink()
+                or not required.is_file()
+                or required.stat().st_size == 0
+            ):
+                return False
+        meta = json.loads(marker.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(meta, dict) or meta.get("format") != 3:
+        return False
+    mode = meta.get("mode")
+    if mode not in ("full", "no-evidence"):
+        return False
+    if (mode == "no-evidence") != (generation / NO_EVIDENCE_MARKER).is_file():
+        return False
+    file_count = meta.get("file_count")
+    if (
+        not isinstance(file_count, int)
+        or isinstance(file_count, bool)
+        or file_count <= 0
+    ):
+        return False
+    expected_table = meta.get("ledger_format3_sha256")
+    expected_journal = meta.get("journal_sha256")
+    if not isinstance(expected_table, str) or not isinstance(expected_journal, str):
+        return False
+    try:
+        if Compatibility.file_sha256(table_file) != expected_table:
+            return False
+        if Compatibility.file_sha256(journal_file) != expected_journal:
+            return False
+    except OSError:
+        return False
+    return True
 
 
 class Compatibility:
@@ -147,7 +196,7 @@ def pinned_export(root, requested=None, *, maintenance=False):
             if not current:
                 raise ValueError("Expected an activated SQLite ledger")
             generation = output / (requested or current)
-            if not generation.is_dir() or generation.is_symlink():
+            if not _projection_complete(generation):
                 if requested is not None and requested != current:
                     raise ValueError("revision_unavailable")
                 generation = Path(

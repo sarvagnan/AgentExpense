@@ -38,9 +38,13 @@ class RetentionHistoryTests(Fixture):
         self.assertEqual(history.times, {})
 
         # Warm refresh must not spawn jj or git when repo state is unchanged.
-        with mock.patch("retention.subprocess.check_output") as spawned:
+        with (
+            mock.patch("retention.subprocess.check_output") as spawned,
+            mock.patch("retention.subprocess.Popen") as popped,
+        ):
             history.refresh()
         spawned.assert_not_called()
+        popped.assert_not_called()
 
         # Non-expense commit advances commit_count without re-reading expense blobs.
         (self.root / "notes.txt").write_text("memo\n")
@@ -71,3 +75,60 @@ class RetentionHistoryTests(Fixture):
         self.assertEqual(fresh.times, history.times)
         self.assertEqual(fresh.first_commits, history.first_commits)
         self.assertEqual(json.loads(self.year.read_text())[1]["id"], added["id"])
+
+    def test_streaming_blob_batch_reads_multiple_chunks_and_commits(self):
+        import retention
+
+        subprocess.run(
+            ["jj", "git", "init", "--colocate", str(self.root)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        self._jj("commit", "-m", "Initial import")
+        rows = [entry()]
+        for index in range(2, 8):
+            rows.append(entry(identity=f"{index:016x}", day=f"2026-01-{index + 1:02d}"))
+            dump(self.year, rows)
+            self._jj("commit", "-m", f"Add entry {index}")
+
+        # Collect distinct blob OIDs across history and verify streaming across chunks.
+        oid_lines = subprocess.check_output(
+            [
+                "git",
+                "-C",
+                str(self.root),
+                "rev-list",
+                "--objects",
+                "HEAD",
+                "--",
+                "data/expenses/2026.json",
+            ],
+            text=True,
+        ).splitlines()
+        oids = [
+            line.split(" ", 1)[0]
+            for line in oid_lines
+            if line.endswith(" data/expenses/2026.json")
+        ]
+        self.assertGreaterEqual(len(oids), 6)
+
+        stream = retention._read_blobs_batch(self.root, oids, chunk_size=2)
+        self.assertIs(iter(stream), stream)
+        yielded = dict(stream)
+        self.assertEqual(set(yielded), set(oids))
+        for oid in oids:
+            expected = subprocess.check_output(
+                ["git", "-C", str(self.root), "cat-file", "-p", oid]
+            )
+            self.assertEqual(yielded[oid], expected)
+
+        # Cold scan using small chunk size matches full expected commit ranks.
+        with mock.patch.object(retention, "_BLOB_BATCH_CHUNK_SIZE", 2):
+            history = AdditionTimes(self.root)
+        self.assertEqual(history.commit_count, 7)
+        self.assertEqual(history.initial, {"0000000000000001"})
+        for index in range(2, 8):
+            identity = f"{index:016x}"
+            self.assertEqual(history.first_commits[identity], index - 1)
+            self.assertIn(identity, history.times)

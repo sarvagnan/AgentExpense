@@ -112,6 +112,67 @@ fn tables(db: &Connection) -> Result<Vec<u8>> {
 }
 
 const NO_EVIDENCE_MARKER: &str = ".no-evidence";
+const PROJECTION_COMPLETE_MARKER: &str = ".projection-complete";
+
+fn is_complete_projection(generation: &Path) -> Result<bool> {
+    let marker = generation.join(PROJECTION_COMPLETE_MARKER);
+    let table_file = generation.join("ledger-format3.json");
+    let journal_file = generation.join("expense_ledger.ledger");
+    for required in [&marker, &table_file, &journal_file] {
+        match fs::symlink_metadata(required) {
+            Ok(meta) if meta.file_type().is_file() && meta.len() > 0 => (),
+            _ => return Ok(false),
+        }
+    }
+    let Ok(raw) = fs::read(&marker) else {
+        return Ok(false);
+    };
+    let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(&raw) else {
+        return Ok(false);
+    };
+    let Some(obj) = parsed.as_object() else {
+        return Ok(false);
+    };
+    if obj.get("format").and_then(serde_json::Value::as_u64) != Some(3) {
+        return Ok(false);
+    }
+    let Some(mode) = obj.get("mode").and_then(serde_json::Value::as_str) else {
+        return Ok(false);
+    };
+    if !matches!(mode, "full" | "no-evidence") {
+        return Ok(false);
+    }
+    if (mode == "no-evidence") != generation.join(NO_EVIDENCE_MARKER).is_file() {
+        return Ok(false);
+    }
+    if obj
+        .get("file_count")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0)
+        == 0
+    {
+        return Ok(false);
+    }
+    let Some(expected_table) = obj
+        .get("ledger_format3_sha256")
+        .and_then(serde_json::Value::as_str)
+    else {
+        return Ok(false);
+    };
+    let Some(expected_journal) = obj
+        .get("journal_sha256")
+        .and_then(serde_json::Value::as_str)
+    else {
+        return Ok(false);
+    };
+    let Ok(actual_table) = evidence::sha256_file(&table_file) else {
+        return Ok(false);
+    };
+    let Ok(actual_journal) = evidence::sha256_file(&journal_file) else {
+        return Ok(false);
+    };
+    Ok(actual_table == expected_table && actual_journal == expected_journal)
+}
 
 fn write(root: &Path, path: &str, data: &[u8], durable: bool) -> Result<()> {
     let path = evidence::checked_path(root, path)?;
@@ -199,21 +260,35 @@ pub(super) fn publish(
     let read = db.unchecked_transaction()?;
     let (_, incarnation, number) = state(&read)?;
     let generation = evidence::checked_path(output, &format!("{incarnation}-{number:020}"))?;
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     if generation.is_dir() {
         if backup != generation.join("ledger.sqlite3").is_file() {
             return Err(invalid(
                 "Backup and compatibility exports require separate outputs",
             ));
         }
-        if with_evidence && generation.join(NO_EVIDENCE_MARKER).is_file() {
-            return Err(invalid(
-                "Full and evidence-free exports require separate outputs",
-            ));
+        if backup {
+            read.commit()?;
+            return Ok(generation);
         }
-        read.commit()?;
-        return Ok(generation);
+        if is_complete_projection(&generation)? {
+            if with_evidence && generation.join(NO_EVIDENCE_MARKER).is_file() {
+                return Err(invalid(
+                    "Full and evidence-free exports require separate outputs",
+                ));
+            }
+            read.commit()?;
+            return Ok(generation);
+        }
+        // Incomplete or corrupted projection (e.g. after power loss): quarantine and rebuild.
+        let quarantine = output.join(format!(
+            ".stage-incomplete-{}-{}",
+            std::process::id(),
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::rename(&generation, &quarantine)?;
+        fs::remove_dir_all(&quarantine)?;
     }
-    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     let stage = loop {
         let stage = output.join(format!(
             ".stage-{}-{}",
@@ -270,6 +345,8 @@ pub(super) fn publish(
         drop(guard);
         evidence::review_objects(review_objects, root, Some(&stage.0), !backup)?;
     }
+    let mut file_count: u64 = 0;
+    let mut total_bytes: u64 = 0;
     for (path, bytes) in files {
         if let Some(relative) = path.strip_prefix('@') {
             if path == super::super::BUILTIN
@@ -280,11 +357,17 @@ pub(super) fn publish(
                 ));
             }
         } else {
+            file_count += 1;
+            total_bytes += bytes.len() as u64;
             write(&stage.0, &path, &bytes, backup)?;
         }
     }
     let journal = host.render(&stage.0)?;
+    file_count += 1;
+    total_bytes += journal.len() as u64;
     write(&stage.0, "expense_ledger.ledger", &journal, backup)?;
+    file_count += 1;
+    total_bytes += table_data.len() as u64;
     write(&stage.0, "ledger-format3.json", &table_data, backup)?;
     if !with_evidence {
         write(&stage.0, NO_EVIDENCE_MARKER, b"", false)?;
@@ -292,13 +375,23 @@ pub(super) fn publish(
     if backup {
         fs::rename(stage.0.join(".backup-db"), stage.0.join("ledger.sqlite3"))?;
         sync(&stage.0)?;
+    } else {
+        let marker = serde_json::json!({
+            "format": 3,
+            "mode": if with_evidence { "full" } else { "no-evidence" },
+            "ledger_format3_sha256": evidence::sha256_bytes(&table_data),
+            "journal_sha256": evidence::sha256_bytes(&journal),
+            "file_count": file_count,
+            "total_bytes": total_bytes,
+        });
+        let marker_bytes = serde_json::to_vec(&marker)?;
+        // Sync only the completion manifest (1 fsync) rather than every projected file.
+        write(&stage.0, PROJECTION_COMPLETE_MARKER, &marker_bytes, true)?;
     }
     host.fault("export_staged")?;
     match fs::rename(&stage.0, &generation) {
         Ok(()) => {
-            if backup {
-                File::open(output)?.sync_all()?;
-            }
+            File::open(output)?.sync_all()?;
         }
         Err(_) if generation.is_dir() => (),
         Err(error) => return Err(error.into()),
@@ -388,6 +481,7 @@ mod tests {
         assert!(no_ev.join("expense_ledger.ledger").is_file());
         assert!(no_ev.join("ledger-format3.json").is_file());
         assert!(no_ev.join(NO_EVIDENCE_MARKER).is_file());
+        assert!(no_ev.join(PROJECTION_COMPLETE_MARKER).is_file());
         assert!(!no_ev.join("Bills").exists());
         drop(held_guard);
 
@@ -407,6 +501,7 @@ mod tests {
             b"fictional receipt"
         );
         assert!(!full.join(NO_EVIDENCE_MARKER).exists());
+        assert!(full.join(PROJECTION_COMPLETE_MARKER).is_file());
         assert!(!full.join("ledger.sqlite3").exists());
         // Evidence-free request can reuse an already-published full export.
         assert_eq!(store.publish_projection(&full_dir, false).unwrap(), full);
@@ -420,10 +515,66 @@ mod tests {
             b"fictional receipt"
         );
         assert!(!backup.join(NO_EVIDENCE_MARKER).exists());
+        assert!(!backup.join(PROJECTION_COMPLETE_MARKER).exists());
         assert!(store.publish(&backup_dir).is_err());
 
         // Silence unused import warning for schema_version when running clippy.
         let _ = schema_version;
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn incomplete_projection_without_marker_or_corrupt_table_is_rebuilt() {
+        let _forks = evidence::tests::FORKS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let root = std::env::temp_dir().join(format!("ae-export-complete-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (_db_path, store) = seed_ledger(&root);
+
+        let out_dir = root.join("out-full");
+        let full = store.publish(&out_dir).unwrap();
+        let expected_tables = fs::read(full.join("ledger-format3.json")).unwrap();
+        let expected_marker: serde_json::Value =
+            serde_json::from_slice(&fs::read(full.join(PROJECTION_COMPLETE_MARKER)).unwrap())
+                .unwrap();
+        assert_eq!(expected_marker["format"], 3);
+        assert_eq!(expected_marker["mode"], "full");
+        assert_eq!(
+            expected_marker["ledger_format3_sha256"],
+            evidence::sha256_bytes(&expected_tables)
+        );
+        assert!(is_complete_projection(&full).unwrap());
+
+        // Case 1: missing .projection-complete + truncated table -> must be rebuilt cleanly.
+        fs::remove_file(full.join(PROJECTION_COMPLETE_MARKER)).unwrap();
+        fs::write(full.join("ledger-format3.json"), b"").unwrap();
+        assert!(!is_complete_projection(&full).unwrap());
+        let rebuilt = store.publish(&out_dir).unwrap();
+        assert_eq!(rebuilt, full);
+        assert!(rebuilt.join(PROJECTION_COMPLETE_MARKER).is_file());
+        assert_eq!(
+            fs::read(rebuilt.join("ledger-format3.json")).unwrap(),
+            expected_tables
+        );
+
+        // Case 2: corrupted ledger-format3.json with stale marker -> must be rebuilt cleanly.
+        fs::write(rebuilt.join("ledger-format3.json"), b"{\"corrupt\":true}").unwrap();
+        assert!(!is_complete_projection(&rebuilt).unwrap());
+        let rebuilt_again = store.publish(&out_dir).unwrap();
+        assert_eq!(rebuilt_again, full);
+        assert_eq!(
+            fs::read(rebuilt_again.join("ledger-format3.json")).unwrap(),
+            expected_tables
+        );
+
+        // Case 3: truncated .projection-complete -> must be rebuilt cleanly.
+        fs::write(rebuilt_again.join(PROJECTION_COMPLETE_MARKER), b"").unwrap();
+        assert!(!is_complete_projection(&rebuilt_again).unwrap());
+        let rebuilt_third = store.publish(&out_dir).unwrap();
+        assert_eq!(rebuilt_third, full);
+        assert!(is_complete_projection(&rebuilt_third).unwrap());
+
         fs::remove_dir_all(root).unwrap();
     }
 }

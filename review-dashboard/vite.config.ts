@@ -8,6 +8,11 @@ import { defineConfig, type Plugin } from "vite";
 
 const project = ledgerRoot();
 const buildBase = "/expenses/";
+const hint = (file: string) => {
+  const as = file.endsWith(".css") ? "style" : "script";
+  const rel = as === "style" ? "preload" : "modulepreload";
+  return { tag: "link", attrs: { rel, as, href: buildBase + file, crossorigin: true } };
+};
 const TYPES: Record<string, string> = {
   ".pdf": "application/pdf",
   ".png": "image/png",
@@ -78,6 +83,16 @@ function dashboardBuild(): Plugin {
     configResolved(config) {
       outDir = path.resolve(config.root, config.build.outDir);
     },
+    transformIndexHtml(_html, { bundle }) {
+      const dashboard = Object.values(bundle ?? {}).find(
+        (item) =>
+          item.type === "chunk" &&
+          (item.facadeModuleId?.endsWith("/app/dashboard.tsx") ||
+            Object.keys(item.modules ?? {}).some((id) => id.endsWith("/app/dashboard.tsx"))),
+      );
+      if (dashboard?.type !== "chunk") return;
+      return [dashboard.fileName, ...(dashboard.viteMetadata?.importedCss ?? [])].map(hint);
+    },
     generateBundle() {
       const version = readFileSync(new URL("../VERSION", import.meta.url), "utf8").trim();
       this.emitFile({ type: "asset", fileName: ".app-version", source: version + "\n" });
@@ -98,20 +113,6 @@ export default defineConfig(({ command, isPreview }) => ({
   publicDir: false,
   define: { "import.meta.env.DASHBOARD_TODAY": JSON.stringify(process.env.DASHBOARD_TODAY || "") },
   base: command === "build" || isPreview ? buildBase : "/",
-  build: {
-    rolldownOptions: {
-      output: {
-        codeSplitting: {
-          groups: [
-            {
-              name: "app",
-              test: /\/app\/(?:main|dashboard)\.tsx$|\/node_modules\//,
-            },
-          ],
-        },
-      },
-    },
-  },
   server: {
     host: "127.0.0.1",
     proxy:

@@ -31,6 +31,30 @@ export const setDateLocale = (locale) => {
   calendarDateCache.clear();
 };
 
+const DATE_TIME_COMPONENT_KEYS = [
+  "dateStyle",
+  "timeStyle",
+  "year",
+  "month",
+  "day",
+  "weekday",
+  "era",
+  "hour",
+  "minute",
+  "second",
+  "dayPeriod",
+  "fractionalSecondDigits",
+  "timeZoneName",
+];
+
+/** @param {Intl.DateTimeFormatOptions} options */
+function hasDateTimeComponents(options) {
+  for (let i = 0; i < DATE_TIME_COMPONENT_KEYS.length; i++) {
+    if (options[DATE_TIME_COMPONENT_KEYS[i]] !== undefined) return true;
+  }
+  return false;
+}
+
 /** @param {Intl.DateTimeFormatOptions} options */
 function optionsKey(options) {
   let key = "";
@@ -44,7 +68,8 @@ function optionsKey(options) {
 
 /** @param {string | undefined} locale @param {Intl.DateTimeFormatOptions} options @param {string} optKey */
 function getDateTimeFormat(locale, options, optKey) {
-  const key = `${locale ?? ""}\0${optKey}`;
+  const zone = options.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const key = `${locale ?? ""}\0${zone}\0${optKey}`;
   let formatter = dateTimeFormats.get(key);
   if (formatter === undefined) {
     formatter = new Intl.DateTimeFormat(locale, options);
@@ -74,9 +99,8 @@ export function formatTimestamp(value, options, locale = currentLocale) {
   if (options === undefined) {
     return getDateTimeFormat(locale, DEFAULT_TIMESTAMP_OPTIONS, "ts").format(date);
   }
-  const optKey = optionsKey(options);
-  if (!optKey) return date.toLocaleString(locale, options);
-  return getDateTimeFormat(locale, options, optKey).format(date);
+  if (!hasDateTimeComponents(options)) return date.toLocaleString(locale, options);
+  return getDateTimeFormat(locale, options, optionsKey(options)).format(date);
 }
 
 /** @param {string} value @param {Intl.DateTimeFormatOptions} [options] @param {string} [locale] */

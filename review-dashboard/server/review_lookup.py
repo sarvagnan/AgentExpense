@@ -98,8 +98,7 @@ def git(root, *args, limit=HISTORY_BYTES):
     )
 
 
-def _git_cat_blobs_chunk(root, command, chunk_oids, remaining_budget):
-    deadline = min(time.monotonic() + 12, read_deadline.get())
+def _git_cat_blobs_chunk(root, command, chunk_oids, remaining_budget, *, deadline):
     query = "".join(oid + "\n" for oid in chunk_oids).encode()
     blobs = []
     with subprocess.Popen(
@@ -108,23 +107,61 @@ def _git_cat_blobs_chunk(root, command, chunk_oids, remaining_budget):
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
+        bufsize=0,
     ) as process:
         try:
             assert process.stdin is not None and process.stdout is not None
-            process.stdin.write(query)
-            process.stdin.close()
-            fd = process.stdout.fileno()
+            stdin = process.stdin
+            stdin_fd = stdin.fileno()
+            stdout_fd = process.stdout.fileno()
+            os.set_blocking(stdin_fd, False)
+            os.set_blocking(stdout_fd, False)
+            write_pos = 0
+            stdin_open = True
             buf = bytearray()
+
+            def close_stdin():
+                nonlocal stdin_open
+                if stdin_open:
+                    stdin_open = False
+                    stdin.close()
+
+            def pump():
+                nonlocal write_pos
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise HistoryUnavailable("history_limit")
+                wlist = [stdin_fd] if stdin_open else []
+                readable, writable, _ = select.select([stdout_fd], wlist, [], remaining)
+                if not readable and not writable:
+                    raise HistoryUnavailable("history_limit")
+                if writable:
+                    try:
+                        written = os.write(
+                            stdin_fd, memoryview(query)[write_pos : write_pos + 4096]
+                        )
+                    except BlockingIOError:
+                        written = 0
+                    except BrokenPipeError:
+                        close_stdin()
+                    else:
+                        write_pos += written
+                        if write_pos >= len(query):
+                            close_stdin()
+                if readable:
+                    try:
+                        block = os.read(stdout_fd, 65536)
+                    except BlockingIOError:
+                        return True
+                    if not block:
+                        return False
+                    buf.extend(block)
+                return True
 
             def fill(need):
                 while len(buf) < need:
-                    remaining = max(0, deadline - time.monotonic())
-                    if not select.select([fd], [], [], remaining)[0]:
-                        raise HistoryUnavailable("history_limit")
-                    block = os.read(fd, max(65536, need - len(buf)))
-                    if not block:
+                    if not pump():
                         raise HistoryUnavailable("history_unavailable")
-                    buf.extend(block)
 
             def read_line():
                 while True:
@@ -135,13 +172,8 @@ def _git_cat_blobs_chunk(root, command, chunk_oids, remaining_budget):
                         return line
                     if len(buf) > 4096:
                         raise HistoryUnavailable("history_unavailable")
-                    remaining = max(0, deadline - time.monotonic())
-                    if not select.select([fd], [], [], remaining)[0]:
-                        raise HistoryUnavailable("history_limit")
-                    block = os.read(fd, 65536)
-                    if not block:
+                    if not pump():
                         raise HistoryUnavailable("history_unavailable")
-                    buf.extend(block)
 
             for _ in chunk_oids:
                 header = read_line().split()
@@ -157,13 +189,18 @@ def _git_cat_blobs_chunk(root, command, chunk_oids, remaining_budget):
                 del buf[: size + 1]
                 remaining_budget -= size
                 blobs.append(data)
-            if process.wait(timeout=max(0, deadline - time.monotonic())) != 0:
+            close_stdin()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise HistoryUnavailable("history_limit")
+            if process.wait(timeout=remaining) != 0:
                 raise HistoryUnavailable("history_unavailable")
         except subprocess.TimeoutExpired:
             raise HistoryUnavailable("history_limit") from None
         finally:
             if process.poll() is None:
                 process.kill()
+                process.wait()
     return blobs, remaining_budget
 
 
@@ -172,6 +209,7 @@ def git_cat_blobs(root, oids, *, budget=128 * 1024 * 1024):
     if not oids:
         return []
     require_repository(root)
+    deadline = min(time.monotonic() + 12, read_deadline.get())
     command = [
         "git",
         "--git-dir=" + str(root / ".git"),
@@ -183,7 +221,11 @@ def git_cat_blobs(root, oids, *, budget=128 * 1024 * 1024):
     remaining_budget = budget
     for start in range(0, len(oids), 500):
         chunk, remaining_budget = _git_cat_blobs_chunk(
-            root, command, oids[start : start + 500], remaining_budget
+            root,
+            command,
+            oids[start : start + 500],
+            remaining_budget,
+            deadline=deadline,
         )
         blobs.extend(chunk)
     return blobs

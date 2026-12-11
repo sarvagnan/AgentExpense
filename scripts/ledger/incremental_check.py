@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from collections import OrderedDict, defaultdict
 from decimal import Decimal, localcontext
+import hashlib
 from pathlib import Path
 import os
 import stat
@@ -20,21 +21,22 @@ from store import entries, file_signature, settings_paths, store_paths
 from ledger_manifest import read_manifest
 import strict_check
 
-# Bounded per-root cache of Bills/ directory -> (dir_stat, child_subdirs).
+# Bounded per-root cache of Bills/ directory -> (dir_stat, child_entries).
 # Directory mtime/ctime changes whenever any child file or subdir is added,
-# deleted, renamed, or atomically replaced, so unchanged leaf date dirs under
-# Bills/ do not need os.scandir() on every fingerprint(). Bills/Reviews/ is
+# deleted, renamed, or atomically replaced, so unchanged dirs under Bills/
+# skip os.scandir() open/getdents/close while still lstat-ing every cached
+# child directly so in-place receipt edits are detected. Bills/Reviews/ is
 # always walked in full because review evidence digests are verified on content.
 _BILLS_CACHE_LOCK = threading.Lock()
 _BILLS_CACHE: OrderedDict[
-    Path, dict[str, tuple[tuple, tuple[tuple[str, str], ...]]]
+    Path, dict[str, tuple[tuple, tuple[tuple[str, str, bool], ...]]]
 ] = OrderedDict()
 _BILLS_CACHE_MAX = 16
 
 
 def _bills_cache_for(
     root: Path,
-) -> dict[str, tuple[tuple, tuple[tuple[str, str], ...]]]:
+) -> dict[str, tuple[tuple, tuple[tuple[str, str, bool], ...]]]:
     key = root.resolve()
     with _BILLS_CACHE_LOCK:
         cache = _BILLS_CACHE.get(key)
@@ -98,33 +100,41 @@ def fingerprint(root):
         with _BILLS_CACHE_LOCK:
             cached = bills_cache.get(relative)
         if cached is not None and cached[0] == dir_stat:
-            # Directory entries inside `folder` have not changed; only check
-            # nested subdirectories (usually none for Bills/YYYY-MM-DD/ folders).
-            for sub_path, sub_rel in cached[1]:
+            # Directory listing inside `folder` has not changed; lstat every
+            # cached child directly so in-place edits to receipt files are
+            # still detected without re-running os.scandir().
+            before_len = len(result)
+            for child_path, child_rel, child_is_dir in cached[1]:
                 try:
-                    sub_info = os.lstat(sub_path)
-                except FileNotFoundError:
+                    child_info = os.lstat(child_path)
+                except OSError:
+                    del result[before_len:]
                     break
-                add(sub_rel, sub_info)
-                if isdir(sub_info.st_mode):
+                actual_is_dir = isdir(child_info.st_mode)
+                if actual_is_dir != child_is_dir:
+                    del result[before_len:]
+                    break
+                add(child_rel, child_info)
+                if actual_is_dir:
                     sub_stat = (
-                        sub_info.st_dev,
-                        sub_info.st_ino,
-                        sub_info.st_size,
-                        sub_info.st_mtime_ns,
-                        sub_info.st_ctime_ns,
+                        child_info.st_dev,
+                        child_info.st_ino,
+                        child_info.st_size,
+                        child_info.st_mtime_ns,
+                        child_info.st_ctime_ns,
                     )
-                    walk_bills_subdir(sub_path, sub_rel, sub_stat)
+                    walk_bills_subdir(child_path, child_rel, sub_stat)
             else:
                 return
-        subdirs = []
+        children_entries = []
         with os.scandir(folder) as children:
             for child in children:
+                name = relative + "/" + child.name
                 info = child.stat(follow_symlinks=False)
-                if isdir(info.st_mode):
-                    name = relative + "/" + child.name
-                    add(name, info)
-                    subdirs.append((child.path, name))
+                add(name, info)
+                child_is_dir = isdir(info.st_mode)
+                children_entries.append((child.path, name, child_is_dir))
+                if child_is_dir:
                     sub_stat = (
                         info.st_dev,
                         info.st_ino,
@@ -134,7 +144,7 @@ def fingerprint(root):
                     )
                     walk_bills_subdir(child.path, name, sub_stat)
         with _BILLS_CACHE_LOCK:
-            bills_cache[relative] = (dir_stat, tuple(subdirs))
+            bills_cache[relative] = (dir_stat, tuple(children_entries))
 
     def walk_bills(folder):
         with os.scandir(folder) as children:
@@ -235,6 +245,27 @@ def _optional_file_sig(paths):
     return tuple(out)
 
 
+def _journal_fingerprint(root: Path, *, previous=None):
+    """Fingerprint of a non-empty regular expense_ledger.ledger: stat tuple + sha256."""
+    path = Path(root) / "expense_ledger.ledger"
+    try:
+        info = path.lstat()
+    except OSError:
+        return None
+    if not stat.S_ISREG(info.st_mode) or info.st_size == 0:
+        return None
+    stat_sig = (info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+    prev_sig = getattr(previous, "journal_sig", None)
+    if prev_sig is not None and prev_sig[:4] == stat_sig:
+        return prev_sig
+    try:
+        with path.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    except OSError:
+        return None
+    return (*stat_sig, digest)
+
+
 class LedgerIndex:
     def __init__(self, documents, root, *, previous=None, native=None):
         self.native = native
@@ -253,6 +284,7 @@ class LedgerIndex:
                 *(p for p in settings_paths(root) if p.name != "ledger.json"),
             ]
         )
+        self.journal_sig = _journal_fingerprint(root, previous=previous)
         self.ids = {
             row["id"]: row
             for values in documents.values()

@@ -1258,6 +1258,7 @@ export function packDashboard(data, { trustCanonical = false } = {}) {
   const manifest = meta.ledger || {};
   const defaultCurrency = manifest.defaultCurrency || "";
   const extNames = defaultExtensionNames(meta);
+  const hasFuel = hasExtension(manifest, "fuel");
   const recurringAccounts = new Set(data.forecasts?.[0]?.recurringAccounts || []);
 
   const packedMeta = { ...meta };
@@ -1393,7 +1394,28 @@ export function packDashboard(data, { trustCanonical = false } = {}) {
       ? [tx.id, tx.date, tx.description, packedPostings, extras]
       : [tx.id, tx.date, tx.description, packedPostings];
 
-    if (!trustCanonical) {
+    if (trustCanonical) {
+      if (tx.fuelLog) {
+        const unpackedFuel = hasCustomExt
+          ? computeFuelLog(
+              hasFuel,
+              tx.extensions,
+              postings,
+              tx.classification || "",
+              hasSources ? tx.sources[0] : "Derived ledger entry",
+            )
+          : null;
+        if (
+          !unpackedFuel ||
+          unpackedFuel.confirmed !== tx.fuelLog.confirmed ||
+          unpackedFuel.litres !== tx.fuelLog.litres ||
+          unpackedFuel.tripKm !== tx.fuelLog.tripKm
+        ) {
+          setExtra("ov", { fuelLog: tx.fuelLog });
+          if (packedTx.length < 5) packedTx.push(extras);
+        }
+      }
+    } else {
       // Verify lossless hydration and capture any edge-case divergence as an explicit override.
       if (
         isCompact2 &&
