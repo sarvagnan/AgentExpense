@@ -309,7 +309,7 @@ export async function runCorrections({
     for (const key of Object.keys(sessionStorage))
       if (key.startsWith("ledger-add-visit-")) sessionStorage.removeItem(key);
   });
-  await go("explorer/?month=2026-11&entry=" + added.result.entry_id);
+  await page.goto(base + "explorer/?month=2026-11&entry=" + added.result.entry_id);
   const receiptInspector = page.locator("#transaction-inspector");
   await expect(receiptInspector.getByRole("region", { name: "Receipt reading" })).toContainText(
     "The receipt says",

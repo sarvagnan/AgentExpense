@@ -349,6 +349,16 @@ def clear_workflow_folders():
     drafts, statements = app.state.drafts, app.state.statements
 
     def clear():
+        # The agent lane's slot: a running agent finishes (and exits) before its folder goes.
+        with app.state.worker.agent_slot:
+            # Its last commit may have left an audit line after this worker's own flush.
+            from ledger_writer import supported
+
+            if supported("outcome", app.state.worker.active_sqlite):
+                app.state.worker.flush_audits()
+            clear_folders()
+
+    def clear_folders():
         with drafts.mutex, statements.mutex:
             pending = drafts.all(include_discarded=True)
             sessions = statements.all()
@@ -359,7 +369,7 @@ def clear_workflow_folders():
                 shutil.rmtree(statements.folder(session["id"]))
 
     # The FIFO worker flushes audits before picking its next job. Delete on
-    # that worker so active runs can finish writing outside the store mutexes.
+    # that worker, after any agent run, so runs finish writing outside the store mutexes.
     app.state.worker.call(clear, kind="browser-reset-workflows")
 
 
@@ -478,7 +488,7 @@ def attachment_timeouts(body: dict):
             attachment_retry_hold["armed"] = True
         if body["action"] == "release":
             attachment_retry_hold["release"].set()
-            worker.clock = attachment_retry_hold["clock"]
+            worker.next_work = attachment_retry_hold["next_work"]
             worker.settings = settings
         return dict(held=attachment_retry_hold["held"].is_set())
     # Each fake child really waits until our one-second deadline kills it.
@@ -511,22 +521,24 @@ def attachment_timeouts(body: dict):
         armed=False,
         held=threading.Event(),
         release=threading.Event(),
-        clock=worker.clock,
+        next_work=worker.next_work,
     )
     attachment_retry_hold = hold
 
-    def clock():
+    def next_work(lane):
+        # Hold the agent lane as it picks the retry, between the two attempts.
         current = drafts.get(draft["id"])
         if (
-            hold["armed"]
+            lane != "line"
+            and hold["armed"]
             and current["state"] == "queued"
             and current.get("consecutive_timeouts") == 1
         ):
             hold["held"].set()
             assert hold["release"].wait(60), "Browser did not release the held retry"
-        return hold["clock"]()
+        return hold["next_work"](lane)
 
-    worker.clock = clock
+    worker.next_work = next_work
     drafts.put(draft)
     worker.wake.set()
     return dict(id=draft["id"])

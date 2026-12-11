@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { forward, hold, settleTasks, withoutValidator } from "./held.mjs";
+import { forward, fullBodyRequestHeaders, hold, replacementHeaders, settleTasks } from "./held.mjs";
 import { expectInjectedHttp } from "./expected-errors.mjs";
 import { fixtureContext } from "./suites.mjs";
 
@@ -54,13 +54,23 @@ export async function runWeeklyReview({
   const saves = [],
     actions = [];
   let inherited = false;
-  await page.route(agent, async (route) => {
-    const response = await route.fetch();
-    await route.fulfill({
-      response,
-      json: { ...(await response.json()), reviewer: { ...gate, ...profile, inherited } },
-    });
-  });
+  await page.route(
+    agent,
+    forward(
+      page,
+      async (response, route) => {
+        await route.fulfill({
+          response,
+          headers: replacementHeaders(response.headers()),
+          json: { ...(await response.json()), reviewer: { ...gate, ...profile, inherited } },
+        });
+      },
+      {
+        failures: errors,
+        fetch: (request) => ({ headers: fullBodyRequestHeaders(request.headers()) }),
+      },
+    ),
+  );
   await page.route(weekly, (route) => {
     if (route.request().method() === "POST") {
       actions.push(route.request().postDataJSON());
@@ -107,6 +117,7 @@ export async function runWeeklyReview({
     await go("review");
     await page.locator(".identity:visible").click();
     await expect(settings.getByText("Same as adding")).toBeVisible();
+    await expect(settings.getByLabel("Name", { exact: true })).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(settings).toHaveCount(0);
     await page.getByRole("button", { name: "Weekly review", exact: true }).click();
@@ -360,9 +371,13 @@ export async function runWeeklyReviewIssue({
         item = data.review.items.find((item) => item.id === stale.id);
       replyId = item.reply_id;
       if (failure) Object.assign(item, { followup: "failed", reason: failure });
-      await route.fulfill({ response, headers: withoutValidator(response.headers()), json: data });
+      await route.fulfill({
+        response,
+        headers: replacementHeaders(response.headers()),
+        json: data,
+      });
     },
-    { fetch: (request) => ({ headers: withoutValidator(request.headers()) }) },
+    { fetch: (request) => ({ headers: fullBodyRequestHeaders(request.headers()) }) },
   );
   await page.route(queue, failedReply);
   try {
@@ -606,11 +621,11 @@ export async function runWeeklyReviewIssue({
       }
       await route.fulfill({
         response,
-        headers: withoutValidator(response.headers()),
+        headers: replacementHeaders(response.headers()),
         json: payload,
       });
     },
-    { fetch: (request) => ({ headers: withoutValidator(request.headers()) }) },
+    { fetch: (request) => ({ headers: fullBodyRequestHeaders(request.headers()) }) },
   );
   try {
     await page.route(queue, cappedQueue);

@@ -114,6 +114,19 @@ contents 415. Typed text and answers are limited to 100,000 characters; pieces i
 an optional JSON object. Blank answers are refused.
 
 One worker lease prevents two server instances processing the same ledger.
+The worker has two threads. Its FIFO line runs `Worker.call` operations, drafts
+that already carry a proposal (hand forms, usual payments, bills, approved
+accounts), saving receipt details, statement Apply, maintenance and the weekly
+review. Its agent lane runs model work one item at a time in FIFO order: Add and
+ledger-check fix drafts, receipt readings and statement readings by the agent. An
+agent result commits from the agent lane through the same checked transaction
+under the ledger lock, so a human operation waits at most for a commit already in
+progress, never for an agent's thinking. Drafts and statement Apply keep Queue
+order with agent drafts: the lane starts an agent draft only after line work queued
+before it has saved, and while an agent draft runs the line starts no draft or
+statement work, so the agent judges the ledger as its result is saved. The weekly reviewer stays on the line and starts only
+while the agent lane is idle, so one model runs per ledger at a time; while it
+runs, every human action still waits for it (follow-up ae-i1n4).
 Queued and interrupted working drafts resume on restart. A ready proposal waits
 for a clean ledger, retrying every 30 seconds and exposing `waiting` in the draft.
 Do not edit ledger files concurrently outside the shared `.lock` protocol.
@@ -575,12 +588,12 @@ Removal accepts that token as a query parameter. A hand proposal uses the form s
 extension's fields), with `account-metadata` for new balance-sheet accounts;
 metadata must pass the store models. The server discovers new accounts from its
 postings and every new account requires a separate tick. Agent proposals creating
-a new root become a question; an account-check failure also asks a person.
+a new root or a points account ask for consent. An account-check failure also asks a person.
 Free-text answers clear retained consent. Consent hashes the complete proposal,
 including metadata and attachment names; the audit reader recomputes it.
 
 `Transaction.prepare(answer)` is the shared side-effect-free interface for 6c/6d:
-it returns the converted `entry`, `declarations`, `new_accounts`, `new_roots` and
+it returns the converted `entry`, `declarations`, `new_accounts`, `accounts_requiring_consent` and
 `proposal_hash`, after the models and the JSON strict check (`scripts/ledger/strict_check.py`) in scratch files.
 `Transaction.apply(answer, lock_fd)` repeats preparation under the ledger lock,
 checks exact consent, files/compresses evidence, appends audit, journals rollback,
@@ -597,8 +610,8 @@ Receipt compression uses optional commands on the server's PATH. Install
 `jpegtran` for JPEGs (`jpeg-turbo` on Homebrew or `libjpeg-turbo-progs` on
 Debian). The server files receipts unchanged when their compressor is missing.
 
-Weekly review takes idle FIFO turns. A readiness check, one reviewer attempt and
-publication each take separate turns. The worker services runnable Add,
+Weekly review takes idle FIFO turns while the agent lane is idle. A readiness
+check, one reviewer attempt and publication each take separate turns. The worker services runnable Add,
 statement, receipt, ledger-check fix and human save jobs between those turns.
 Review has its own provider pause. Preparation and inference share a 180-second
 deadline or the configured timeout when lower. A deadline splits independent
@@ -742,8 +755,11 @@ running, or waiting on a question. Failed items expire the copy one hour after
 unlocking and ask for the password on Retry, and completion, discard or attachment
 removal delete the copy.
 
-`POST /api/drafts/{id}/continue` rechecks the interpretation on the ledger's FIFO
-worker. Each statement file gets its own existing statement session. Receipts and
+`POST /api/drafts/{id}/continue` rechecks the interpretation and answers at once:
+it queues the expense draft (queued at Continue time) and opens statement sessions
+without waiting for the worker. Only a staged new statement account takes a FIFO
+turn, because it commits; a page that sends `X-Save-Attempt` hears "Waiting for the
+earlier action." after 100 ms of waiting. Each statement file gets its own existing statement session. Receipts and
 expense words stay together in the expense draft. The response supplies both sets
 of IDs. A failed reading leaves its file available while other sessions continue;
 `POST /api/statements/{id}/retry` retries a failed reading. Ambiguous PDFs require

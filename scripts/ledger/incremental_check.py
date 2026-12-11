@@ -16,6 +16,7 @@ from pathlib import Path
 import os
 import stat
 import threading
+import time
 
 from store import entries, file_signature, settings_paths, store_paths
 from ledger_manifest import read_manifest
@@ -29,14 +30,18 @@ import strict_check
 # always walked in full because review evidence digests are verified on content.
 _BILLS_CACHE_LOCK = threading.Lock()
 _BILLS_CACHE: OrderedDict[
-    Path, dict[str, tuple[tuple, tuple[tuple[str, str, bool], ...]]]
+    Path, dict[str, tuple[tuple, tuple[tuple[str, str, bool], ...], int]]
 ] = OrderedDict()
 _BILLS_CACHE_MAX = 16
+# A directory changed this close to its scan may change again within the same
+# timestamp tick (coarse clocks, or 1-2 s on some filesystems) without its stat
+# changing, so its cached listing is not trusted (as git treats racy entries).
+_BILLS_RACY_NS = 2_000_000_000
 
 
 def _bills_cache_for(
     root: Path,
-) -> dict[str, tuple[tuple, tuple[tuple[str, str, bool], ...]]]:
+) -> dict[str, tuple[tuple, tuple[tuple[str, str, bool], ...], int]]:
     key = root.resolve()
     with _BILLS_CACHE_LOCK:
         cache = _BILLS_CACHE.get(key)
@@ -99,7 +104,11 @@ def fingerprint(root):
             return
         with _BILLS_CACHE_LOCK:
             cached = bills_cache.get(relative)
-        if cached is not None and cached[0] == dir_stat:
+        if (
+            cached is not None
+            and cached[0] == dir_stat
+            and max(dir_stat[3], dir_stat[4]) < cached[2] - _BILLS_RACY_NS
+        ):
             # Directory listing inside `folder` has not changed; lstat every
             # cached child directly so in-place edits to receipt files are
             # still detected without re-running os.scandir().
@@ -127,6 +136,7 @@ def fingerprint(root):
             else:
                 return
         children_entries = []
+        scanned_at = time.time_ns()
         with os.scandir(folder) as children:
             for child in children:
                 name = relative + "/" + child.name
@@ -144,7 +154,7 @@ def fingerprint(root):
                     )
                     walk_bills_subdir(child.path, name, sub_stat)
         with _BILLS_CACHE_LOCK:
-            bills_cache[relative] = (dir_stat, tuple(children_entries))
+            bills_cache[relative] = (dir_stat, tuple(children_entries), scanned_at)
 
     def walk_bills(folder):
         with os.scandir(folder) as children:

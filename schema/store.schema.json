@@ -939,7 +939,7 @@
           "type": "string"
         },
         "currency": {
-          "description": "Its programme commodity code.",
+          "description": "Points codes must use uppercase ASCII letters ending in PTS, such as FERNPTS.",
           "pattern": "^[A-Z]+PTS$",
           "type": "string"
         },

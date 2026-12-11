@@ -233,6 +233,8 @@ class Statements:
         # Server order: ledger lock → drafts.mutex → statements.mutex. Never
         # acquire the ledger lock or drafts.mutex while holding this mutex.
         self.mutex = threading.RLock()
+        # The worker's test: True when an agent reading must move to its agent lane.
+        self.defer_agent = None
         self.changed = threading.Condition(self.mutex)
         self.save_progress = None
         self.in_flight = set()
@@ -978,6 +980,9 @@ class Statements:
                 session.update(state="agent_waiting")
                 self.put(session)
                 return
+            if self.defer_agent and self.defer_agent():
+                self.put(session)  # agent_requested: the worker's agent lane reads it.
+                return
             session["reading_run"] = dict(
                 start=now(),
                 end=None,
@@ -1699,7 +1704,8 @@ class Statements:
                     "Saved statement journal recovery deferred"
                 )
 
-    def work(self, stop_event, before=None):
+    def work(self, stop_event, before=None, lane=None):
+        """`lane`: "agent" takes agent readings only, "line" everything else."""
         self.cleanup_saved()
         with self.mutex:
             self.purge()
@@ -1732,6 +1738,12 @@ class Statements:
                 if not s.get("discarded_until")
                 and s["id"] not in self.discard_pending
                 and not prior_import(s)
+                and lane
+                != (
+                    "line"
+                    if s["state"] == "reading" and s.get("agent_requested")
+                    else "agent"
+                )
             ]
             queued = sorted(
                 (
@@ -1766,7 +1778,7 @@ class Statements:
                     < 0.5
                 ):
                     return False
-            if not queued or before and queued[0]["queued_at"] > before:
+            if not queued or before is not None and queued[0]["queued_at"] > before:
                 return False
             s = queued[0]
             self.in_flight.add(s["id"])

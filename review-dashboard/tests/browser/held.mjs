@@ -20,10 +20,23 @@ export async function fetchRoute(route, options) {
   }
 }
 
-export function withoutValidator(headers) {
+function withoutValidator(headers) {
   const copy = { ...headers };
   delete copy["if-none-match"];
+  delete copy["if-modified-since"];
   delete copy.etag;
+  delete copy["last-modified"];
+  return copy;
+}
+
+export function fullBodyRequestHeaders(headers) {
+  return { ...withoutValidator(headers), "accept-encoding": "identity" };
+}
+
+export function replacementHeaders(headers) {
+  const copy = withoutValidator(headers);
+  delete copy["content-encoding"];
+  delete copy["content-length"];
   return copy;
 }
 
@@ -47,7 +60,8 @@ export async function guard(route, work) {
 /**
  * Hold the first `count` matching responses until `release()`. `transform(body, response)`
  * may return a replacement body. With `repeat`, later matching responses wait on
- * the same gate. `ready` resolves once every held response has arrived and
+ * the same gate. `fetchHeaders` overrides headers on a transformed GET.
+ * `ready` resolves once every held response has arrived and
  * rejects if one cannot be fetched (or none arrives within `limit` ms); `release()` lets
  * them through and rethrows a failure, unless it only says the page or request is gone.
  */
@@ -58,6 +72,7 @@ export async function hold(
     method = "GET",
     count = 1,
     transform = null,
+    fetchHeaders = {},
     accept = null,
     repeat = false,
     limit = 120000,
@@ -79,14 +94,15 @@ export async function hold(
     seen++;
     let fetched = false;
     const task = guard(route, async () => {
-      // A test that changes the body needs the current representation even
-      // when the real browser would receive 304. Keep its synthetic body untagged.
-      const response = await fetchRoute(
-        route,
-        transform && method === "GET"
-          ? { headers: withoutValidator(route.request().headers()) }
-          : undefined,
-      );
+      // The browser will receive these same bytes, so keep HTTP compression out of the replay.
+      // A transform also needs the whole body, even when the browser could reuse its cache.
+      const headers = { ...route.request().headers(), "accept-encoding": "identity" };
+      const response = await fetchRoute(route, {
+        headers:
+          transform && method === "GET"
+            ? { ...withoutValidator(headers), ...fetchHeaders }
+            : headers,
+      });
       let body = await response.body();
       // WebKit cannot fulfill a 304 (Playwright treats 3xx as a redirect): let the browser
       // repeat the conditional request instead, which the unchanged server answers the same way.
@@ -106,7 +122,7 @@ export async function hold(
         : route.fulfill({
             response,
             body,
-            ...(transform ? { headers: withoutValidator(response.headers()) } : {}),
+            ...(transform ? { headers: replacementHeaders(response.headers()) } : {}),
           }));
     }).then((error) => {
       if (!error) return;

@@ -10,7 +10,7 @@ Opening balances are positive amounts: what is in a bank, cash, wallet or invest
 account, what is owed on a card or loan (including unbilled charges), and for a person
 what they owe you (negative when you owe them). Each becomes a balance assertion on the
 start date against Equity:Opening Balances, and the start date is saved as startDate.
-Nothing is committed: run `make commit m="…" by=user|agent` afterwards.
+Format 3 saves commit at once. On format 2, run `make commit m="…" by=user|agent` afterwards.
 """
 
 from __future__ import annotations
@@ -18,13 +18,16 @@ import argparse
 from copy import deepcopy
 from datetime import date
 from decimal import Decimal, InvalidOperation
+from functools import partial
 import json
 from pathlib import Path
 import re
+from secrets import token_hex
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from ledger_lock import ledger_lock
+from ledger_manifest import activated, ordered_manifest
 from strict_check import account_problem
 from project_paths import APPLICATION_ROOT
 from store import (
@@ -39,9 +42,9 @@ from store import (
     read_json,
     validate,
 )
-from store_models import POINTS_CODE_PATTERN
+from store_models import check_points_code
 from account_metadata import empty
-from setup_writes import documents_at, plan_setup
+from setup_writes import change_context, documents_at, plan_setup
 from write_format2 import WriteInputs, planner
 from write_commands import store_versions
 
@@ -141,10 +144,7 @@ def account_changes(
             )
         currency = (currency or manifest["defaultCurrency"]).strip()
         if kind == "points":
-            if not re.fullmatch(POINTS_CODE_PATTERN, currency):
-                raise ValueError(
-                    "--currency for points must be an uppercase programme code ending in PTS, such as FERNPTS."
-                )
+            check_points_code(currency)
         elif kind != "investment":
             currency = currency.upper()
             if currency not in currencies():
@@ -280,10 +280,9 @@ def opening_changes(
         inputs = WriteInputs(lambda: store_versions(root))
     documents = deepcopy(load(root) if documents is None else documents)
     accounts_path = root / "data/accounts.json"
+    manifest_path = root / "ledger.json"
     declared = documents[accounts_path]
-    manifest = deepcopy(
-        read_json(root / "ledger.json") if manifest is None else manifest
-    )
+    manifest = deepcopy(read_json(manifest_path) if manifest is None else manifest)
     if manifest.get("startDate") not in (None, start):
         raise ValueError(
             f"This ledger already starts on {manifest['startDate']}; opening balances use that date."
@@ -345,7 +344,7 @@ def opening_changes(
         native = plan_setup(
             root,
             "opening",
-            {accounts_path: declared, path: entries, root / "ledger.json": manifest},
+            {accounts_path: declared, path: entries, manifest_path: manifest},
             inputs=inputs,
             session=session,
             start=start,
@@ -355,6 +354,7 @@ def opening_changes(
 
             def checked(plan):
                 changes = documents_at(root, plan)
+                changes[manifest_path] = ordered_manifest(changes[manifest_path])
                 if session:
                     session.validate_documents(documents | changes)
                 else:
@@ -382,12 +382,10 @@ def opening_changes(
         declared["accounts"][OPENING] = {}
     validate(documents, root)
     manifest["startDate"] = start
-    from ledger_manifest import ordered_manifest
-
     return {
         accounts_path: declared,
         path: entries,
-        root / "ledger.json": ordered_manifest(manifest),
+        manifest_path: ordered_manifest(manifest),
     }
 
 
@@ -478,6 +476,44 @@ def apply(root, compute):
     return result
 
 
+def apply_format3(root, compute):
+    from audit import stamp
+    from ledger_writer import LedgerWriter
+
+    with LedgerWriter(root).session() as session:
+        documents = session.absolute_documents()
+        planned = compute(
+            documents=documents,
+            manifest=documents[root / "ledger.json"],
+            session=session,
+        )
+        changes, name = planned if isinstance(planned, tuple) else (planned, None)
+        changes = {
+            path.relative_to(root).as_posix(): value for path, value in changes.items()
+        }
+        operation = token_hex(16)
+        save = session.plan(
+            "setup",
+            dict(
+                action="commit_settings",
+                description=f"Add account {name}"
+                if name
+                else "Record opening balances",
+                documents=changes,
+                result={},
+                audit_note="Setup via command line",
+            ),
+            lambda: dict(
+                versions=session.versions("ledger"),
+                documents=session.documents(*changes),
+            ),
+            lambda: change_context("user", stamp(), operation),
+            key=operation,
+        )
+        save()
+    return name
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -516,11 +552,18 @@ def main(argv=None):
     opening.add_argument("balances", nargs="+", metavar="ACCOUNT=AMOUNT")
     args = parser.parse_args(argv)
     root = args.root.resolve()
+    if not root.is_dir():
+        raise SystemExit(
+            f"Ledger directory {root} does not exist. Set LEDGER_DIR to your ledger directory."
+        )
+    format3 = activated(root)
+    write = apply_format3 if format3 else apply
     try:
         if args.command == "account":
-            name = apply(
+            name = write(
                 root,
-                lambda: account_changes(
+                partial(
+                    account_changes,
                     root,
                     kind=args.kind,
                     label=args.label,
@@ -531,15 +574,19 @@ def main(argv=None):
                     account=args.account,
                 ),
             )
-            print(
-                f'Declared {name}. Commit with make commit m="Add account {name}" by=user.'
-            )
+            message, description = f"Declared {name}.", f"Add account {name}"
         else:
-            apply(root, lambda: opening_changes(root, args.date, args.balances))
-            print(
-                f"Recorded {len(args.balances)} opening balance(s) on {args.date} and set startDate. "
-                'Commit with make commit m="Record opening balances" by=user.'
+            write(root, partial(opening_changes, root, args.date, args.balances))
+            message = f"Recorded {len(args.balances)} opening balance(s) on {args.date} and set startDate."
+            description = "Record opening balances"
+        print(
+            message
+            + (
+                " Committed."
+                if format3
+                else f' Commit with make commit m="{description}" by=user.'
             )
+        )
     except ValueError as exc:
         raise SystemExit(str(exc))
 

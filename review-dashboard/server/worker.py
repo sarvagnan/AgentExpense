@@ -70,6 +70,18 @@ def draft_kind(draft):
     )
 
 
+# The page's visible-response limit: a call still waiting then says so.
+ANNOUNCE_AFTER = 0.1
+
+
+def needs_agent(draft):
+    """A queued draft whose next step is an agent run (the agent lane's work)."""
+    return bool(
+        draft.get("ledger_fix")
+        or not (draft.get("proposal") or draft.get("bill_request"))
+    )
+
+
 class SaveFailed(ValueError):
     """A checked operation failed outside its own refusals (a failed verification or jj
     command, a file error). Its transaction has rolled back; the request answers 409 with
@@ -93,10 +105,29 @@ def refusal(exc, kind):
     )
 
 
+class Wake(threading.Event):
+    """The worker's producer event, which also wakes the agent lane."""
+
+    def __init__(self, lane):
+        super().__init__()
+        self.lane = lane
+
+    def set(self):
+        super().set()
+        self.lane.set()
+
+
 class Worker:
     def __init__(self, settings, drafts):
         self.settings, self.drafts = settings, drafts
-        self.stop_event, self.wake = threading.Event(), threading.Event()
+        # The agent lane runs model work beside this FIFO line (start); the slot keeps
+        # one agent run per ledger at a time.
+        self.agent_wake, self.agent_thread = threading.Event(), None
+        self.agent_slot, self.barrier = threading.Lock(), None
+        # The draft each thread is running ("line", "agent"), set as start_draft claims it.
+        self.running = {}
+        self.stop_event = threading.Event()
+        self.wake: threading.Event = Wake(self.agent_wake)
         self.thread = None
         self.clock = time.monotonic
         self.calls = []
@@ -117,20 +148,26 @@ class Worker:
             settings, self.review_pause, self.stop_event, clock=lambda: self.clock()
         )
 
-    def call(self, operation, kind="call", *, after_reply=()):
+    def here(self, operation, kind="call"):
+        """Run a human operation on the calling thread with call's timing and refusals:
+        only for work that commits nothing, so it need not wait for the FIFO."""
+        try:
+            with save_timing.operation(kind):
+                return operation()
+        except Exception as exc:
+            raise refusal(exc, kind) from exc
+
+    def call(self, operation, kind="call", *, after_reply=(), announce=False):
         """Run a checked human operation on this ledger's FIFO worker.
 
         The service owns locking/recovery/audit. An unsent or interrupted HTTP
         request can retry its durable idempotency key. Offline hosts without a
         worker execute synchronously through the same service. `kind` names the
-        operation in its save timing line.
+        operation in its save timing line. `announce` reports the wait after
+        ANNOUNCE_AFTER instead of after the request's lock wait.
         """
         if not self.thread:
-            try:
-                with save_timing.operation(kind):
-                    return operation()
-            except Exception as exc:
-                raise refusal(exc, kind) from exc
+            return self.here(operation, kind)
         done = threading.Event()
         job = dict(
             queued_at=now(),
@@ -148,6 +185,12 @@ class Worker:
             self.calls.append(job)
             job["progress"] = lock_progress.get()
         self.wake.set()
+        if announce and not done.wait(ANNOUNCE_AFTER):
+            with self.drafts.mutex:
+                if job in self.calls and (notify := job["progress"]):
+                    job["waiting"] = True
+                    with suppress(Exception):
+                        notify("Waiting for the earlier action.")
         wait = remaining_wait()
         contended_once = False
         while not done.wait(wait):
@@ -211,6 +254,14 @@ class Worker:
         self.thread = threading.Thread(
             target=self.loop, name="expense-drafts", daemon=True
         )
+        # Named before the loop starts, so the loop never runs an agent itself.
+        self.agent_thread = threading.Thread(
+            target=self.agent_loop, name="expense-agent", daemon=True
+        )
+        if statements := getattr(self, "statements", None):
+            statements.defer_agent = lambda: (
+                threading.current_thread() is not self.agent_thread
+            )
         self.thread.start()
         if self.sqlite_ready:
             self.sqlite_ready.wait()
@@ -218,6 +269,8 @@ class Worker:
                 self.thread.join()
                 self.lease.close()
                 raise self.sqlite_error
+        # After recovery: the lane takes queued agent work the loop leaves to it.
+        self.agent_thread.start()
 
     def recover_queue(self):
         self.drafts.purge()
@@ -271,6 +324,8 @@ class Worker:
             # Keep the worker lease until the thread exits. No detached second
             # worker may start while an agent or ledger transaction is still running.
             self.thread.join()
+        if self.agent_thread and self.agent_thread.ident:
+            self.agent_thread.join()
         if self.pause.check_thread:
             self.pause.check_thread.join()
         self.lease.close()
@@ -338,6 +393,14 @@ class Worker:
                     )
                 elif (
                     draft["state"] == "queued"
+                    and not (
+                        self.agent_thread
+                        and (
+                            needs_agent(draft)
+                            or self.barrier
+                            and (draft["queued_at"], draft["id"]) > self.barrier
+                        )
+                    )
                     and not draft.get("discard_requested")
                     and supported(draft_kind(draft), self.active_sqlite)
                     and (
@@ -389,6 +452,7 @@ class Worker:
             # Clear before inspecting work. A producer setting the event during
             # inspection is retained through wait; no poll and no lost wakeup.
             self.wake.clear()
+            self.agent_wake.set()
             weekly = getattr(self, "weekly", None)
             if weekly and not weekly.recover():
                 self.wake.wait(0.5)
@@ -440,94 +504,23 @@ class Worker:
             self.pause.tick(get_gate(self.settings))
             if supported("outcome", self.active_sqlite):
                 self.flush_audits()
-            with self.drafts.mutex:
-                # Format 3 leaves items of unopened actions queued; they neither spin this loop nor block others.
-                queued = sorted(
-                    (
-                        d
-                        for d in self.drafts.all()
-                        if d["state"] == "queued"
-                        and not d.get("claim")
-                        and not d.get("discard_requested")
-                        and supported(draft_kind(d), self.active_sqlite)
-                        and (
-                            d.get("bill_request")
-                            or d.get("finished_by")
-                            or d.get("proposal")
-                            or not self.pause.blocked()
-                        )
-                    ),
-                    key=lambda d: (d["queued_at"], d["id"]),
-                )
-                draft = queued[0] if queued else None
-                job = self.calls[0] if self.calls else None
-                if job and draft and draft["queued_at"] <= job["queued_at"]:
-                    job = None
-                before = (
-                    job["queued_at"] if job else draft["queued_at"] if draft else None
-                )
-                readings = sorted(
-                    (
-                        d
-                        for d in self.drafts.all()
-                        if d.get("receipt_reading", {}).get("state")
-                        in ("queued", "ready")
-                        and not self.pause.blocked()
-                        and supported("receipt-details", self.active_sqlite)
-                    ),
-                    key=lambda d: (d["receipt_reading"]["queued_at"], d["id"]),
-                )
-                reading = (
-                    readings[0]
-                    if readings
-                    and (
-                        not before
-                        or readings[0]["receipt_reading"]["queued_at"] < before
-                    )
-                    else None
-                )
-                if reading:
-                    before = reading["receipt_reading"]["queued_at"]
+            draft, job, reading, before = self.next_work(
+                "line" if self.agent_thread else None
+            )
             # Statement extraction/apply can take time. Keep draft reads and
             # cancellation available while this single worker performs it.
             if (
                 supported("statement-apply", self.active_sqlite)
-                and getattr(self, "statements", None)
-                and self.statements.work(self.stop_event, before=before)
+                and (statements := getattr(self, "statements", None))
+                and statements.work(
+                    self.stop_event,
+                    before=before,
+                    lane="line" if self.agent_thread else None,
+                )
             ):
                 continue
             if reading:
-                try:
-                    from receipts import read
-
-                    with save_timing.operation(
-                        "receipt-details",
-                        queued_at=reading["receipt_reading"].get("queued_at"),
-                    ):
-                        read(self, reading)
-                except LedgerBusy:
-                    try:
-                        reading = self.drafts.get(reading["id"], include_discarded=True)
-                    except FileNotFoundError:
-                        continue
-                    reading["receipt_reading"]["state"] = "ready"
-                    reading["waiting"] = (
-                        "Waiting for a clean ledger before saving receipt details"
-                    )
-                    self.drafts.put(reading)
-                    self.stop_event.wait(self.retry_interval)
-                except Exception as exc:
-                    try:
-                        reading = self.drafts.get(reading["id"], include_discarded=True)
-                    except FileNotFoundError:
-                        continue
-                    reading["waiting"] = None
-                    reading["receipt_reading"].update(
-                        state="unreadable",
-                        message="The receipt details could not be saved. Use Edit entry.",
-                        error=str(exc),
-                    )
-                    self.drafts.put(reading)
+                self.run_reading(reading)
                 continue
             if job:
                 with self.drafts.mutex:
@@ -581,87 +574,309 @@ class Worker:
 
                             logging.exception("Saved draft projection failed")
                 continue
+            timing = None
             if draft:
-                with self.drafts.mutex:
-                    try:
-                        draft = self.drafts.get(draft["id"])
-                    except FileNotFoundError:
-                        continue
-                    if (
-                        draft["state"] != "queued"
-                        or draft.get("claim")
-                        or draft.get("discard_requested")
-                    ):
-                        continue
-                    timing = self.drafts.save_requests.pop(draft["id"], None)
-                    draft.update(state="working", waiting=None)
-                    self.drafts.put(draft)
-            if not draft:
-                if weekly and weekly.tick():
+                draft, timing = self.start_draft(
+                    draft, lane="line" if self.agent_thread else None
+                )
+                if not draft:
                     continue
+            if not draft:
+                # The weekly reviewer is a model run: only while the agent lane is idle.
+                # A busy lane wakes the line after each item, so the line need not poll.
+                slot = bool(weekly) and self.agent_slot.acquire(blocking=False)
+                if slot:
+                    try:
+                        if weekly.tick():
+                            continue
+                    finally:
+                        self.agent_slot.release()
                 delay = self.idle_delay(next_maintenance)
-                self.wake.wait(min(delay, weekly.delay()) if weekly else delay)
+                self.wake.wait(min(delay, weekly.delay()) if slot else delay)
                 continue
             try:
-                kind = draft_kind(draft)
-                target = f"drafts/{draft['id']}@{draft.get('save_attempt') or draft['queued_at']}"
-                with (
-                    observe_lock(self.drafts.save_progress, target),
-                    save_timing.operation(
-                        kind, queued_at=draft.get("queued_at"), queue=timing
-                    ),
-                ):
-                    self.process(draft)
-            except Exception as exc:
-                with self.drafts.mutex:
-                    if draft.get("ledger_fix"):
-                        # The proposer merges a fresh draft while the checker can resolve it.
-                        draft = self.drafts.get(draft["id"], include_discarded=True)
-                        if (
-                            draft["ledger_fix"].get("state") == "resolved"
-                            or draft.get("discard_requested")
-                            or draft.get("trashed_at")
-                        ):
-                            continue
-                    if self.stop_event.is_set() and isinstance(exc, agent.AgentFailure):
-                        # Cancellation during shutdown is interrupted work, not an
-                        # expense failure. Resume this FIFO position after restart.
-                        draft.update(state="queued", error=None, waiting=None)
-                        agent_timeouts.reset(draft)
-                        if draft["runs"]:
-                            draft["runs"][-1].update(
-                                outcome="interrupted",
-                                error="Server stopped during agent run",
-                            )
-                        self.drafts.put(draft)
-                        continue
-                    if isinstance(exc, agent.AgentFailure) and exc.kind == "timeout":
-                        exhausted = agent_timeouts.failed(draft, exc.kind)
-                        if not exhausted:
-                            draft.update(state="queued", error=None, waiting=None)
-                            self.drafts.put(draft)
-                            continue
-                        exc = ValueError(
-                            agent_timeouts.reason(
-                                self.settings.timeout,
-                                fix=bool(draft.get("ledger_fix")),
-                                attachments=bool(draft.get("files")),
-                            )
+                self.run_draft(draft, timing)
+            finally:
+                self.running.pop("line", None)
+
+    def runnable(self, d):
+        # Format 3 leaves items of unopened actions queued; they neither spin a loop nor block others.
+        return (
+            d["state"] == "queued"
+            and not d.get("claim")
+            and not d.get("discard_requested")
+            and supported(draft_kind(d), self.active_sqlite)
+            and (
+                d.get("bill_request")
+                or d.get("finished_by")
+                or d.get("proposal")
+                or not self.pause.blocked()
+            )
+        )
+
+    def next_work(self, lane):
+        """The oldest work for a lane: "agent" (model runs), "line" (everything else)
+        or None (one thread for both, as when a test drives loop() directly)."""
+        runnable = self.runnable
+        with self.drafts.mutex:
+            # The oldest runnable agent draft is the line's barrier: its agent judges the
+            # ledger before later drafts and statement work, so they commit after it. While
+            # an agent draft runs, the line starts no draft or statement work at all.
+            barrier = None
+            if lane == "line":
+                self.barrier = barrier = (
+                    ("", "")
+                    if self.running.get("agent")
+                    else min(
+                        (
+                            (d["queued_at"], d["id"])
+                            for d in self.drafts.all()
+                            if needs_agent(d) and runnable(d)
+                        ),
+                        default=None,
+                    )
+                )
+            queued = sorted(
+                (
+                    d
+                    for d in self.drafts.all()
+                    if runnable(d)
+                    and lane != ("line" if needs_agent(d) else "agent")
+                    and (barrier is None or (d["queued_at"], d["id"]) < barrier)
+                ),
+                key=lambda d: (d["queued_at"], d["id"]),
+            )
+            draft = queued[0] if queued else None
+            job = self.calls[0] if self.calls and lane != "agent" else None
+            if job and draft and draft["queued_at"] <= job["queued_at"]:
+                job = None
+            before = job["queued_at"] if job else draft["queued_at"] if draft else None
+            readings = sorted(
+                (
+                    d
+                    for d in self.drafts.all()
+                    if d.get("receipt_reading", {}).get("state")
+                    in {"line": ("ready",), "agent": ("queued",)}.get(
+                        lane, ("queued", "ready")
+                    )
+                    and not self.pause.blocked()
+                    and supported("receipt-details", self.active_sqlite)
+                ),
+                key=lambda d: (d["receipt_reading"]["queued_at"], d["id"]),
+            )
+            reading = (
+                readings[0]
+                if readings
+                and (not before or readings[0]["receipt_reading"]["queued_at"] < before)
+                else None
+            )
+            if reading:
+                before = reading["receipt_reading"]["queued_at"]
+            if barrier and (before is None or barrier[0] < before):
+                before = barrier[0]  # "" while an agent draft runs: no statement work.
+        return draft, job, reading, before
+
+    def run_reading(self, reading):
+        try:
+            from receipts import read
+
+            with save_timing.operation(
+                "receipt-details",
+                queued_at=reading["receipt_reading"].get("queued_at"),
+            ):
+                read(self, reading)
+        except LedgerBusy:
+            try:
+                reading = self.drafts.get(reading["id"], include_discarded=True)
+            except FileNotFoundError:
+                return
+            reading["receipt_reading"]["state"] = "ready"
+            reading["waiting"] = (
+                "Waiting for a clean ledger before saving receipt details"
+            )
+            self.drafts.put(reading)
+            self.stop_event.wait(self.retry_interval)
+        except Exception as exc:
+            try:
+                reading = self.drafts.get(reading["id"], include_discarded=True)
+            except FileNotFoundError:
+                return
+            reading["waiting"] = None
+            reading["receipt_reading"].update(
+                state="unreadable",
+                message="The receipt details could not be saved. Use Edit entry.",
+                error=str(exc),
+            )
+            self.drafts.put(reading)
+
+    def start_draft(self, draft, lane=None):
+        with self.drafts.mutex:
+            try:
+                draft = self.drafts.get(draft["id"])
+            except FileNotFoundError:
+                return None, None
+            if (
+                draft["state"] != "queued"
+                or draft.get("claim")
+                or draft.get("discard_requested")
+                or lane == "agent"
+                and self.line_ahead(draft)
+                or lane == "line"
+                and self.running.get("agent")
+            ):
+                return None, None
+            timing = self.drafts.save_requests.pop(draft["id"], None)
+            draft.update(state="working", waiting=None)
+            self.drafts.put(draft)
+            if lane:
+                self.running[lane] = draft["id"]
+        return draft, timing
+
+    def run_draft(self, draft, timing):
+        try:
+            kind = draft_kind(draft)
+            target = f"drafts/{draft['id']}@{draft.get('save_attempt') or draft['queued_at']}"
+            with (
+                observe_lock(self.drafts.save_progress, target),
+                save_timing.operation(
+                    kind, queued_at=draft.get("queued_at"), queue=timing
+                ),
+            ):
+                self.process(draft)
+        except Exception as exc:
+            with self.drafts.mutex:
+                if draft.get("ledger_fix"):
+                    # The proposer merges a fresh draft while the checker can resolve it.
+                    draft = self.drafts.get(draft["id"], include_discarded=True)
+                    if (
+                        draft["ledger_fix"].get("state") == "resolved"
+                        or draft.get("discard_requested")
+                        or draft.get("trashed_at")
+                    ):
+                        return
+                if self.stop_event.is_set() and isinstance(exc, agent.AgentFailure):
+                    # Cancellation during shutdown is interrupted work, not an
+                    # expense failure. Resume this FIFO position after restart.
+                    draft.update(state="queued", error=None, waiting=None)
+                    agent_timeouts.reset(draft)
+                    if draft["runs"]:
+                        draft["runs"][-1].update(
+                            outcome="interrupted",
+                            error="Server stopped during agent run",
                         )
-                        if draft.get("ledger_fix"):
-                            draft["ledger_fix"].update(state="failed", message=str(exc))
-                    elif isinstance(exc, agent.AgentFailure):
-                        agent_timeouts.reset(draft)
-                    if isinstance(exc, agent.AgentFailure) and exc.kind != "bad_answer":
-                        self.pause.fail(exc.kind, exc.reset_at)
+                    self.drafts.put(draft)
+                    return
+                if isinstance(exc, agent.AgentFailure) and exc.kind == "timeout":
+                    exhausted = agent_timeouts.failed(draft, exc.kind)
+                    if not exhausted:
                         draft.update(state="queued", error=None, waiting=None)
                         self.drafts.put(draft)
-                        continue
-                    if isinstance(exc, BalanceRefusal):
-                        draft["refusal"] = exc.refusal
-                    draft.update(state="failed", error=str(exc), waiting=None)
-                    queue_outcome(draft, "failed")
+                        return
+                    exc = ValueError(
+                        agent_timeouts.reason(
+                            self.settings.timeout,
+                            fix=bool(draft.get("ledger_fix")),
+                            attachments=bool(draft.get("files")),
+                        )
+                    )
+                    if draft.get("ledger_fix"):
+                        draft["ledger_fix"].update(state="failed", message=str(exc))
+                elif isinstance(exc, agent.AgentFailure):
+                    agent_timeouts.reset(draft)
+                if isinstance(exc, agent.AgentFailure) and exc.kind != "bad_answer":
+                    self.pause.fail(exc.kind, exc.reset_at)
+                    draft.update(state="queued", error=None, waiting=None)
                     self.drafts.put(draft)
+                    return
+                if isinstance(exc, BalanceRefusal):
+                    draft["refusal"] = exc.refusal
+                draft.update(state="failed", error=str(exc), waiting=None)
+                queue_outcome(draft, "failed")
+                self.drafts.put(draft)
+
+    def agent_loop(self):
+        """Model work beside the FIFO line: human operations and ready commits never
+        wait for an agent's thinking; its result commits under the ledger lock."""
+        try:
+            while not self.stop_event.is_set():
+                self.agent_wake.clear()
+                draft = worked = None
+                try:
+                    draft, _, reading, before = self.next_work("agent")
+                    with self.agent_slot:
+                        if self.stop_event.is_set():
+                            break  # After a stop the lane starts no new item.
+                        worked = self.agent_item(draft, reading, before)
+                except Exception:
+                    logging.exception("Agent lane item failed; the lane continues")
+                    if draft:
+                        self.fail_stuck(draft["id"])
+                if worked:
+                    self.wake.set()  # Line work behind this item may run now.
+                else:
+                    self.agent_wake.wait(30)
+        finally:
+            self.wake.set()  # A stop seen here reaches the line at once.
+
+    def agent_item(self, draft, reading, before):
+        if (
+            supported("statement-apply", self.active_sqlite)
+            and (statements := getattr(self, "statements", None))
+            and statements.work(self.stop_event, before=before, lane="agent")
+        ):
+            return True
+        if reading:
+            self.run_reading(reading)
+            return True
+        if draft:
+            draft, timing = self.start_draft(draft, lane="agent")
+            if not draft:
+                return False  # The line wakes the lane after its next item.
+            try:
+                self.run_draft(draft, timing)
+            finally:
+                self.running.pop("agent", None)
+            return True
+        return False
+
+    def line_ahead(self, draft):
+        """Line work queued before this agent draft, or running: it commits first, so the
+        agent judges the ledger after it (under drafts.mutex, as start_draft claims)."""
+        key = (draft["queued_at"], draft["id"])
+        if self.running.get("line") or any(
+            not needs_agent(d) and self.runnable(d) and (d["queued_at"], d["id"]) < key
+            for d in self.drafts.all()
+        ):
+            return True
+        if not (statements := getattr(self, "statements", None)):
+            return False
+        with statements.mutex:
+            return any(
+                s["state"] == "applying"
+                and not s.get("waiting")
+                and not s.get("discarded_until")
+                and s["id"] not in statements.discard_pending
+                and (s["queued_at"], s["id"]) < key
+                for s in statements.all()
+            )
+
+    def fail_stuck(self, identity):
+        """A lane item that raised past its own handling: Failed with Retry, as usual."""
+        with self.drafts.mutex:
+            try:
+                draft = self.drafts.get(identity, include_discarded=True)
+            except FileNotFoundError:
+                return
+            if draft["state"] != "working":
+                return
+            draft.update(
+                state="failed",
+                error="This item stopped on an unexpected server error. Retry it.",
+                waiting=None,
+            )
+            with suppress(Exception):
+                queue_outcome(draft, "failed")
+            self.drafts.put(draft)
 
     def flush_audits(self):
         self.flush_store_audits(self.drafts, self.drafts.all(include_discarded=True))
@@ -823,6 +1038,13 @@ class Worker:
         # A queued proposal is the person's (a hand form or usual payment) only when they finished the draft.
         from_agent = not draft.get("finished_by")
         while not self.stop_event.is_set():
+            if answer is None and threading.current_thread() is self.thread:
+                if self.agent_thread:
+                    # The agent lane runs it, in the same FIFO position.
+                    draft.update(state="queued", proposal=None, waiting=None)
+                    self.drafts.put(draft)
+                    self.agent_wake.set()
+                    return
             if answer is None:
                 from_agent = True
                 for attempt in range(2):
@@ -935,20 +1157,25 @@ class Worker:
                             consume=True,
                             documents=held.absolute_documents() if writer else None,
                         )
-                        if prepared["new_roots"] and not draft.get("account_consent"):
+                        required = prepared["accounts_requiring_consent"]
+                        consent = draft.get("account_consent") or {}
+                        if required and (
+                            consent.get("proposal_hash") != prepared["proposal_hash"]
+                            or set(required) - set(consent.get("accounts", []))
+                        ):
                             draft.update(
                                 state="question",
                                 account_proposal=answer,
                                 account_question=dict(
                                     proposal_hash=prepared["proposal_hash"],
-                                    accounts=prepared["new_roots"],
+                                    accounts=required,
                                     postings=answer["entry"]["postings"],
                                 ),
                                 proposal=None,
                             )
                             draft["questions"].append(
                                 dict(
-                                    question="Create these new top-level accounts and add this entry?",
+                                    question="Create these new accounts and add this entry?",
                                     answer=None,
                                     asked_at=now(),
                                 )

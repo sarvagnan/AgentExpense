@@ -78,6 +78,7 @@ pub enum Command {
         description: String,
         documents: Map<String, Value>,
         result: Map<String, Value>,
+        audit_note: Option<String>,
     },
     ChangeAudit {
         message: String,
@@ -284,6 +285,7 @@ pub(super) fn plan(
             description,
             documents,
             result,
+            audit_note,
         } => {
             let (paths_changed, entries, rules) = settings_facts(&snapshot.documents, &documents)?;
             let mut plan = self::plan(
@@ -293,7 +295,7 @@ pub(super) fn plan(
                     paths_changed,
                     entries,
                     rules,
-                    note: Some("Settings via dashboard".into()),
+                    note: Some(audit_note.unwrap_or_else(|| "Settings via dashboard".into())),
                 },
                 snapshot,
                 context,

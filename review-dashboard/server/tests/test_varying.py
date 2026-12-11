@@ -6,7 +6,7 @@ import json
 import secrets
 from unittest import skipUnless
 from unittest.mock import patch
-from support import FORMAT3, Fixture, entry as store_entry, posting, format2_only
+from support import FORMAT3, Fixture, entry as store_entry, posting, format2_only, ready
 from test_rules import payment_rule
 from store import load, dump, entries, read_json, validate
 from audit import records
@@ -97,6 +97,109 @@ class VaryingTests(Fixture):
             ],
             "130.00",
         )
+
+    def test_a_later_bill_waits_for_an_earlier_drafts_agent(self):
+        r = self.seed()
+        self.set_answers(ready(new=False))
+        with self.held_agent() as (started, release, _), self.client() as client:
+            first = self.create(client)
+            self.save(client, first)
+            self.assertTrue(started.wait(60), "the first agent never started")
+            try:
+                bill = self.create(client)
+                self.save_bill(client, r["id"], bill)
+                # A call queued after the bill has had its turn: the bill has not.
+                client.app.state.worker.call(lambda: None, "test")
+                self.assertEqual(client.app.state.drafts.get(bill)["state"], "queued")
+            finally:
+                release.set()
+            self.wait(client, first, "added")
+            self.wait(client, bill, "added")
+        self.assertIn("Record Willow Energy bill via dashboard", self.last_change())
+
+    def save_bill(self, client, rule_id, bill):
+        body = dict(
+            **self.rule_card(client, rule_id),
+            amount="125.00",
+            date="2026-11-01",
+            pay_by="2026-11-20",
+            file_kinds={
+                f["id"]: "receipt"
+                for f in client.get(f"/api/drafts/{bill}").json()["files"]
+            },
+        )
+        response = client.post(f"/api/drafts/{bill}/bill", json=body)
+        self.assertEqual(response.status_code, 200, response.text)
+
+    def test_an_earlier_bill_commits_before_a_later_drafts_agent_starts(self):
+        import threading
+
+        r = self.seed()
+        self.set_answers(ready(new=False))
+        line, go = threading.Event(), threading.Event()
+        with self.held_agent() as (started, release, _), self.client() as client:
+            worker = client.app.state.worker
+            bill, first = self.create(client), self.create(client)
+            busy = threading.Thread(
+                target=worker.call, args=(lambda: line.set() or go.wait(60), "test")
+            )
+            busy.start()
+            try:
+                self.assertTrue(line.wait(60), "the line never took the held call")
+                self.save_bill(client, r["id"], bill)  # Queued while the line is busy,
+                self.save(client, first)  # then an Add whose agent judges the ledger.
+            finally:
+                go.set()
+                busy.join(60)
+            try:
+                self.assertTrue(started.wait(60), "the agent never started")
+                # The earlier bill committed before the agent began, not during its run.
+                self.assertEqual(client.app.state.drafts.get(bill)["state"], "added")
+            finally:
+                release.set()
+            self.wait(client, first, "added")
+        self.assertTrue(self.last_change().startswith("Add "), self.last_change())
+
+    def test_a_stale_working_draft_does_not_stop_the_line(self):
+        r = self.seed()
+        with self.client() as client:
+            drafts = client.app.state.drafts
+            with drafts.mutex:  # Left working with no run (a crash, a browser fixture).
+                stale = drafts.create("Stale words")
+                stale.update(state="working")
+                drafts.put(stale)
+            bill = self.create(client)
+            self.save_bill(client, r["id"], bill)
+            self.wait(client, bill, "added")
+        self.assertIn("Record Willow Energy bill via dashboard", self.last_change())
+
+    def test_a_requeued_bill_waits_for_the_running_agent_draft(self):
+        from datetime import datetime, timedelta
+
+        r = self.seed()
+        self.set_answers(ready(new=False))
+        with self.held_agent() as (started, release, _), self.client() as client:
+            first = self.create(client)
+            self.save(client, first)
+            self.assertTrue(started.wait(60), "the first agent never started")
+            drafts, worker = client.app.state.drafts, client.app.state.worker
+            try:
+                bill = self.create(client)
+                self.save_bill(client, r["id"], bill)
+                with drafts.mutex:  # A Retry or consent keeps its older queue place.
+                    held = drafts.get(bill)
+                    earlier = datetime.fromisoformat(drafts.get(first)["queued_at"])
+                    held["queued_at"] = (earlier - timedelta(seconds=1)).isoformat()
+                    drafts.put(held)
+                worker.wake.set()
+                worker.call(lambda: None, "test")
+                worker.call(lambda: None, "test")
+                self.assertEqual(drafts.get(bill)["state"], "queued")
+            finally:
+                release.set()
+            self.wait(client, first, "added")
+            self.wait(client, bill, "added")
+        self.assertIn("Record Willow Energy bill via dashboard", self.last_change())
 
     def test_bill_save_retry_remove_and_no_expense_or_undo(self):
         r = self.seed()

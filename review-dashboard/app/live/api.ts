@@ -369,6 +369,21 @@ export async function request<T>(
     return resumeWrite<T>(path, options, timeout, retry, accepted, waiting);
   });
 }
+/** A request outside the page FIFO that reports the server's stage while it waits
+ * (Add's Continue waits for the ledger's FIFO only to create a statement account). */
+export function requestWithStage<T>(
+  path: string,
+  options: RequestInit,
+  timeout: number,
+  stage: (text: string) => void,
+): Promise<T> {
+  const key = crypto.randomUUID().replaceAll("-", ""),
+    controller = new AbortController(),
+    headers = new Headers(options.headers);
+  headers.set("X-Save-Attempt", key);
+  void waitForSaveProgress(["write/" + key], stage, controller.signal);
+  return request<T>(path, { ...options, headers }, timeout).finally(() => controller.abort());
+}
 // Large writes may send more data and need verified saves to finish.
 export async function resumeWrite<T>(
   path: string,

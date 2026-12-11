@@ -336,12 +336,16 @@ verbatim, as a unique list. `accounts` maps each declared name, in order, to its
   `statement`. `statement` is `null` or `{reader, identifier, options}`, where
   `identifier` and `options` are each `null` when absent.
 
-**Points accounts** are declared with `make add-account KIND=points LABEL="Fern Rewards" CURRENCY=FERNPTS`.
-They default to `Assets:Points:<label>` and carry no statement reader. Use an uppercase
+**Points accounts** can be declared with `make add-account KIND=points LABEL="Fern Rewards" CURRENCY=FERNPTS`
+or created with consent in Add, Hand add and Edit entry. They default to
+`Assets:Points:<label>` and carry no statement reader. Use an uppercase
 ASCII programme code ending in `PTS` with at least one letter before the suffix.
 It must be distinct from other kinds of holdings in the ledger. `make opening-balances`
 accepts whole quantities for points, and the store writes them as decimal text such
 as `500.00`. The programme code is fixed on the account.
+
+On activated format 3, both setup commands commit and record the change in the
+audit. On format 2, run `make commit` after setup.
 
 Post earnings against `Income:Rewards` and expiry against `Expenses:Points Expired`,
 both in the points commodity, with no cost. Earnings can share an entry with a

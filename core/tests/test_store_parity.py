@@ -402,6 +402,7 @@ class RefusalParityTests(unittest.TestCase):
                 )
         finally:
             file.write_bytes(source)
+        return python.exception, rust.exception
 
     def matrix(self, path, rows):
         for label, field, change, *pattern in rows:
@@ -1206,8 +1207,16 @@ class RefusalParityTests(unittest.TestCase):
         self.invalid(
             self.accounts_path,
             set_field(["accounts", points_name, "statement"], {}),
-            f"accounts.{points_name}.BalanceSheetAccount.kind",
+            f"accounts.{points_name}.statement",
         )
+        message = "Points codes must use uppercase ASCII letters ending in PTS, such as FERNPTS."
+        python_error, rust_error = self.invalid(
+            self.accounts_path,
+            set_field(["accounts", points_name, "currency"], "FERN"),
+            f"accounts.{points_name}.currency",
+        )
+        self.assertIn(message, str(python_error))
+        self.assertEqual(str(python_error), str(rust_error))
         self.invalid(
             self.forecast_path,
             set_field([0, "postings"], [dict(amount, **{"assert": None}), counter]),

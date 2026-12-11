@@ -376,6 +376,10 @@ class OpeningTests(SetupFixture):
         self.assertIn("matches no declared account", result.stderr)
         self.assertNotIn("Traceback", result.stderr)
 
+    def test_cli_names_ledger_dir_when_the_ledger_is_missing(self):
+        with self.assertRaisesRegex(SystemExit, "Set LEDGER_DIR"):
+            setup_ledger.main(["--root", str(self.root / "missing"), "account"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -233,11 +233,12 @@ class ModelMemo:
             return "[\n" + ",\n".join(parts) + "\n]\n", parsed
 
 
-def new_id(used: set[str]) -> str:
-    """Allocate random IDs across both the actual and forecast namespaces."""
+def new_id(used: set[str], *, reserve: bool = True) -> str:
+    """Allocate an ID outside both namespaces, reserving it for writers."""
     while (value := secrets.token_hex(8)) in used:
         pass
-    used.add(value)
+    if reserve:
+        used.add(value)
     return value
 
 

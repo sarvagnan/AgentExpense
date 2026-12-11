@@ -98,17 +98,13 @@ class AnswerTests(Fixture):
             [("-125.00", "INR"), ("-10.00", "INR")],
         )
 
-    def test_fake_agent_points_answer_saves(self):
+    def test_fake_agent_creates_points_account_after_consent(self):
         account = "Assets:Points:Fern Rewards"
         path = self.ledger / "data/accounts.json"
         declarations = read_json(path)
-        declarations["commodities"].append("FERNPTS")
-        declarations["accounts"][account] = metadata(
-            account, kind="points", currency="FERNPTS"
-        )
         declarations["accounts"]["Income:Rewards"] = {}
         dump(path, declarations)
-        self.checkpoint("Declare Fern Rewards")
+        self.checkpoint("Declare rewards income")
         answer = ready(new=False)
         answer["attachment-names"] = []
         answer["entry"]["postings"] = [
@@ -121,6 +117,7 @@ class AnswerTests(Fixture):
             ),
         ]
         earning = deepcopy(answer)
+        earning["new-accounts"] = [account]
         earning["entry"].update(
             date="2026-10-28",
             description="Fern Rewards promotion",
@@ -138,6 +135,16 @@ class AnswerTests(Fixture):
         with self.client() as client:
             earned = self.create(client, "Earned 600 Fern Rewards points", upload=False)
             self.save(client, earned)
+            question = self.wait(client, earned, "question")["account_question"]
+            self.assertEqual(question["accounts"], [account])
+            self.assertNotIn(
+                account, read_json(self.view / "data/accounts.json")["accounts"]
+            )
+            response = client.post(
+                f"/api/drafts/{earned}/approve-accounts",
+                json={"proposal_hash": question["proposal_hash"]},
+            )
+            self.assertEqual(response.status_code, 200, response.text)
             self.assertEqual(self.wait(client, earned, "added")["result"]["total"], "")
             identity = self.create(
                 client,
@@ -148,11 +155,54 @@ class AnswerTests(Fixture):
             saved = self.wait(client, identity, "added")
         self.assertEqual(saved["result"]["total"], "125.00 INR")
         self.assertEqual(saved["result"]["payment_account"], account)
+        self.assertEqual(len(self.calls()), 2)
+        declarations = read_json(self.view / "data/accounts.json")
+        self.assertIn("FERNPTS", declarations["commodities"])
+        self.assertEqual(
+            declarations["accounts"][account],
+            metadata(account, kind="points", currency="FERNPTS"),
+        )
         stored = read_json(self.view / "data/expenses/2026.json")[-1]
         self.assertEqual(
             stored["postings"][1]["cost"],
             dict(amount="125.00", commodity="INR", per="total"),
         )
+
+    def test_invalid_new_points_code_names_the_currency(self):
+        account = "Assets:Points:Willow Rewards"
+        answer = ready(new=False)
+        answer["attachment-names"] = []
+        answer["new-accounts"] = [account, "Income:Rewards"]
+        answer["entry"]["postings"] = [
+            dict(account=account, amount="600.00", commodity="WILLOW", cost=None),
+            dict(
+                account="Income:Rewards",
+                amount="-600.00",
+                commodity="WILLOW",
+                cost=None,
+            ),
+        ]
+        self.set_answers(answer, answer)
+        with self.client() as client:
+            identity = self.create(
+                client, "Earned 600 Willow Rewards points", upload=False
+            )
+            self.save(client, identity)
+            error = self.wait(client, identity, "failed")["error"]
+        self.assertIn("uppercase ASCII letters ending in PTS, such as FERNPTS", error)
+        self.assertNotIn(".kind", error)
+
+    def test_hand_form_accepts_points_kind_and_checks_its_code(self):
+        account = "Assets:Points:Willow Rewards"
+        form = ready(new=False)
+        form["account-metadata"] = {account: dict(kind="points", currency="WILLOWPTS")}
+        check(form, self.ledger, form=True)
+        form["account-metadata"][account]["currency"] = "WILLOW"
+        with self.assertRaisesRegex(
+            AnswerError, "uppercase ASCII letters ending in PTS"
+        ) as error:
+            check(form, self.ledger, form=True)
+        self.assertEqual(error.exception.field, f"account-metadata.{account}.currency")
 
     def use_learning(self, *, ask=True):
         """List jordan's fictional custom extension in the fixture ledger."""

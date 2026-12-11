@@ -76,6 +76,14 @@ class PromptTests(unittest.TestCase):
             self.assertLess(
                 prompt.index("## Rewards"), prompt.index("# Payment accounts")
             )
+            rewards = prompt.split("## Rewards\n", 1)[1].split("\n## ", 1)[0]
+            self.assertIn(
+                "propose `Assets:Points:<Programme>` through the usual new-account consent",
+                rewards,
+            )
+            self.assertIn("uppercase ASCII letters", rewards)
+            self.assertIn("ending in `PTS`, such as `FERNPTS`", rewards)
+            self.assertIn("consent", rewards)
             self.assertLess(
                 prompt.index("# Payment accounts"),
                 prompt.index("# Personal rules for this ledger"),

@@ -217,7 +217,7 @@ text_type!(
     |s: &str| s
         .strip_suffix("PTS")
         .is_some_and(|prefix| !prefix.is_empty() && prefix.bytes().all(|b| b.is_ascii_uppercase())),
-    "Expected a points code"
+    "Points codes must use uppercase ASCII letters ending in PTS, such as FERNPTS."
 );
 text_type!(BillPath, bills_source, "Expected a Bills path");
 text_type!(

@@ -74,6 +74,8 @@ def refusal_message(error: ValidationError, *, person: bool) -> str:
         reason = "Enter a number with a decimal point, such as 12.50. Use a minus sign for money paid out."
     elif parts and parts[-1] in ("date", "occurrence", "next-session"):
         reason = "Choose a real calendar date."
+    elif first["type"] == "points_code":
+        reason = first["msg"]
     elif parts and parts[-1] in ("commodity", "currency"):
         reason = "Enter a currency or commodity on one line, without quotation marks."
     elif parts and parts[-1] == "account":

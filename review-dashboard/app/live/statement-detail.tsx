@@ -105,7 +105,7 @@ function read(key: string) {
   }
 }
 let cancelFocus: (() => void) | undefined;
-function focus(selector: string) {
+function focus(selector: string, fallback?: string) {
   cancelFocus?.();
   let frame: number;
   const cancel = () => {
@@ -123,7 +123,9 @@ function focus(selector: string) {
   frame = requestAnimationFrame(() => {
     frame = requestAnimationFrame(() => {
       cancel();
-      const target = document.querySelector<HTMLElement>(selector);
+      const target =
+        document.querySelector<HTMLElement>(selector) ||
+        (fallback ? document.querySelector<HTMLElement>(fallback) : null);
       target?.focus({ preventScroll: true });
       target?.scrollIntoView({ block: "nearest" });
     });
@@ -586,12 +588,13 @@ function StoredStatement({ filed, account, row }: { filed: string; account: stri
     )
       return;
     const active = document.activeElement,
-      heading = document.getElementById("filed-heading");
-    if (active === document.body || heading?.contains(active))
-      document.getElementById("filed-row-" + row)?.focus();
+      heading = document.getElementById("filed-heading"),
+      target = document.getElementById("filed-row-" + row);
+    if (target && (active === document.body || heading?.contains(active)))
+      focus(`#${CSS.escape(target.id)}`);
   }, [data, filed, account, row]);
   return (
-    <section className="panel stored-statement">
+    <section className="panel stored-statement" data-navigation-focus={row ? "" : undefined}>
       <div tabIndex={-1} id="filed-heading">
         <PanelHeader
           title={`${data ? dashboard.meta.accounts[data.summary.account]?.label || data.summary.account.split(":").at(-1) : "Filed"} statement · ${when(filed)}`}
@@ -853,7 +856,7 @@ export default function StatementDetail({
 
   useLayoutEffect(() => {
     const target = filed
-      ? `filed:${filed}`
+      ? `filed:${filed}:${filedAccount}:${statementRow}`
       : selected
         ? `session:${selected.id}`
         : discarded
@@ -877,9 +880,12 @@ export default function StatementDetail({
     if (row && row.getClientRects().length) {
       row.tabIndex = -1;
       focus(`#${row.id}`);
-    } else
+    } else if (filed && statementRow) {
+      focus(`#${CSS.escape("filed-row-" + statementRow)}`, "#filed-heading");
+    } else {
       focus(filed ? "#filed-heading" : selected ? "#statement-heading" : "#statement-discarded");
-  }, [selected?.id, filed, discarded]);
+    }
+  }, [selected?.id, filed, filedAccount, statementRow, discarded]);
   // Remember the reading object, not a pixel offset that changes as rules expand.
   useEffect(() => {
     if (!selected) return;

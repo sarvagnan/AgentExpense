@@ -196,7 +196,11 @@ export function useDrafts(ready = true) {
           setError((prev) => (prev === "" ? prev : ""));
           latest.current = next;
           const draftsSig = payloadSignature(next);
-          if (draftsSig !== lastDraftsSig.current) {
+          // Progress events can change between polls while the working draft stays the same.
+          if (
+            draftsSig !== lastDraftsSig.current ||
+            next.some((draft) => draft.state === "working")
+          ) {
             lastDraftsSig.current = draftsSig;
             setDrafts(next);
           }

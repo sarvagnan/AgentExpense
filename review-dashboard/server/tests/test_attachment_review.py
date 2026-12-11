@@ -160,10 +160,12 @@ class PreparationReview(Fixture):
                 patch("adapters.get_adapter") as adapter,
             ):
                 worker.start()
-                worker.thread.join(10)
-                if worker.thread.is_alive():
-                    worker.close()
-                    self.fail("Preparation did not respond to server stop")
+                # The agent lane prepares the PDF; the line follows the stop.
+                for thread in (worker.agent_thread, worker.thread):
+                    thread.join(10)
+                    if thread.is_alive():
+                        worker.close()
+                        self.fail("Preparation did not respond to server stop")
             result = drafts.get(identity)
             self.assertEqual(pages, [1])
             adapter.return_value.run.assert_not_called()

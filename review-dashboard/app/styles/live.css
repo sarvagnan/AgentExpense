@@ -1771,12 +1771,9 @@
 }
 .add-page .composer-tools {
   flex-wrap: wrap;
-  align-items: baseline;
+  align-items: center;
   margin-top: 12px;
   gap: 12px;
-}
-.add-page .composer-tools .button > span {
-  align-self: baseline;
 }
 .add-page .composer-tools .live-hint {
   margin: 0;
@@ -2014,9 +2011,6 @@
   .add-page .composer-tools .button {
     min-height: 36px;
     padding: 6px 9px;
-  }
-  .add-page .composer-tools .live-hint {
-    font-size: 11px;
   }
   .add-page .understood-panel[data-has-pieces="false"] {
     display: none;

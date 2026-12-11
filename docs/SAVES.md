@@ -201,7 +201,11 @@ retryable refresh error.
 
 ## Queue wakeup and measurement
 
-The FIFO worker wakes on an event from producers. It clears the event before
+The FIFO worker wakes on an event from producers; the same event wakes its agent
+lane, which runs model work beside the line (server README, Worker). An agent
+result is checked against the ledger as it is when it commits: a change during
+the run that breaks it gets the existing correction run, then a question or a
+failure with its reason. It clears the event before
 inspecting work, so a notification arriving during inspection is retained. Its
 idle deadline is the earliest of maintenance (30 seconds), agent-pause expiry,
 claim expiry, or 0.5 seconds while a statement waits for another ledger change or

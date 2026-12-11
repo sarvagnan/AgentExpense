@@ -1064,3 +1064,71 @@ class AddIntake(Fixture):
                 self.assertEqual(
                     [call.args[2] for call in created.call_args_list], ["Maple"]
                 )
+
+    def test_continue_queues_at_once_while_another_drafts_agent_runs(self):
+        self.checkpoint("Declare fictional account")
+        first_answer, second_answer = ready(new=False), ready(new=False)
+        second_answer["entry"]["postings"][0]["amount"] = "12.00"
+        second_answer["entry"]["postings"][1]["amount"] = "-12.00"
+        self.set_answers(first_answer, second_answer)
+        with (
+            self.held_agent() as (started, release, runs),
+            self.client() as client,
+            ThreadPoolExecutor(1) as pool,
+        ):
+            first = self.create(client)
+            self.save(client, first)
+            self.assertTrue(started.wait(60), "the first agent never started")
+            second, _ = self.attach(
+                client, "lunch 12", [("Receipt.png", png(), "image/png")]
+            )
+            continued = pool.submit(
+                client.post, f"/api/drafts/{second}/continue", json={}
+            )
+            try:
+                # A guard only: before the fix Continue waited for the held agent.
+                response = continued.result(timeout=10)
+            finally:
+                held_first = client.app.state.drafts.get(first)["state"]
+                release.set()
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(held_first, "working")
+            [queued] = response.json()["drafts"]
+            self.assertEqual((queued["id"], queued["state"]), (second, "queued"))
+            self.assertEqual(self.wait(client, first, "added")["state"], "added")
+            self.assertEqual(self.wait(client, second, "added")["state"], "added")
+            self.assertEqual(runs, [first, second])
+
+    def test_a_call_waiting_for_its_fifo_turn_says_so_at_once(self):
+        from ledger_lock import lock_progress
+
+        with self.client() as client, ThreadPoolExecutor(2) as pool:
+            worker = client.app.state.worker
+            started, release = threading.Event(), threading.Event()
+
+            def earlier():
+                started.set()
+                assert release.wait(120), "the test never released the earlier call"
+                return "earlier"
+
+            first = pool.submit(worker.call, earlier, "intake")
+            self.assertTrue(started.wait(60), "the earlier call never started")
+            said, stages = threading.Event(), []
+
+            def notify(stage):
+                stages.append(stage)
+                said.set()
+
+            def call():
+                lock_progress.set(notify)
+                return worker.call(lambda: "done", "intake", announce=True)
+
+            result = pool.submit(call)
+            try:
+                self.assertTrue(said.wait(60), "the waiting call never said so")
+                self.assertFalse(result.done())
+            finally:
+                release.set()
+            self.assertEqual(first.result(timeout=60), "earlier")
+            self.assertEqual(result.result(timeout=60), "done")
+            self.assertEqual(stages, ["Waiting for the earlier action.", "Saving…"])

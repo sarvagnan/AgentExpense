@@ -2943,7 +2943,7 @@ function LazyViewFallback({ view, message = "Loading view…" }: { view: View; m
       requestAnimationFrame(() => {
         if (
           document.activeElement === document.body &&
-          !document.querySelector('[aria-modal="true"]')
+          !document.querySelector('[aria-modal="true"], [data-navigation-focus]')
         )
           document.querySelector<HTMLElement>(".content h1")?.focus({ preventScroll: true });
       });

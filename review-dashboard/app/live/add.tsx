@@ -467,7 +467,7 @@ function AddPage({ live, composer: c }: { live: LiveDrafts; composer: Composer }
         <div>
           <strong>
             {saving
-              ? "Accepted. Saving…"
+              ? `Accepted. ${c.savingStage || "Saving…"}`
               : busyFiles
                 ? cancellingFile
                   ? "Cancelling…"

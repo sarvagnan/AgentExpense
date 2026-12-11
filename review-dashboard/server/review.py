@@ -1336,8 +1336,9 @@ def _apply(settings, body, clock):
             entry = require(entry_id)
             decision = checked_decision(raw)
             original = state["entries"][entry_id]
-            if pending_item or "postingTarget" in decision or "noteEdits" in decision:
-                original = deepcopy(original)
+            preserve_original = (
+                pending_item or "postingTarget" in decision or "noteEdits" in decision
+            )
             pending = entry["status"] == "pending"
             if not pending and not any(
                 i["kind"] == "doubt" and i["id"] == entry_id for i in state["items"]
@@ -1416,6 +1417,12 @@ def _apply(settings, body, clock):
                     entry["notes"][i] = edit["after"]
                 if decision["notes"]:
                     entry["notes"].extend(decision["notes"].splitlines())
+                if not preserve_original:
+                    # Legacy decisions keep the original identity and the saved
+                    # notes and postings, as the Rust planner does.
+                    original = dict(
+                        original, notes=entry["notes"], postings=entry["postings"]
+                    )
                 if before:
                     from confirmed_balances import enforce_locks, enforce_order
                     from replacements import enforce_statement

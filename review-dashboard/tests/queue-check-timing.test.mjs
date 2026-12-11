@@ -51,7 +51,7 @@ test("A failed receipt reading returns its saved payment to Needs you without pr
   }
 });
 
-test("Needs you total excludes an already saved payment with a failed receipt", () => {
+test("Queue excludes saved payments from its totals and shows live details while holding the list", () => {
   const element = (type, props) => ({ type, props }),
     nodes = (n) =>
       !n || typeof n !== "object"
@@ -60,10 +60,12 @@ test("Needs you total excludes an already saved payment with a failed receipt", 
           ? n.flatMap(nodes)
           : [n, ...nodes(n.props?.children)];
   const dependencies = stubImports("../app/live/drafts.tsx");
+  let opened = "",
+    heldDrafts;
   Object.assign(dependencies, {
     "react/jsx-runtime": { jsx: element, jsxs: element, Fragment: "fragment" },
     "../ui": {
-      useQueryState: (_n, initial) => [initial, () => {}],
+      useQueryState: (name, initial) => [name === "draft" ? opened : initial, () => {}],
       Icon: "icon",
       PageHeader: "header",
       plural: () => "",
@@ -73,7 +75,9 @@ test("Needs you total excludes an already saved payment with a failed receipt", 
     "./statements-api": { statementHref: (id) => "/expenses/queue/?session=" + id },
     "./api": { isRemoved: () => false },
     "./agent-status": { agentBlocked: () => false },
-    "./interaction": { useInteractionSnapshot: (v) => [v, {}, () => {}] },
+    "./interaction": {
+      useInteractionSnapshot: (v) => [{ ...v, drafts: heldDrafts ?? v.drafts }, {}, () => {}],
+    },
     "./ledger-check": { LedgerCheckDetail: "ledger-check-detail" },
     "./use-drafts": { isRunning: () => false },
     "../date-time": { formatTimestamp: (x) => x },
@@ -126,6 +130,17 @@ test("Needs you total excludes an already saved payment with a failed receipt", 
     );
     assert.match(JSON.stringify(heading), /100 USD/);
     assert.doesNotMatch(JSON.stringify(heading), /200 USD/);
+
+    const failed = live.drafts[1];
+    opened = failed.id;
+    heldDrafts = [live.drafts[0], { ...failed, state: "working" }];
+    h.render();
+    const detail = nodes(h.current).find((n) => n.type === h.exports.DraftDetail);
+    assert.equal(detail.props.draft.state, "failed");
+    const inProgress = nodes(h.current).find(
+      (n) => n.type === "section" && n.props["aria-label"] === "In progress",
+    );
+    assert.ok(nodes(inProgress).some((n) => n.type === "a" && n.props.href.endsWith(failed.id)));
   } finally {
     h.close();
   }

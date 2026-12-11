@@ -102,15 +102,17 @@ export function typedAmount(d: Draft): { amount: number; currency: string } | nu
     ? { amount: Number(match[0]), currency: code || dashboard.meta.ledger.defaultCurrency }
     : null;
 }
-export function queueGroups(drafts: Draft[]) {
-  const active = drafts.filter(
-    (d) =>
-      (d.state !== "added" ||
-        ["question", "failed"].includes(d.receipt_reading?.state || "") ||
-        (!!d.statement_file && !d.handover_session)) &&
-      !d.trashed_at &&
-      !d.intake_complete,
+function isQueueDraft(d: Draft) {
+  const receiptNeedsAttention = ["question", "failed"].includes(d.receipt_reading?.state || "");
+  return (
+    !d.trashed_at &&
+    !d.intake_complete &&
+    (d.state !== "editing" || receiptNeedsAttention || !!(d.text.trim() || d.files.length)) &&
+    (d.state !== "added" || receiptNeedsAttention || (!!d.statement_file && !d.handover_session))
   );
+}
+export function queueGroups(drafts: Draft[]) {
+  const active = drafts.filter(isQueueDraft);
   return [
     {
       name: "Needs you",
@@ -1102,18 +1104,20 @@ export default function Drafts({ live }: { live: LiveDrafts }) {
     void live.refresh();
   }
   // ?check=ledger selects nothing else while the check's status loads, so the detail never jumps.
-  // A correction draft completes on the server before its save answers (the data rebuild runs
-  // in between): a poll then leaves it out of Queue, but its Edit entry stays open for "Correction saved".
-  const saved = id
-    ? live.drafts.find((d) => d.id === id && d.state === "added" && !!d.correction)
-    : undefined;
-  // The ready link and list are separate reads. An explicitly opened fix must
-  // follow live progress even if focus held its earlier working row.
-  const openedFix = id ? live.drafts.find((d) => d.id === id && !!d.ledger_fix) : undefined;
-  const selected = openedFix || drafts.find((d) => d.id === id) || saved,
+  // The open detail follows live progress even while the Queue list holds its order.
+  // A completed correction stays open for "Correction saved" after leaving the list.
+  const selected =
+      id && !isRemoved(id)
+        ? live.drafts.find(
+            (d) =>
+              d.id === id &&
+              (isQueueDraft(d) || d.ledger_fix || (d.state === "added" && d.correction)),
+          )
+        : undefined,
     details = useRef<HTMLDivElement>(null),
     typeAhead = useRef({ text: "", at: 0 });
-  const missing = !!id && !drafts.some((d) => d.id === id) && !saved;
+  const missing = !!id && !selected;
+  const draftOpen = !!id && !reviewId && !check && !session && !filed;
   useEffect(() => {
     if (missing && live.online === true) {
       setId("", "replace");
@@ -1254,7 +1258,7 @@ export default function Drafts({ live }: { live: LiveDrafts }) {
         !filed &&
         !session &&
         !showCheck &&
-        !saved &&
+        !selected &&
         !reviewId && (
           <div className="panel empty viewing-empty">
             <Icon name="stack" />
@@ -1265,16 +1269,24 @@ export default function Drafts({ live }: { live: LiveDrafts }) {
             </a>
           </div>
         )}
-      {!!(count || session || filed || showCheck || saved || reviewId) && (
+      {!!(count || session || filed || showCheck || selected || reviewId) && (
         <div
           className="draft-workspace"
-          {...interaction}
           data-open={!!(id || session || filed || check || reviewId)}
+          onFocusCapture={(event) => {
+            // Opening a detail focuses its heading before the person uses a control.
+            if (!draftOpen || event.target.tagName !== "H2") interaction.onFocusCapture();
+          }}
+          onBlurCapture={interaction.onBlurCapture}
+          onPointerEnter={draftOpen ? undefined : interaction.onPointerEnter}
+          onPointerLeave={draftOpen ? undefined : interaction.onPointerLeave}
         >
           <section
             className="panel draft-queue queue-table"
             aria-label="Queue items"
             onKeyDown={keys}
+            onPointerEnter={draftOpen ? interaction.onPointerEnter : undefined}
+            onPointerLeave={draftOpen ? interaction.onPointerLeave : undefined}
           >
             {groups.map((group) => {
               const sessions = statements.filter((s) => statementGroup(s) === group.name),

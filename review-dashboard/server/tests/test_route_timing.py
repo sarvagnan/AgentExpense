@@ -408,6 +408,10 @@ class CommittedReadTests(Fixture):
                 with self.subTest(route=route, phase="cold"):
                     response = client.get(route)
                     self.assertEqual(response.status_code, 200, response.text)
+                    if route == "/api/review/details":
+                        revision = response.json()["snapshot_revision"]
+                        self.assertRegex(revision, r"^[0-9a-f]{16}$")
+                        body = expected[route] = dict(body, snapshot_revision=revision)
                     self.assertEqual(response.content, JSONResponse(body).body)
             for route in (*account_routes, account_routes[0]):
                 self.assertEqual(
@@ -676,6 +680,8 @@ class CommittedReadTests(Fixture):
             f"/api/accounts/details?account={cash}",
         )
         with self.client(worker=False) as client:
+            # Activation can still be publishing a generation included in /api/health.
+            self.assertTrue(client.app.state.data_refresh.wait_idle())
             for route in routes:
                 with self.subTest(route=route):
                     first = client.get(route)

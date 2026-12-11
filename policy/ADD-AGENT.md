@@ -75,8 +75,11 @@ at their total cost, and credit the account that paid. Never infer gains or pric
 Cashback paid into an account debits that account and credits rewards income.
 A discount at the till reduces the expense.
 
-Use the declared points account and its code. Use whole points in decimal text
-such as 500.00. Debit points and credit `Income:Rewards` for earnings. Include
+Use the declared points account and its code. If the programme has no account,
+propose `Assets:Points:<Programme>` through the usual new-account consent; the
+name makes it a points account. Derive its code from the programme name using uppercase ASCII letters
+ending in `PTS`, such as `FERNPTS` for Fern Rewards. Use whole points in decimal
+text such as 500.00. Debit points and credit `Income:Rewards` for earnings. Include
 both postings in the purchase that earned the points. For expiry, credit points
 and debit `Expenses:Points Expired` in points. Earnings and expiry have no cost.
 

@@ -14,6 +14,7 @@ import {
   ApiError,
   staleRuleCard,
   request,
+  requestWithStage,
   upload,
   type Attachment,
   type Draft,
@@ -96,6 +97,7 @@ export function useComposer(active: boolean) {
   const [patternError, setPatternError] = useState(""),
     [error, setError] = useState(""),
     [saving, setSaving] = useState(false),
+    [savingStage, setSavingStage] = useState(""),
     [success, setSuccess] = useState(""),
     [lastSavedId, setLastSavedId] = useState(""),
     [recovering, setRecovering] = useState(!!form.id);
@@ -839,13 +841,9 @@ export function useComposer(active: boolean) {
             };
           await saveUsual(d.id, usualRetry.current.body);
         } else if (d.files.length) {
-          const result = await request<{
-            blocked: boolean;
-            statements: StatementSession[];
-            drafts: Draft[];
-          }>(
-            `drafts/${d.id}/continue`,
-            {
+          type Continued = { blocked: boolean; statements: StatementSession[]; drafts: Draft[] };
+          const path = `drafts/${d.id}/continue`,
+            options = {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
@@ -853,9 +851,11 @@ export function useComposer(active: boolean) {
                 passwords,
                 ...clientTime(),
               }),
-            },
-            120000,
-          );
+            };
+          // Only a new statement account waits for earlier ledger work; show that wait.
+          const result = Object.values(submitted.fileChoices || {}).some((c) => c?.new_account)
+            ? await requestWithStage<Continued>(path, options, 120000, setSavingStage)
+            : await request<Continued>(path, options, 120000);
           if (result.blocked)
             throw Error("Check the file choices, account and password before continuing.");
           rememberResults(
@@ -898,6 +898,7 @@ export function useComposer(active: boolean) {
     } finally {
       savingRef.current = false;
       setSaving(false);
+      setSavingStage("");
     }
   }
   const serverSaved = !!form.id && fingerprint(form) === synced;
@@ -977,6 +978,7 @@ export function useComposer(active: boolean) {
     patternError,
     error,
     saving,
+    savingStage,
     success,
     forgetDiscarded,
     lastSavedId,

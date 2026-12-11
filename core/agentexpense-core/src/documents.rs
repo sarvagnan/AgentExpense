@@ -384,10 +384,8 @@ impl Decode for Account {
             {
                 return Ok(Self::Expense(expense));
             }
-            if fields.get("kind").and_then(Value::as_str) == Some("points")
-                && let Ok(points) = PointsAccount::decode(value.clone())
-            {
-                return Ok(Self::Points(points));
+            if fields.get("kind").and_then(Value::as_str) == Some("points") {
+                return PointsAccount::decode(value).map(Self::Points);
             }
         }
         BalanceSheetAccount::decode(value)

@@ -33,7 +33,8 @@ def save_fixture_settings(
         audit_time = stamp()
         logs = [audit_path(root, row) for row in [*events, {"time": audit_time}]]
         journal = transaction.snapshot(
-            [*documents, *files, *logs, root / "expense_ledger.ledger"]
+            [*documents, *files, *logs, root / "expense_ledger.ledger"],
+            inline_paths=(*documents, *files),
         )
         try:
             for path, value in documents.items():

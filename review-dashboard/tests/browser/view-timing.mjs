@@ -4,6 +4,7 @@ import { hold as holdShared } from "./held.mjs";
 
 function holdData(page, change = () => {}, previous) {
   return holdShared(page, previous ? "**/api/data/*/dashboard.json.gz" : "**/dashboard.json.gz", {
+    fetchHeaders: { "x-dashboard-wire": "1" },
     accept: (_body, response) =>
       !previous || !response.url().includes("/api/data/" + previous + "/"),
     transform: (body) => {

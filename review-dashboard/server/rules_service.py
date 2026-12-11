@@ -1330,7 +1330,7 @@ def from_entry(settings, identity, *, documents=None, by_id=None, used=None):
         raise ValueError("Only payments in money can become recurring rules")
     rule["postings"] = money
     rule.update(
-        id=new_id(used),
+        id=new_id(used, reserve=False),
         origin={
             "kind": "owner",
             "words": None,

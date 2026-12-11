@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
-import { forward, withoutValidator } from "./held.mjs";
+import { forward, fullBodyRequestHeaders, replacementHeaders } from "./held.mjs";
 
 // Step 6g: group headings that open a group view, the transfers switch, mixed currencies,
 // the phone picker, and history.
@@ -56,11 +56,17 @@ export async function runAccountTotals({ page, go, expect, money, record }) {
       ];
       await route.fulfill({
         response,
-        headers: withoutValidator(response.headers()),
+        headers: replacementHeaders(response.headers()),
         body: gzipSync(JSON.stringify(data)),
       });
     },
-    { failures },
+    {
+      failures,
+      fetch: (request) => ({
+        // The transform edits canonical transaction objects and recompresses them.
+        headers: { ...fullBodyRequestHeaders(request.headers()), "x-dashboard-wire": "1" },
+      }),
+    },
   );
   await page.route(dataUrl, totals);
   try {

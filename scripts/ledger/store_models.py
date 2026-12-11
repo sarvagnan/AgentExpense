@@ -57,11 +57,15 @@ from pydantic import (
     RootModel,
     StringConstraints,
     TypeAdapter,
+    ValidationInfo,
+    WrapValidator,
     create_model,
+    field_validator,
     model_validator,
 )
 from pydantic.fields import FieldInfo
 from pydantic.json_schema import GenerateJsonSchema, models_json_schema
+from pydantic_core import PydanticCustomError
 
 FORMAT = 2
 APPLICATION_ROOT = Path(__file__).resolve().parents[2]
@@ -190,6 +194,21 @@ Commodity = Annotated[str, StringConstraints(pattern=r'^[^\r\n"]+$')]
 WHITESPACE = r"\t\n\x0b\x0c\r\x1c-\x1f \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
 Code = Annotated[str, StringConstraints(pattern=rf'^[^{WHITESPACE}";=@]+$')]
 POINTS_CODE_PATTERN = r"^[A-Z]+PTS$"
+POINTS_CODE_ERROR = (
+    "Points codes must use uppercase ASCII letters ending in PTS, such as FERNPTS."
+)
+
+
+def check_points_code(code: str) -> str:
+    if not re.fullmatch(POINTS_CODE_PATTERN, code):
+        raise PydanticCustomError("points_code", POINTS_CODE_ERROR)
+    return code
+
+
+PointsCode = Annotated[
+    str, AfterValidator(check_points_code), JsonExtra(pattern=POINTS_CODE_PATTERN)
+]
+
 # Exact decimal text. A posting amount always has a decimal point; a cost, an
 # original amount or a reading may be a whole number, as it was written.
 Amount = Annotated[str, StringConstraints(pattern=r"^-?(0|[1-9][0-9]*)\.[0-9]+$")]
@@ -730,9 +749,7 @@ class PointsAccount(BalanceSheetAccount):
     """A reward programme balance in whole points."""
 
     kind: Literal["points"] = field("kind", "What the account is.")
-    currency: Annotated[str, StringConstraints(pattern=POINTS_CODE_PATTERN)] = field(
-        "currency", "Its programme commodity code."
-    )
+    currency: PointsCode = field("currency", POINTS_CODE_ERROR)
     statement: None = field("statement", "Points accounts have no statement reader.")
 
 
@@ -761,6 +778,13 @@ def account_metadata_model(name: str) -> type[Strict]:
     )
 
 
+def _decode_account_metadata(value, handler):
+    # Keep the existing diagnostics for metadata without a points kind.
+    if isinstance(value, dict) and value.get("kind") == "points":
+        return PointsAccount.model_validate(value)
+    return handler(value)
+
+
 class Accounts(Strict):
     """data/accounts.json: declared commodities and accounts."""
 
@@ -768,7 +792,11 @@ class Accounts(Strict):
         "commodities", "Commodity directive arguments verbatim, in order."
     )
     accounts: dict[
-        Account, BalanceSheetAccount | PointsAccount | ExpenseAccount | PlainAccount
+        Account,
+        Annotated[
+            BalanceSheetAccount | PointsAccount | ExpenseAccount | PlainAccount,
+            WrapValidator(_decode_account_metadata),
+        ],
     ] = field(
         "accounts",
         "Declared accounts in order, keyed by name.",
@@ -1586,10 +1614,17 @@ def answer_model(extensions: tuple[LedgerExtension, ...] = ()) -> type[Strict]:
 class NewAccount(Strict):
     """Metadata the person chose for a new balance-sheet account in the hand form."""
 
-    kind: Literal["bank", "card", "cash", "wallet", "loan", "investment", "person"] = (
-        field("kind", "What the account is.")
-    )
+    kind: Literal[
+        "bank", "card", "cash", "wallet", "loan", "investment", "person", "points"
+    ] = field("kind", "What the account is.")
     currency: Code = field("currency", "Its currency.")
+
+    @field_validator("currency", mode="before")
+    @classmethod
+    def _points_code(cls, code, info: ValidationInfo):
+        if info.data.get("kind") == "points" and isinstance(code, str):
+            check_points_code(code)
+        return code
 
 
 @cache

@@ -317,6 +317,8 @@ class StatementReading(Fixture):
             self.assertEqual(sessions.get(s["id"])["state"], "reading")
             self.assertFalse(sessions.agent_pause.blocked())
             self.set_answers({**answer(self.currency), "read_ok": False})
+            # The bad answer needs no 200 ms deadline: a loaded runner can miss it.
+            sessions.settings = self.settings
             sessions.work(threading.Event())
             self.assertEqual(sessions.get(s["id"])["state"], "couldnt_read")
             self.assertIn("certainty", sessions.get(s["id"])["error"])

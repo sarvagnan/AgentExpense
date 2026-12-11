@@ -298,7 +298,8 @@ new-ledger:
 	@test -n "$(DIR)" -a -n "$(NAME)" -a -n "$(CURRENCY)" || (echo 'Usage: make new-ledger DIR=/path/to/ledger NAME="Your name" CURRENCY=USD [LOCALE=en-US] [VCS=jj|git]' >&2; exit 2)
 	$(LEDGER_PYTHON) scripts/setup/new_ledger.py --dir "$(abspath $(DIR))" --name "$(NAME)" --currency "$(CURRENCY)" $(if $(LOCALE),--locale "$(LOCALE)") $(if $(VCS),--vcs "$(VCS)")
 
-# Accounts and opening balances during setup (scripts/ledger/setup_ledger.py); commit with make commit.
+# Accounts and opening balances during setup (scripts/ledger/setup_ledger.py). Format 3 commits and audits
+# the change itself; on format 2, commit the staged files with make commit.
 .PHONY: add-account opening-balances
 add-account:
 	uv run --locked --directory review-dashboard/server python ../../scripts/ledger/setup_ledger.py account $(ARGS) \

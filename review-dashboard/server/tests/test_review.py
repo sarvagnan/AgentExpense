@@ -3,8 +3,10 @@
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 import json
+import os
 from pathlib import Path
 import subprocess
+import sys
 import threading
 from unittest.mock import patch
 
@@ -140,9 +142,13 @@ class ReviewTests(Fixture):
             self.jj("log", "-r", "@-", "--no-graph", "-T", "description"),
         )
         subprocess.run(
-            ["make", "verify"],
+            ["make", "verify-data"],
             cwd=self.application,
-            env={**__import__("os").environ, "LEDGER_DIR": str(self.ledger)},
+            env={
+                **os.environ,
+                "LEDGER_DIR": str(self.ledger),
+                "LEDGER_PYTHON": sys.executable,
+            },
             check=True,
             capture_output=True,
         )
@@ -1259,10 +1265,12 @@ class ReviewTests(Fixture):
             self.assertEqual(cached.status_code, 200)
             self.assertEqual(set(cached.json()["entries"]), expected_ids)
 
-            apply(
-                self.settings,
-                self.body("resolve", rows[0]["id"], decision=self.decide()),
+            identity = rows[0]["id"]
+            saved = client.post(
+                "/api/review/actions",
+                json=self.body("resolve", identity, decision=self.decide()),
             )
+            self.assertEqual(saved.status_code, 200, saved.text)
             after = client.get(
                 "/api/review/details",
                 headers={"If-None-Match": scoped.headers["etag"]},
@@ -1270,11 +1278,18 @@ class ReviewTests(Fixture):
             self.assertEqual(after.status_code, 200)
             after_body = after.json()
             self.assertEqual(set(after_body["entries"]), expected_ids)
+            current = after_body["entries"][identity]
+            self.assertEqual(current["description"], "Willow class")
+            self.assertEqual(current["currentAccount"], "Expenses:Education")
             self.assertEqual(
-                after_body["entries"][rows[0]["id"]]["description"], "Willow class"
+                current["notes"],
+                [*rows[0]["notes"], "Checked receipt", "Confirmed category"],
             )
             self.assertEqual(
-                after_body["export_entries"][rows[0]["id"]]["description"],
+                saved.json()["changes"][0]["after_version"], current["version"]
+            )
+            self.assertEqual(
+                after_body["export_entries"][identity]["description"],
                 original_desc,
             )
             self.assertNotIn(unrelated["id"], after_body["entries"])

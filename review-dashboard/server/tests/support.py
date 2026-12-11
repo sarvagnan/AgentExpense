@@ -651,6 +651,47 @@ class Fixture(unittest.TestCase):
         )
 
     @contextmanager
+    def held_agent(self):
+        """The first agent run blocks on an event (no sleeps); later runs answer at once.
+        A server stop during the hold ends that run as interrupted, as a real adapter does."""
+        import threading
+        import agent
+
+        original, runs = agent.run, []
+        started, release = threading.Event(), threading.Event()
+
+        def held(settings, draft, folder, *, cancel=None):
+            runs.append(draft["id"])
+            if len(runs) == 1:
+                started.set()
+                assert release.wait(120), "the test never released the first agent"
+                if cancel is not None and cancel.is_set():
+                    at = agent.now()
+                    raise agent.AgentFailure(
+                        "Agent cancelled",
+                        dict(
+                            failure_kind="bad_answer",  # What a cancelled adapter reports.
+                            model=settings.model,
+                            effort=settings.effort,
+                            question=None,
+                            start=at,
+                            end=at,
+                            outcome="failed",
+                            error="Agent cancelled",
+                            usage={},
+                            lookups=[],
+                            doubts=[],
+                        ),
+                    )
+            return original(settings, draft, folder, cancel=cancel)
+
+        with patch("agent.run", side_effect=held):
+            try:
+                yield started, release, runs
+            finally:
+                release.set()
+
+    @contextmanager
     def client(self, *, worker=True, **overrides):
         self.activate_format3()
         app = create_app(replace(self.settings, **overrides), start_worker=worker)

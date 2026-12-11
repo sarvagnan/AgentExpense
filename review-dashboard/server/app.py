@@ -2922,7 +2922,7 @@ def create_app(
 
         body = await intake_body(request)
 
-        def dispatch():
+        def dispatch(direct=False):
             with drafts.mutex:
                 draft = get(identity)
                 if draft.get("intake_result"):
@@ -2946,6 +2946,11 @@ def create_app(
                     return dict(
                         blocked=True, interpretation=previews, statements=[], drafts=[]
                     )
+                if direct and any(
+                    f["kind"] == "statement" and f.get("new_account")
+                    for f in previews["files"]
+                ):
+                    return None  # Creating an account commits: it takes a FIFO turn.
                 original = deepcopy(
                     {
                         key: draft.get(key)
@@ -3102,7 +3107,16 @@ def create_app(
                 return result
 
         try:
-            return await run_in_threadpool(worker.call, dispatch, "intake")
+            # Queueing a draft and opening statement sessions commit nothing, so Continue
+            # answers at once (queued now) while another draft's agent runs.
+            result = await run_in_threadpool(
+                worker.here, lambda: dispatch(True), "intake"
+            )
+            if result is None:
+                result = await run_in_threadpool(
+                    worker.call, dispatch, "intake", announce=True
+                )
+            return result
         except (ValueError, LedgerLockTimeout, HTTPException) as exc:
             with drafts.mutex:
                 try:
@@ -3220,7 +3234,7 @@ def create_app(
                 raise HTTPException(409, error_detail(exc))
             draft["account_consent"] = dict(
                 proposal_hash=prepared["proposal_hash"],
-                accounts=prepared["new_roots"],
+                accounts=prepared["accounts_requiring_consent"],
                 method="create-and-add",
             )
             draft.pop("account_question", None)

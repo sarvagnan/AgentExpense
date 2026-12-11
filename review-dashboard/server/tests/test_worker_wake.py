@@ -9,6 +9,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 from support import Fixture, ready, format2_only
 from drafts import Drafts
+import worker as worker_module
 from worker import Worker
 from statements import Statements
 from app import create_app
@@ -208,3 +209,243 @@ class WorkerWakeTests(Fixture):
                         app.state.worker.wake.is_set(),
                         "An ended check did not notify the worker",
                     )
+
+
+class AgentLaneTests(Fixture):
+    """Human operations and ready commits never wait for an agent's model run."""
+
+    def entry(self, description, status="confirmed"):
+        import agent
+        from ledger_lock import ledger_lock
+        from store import entries, load
+        from transactions import Transaction
+
+        drafts = Drafts(self.ledger)
+        draft = drafts.create(description)
+        draft.update(saved_at=agent.now(), state="working")
+        answer = ready(new=False)
+        answer["attachment-names"] = []
+        answer["entry"].update(description=description, status=status)
+        with ledger_lock(self.ledger) as fd:
+            result = Transaction(self.settings, drafts, draft).apply(answer, fd)
+        drafts.completed(draft, result)
+        return next(
+            e for e in entries(load(self.ledger)) if e["id"] == result["entry_id"]
+        )
+
+    def prompt(self, pool, call, *args, **kwargs):
+        # A guard, not a timing: before the agent lane these waited for the held agent.
+        return pool.submit(call, *args, **kwargs).result(timeout=30)
+
+    def test_human_actions_answer_and_commit_while_an_agent_runs(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from review import snapshot
+        from store import entries, load
+
+        corrected, deleted = self.entry("Willow lunch"), self.entry("Alder tea")
+        reviewed = self.entry("Maple soup", status="pending")
+        self.set_answers(ready(new=False))
+        with (
+            self.held_agent() as (started, release, runs),
+            self.client() as client,
+            ThreadPoolExecutor(1) as pool,
+        ):
+            first = self.create(client)
+            self.save(client, first)
+            self.assertTrue(started.wait(60), "the first agent never started")
+            third = self.create(client, "Fictional words to discard", upload=False)
+            self.save(client, third)
+            try:
+                url = "/api/entries/" + corrected["id"]
+                opened = client.post(url + "/correction-form").json()
+                proposal = opened["hand_form"]
+                proposal["entry"]["description"] = "Willow checked lunch"
+                retention = client.get(f"/api/entries/{deleted['id']}/retention")
+                versions = snapshot(self.view)["entries"]
+                for path, body in [
+                    (
+                        url + "/corrections/" + secrets.token_hex(16),
+                        dict(
+                            version=opened["correction"]["version"],
+                            proposal=proposal,
+                            sources=[],
+                            approved_accounts=[],
+                        ),
+                    ),
+                    (
+                        "/api/retention/operations/" + secrets.token_hex(16),
+                        dict(
+                            action="delete",
+                            entry_id=deleted["id"],
+                            version=retention.json()["version"],
+                        ),
+                    ),
+                    (
+                        "/api/retention/operations/" + secrets.token_hex(16),
+                        dict(action="queue-discard", item_id=third),
+                    ),
+                    (
+                        "/api/review/actions",
+                        dict(
+                            action="keep-pending",
+                            request_id=secrets.token_hex(16),
+                            entry_id=reviewed["id"],
+                            entry_ids=[reviewed["id"]],
+                            versions={
+                                reviewed["id"]: versions[reviewed["id"]]["version"]
+                            },
+                        ),
+                    ),
+                ]:
+                    with self.subTest(path=path):
+                        response = self.prompt(pool, client.post, path, json=body)
+                        self.assertEqual(response.status_code, 200, response.text)
+                # Its own Discard stays refused in plain words until the run ends.
+                refused = self.prompt(pool, client.delete, "/api/drafts/" + first)
+                self.assertEqual(refused.status_code, 409, refused.text)
+                self.assertIn("agent is already working", refused.text)
+                self.assertEqual(client.app.state.drafts.get(first)["state"], "working")
+            finally:
+                release.set()
+            added = self.wait(client, first, "added")
+        rows = {e["id"]: e for e in entries(load(self.view))}
+        self.assertEqual(rows[corrected["id"]]["description"], "Willow checked lunch")
+        self.assertNotIn(deleted["id"], rows)
+        self.assertIn(added["result"]["entry_id"], rows)
+        # The agent's result committed after the human changes, on their version.
+        self.assertTrue(self.last_change().startswith("Add "), self.last_change())
+        self.assertEqual(runs, [first])
+
+    def test_a_due_weekly_review_does_not_spin_the_line_while_an_agent_runs(self):
+        self.set_answers(ready(new=False))
+        with self.held_agent() as (started, release, _), self.client() as client:
+            worker = client.app.state.worker
+            first = self.create(client)
+            self.save(client, first)
+            self.assertTrue(started.wait(60), "the first agent never started")
+            passes, timeouts, idle = [], [], threading.Event()
+            next_work, wait = worker.next_work, worker.wake.wait
+
+            def counted(lane):
+                passes.append(lane)
+                return next_work(lane)
+
+            def waited(timeout=None):
+                if threading.current_thread() is worker.thread:
+                    timeouts.append(timeout)
+                    idle.set()
+                return wait(timeout)
+
+            try:
+                with (
+                    patch.object(worker, "next_work", side_effect=counted),
+                    patch.object(worker.wake, "wait", side_effect=waited),
+                ):
+                    worker.weekly.next_check = 0  # Due, but the lane holds the slot.
+                    worker.wake.set()
+                    for _ in range(3):
+                        worker.call(lambda: None, "test")
+                    self.assertTrue(idle.wait(30), "the line never went idle")
+                    line = passes.count("line")
+            finally:
+                release.set()
+            self.wait(client, first, "added")
+        # A few passes per wake, not a loop waiting zero seconds.
+        self.assertLessEqual(line, 12, passes)
+        self.assertNotIn(0, timeouts)
+
+    def test_an_unexpected_lane_error_fails_that_draft_and_the_lane_continues(self):
+        self.set_answers(ready(new=False))
+        with self.client() as client:
+            worker = client.app.state.worker
+            first, second = self.create(client), self.create(client, "dinner")
+            process, outcome, raised = worker.process, worker_module.queue_outcome, []
+
+            def broken(draft):
+                if draft["id"] == first:
+                    raise RuntimeError("fictional fault")
+                return process(draft)
+
+            def outcome_once(*args):
+                if not raised:
+                    raised.append(args)
+                    raise RuntimeError("fictional audit fault")
+                return outcome(*args)
+
+            with (
+                self.assertLogs(level="ERROR") as logs,
+                patch.object(worker, "process", side_effect=broken),
+                patch("worker.queue_outcome", side_effect=outcome_once),
+            ):
+                self.save(client, first)
+                self.save(client, second)
+                failed = self.wait(client, first, "failed")
+                self.wait(client, second, "added")
+            self.assertTrue(worker.agent_thread.is_alive())
+        self.assertIn("Retry", failed["error"])
+        self.assertTrue(raised)
+        self.assertIn("Agent lane item failed", "\n".join(logs.output))
+
+    def test_a_result_made_stale_during_its_run_is_held_with_its_reason(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from store import entries, load
+
+        answer = ready(new=False)
+        answer["new-accounts"] = ["Assets:Bank:Rowan"]
+        answer["entry"]["postings"][1]["account"] = "Assets:Bank:Rowan"
+        self.set_answers(answer)
+        before = entries(load(self.ledger))
+        with (
+            self.held_agent() as (started, release, runs),
+            self.client() as client,
+            ThreadPoolExecutor(1) as pool,
+        ):
+            first = self.create(client)
+            self.save(client, first)
+            self.assertTrue(started.wait(60), "the first agent never started")
+            try:
+                # The owner declares the agent's new account in another currency.
+                created = self.prompt(
+                    pool,
+                    client.post,
+                    "/api/accounts",
+                    json=dict(kind="bank", name="Rowan", currency="USD"),
+                )
+                self.assertEqual(created.status_code, 201, created.text)
+            finally:
+                release.set()
+            held = self.wait_condition(
+                client, first, lambda d: d["state"] in ("question", "failed")
+            )
+        # The commit checks the current accounts: the agent gets one correction run
+        # with that failure, then the draft fails with its reason and Retry.
+        self.assertEqual(held["state"], "failed", held)
+        self.assertIn("Assets:Bank:Rowan (USD)", held["error"])
+        self.assertEqual(runs, [first, first])
+        self.assertEqual(entries(load(self.view)), before)
+
+    def test_a_stop_during_a_run_requeues_it_and_the_next_start_adds_it(self):
+        self.set_answers(ready(new=False))
+        with self.held_agent() as (started, release, runs):
+            with self.client() as client:
+                first = self.create(client)
+                self.save(client, first)
+                self.assertTrue(started.wait(60), "the first agent never started")
+                stop = client.app.state.worker.stop_event
+                threading.Thread(
+                    target=lambda: stop.wait(120) and release.set(), daemon=True
+                ).start()
+            stopped = Drafts(self.ledger).get(first)
+            self.assertEqual(stopped["state"], "queued")
+            self.assertEqual(stopped["runs"][-1]["outcome"], "interrupted")
+            with self.client() as client:
+                self.assertEqual(self.wait(client, first, "added")["state"], "added")
+        recorded = Drafts(self.ledger).get(first)["runs"]
+        # Every agent call is recorded: interrupted, then the run that added it. A
+        # loaded machine can time out the fake (2 s) in between; the worker retries
+        # that run by design and it saves nothing.
+        self.assertEqual(runs, [first] * len(recorded))
+        self.assertEqual(recorded[0]["outcome"], "interrupted")
+        self.assertEqual(recorded[-1]["outcome"], "ready")
+        for run in recorded[1:-1]:
+            self.assertEqual(run.get("failure_kind"), "timeout", run)

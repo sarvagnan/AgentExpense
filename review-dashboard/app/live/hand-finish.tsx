@@ -1036,7 +1036,14 @@ export default function HandFinish({
                               const postings = entry.postings.map((row, n) =>
                                 n === i ? { ...row, [key]: e.target.value } : row,
                               );
-                              change({ ...form, entry: { ...entry, postings } });
+                              const next = { ...form, entry: { ...entry, postings } };
+                              const metadata = form["account-metadata"]?.[p.account];
+                              if (key === "commodity" && metadata?.kind === "points")
+                                next["account-metadata"] = {
+                                  ...next["account-metadata"],
+                                  [p.account]: { ...metadata, currency: e.target.value },
+                                };
+                              change(next);
                             }}
                             required
                           />
@@ -1376,6 +1383,7 @@ export default function HandFinish({
                                 "loan",
                                 "investment",
                                 "person",
+                                "points",
                               ].map((kind) => (
                                 <option key={kind}>{kind}</option>
                               ))}

@@ -208,6 +208,64 @@ class Format3ToolsTests(Fixture):
         ]
         return result.returncode, findings, result.stderr
 
+    def test_setup_clis_commit_and_audit_a_points_opening_balance(self):
+        dump(
+            self.ledger / "data/expenses/2026.json",
+            [
+                entry(
+                    "12" * 8,
+                    "2026-10-06",
+                    "Fictional lunch",
+                    [
+                        posting("Expenses:Food", "10.00", "INR"),
+                        posting("Assets:Cash", "-10.00", "INR"),
+                    ],
+                )
+            ],
+        )
+        self.activate_any()
+        before = self.head()
+        for target, args in (
+            ("add-account", '--kind points --label "Fern Rewards" --currency FERNPTS'),
+            ("opening-balances", '--date 2026-10-01 "Fern Rewards=500"'),
+        ):
+            result = subprocess.run(
+                ["make", "--no-print-directory", target, f"ARGS={args}"],
+                cwd=APPLICATION,
+                env={
+                    **os.environ,
+                    "LEDGER_DIR": str(self.ledger),
+                    "UV_OFFLINE": "1",
+                    "UV_NO_SYNC": "1",
+                },
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("Committed.", result.stdout)
+            self.assertNotEqual(self.head(), before)
+            before = self.head()
+
+        view = self.view
+        accounts = read_json(view / "data/accounts.json")["accounts"]
+        self.assertEqual(accounts["Assets:Points:Fern Rewards"]["currency"], "FERNPTS")
+        self.assertEqual(read_json(view / "ledger.json")["startDate"], "2026-10-01")
+        held = read_json(view / "data/expenses/2026.json")[0]["postings"][0]
+        self.assertEqual(held["assert"], {"amount": "500.00", "commodity": "FERNPTS"})
+        audit = [
+            json.loads(line)
+            for path in (view / "data/additions").glob("*.jsonl")
+            for line in path.read_text().splitlines()
+        ]
+        setup = [row for row in audit if row.get("note") == "Setup via command line"]
+        self.assertEqual([row["actor"] for row in setup], ["user", "user"])
+        self.assertIn("Add account Assets:Points:Fern Rewards", setup[0]["message"])
+        self.assertIn("Record opening balances", setup[1]["message"])
+        self.assertEqual(setup[1]["entries"][0]["action"], "added")
+        status, _, errors = self.make_verify(self.ledger, shutil.which("hledger"))
+        self.assertEqual(status, 0, errors)
+
     def test_verify_reports_what_format_2_reports(self):
         receipt = "Bills/2026-10-05/fictional-receipt.md"
         (self.ledger / receipt).parent.mkdir(parents=True)

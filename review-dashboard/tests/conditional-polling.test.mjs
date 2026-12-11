@@ -171,10 +171,11 @@ test("useRules reuses its module-level ETag across unmount and remount to hit 30
   }
 });
 
-test("useDrafts dedupes overlapping focus + visibilitychange + pageshow while preserving explicit refresh and drafts-changed", async () => {
+test("useDrafts dedupes passive triggers, preserves explicit refresh, and keeps working draft progress live", async () => {
   let healthCalls = 0,
     queueCalls = 0,
-    healthHold = null;
+    healthHold = null,
+    queueDrafts = [];
   const conditionalPaths = [];
   const h = hookHarness("../app/live/use-drafts.ts", {
     "../data": {
@@ -190,7 +191,7 @@ test("useDrafts dedupes overlapping focus + visibilitychange + pageshow while pr
         },
         queue: async () => {
           queueCalls++;
-          return { drafts: [], review: { revision: "r1", items: [], needs_you: 0 } };
+          return { drafts: queueDrafts, review: { revision: "r1", items: [], needs_you: 0 } };
         },
       },
       isRemoved: () => false,
@@ -268,6 +269,20 @@ test("useDrafts dedupes overlapping focus + visibilitychange + pageshow while pr
       healthCalls,
       5,
       "Explicit refresh() during an in-flight passive poll queues a follow-up pass",
+    );
+
+    queueDrafts = [{ id: "draft-1", state: "working", created_at: "2026-11-01" }];
+    h.events.dispatchEvent(new Event("drafts-changed"));
+    await h.settle();
+    const working = h.current.drafts;
+    const pollsBeforeTick = queueCalls;
+    await h.advance(3000);
+    assert.equal(queueCalls, pollsBeforeTick + 1);
+    assert.deepEqual(h.current.drafts, working);
+    assert.notEqual(
+      h.current.drafts,
+      working,
+      "A working draft's progress follows each Queue poll",
     );
   } finally {
     h.close();

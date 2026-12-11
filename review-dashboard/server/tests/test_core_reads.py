@@ -6,6 +6,7 @@ from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from importlib.util import find_spec
 import io
+from itertools import count
 import json
 import os
 from pathlib import Path
@@ -33,6 +34,17 @@ from support import format2_only
 PERSONA_SENSITIVE = True
 ASHA = APPLICATION / "fixtures/ledgers/asha"
 NOW = datetime(2026, 11, 1, 12, tzinfo=timezone.utc)
+
+
+def fixed_ids(limit):
+    draws = count()
+
+    def token_hex(n):
+        if next(draws) >= limit:
+            raise AssertionError("Rule preview ID allocation is stuck")
+        return "e" * (n * 2)
+
+    return token_hex
 
 
 class ReadsFixture(unittest.TestCase):
@@ -136,10 +148,7 @@ class CoreReadsTests(ReadsFixture):
                         patch(
                             "rules_service.today", return_value=NOW.date().isoformat()
                         ),
-                        patch(
-                            "store.secrets.token_hex",
-                            side_effect=lambda n: "e" * (n * 2),
-                        ),
+                        patch("store.secrets.token_hex", new=fixed_ids(len(ids) + 16)),
                     ):
                         client = self.client(root)
                         responses = [

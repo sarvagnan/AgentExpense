@@ -1066,7 +1066,12 @@ class Transaction:
             entry=entry,
             declarations=declarations,
             new_accounts=new,
-            new_roots=[a for a in new if a.split(":")[0] not in roots],
+            accounts_requiring_consent=[
+                a
+                for a in new
+                if a.split(":")[0] not in roots
+                or declarations["accounts"][a].get("kind") == "points"
+            ],
             proposal_hash=proposal_hash(answer),
             documents=documents,
             declarations_changed=declarations_changed,
@@ -1149,7 +1154,11 @@ class Transaction:
             prepared["new_accounts"],
         )
         documents = prepared["documents"]
-        required = new if self.draft.get("finished_by") else prepared["new_roots"]
+        required = (
+            new
+            if self.draft.get("finished_by")
+            else prepared["accounts_requiring_consent"]
+        )
         consent = self.draft.get("account_consent")
         from add_edit_commands import copy_facts, evidence_for, plan_save
         from proposal_consent import proposal_hash
