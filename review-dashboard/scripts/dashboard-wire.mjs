@@ -6,7 +6,6 @@ import {
   pointsOnly,
 } from "./currency.mjs";
 import { accountLabel, accountKind, expenseCategory, hasSegment } from "./account-metadata.mjs";
-import { sourceKind as deriveSourceKind } from "./source-labels.mjs";
 import { previousMonth } from "./month-summary.mjs";
 import { hasExtension } from "./ledger-modules.mjs";
 
@@ -1090,7 +1089,167 @@ function isPostingStandard(posting) {
   return true;
 }
 
-export function packDashboard(data) {
+function isDefaultExtensions(ext, extNames) {
+  if (ext === null || ext === undefined) return extNames.length === 0;
+  if (typeof ext !== "object" || Array.isArray(ext)) return false;
+  let count = 0;
+  for (const key in ext) {
+    if (!Object.hasOwn(ext, key)) continue;
+    if (ext[key] !== null) return false;
+    count++;
+  }
+  if (count !== extNames.length) return false;
+  for (let i = 0; i < extNames.length; i++) {
+    if (!Object.hasOwn(ext, extNames[i])) return false;
+  }
+  return true;
+}
+
+function matchesFastHydration(tx, idx0, idx1, amount0, i, extras, hasCustomExt, ctx, recurringOut) {
+  if (hasCustomExt) return false;
+  const defaultCurrency = ctx.defaultCurrency;
+  const postings = tx.postings;
+  if (
+    postings[0].label !== ctx.acctLabels[idx0] ||
+    postings[1].label !== ctx.acctLabels[idx1] ||
+    !Object.is(postings[1].amount, amount0 === 0 ? 0 : -amount0)
+  ) {
+    return false;
+  }
+
+  let expectedKind;
+  let expectedDisplayType;
+  let expectedSigned;
+  let expectedCategory;
+  let expectedLedgerAcct;
+  let expectedPayAcct;
+  let expectedPayLabel;
+  let recurringAmount = 0;
+
+  if (
+    ctx.acctIsExpense[idx0] &&
+    !ctx.acctKinds[idx0] &&
+    ctx.acctIsFunding[idx1] &&
+    ctx.acctCurrencies[idx1] === defaultCurrency
+  ) {
+    expectedKind = amount0 < 0 ? "Refund" : "Expense";
+    expectedDisplayType = expectedKind;
+    expectedSigned = round2(amount0);
+    expectedCategory = ctx.acctCategories[idx0];
+    expectedLedgerAcct = ctx.accountTable[idx0];
+    expectedPayAcct = ctx.accountTable[idx1];
+    expectedPayLabel = ctx.acctLabels[idx1];
+    if (ctx.acctIsRecurring[idx0]) recurringAmount = amount0;
+  } else if (
+    (ctx.acctIsIncome[idx1] &&
+      !ctx.acctKinds[idx1] &&
+      ctx.acctIsFunding[idx0] &&
+      ctx.acctCurrencies[idx0] === defaultCurrency) ||
+    (ctx.acctIsIncome[idx0] &&
+      !ctx.acctKinds[idx0] &&
+      ctx.acctIsFunding[idx1] &&
+      ctx.acctCurrencies[idx1] === defaultCurrency)
+  ) {
+    const incomeFirst = ctx.acctIsIncome[idx0] === 1;
+    const payIdx = incomeFirst ? idx1 : idx0;
+    expectedKind = "Income";
+    expectedDisplayType = "Income";
+    expectedSigned = 0;
+    expectedCategory = "Income";
+    expectedLedgerAcct = incomeFirst ? ctx.accountTable[idx0] : ctx.accountTable[idx1];
+    expectedPayAcct = incomeFirst ? ctx.accountTable[idx1] : ctx.accountTable[idx0];
+    expectedPayLabel = ctx.acctLabels[payIdx];
+  } else if (
+    ctx.acctIsFunding[idx0] &&
+    ctx.acctIsFunding[idx1] &&
+    !ctx.acctIsEquity[idx0] &&
+    !ctx.acctIsEquity[idx1] &&
+    ctx.acctCurrencies[idx0] === defaultCurrency &&
+    ctx.acctCurrencies[idx1] === defaultCurrency
+  ) {
+    const payIdx = amount0 < 0 ? idx0 : amount0 > 0 ? idx1 : idx0;
+    const negKind = amount0 < 0 ? ctx.acctKinds[idx0] : amount0 > 0 ? ctx.acctKinds[idx1] : "";
+    const posKind = amount0 > 0 ? ctx.acctKinds[idx0] : amount0 < 0 ? ctx.acctKinds[idx1] : "";
+    expectedKind = "Transfer";
+    expectedDisplayType =
+      negKind === "bank" && posKind === "card"
+        ? "Card payment"
+        : (negKind === "bank" || negKind === "card") && posKind === "wallet"
+          ? "Balance top-up"
+          : "Transfer";
+    expectedSigned = 0;
+    expectedCategory = "Transfers";
+    expectedLedgerAcct = ctx.accountTable[idx0];
+    expectedPayAcct = ctx.accountTable[payIdx];
+    expectedPayLabel = ctx.acctLabels[payIdx];
+  } else {
+    return false;
+  }
+
+  const date = tx.date;
+  if (typeof date !== "string" || typeof tx.id !== "string" || typeof tx.description !== "string") {
+    return false;
+  }
+  let expectedMonth;
+  if (date === ctx.lastDate) {
+    expectedMonth = ctx.lastMonth;
+  } else {
+    expectedMonth = date.slice(0, 7);
+    ctx.lastDate = date;
+    ctx.lastMonth = expectedMonth;
+  }
+  const absAmt = round2(amount0 < 0 ? -amount0 : amount0);
+  const sources = tx.sources;
+  if (!Array.isArray(sources)) return false;
+  const expectedSource = sources.length ? sources[0] : "Derived ledger entry";
+  const expectedStatus =
+    extras !== null && extras.p !== undefined ? (extras.p === 1 ? "Pending" : extras.p) : "Cleared";
+  const expectedProvenance = extras !== null && extras.pr !== undefined ? extras.pr : null;
+
+  if (
+    tx.sequence !== i ||
+    tx.currency !== defaultCurrency ||
+    tx.originalDate !== date ||
+    tx.month !== expectedMonth ||
+    tx.status !== expectedStatus ||
+    tx.kind !== expectedKind ||
+    tx.displayType !== expectedDisplayType ||
+    !Object.is(tx.amount, absAmt) ||
+    !Object.is(tx.signedExpense, expectedSigned) ||
+    tx.category !== expectedCategory ||
+    tx.ledgerAccount !== expectedLedgerAcct ||
+    tx.paymentAccount !== expectedPayAcct ||
+    tx.paymentLabel !== expectedPayLabel ||
+    tx.reimbursementGroup !== (extras?.rg || "") ||
+    tx.reimbursementLabel !== (extras?.rl || "") ||
+    tx.reimbursementParty !== "" ||
+    !Object.is(tx.reimbursementAmount, 0) ||
+    tx.source !== expectedSource ||
+    typeof tx.sourceKind !== "string" ||
+    tx.sourceReference !== (extras?.r || "") ||
+    tx.classification !== (extras?.c || "") ||
+    tx.originalAmount !== (extras?.o || "") ||
+    tx.fuelLog !== null ||
+    tx.provenance !== expectedProvenance ||
+    tx.extensions === null ||
+    tx.extensions === undefined
+  ) {
+    return false;
+  }
+
+  let keyCount = 0;
+  for (const key in tx) {
+    if (Object.hasOwn(tx, key)) keyCount++;
+  }
+  const expectedKeys = tx.storeId ? 31 : 30;
+  if (keyCount !== expectedKeys) return false;
+  if (!tx.storeId && Object.hasOwn(tx, "storeId")) return false;
+
+  if (recurringAmount !== 0) recurringOut[i] = recurringAmount;
+  return true;
+}
+
+export function packDashboard(data, { trustCanonical = false } = {}) {
   if (!data || typeof data !== "object" || !Array.isArray(data.transactions) || !data.meta) {
     return data;
   }
@@ -1098,11 +1257,14 @@ export function packDashboard(data) {
   const meta = data.meta;
   const manifest = meta.ledger || {};
   const defaultCurrency = manifest.defaultCurrency || "";
-  const defaultExtensions = makeDefaultExtensions(defaultExtensionNames(meta));
+  const extNames = defaultExtensionNames(meta);
   const recurringAccounts = new Set(data.forecasts?.[0]?.recurringAccounts || []);
 
   const packedMeta = { ...meta };
-  if (deepEqual(meta.currencyMinorUnits, defaultCurrencyMinorUnits)) {
+  if (
+    meta.currencyMinorUnits === defaultCurrencyMinorUnits ||
+    deepEqual(meta.currencyMinorUnits, defaultCurrencyMinorUnits)
+  ) {
     delete packedMeta.currencyMinorUnits;
   }
 
@@ -1118,45 +1280,70 @@ export function packDashboard(data) {
     return idx;
   };
 
-  // Pre-intern all accounts so context lookup arrays are built once for verification.
-  for (let i = 0; i < data.transactions.length; i++) {
-    const postings = data.transactions[i].postings || [];
-    for (let j = 0; j < postings.length; j++) {
-      internAccount(postings[j].account);
+  // Pre-intern all accounts only when building verification context.
+  if (!trustCanonical) {
+    for (let i = 0; i < data.transactions.length; i++) {
+      const postings = data.transactions[i].postings || [];
+      for (let j = 0; j < postings.length; j++) {
+        internAccount(postings[j].account);
+      }
     }
   }
 
-  const ctx = buildContext(meta, accountTable, recurringAccounts);
+  const ctx = trustCanonical ? null : buildContext(meta, accountTable, recurringAccounts);
   const packedTransactions = [];
-  const hydratedRecords = [];
-  const recurringByIndex = new Float64Array(data.transactions.length);
+  const hydratedRecords = trustCanonical ? null : [];
+  const recurringByIndex = trustCanonical ? null : new Float64Array(data.transactions.length);
+  const singleExtName = extNames.length === 1 ? extNames[0] : "";
 
   for (let i = 0; i < data.transactions.length; i++) {
     const tx = data.transactions[i];
     const postings = tx.postings || [];
 
     let packedPostings;
+    let isCompact2 = false;
+    let idx0 = 0;
+    let idx1 = 0;
+    let amount0 = 0;
     if (
       postings.length === 2 &&
       postings[0].currency === defaultCurrency &&
       postings[1].currency === defaultCurrency &&
       postings[1].amount === (postings[0].amount === 0 ? 0 : -postings[0].amount) &&
-      isPostingStandard(postings[0]) &&
-      isPostingStandard(postings[1])
+      (trustCanonical
+        ? postings[0].points === undefined &&
+          postings[0].costCurrency === undefined &&
+          postings[0].cost === undefined &&
+          postings[1].points === undefined &&
+          postings[1].costCurrency === undefined &&
+          postings[1].cost === undefined
+        : isPostingStandard(postings[0]) && isPostingStandard(postings[1]))
     ) {
-      packedPostings = [
-        accountIndex.get(postings[0].account),
-        accountIndex.get(postings[1].account),
-        postings[0].amount,
-      ];
+      isCompact2 = true;
+      idx0 = trustCanonical
+        ? internAccount(postings[0].account)
+        : accountIndex.get(postings[0].account);
+      idx1 = trustCanonical
+        ? internAccount(postings[1].account)
+        : accountIndex.get(postings[1].account);
+      amount0 = postings[0].amount;
+      packedPostings = [idx0, idx1, amount0];
     } else {
       packedPostings = [];
       for (let j = 0; j < postings.length; j++) {
         const posting = postings[j];
-        const acctIdx = accountIndex.get(posting.account);
+        const acctIdx = trustCanonical
+          ? internAccount(posting.account)
+          : accountIndex.get(posting.account);
         let extra = null;
-        for (const key of Object.keys(posting)) {
-          if (key === "account" || key === "amount" || key === "currency" || key === "label") {
+        for (const key in posting) {
+          if (
+            !Object.hasOwn(posting, key) ||
+            key === "account" ||
+            key === "amount" ||
+            key === "currency" ||
+            key === "label"
+          ) {
             continue;
           }
           if (!extra) extra = {};
@@ -1172,19 +1359,19 @@ export function packDashboard(data) {
       }
     }
 
-    const extras = {};
-    let hasExtras = false;
+    let extras = null;
     const setExtra = (key, value) => {
+      if (!extras) extras = {};
       extras[key] = value;
-      hasExtras = true;
     };
 
     if (tx.storeId) setExtra("si", tx.storeId);
     if (tx.status !== "Cleared") setExtra("p", tx.status === "Pending" ? 1 : tx.status);
-    if (Array.isArray(tx.sources) && tx.sources.length) {
+    const hasSources = Array.isArray(tx.sources) && tx.sources.length > 0;
+    if (hasSources) {
       setExtra("s", tx.sources.length === 1 ? tx.sources[0] : tx.sources);
     }
-    const derivedKind = deriveSourceKind({ sources: tx.sources });
+    const derivedKind = hasSources ? sourceKindFromFirst(tx.sources[0]) : "Derived";
     if (tx.sourceKind !== derivedKind) setExtra("k", tx.sourceKind);
     if (tx.sourceReference) setExtra("r", tx.sourceReference);
     if (tx.classification) setExtra("c", tx.classification);
@@ -1192,29 +1379,56 @@ export function packDashboard(data) {
     if (tx.reimbursementGroup) setExtra("rg", tx.reimbursementGroup);
     if (tx.reimbursementLabel) setExtra("rl", tx.reimbursementLabel);
     if (tx.provenance !== null && tx.provenance !== undefined) setExtra("pr", tx.provenance);
-    if (!deepEqual(tx.extensions ?? {}, defaultExtensions)) setExtra("e", tx.extensions);
+    let hasCustomExt;
+    if (trustCanonical && singleExtName) {
+      hasCustomExt = tx.extensions?.[singleExtName] !== null;
+    } else if (trustCanonical && extNames.length === 0) {
+      hasCustomExt = false;
+    } else {
+      hasCustomExt = !isDefaultExtensions(tx.extensions, extNames);
+    }
+    if (hasCustomExt) setExtra("e", tx.extensions);
 
-    const packedTx = hasExtras
+    const packedTx = extras
       ? [tx.id, tx.date, tx.description, packedPostings, extras]
       : [tx.id, tx.date, tx.description, packedPostings];
 
-    // Verify lossless hydration and capture any edge-case divergence as an explicit override.
-    const hydrated = hydrateTransaction(packedTx, i, ctx, recurringByIndex);
-    let overrides = null;
-    for (const key of Object.keys(tx)) {
-      if (!deepEqual(hydrated[key], tx[key])) {
-        if (!overrides) overrides = {};
-        overrides[key] = tx[key];
+    if (!trustCanonical) {
+      // Verify lossless hydration and capture any edge-case divergence as an explicit override.
+      if (
+        isCompact2 &&
+        matchesFastHydration(
+          tx,
+          idx0,
+          idx1,
+          amount0,
+          i,
+          extras,
+          hasCustomExt,
+          ctx,
+          recurringByIndex,
+        )
+      ) {
+        hydratedRecords.push(tx);
+      } else {
+        const hydrated = hydrateTransaction(packedTx, i, ctx, recurringByIndex);
+        let overrides = null;
+        for (const key of Object.keys(tx)) {
+          if (!deepEqual(hydrated[key], tx[key])) {
+            if (!overrides) overrides = {};
+            overrides[key] = tx[key];
+          }
+        }
+        if (overrides) {
+          setExtra("ov", overrides);
+          if (packedTx.length < 5) packedTx.push(extras);
+          Object.assign(hydrated, overrides);
+        }
+        hydratedRecords.push(hydrated);
       }
-    }
-    if (overrides) {
-      setExtra("ov", overrides);
-      if (packedTx.length < 5) packedTx.push(extras);
-      Object.assign(hydrated, overrides);
     }
 
     packedTransactions.push(packedTx);
-    hydratedRecords.push(hydrated);
   }
 
   const wire = {
@@ -1225,36 +1439,43 @@ export function packDashboard(data) {
   const defaultForecast = Array.isArray(data.forecasts)
     ? data.forecasts.find((item) => item?.currency === defaultCurrency)
     : undefined;
-  if (!deepEqual(data.forecast, defaultForecast)) {
+  if (data.forecast !== defaultForecast && !deepEqual(data.forecast, defaultForecast)) {
     wire.forecast = data.forecast;
   }
 
   wire.forecasts = data.forecasts;
   wire.prices = data.prices;
 
-  const computedGroups = computeReimbursementGroups(hydratedRecords);
-  if (!deepEqual(computedGroups, data.reimbursementGroups)) {
-    wire.reimbursementGroups = data.reimbursementGroups;
-  }
-
-  wire.confirmedBalances = data.confirmedBalances;
-  wire.cardStatements = data.cardStatements;
-  wire.a = accountTable;
-  wire.transactions = packedTransactions;
-
-  const computedMonths = computeMonths(hydratedRecords, recurringByIndex, meta, data.forecasts);
-  if (!deepEqual(computedMonths, data.months)) {
-    if (Array.isArray(data.months) && data.months.length === computedMonths.length) {
-      const monthOverrides = {};
-      for (let i = 0; i < data.months.length; i++) {
-        if (!deepEqual(computedMonths[i], data.months[i])) {
-          monthOverrides[i] = data.months[i];
-        }
-      }
-      wire.monthOverrides = monthOverrides;
-    } else {
-      wire.months = data.months;
+  if (!trustCanonical) {
+    const computedGroups = computeReimbursementGroups(hydratedRecords);
+    if (!deepEqual(computedGroups, data.reimbursementGroups)) {
+      wire.reimbursementGroups = data.reimbursementGroups;
     }
+
+    wire.confirmedBalances = data.confirmedBalances;
+    wire.cardStatements = data.cardStatements;
+    wire.a = accountTable;
+    wire.transactions = packedTransactions;
+
+    const computedMonths = computeMonths(hydratedRecords, recurringByIndex, meta, data.forecasts);
+    if (!deepEqual(computedMonths, data.months)) {
+      if (Array.isArray(data.months) && data.months.length === computedMonths.length) {
+        const monthOverrides = {};
+        for (let i = 0; i < data.months.length; i++) {
+          if (!deepEqual(computedMonths[i], data.months[i])) {
+            monthOverrides[i] = data.months[i];
+          }
+        }
+        wire.monthOverrides = monthOverrides;
+      } else {
+        wire.months = data.months;
+      }
+    }
+  } else {
+    wire.confirmedBalances = data.confirmedBalances;
+    wire.cardStatements = data.cardStatements;
+    wire.a = accountTable;
+    wire.transactions = packedTransactions;
   }
 
   for (const key of Object.keys(data)) {

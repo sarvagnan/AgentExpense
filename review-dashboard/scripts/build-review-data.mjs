@@ -10,7 +10,8 @@ import {
 } from "./currency.mjs";
 import { sourceType } from "./source-labels.mjs";
 import { compact, loadExpenseStore, sourceReference } from "./expense-store.mjs";
-import { mkdir, writeFile } from "node:fs/promises";
+import { setBuildSnapshot, writeSnapshotFile } from "./build-snapshot.mjs";
+import { mkdir } from "node:fs/promises";
 import path from "node:path";
 
 const outputPath = dashboardDataPath("app/data/pending-transactions.json");
@@ -105,5 +106,6 @@ const payload = {
 };
 
 await mkdir(path.dirname(outputPath), { recursive: true });
-await writeFile(outputPath, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+setBuildSnapshot(outputPath, payload, { builtBy: "build-review-data" });
+await writeSnapshotFile(outputPath, `${JSON.stringify(payload, null, 2)}\n`);
 console.log(`Wrote ${pending.length} pending transactions to ${outputPath}`);

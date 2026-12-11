@@ -37,28 +37,92 @@ const kindWords = new Set([
   "account",
   "accounts",
 ]);
-export const tokens = (text) => new Set(text.toLowerCase().match(/[^\P{L}\d_]+/gu) || []);
-const moneyPostings = (entry, points) =>
-  entry.postings.filter((p) => !points.has(p.commodity || p.currency));
-export const mainPostings = (rule, accounts = {}) =>
-  moneyPostings(rule, pointsCodes(accounts)).filter(
-    (p) =>
-      Number(p.amount) > 0 &&
-      (accounts[p.account]?.kind === "investment" ||
-        (p.account.startsWith("Expenses:") &&
-          ![...tokens(p.account.split(":").slice(1).join(":"))].some((w) => ancillary.has(w)))),
-  );
+const PAYER_KINDS = new Set(["bank", "card", "cash", "wallet"]);
+const EMPTY_ACCOUNTS = Object.freeze({});
+const tokenCache = new Map();
+export const tokens = (text) => {
+  let cached = tokenCache.get(text);
+  if (cached) return cached;
+  if (tokenCache.size >= 8192) tokenCache.clear();
+  cached = new Set(text.toLowerCase().match(/[^\P{L}\d_]+/gu) || []);
+  tokenCache.set(text, cached);
+  return cached;
+};
+
+const mainExpenseAccountCache = new Map();
+function isMainExpenseAccount(account) {
+  let cached = mainExpenseAccountCache.get(account);
+  if (cached !== undefined) return cached;
+  if (mainExpenseAccountCache.size >= 4096) mainExpenseAccountCache.clear();
+  if (!account.startsWith("Expenses:")) {
+    cached = false;
+  } else {
+    cached = true;
+    for (const w of tokens(account.slice("Expenses:".length))) {
+      if (ancillary.has(w)) {
+        cached = false;
+        break;
+      }
+    }
+  }
+  mainExpenseAccountCache.set(account, cached);
+  return cached;
+}
+
+const mainPostingsCache = new WeakMap();
+const payerCache = new WeakMap();
+const entryCacheFor = (root, accounts) => {
+  const key = accounts && typeof accounts === "object" ? accounts : EMPTY_ACCOUNTS;
+  let byPostings = root.get(key);
+  if (!byPostings) {
+    byPostings = new WeakMap();
+    root.set(key, byPostings);
+  }
+  return byPostings;
+};
+
+export const mainPostings = (rule, accounts = EMPTY_ACCOUNTS) => {
+  const postings = rule.postings;
+  const byPostings = entryCacheFor(mainPostingsCache, accounts);
+  const cached = byPostings.get(postings);
+  if (cached) return cached;
+  const points = pointsCodes(accounts);
+  const result = [];
+  for (let i = 0; i < postings.length; i++) {
+    const p = postings[i];
+    if (points.has(p.commodity || p.currency)) continue;
+    if (Number(p.amount) <= 0) continue;
+    if (accounts[p.account]?.kind === "investment" || isMainExpenseAccount(p.account)) {
+      result.push(p);
+    }
+  }
+  byPostings.set(postings, result);
+  return result;
+};
 export const ruleDestinations = (accounts) =>
   Object.keys(accounts).filter(
     (a) => a.startsWith("Expenses:") || accounts[a]?.kind === "investment",
   );
-export const payer = (rule, accounts) => {
-  const ps = rule.postings.filter(
-    (p) =>
-      ["bank", "card", "cash", "wallet"].includes(accounts[p.account]?.kind) &&
-      Number(p.amount) < 0,
-  );
-  return ps.length === 1 ? ps[0] : null;
+export const payer = (rule, accounts = EMPTY_ACCOUNTS) => {
+  const postings = rule.postings;
+  const byPostings = entryCacheFor(payerCache, accounts);
+  const cached = byPostings.get(postings);
+  if (cached !== undefined) return cached;
+  let found = null;
+  let count = 0;
+  for (let i = 0; i < postings.length; i++) {
+    const p = postings[i];
+    if (PAYER_KINDS.has(accounts[p.account]?.kind) && Number(p.amount) < 0) {
+      found = p;
+      count++;
+      if (count > 1) {
+        found = null;
+        break;
+      }
+    }
+  }
+  byPostings.set(postings, found);
+  return found;
 };
 export function ruleAmounts(rule, accounts = {}) {
   const totals = /** @type {Record<string,number>} */ ({});
@@ -272,47 +336,135 @@ export const complexRule = (rule, accounts = {}) =>
   rule.postings.length !== 2 ||
   rule.postings.some((p) => p.cost) ||
   mainPostings(rule, accounts).length !== 1;
-export function varyingPayments(rule, actual, accounts) {
+const varyingIndexCache = new WeakMap();
+
+/**
+ * Single-pass index of transactions eligible for varying recurring rules, bucketed by
+ * linked rule ID and by (main expense account, payer account, currency) for unlinked history.
+ */
+export function indexVaryingTransactions(transactions, accounts = EMPTY_ACCOUNTS) {
+  const points = pointsCodes(accounts);
+  const byRule = new Map();
+  const byPair = new Map();
+  for (let index = transactions.length - 1; index >= 0; index--) {
+    const e = transactions[index];
+    if (!e.rule && e.status !== "confirmed") continue;
+    const postings = e.postings;
+    let moneyCount = 0;
+    let main = null;
+    let mainCount = 0;
+    let pay = null;
+    let payCount = 0;
+    let disqualified = false;
+    for (let i = 0; i < postings.length; i++) {
+      const p = postings[i];
+      const code = p.commodity || p.currency;
+      const isPoints = points.has(code);
+      if (p.cost || p.costCurrency || (p.assert && !isPoints)) {
+        disqualified = true;
+        break;
+      }
+      const amt = Number(p.amount);
+      const kind = accounts[p.account]?.kind;
+      if (!isPoints) {
+        moneyCount++;
+        if (amt > 0 && (kind === "investment" || isMainExpenseAccount(p.account))) {
+          main = p;
+          mainCount++;
+        }
+      }
+      if (PAYER_KINDS.has(kind) && amt < 0) {
+        pay = p;
+        payCount++;
+      }
+    }
+    if (disqualified || moneyCount !== 2 || mainCount !== 1 || payCount !== 1) continue;
+    const mCode = main.commodity || main.currency;
+    const pCode = pay.commodity || pay.currency;
+    if (mCode !== pCode || Number(main.amount) !== -Number(pay.amount)) continue;
+    const item = { entry: e, index, code: mCode };
+    if (e.rule) {
+      let bucket = byRule.get(e.rule.id);
+      if (!bucket) {
+        bucket = [];
+        byRule.set(e.rule.id, bucket);
+      }
+      bucket.push(item);
+    } else {
+      const key = `${main.account}\0${pay.account}\0${mCode}`;
+      let bucket = byPair.get(key);
+      if (!bucket) {
+        bucket = [];
+        byPair.set(key, bucket);
+      }
+      bucket.push(item);
+    }
+  }
+  return { length: transactions.length, byRule, byPair };
+}
+
+function cachedVaryingIndex(transactions, accounts) {
+  const key = accounts && typeof accounts === "object" ? accounts : EMPTY_ACCOUNTS;
+  let byList = varyingIndexCache.get(key);
+  if (!byList) {
+    byList = new WeakMap();
+    varyingIndexCache.set(key, byList);
+  }
+  let index = byList.get(transactions);
+  if (!index || index.length !== transactions.length) {
+    index = indexVaryingTransactions(transactions, key);
+    byList.set(transactions, index);
+  }
+  return index;
+}
+
+export function varyingPayments(rule, actual, accounts = EMPTY_ACCOUNTS, index) {
   const main = mainPostings(rule, accounts)[0],
     pay = payer(rule, accounts),
     code = main.commodity || main.currency;
-  const points = pointsCodes(accounts);
-  return [...actual]
-    .reverse()
-    .filter((e) => {
-      const m = mainPostings(e, accounts),
-        p = payer(e, accounts);
-      return (
-        (e.status === "confirmed" || e.rule?.id === rule.id) &&
-        moneyPostings(e, points).length === 2 &&
-        m.length === 1 &&
-        p &&
-        !e.postings.some(
-          (p) => p.cost || p.costCurrency || (p.assert && !points.has(p.commodity || p.currency)),
-        ) &&
-        (m[0].commodity || m[0].currency) === code &&
-        (p.commodity || p.currency) === code &&
-        Number(m[0].amount) === -Number(p.amount) &&
-        (e.rule
-          ? e.rule.id === rule.id
-          : m[0].account === main.account &&
-            p.account === pay?.account &&
-            [...tokens(e.description)].some(
-              (w) => !generic.has(w) && tokens(rule.description).has(w),
-            ))
-      );
-    })
-    .sort((a, b) => b.date.localeCompare(a.date));
+  const idx = index || cachedVaryingIndex(actual, accounts);
+  const matches = [];
+  const linked = idx.byRule.get(rule.id);
+  if (linked) {
+    for (let i = 0; i < linked.length; i++) {
+      const item = linked[i];
+      if (item.code === code) matches.push(item);
+    }
+  }
+  if (pay) {
+    const unlinked = idx.byPair.get(`${main.account}\0${pay.account}\0${code}`);
+    if (unlinked && unlinked.length) {
+      const ruleWords = [];
+      for (const w of tokens(rule.description)) {
+        if (!generic.has(w)) ruleWords.push(w);
+      }
+      if (ruleWords.length) {
+        for (let i = 0; i < unlinked.length; i++) {
+          const item = unlinked[i];
+          const descTokens = tokens(item.entry.description);
+          for (let j = 0; j < ruleWords.length; j++) {
+            if (descTokens.has(ruleWords[j])) {
+              matches.push(item);
+              break;
+            }
+          }
+        }
+      }
+    }
+  }
+  matches.sort((a, b) =>
+    b.entry.date > a.entry.date ? 1 : b.entry.date < a.entry.date ? -1 : b.index - a.index,
+  );
+  return matches.map((item) => item.entry);
 }
-export function varyingDetails(rule, actual, accounts) {
-  const history = varyingPayments(rule, actual, accounts)
-      .slice(0, 12)
-      .map((e) => ({
-        id: e.id,
-        date: e.date,
-        amount: String(mainPostings(e, accounts)[0].amount),
-      })),
-    last = history.slice(0, 3).map((e) => Number(e.amount));
+export function varyingDetails(rule, actual, accounts = EMPTY_ACCOUNTS, precomputedPaid) {
+  const paid = precomputedPaid ?? varyingPayments(rule, actual, accounts);
+  const history = paid.slice(0, 12).map((e) => ({
+    id: e.id,
+    date: e.date,
+    amount: String(mainPostings(e, accounts)[0].amount),
+  }));
+  const last = history.slice(0, 3).map((e) => Number(e.amount));
   return {
     history,
     min: last.length ? String(Math.min(...last)) : null,
