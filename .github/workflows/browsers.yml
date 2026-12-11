@@ -42,7 +42,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
       - name: Update v0.1.0 to v0.2.0 with a migration, and roll back a failing release
         run: make test-update
@@ -60,7 +60,7 @@ jobs:
         engine: [chromium, firefox, webkit]
         persona: [asha, empty, jordan, sam]
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
       - name: Build the Rust core for format 3
         # Format 3 activation and the server's SQLite store need the native wheel, as in ci.yml's rust-core job.
@@ -90,7 +90,7 @@ jobs:
         run: ENGINES=${{ matrix.engine }} PERSONA=asha THEMES=light CAPTURE=0 BROWSER_LARGE=1 BROWSER_LARGE_ENTRIES=1600 BROWSER_FOCUS=add-typing make browser-tests
       - name: Keep failing-case traces
         if: failure()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: browser-traces-${{ matrix.engine }}-${{ matrix.persona }}
           path: /tmp/agentexpense-run-*/**/failure-*.zip
