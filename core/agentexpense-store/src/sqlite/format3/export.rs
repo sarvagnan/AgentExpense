@@ -114,14 +114,20 @@ fn tables(db: &Connection) -> Result<Vec<u8>> {
 const NO_EVIDENCE_MARKER: &str = ".no-evidence";
 const PROJECTION_COMPLETE_MARKER: &str = ".projection-complete";
 
-fn collect_inventory(root: &Path, dir: &Path, out: &mut Vec<(String, u64)>) -> Result<()> {
+fn scan_inventory(root: &Path, dir: &Path, out: &mut Vec<(String, u64)>) -> Result<bool> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
         let meta = fs::symlink_metadata(&path)?;
-        if meta.file_type().is_dir() {
-            collect_inventory(root, &path, out)?;
-        } else if meta.file_type().is_file() {
+        let ftype = meta.file_type();
+        if ftype.is_symlink() {
+            return Ok(false);
+        }
+        if ftype.is_dir() {
+            if !scan_inventory(root, &path, out)? {
+                return Ok(false);
+            }
+        } else if ftype.is_file() {
             let rel = path
                 .strip_prefix(root)
                 .map_err(|_| invalid("Invalid projection path"))?;
@@ -134,12 +140,27 @@ fn collect_inventory(root: &Path, dir: &Path, out: &mut Vec<(String, u64)>) -> R
                 continue;
             }
             out.push((rel_str, meta.len()));
+        } else {
+            return Ok(false);
         }
+    }
+    Ok(true)
+}
+
+fn collect_inventory(root: &Path, dir: &Path, out: &mut Vec<(String, u64)>) -> Result<()> {
+    if !scan_inventory(root, dir, out)? {
+        return Err(invalid(
+            "Projection contains unsupported symlink or special file",
+        ));
     }
     Ok(())
 }
 
 fn is_complete_projection(generation: &Path) -> Result<bool> {
+    match fs::symlink_metadata(generation) {
+        Ok(meta) if meta.file_type().is_dir() => (),
+        _ => return Ok(false),
+    }
     let marker = generation.join(PROJECTION_COMPLETE_MARKER);
     let table_file = generation.join("ledger-format3.json");
     let journal_file = generation.join("expense_ledger.ledger");
@@ -167,7 +188,14 @@ fn is_complete_projection(generation: &Path) -> Result<bool> {
     if !matches!(mode, "full" | "no-evidence") {
         return Ok(false);
     }
-    if (mode == "no-evidence") != generation.join(NO_EVIDENCE_MARKER).is_file() {
+    let no_ev_path = generation.join(NO_EVIDENCE_MARKER);
+    let has_no_evidence = match fs::symlink_metadata(&no_ev_path) {
+        Ok(meta) if meta.file_type().is_file() => true,
+        Ok(_) => return Ok(false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(_) => return Ok(false),
+    };
+    if (mode == "no-evidence") != has_no_evidence {
         return Ok(false);
     }
     let Some(file_count) = obj.get("file_count").and_then(serde_json::Value::as_u64) else {
@@ -185,6 +213,7 @@ fn is_complete_projection(generation: &Path) -> Result<bool> {
     if files.len() as u64 != file_count {
         return Ok(false);
     }
+    let mut expected: Vec<(String, u64)> = Vec::with_capacity(files.len());
     let mut sum_bytes: u64 = 0;
     let mut has_manifest = false;
     let mut has_table = false;
@@ -202,12 +231,8 @@ fn is_complete_projection(generation: &Path) -> Result<bool> {
         let Some(expected_size) = pair[1].as_u64() else {
             return Ok(false);
         };
-        let Ok(file_path) = evidence::checked_path(generation, rel) else {
+        if evidence::checked_path(generation, rel).is_err() {
             return Ok(false);
-        };
-        match fs::symlink_metadata(&file_path) {
-            Ok(meta) if meta.file_type().is_file() && meta.len() == expected_size => (),
-            _ => return Ok(false),
         }
         sum_bytes = sum_bytes.saturating_add(expected_size);
         if rel == "ledger.json" {
@@ -217,8 +242,21 @@ fn is_complete_projection(generation: &Path) -> Result<bool> {
         } else if rel == "expense_ledger.ledger" {
             has_journal = true;
         }
+        expected.push((rel.to_owned(), expected_size));
     }
     if sum_bytes != total_bytes || !has_manifest || !has_table || !has_journal {
+        return Ok(false);
+    }
+    expected.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut actual: Vec<(String, u64)> = Vec::with_capacity(expected.len());
+    let Ok(clean) = scan_inventory(generation, generation, &mut actual) else {
+        return Ok(false);
+    };
+    if !clean {
+        return Ok(false);
+    }
+    actual.sort_by(|a, b| a.0.cmp(&b.0));
+    if actual != expected {
         return Ok(false);
     }
     let Some(expected_table) = obj
@@ -666,6 +704,15 @@ mod tests {
         assert!(rebuilt_fourth.join("ledger.json").is_file());
         assert!(rebuilt_fourth.join("Bills/2026/receipt.txt").is_file());
         assert!(is_complete_projection(&rebuilt_fourth).unwrap());
+
+        // Case 5: extra unrecorded file inside projection must be rejected & rebuilt.
+        fs::create_dir_all(rebuilt_fourth.join("data/expenses")).unwrap();
+        fs::write(rebuilt_fourth.join("data/expenses/extra.json"), b"[]").unwrap();
+        assert!(!is_complete_projection(&rebuilt_fourth).unwrap());
+        let rebuilt_fifth = store.publish(&out_dir).unwrap();
+        assert_eq!(rebuilt_fifth, full);
+        assert!(!rebuilt_fifth.join("data/expenses/extra.json").exists());
+        assert!(is_complete_projection(&rebuilt_fifth).unwrap());
 
         fs::remove_dir_all(root).unwrap();
     }

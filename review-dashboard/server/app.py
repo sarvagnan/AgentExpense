@@ -2227,8 +2227,9 @@ def create_app(
             return (start is None or start <= at) and (end is None or at < end)
 
         if active_sqlite:
+            sqlite_key = (at.astimezone().date(), settings.base_path)
 
-            def build(_, documents, rows, *history):
+            def build(committed_rev, documents, rows, *history):
                 result, start, end = timed_snapshot(
                     settings.ledger,
                     at,
@@ -2236,10 +2237,13 @@ def create_app(
                     documents=documents,
                     lines=rows,
                 )
+                base_rev = sha256(
+                    repr((sqlite_key, committed_rev, start, end)).encode()
+                ).hexdigest()[:16]
 
                 @cache
                 def details():
-                    raw = JSONResponse(result).body
+                    raw = JSONResponse({**result, "snapshot_revision": base_rev}).body
                     encoded = {}
                     if len(raw) >= GZIP_MINIMUM_SIZE:
                         encoded["zstd"] = zstd.compress(raw, level=6)
@@ -2250,7 +2254,7 @@ def create_app(
 
             (result, details), _, _ = review_cache.committed(
                 build,
-                key=(at.astimezone().date(), settings.base_path),
+                key=sqlite_key,
                 usable=usable,
                 audit=True,
             )
@@ -2261,8 +2265,10 @@ def create_app(
             if extra_ids and any(
                 identity not in result["entries"] for identity in extra_ids
             ):
-                _, documents, rows, *_ = committed_inputs(settings.ledger, audit=True)
-                scoped, _, _ = timed_snapshot(
+                committed_rev, documents, rows, *_ = committed_inputs(
+                    settings.ledger, audit=True
+                )
+                scoped, start, end = timed_snapshot(
                     settings.ledger,
                     at,
                     base=settings.base_path,
@@ -2270,7 +2276,12 @@ def create_app(
                     lines=rows,
                     extra_ids=extra_ids,
                 )
-                return conditional_json(request, scoped)
+                base_rev = sha256(
+                    repr((sqlite_key, committed_rev, start, end)).encode()
+                ).hexdigest()[:16]
+                return conditional_json(
+                    request, {**scoped, "snapshot_revision": base_rev}
+                )
             raw, encoded, tag = details()
             headers = {}
             if encoded:

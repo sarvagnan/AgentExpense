@@ -194,6 +194,7 @@ class AdditionTimes:
                     self._repo_sig = sig_before
                 return
             rev_args = [head]
+            reset = False
             if self.head:
                 ancestor = subprocess.run(
                     [
@@ -210,10 +211,7 @@ class AdditionTimes:
                 if ancestor.returncode == 0:
                     rev_args.append("^" + self.head)
                 else:
-                    self.times.clear()
-                    self.initial.clear()
-                    self.first_commits.clear()
-                    self.commit_count = 0
+                    reset = True
             commit_lines = subprocess.check_output(
                 [
                     "git",
@@ -227,6 +225,11 @@ class AdditionTimes:
                 text=True,
             ).splitlines()
             if not commit_lines:
+                if reset:
+                    self.times.clear()
+                    self.initial.clear()
+                    self.first_commits.clear()
+                    self.commit_count = 0
                 self.head = head
                 if sig_before is not None and _repo_state_signature(root) == sig_before:
                     self._repo_sig = sig_before
@@ -254,16 +257,17 @@ class AdditionTimes:
                 ],
                 text=True,
             )
-            # Assign chronological ranks first so streamed blobs fold directly into
-            # self.first_commits / self.initial / self.times without retaining per-blob ID lists.
+            # Accumulate ranks and entry additions locally so an interrupted stream
+            # never publishes partial state before self.head advances.
             commit_meta = {}
+            next_commit_count = 0 if reset else self.commit_count
             for line in commit_lines:
                 parts = line.split(" ", 2)
                 commit = parts[0]
                 stamp = parts[1]
                 is_root = len(parts) < 3 or not parts[2].strip()
-                rank = self.commit_count
-                self.commit_count += 1
+                rank = next_commit_count
+                next_commit_count += 1
                 commit_meta[commit] = (rank, stamp, is_root)
 
             # Map each unique expense blob OID to the earliest commit that introduced it.
@@ -293,7 +297,10 @@ class AdditionTimes:
                         unique_oids.append(new_oid)
 
             unique_oids.sort(key=lambda oid: commit_meta[oid_first_commit[oid]][0])
-            known = set(self.times) | self.initial
+            known = set() if reset else (set(self.times) | self.initial)
+            new_first_commits = {}
+            new_initial = set()
+            new_times = {}
             utc_by_commit = {}
             # History is visited only once per process/head, before eligibility uses it.
             for oid, body in _read_blobs_batch(root, unique_oids):
@@ -304,9 +311,9 @@ class AdditionTimes:
                     if identity in known:
                         continue
                     known.add(identity)
-                    self.first_commits[identity] = rank
+                    new_first_commits[identity] = rank
                     if is_root:
-                        self.initial.add(identity)
+                        new_initial.add(identity)
                     else:
                         utc_stamp = utc_by_commit.get(commit)
                         if utc_stamp is None:
@@ -316,7 +323,15 @@ class AdditionTimes:
                                 .isoformat()
                             )
                             utc_by_commit[commit] = utc_stamp
-                        self.times[identity] = utc_stamp
+                        new_times[identity] = utc_stamp
+            if reset:
+                self.times.clear()
+                self.initial.clear()
+                self.first_commits.clear()
+            self.first_commits.update(new_first_commits)
+            self.initial.update(new_initial)
+            self.times.update(new_times)
+            self.commit_count = next_commit_count
             self.head = head
             if sig_before is not None and _repo_state_signature(root) == sig_before:
                 self._repo_sig = sig_before

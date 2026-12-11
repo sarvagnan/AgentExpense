@@ -136,17 +136,10 @@ export function snapshotsConsistent(snapshots: Snapshot[]): boolean {
   if (snapshots.length <= 1) return true;
   const first = snapshots[0];
   const baseRev = first.snapshot_revision;
+  if (typeof baseRev !== "string" || !baseRev) return false;
   for (let i = 1; i < snapshots.length; i++) {
     const part = snapshots[i];
-    if (baseRev !== undefined || part.snapshot_revision !== undefined) {
-      if (part.snapshot_revision !== baseRev) return false;
-    } else if (
-      part.count !== first.count ||
-      part.important !== first.important ||
-      part.history?.[0]?.id !== first.history?.[0]?.id
-    ) {
-      return false;
-    }
+    if (part.snapshot_revision !== baseRev) return false;
     for (const [id, entry] of Object.entries(part.entries || {})) {
       const existing = first.entries?.[id];
       if (existing && entry.version && existing.version && existing.version !== entry.version) {

@@ -258,9 +258,35 @@ class ReadonlyCacheTests(Fixture):
         )
         self.assertTrue(_projection_complete(gen))
 
-        # Warm cache hit skips re-hashing when marker stat is unchanged.
+        # Warm cache hit skips re-hashing when marker, table, journal, and full tree are intact.
         with patch(
             "format3_store.Compatibility.file_sha256",
             side_effect=AssertionError("should use verified projection cache"),
         ):
             self.assertTrue(_projection_complete(gen, use_cache=True))
+
+        # Warm cache must reject deleted receipt, truncated journal, extra file, or symlinked parent.
+        (gen / "Bills" / "receipt.txt").unlink()
+        self.assertFalse(_projection_complete(gen, use_cache=True))
+        (gen / "Bills" / "receipt.txt").write_bytes(bill_bytes)
+        self.assertTrue(_projection_complete(gen, use_cache=True))
+
+        (gen / "expense_ledger.ledger").write_bytes(b"")
+        self.assertFalse(_projection_complete(gen, use_cache=True))
+        (gen / "expense_ledger.ledger").write_bytes(journal_bytes)
+        self.assertTrue(_projection_complete(gen, use_cache=True))
+
+        extra = gen / "extra.json"
+        extra.write_bytes(b"[]")
+        self.assertFalse(_projection_complete(gen, use_cache=True))
+        extra.unlink()
+        self.assertTrue(_projection_complete(gen, use_cache=True))
+
+        real_bills = gen.parent / "external-bills"
+        real_bills.mkdir()
+        (real_bills / "receipt.txt").write_bytes(bill_bytes)
+        (gen / "Bills" / "receipt.txt").unlink()
+        (gen / "Bills").rmdir()
+        (gen / "Bills").symlink_to(real_bills)
+        self.assertFalse(_projection_complete(gen, use_cache=True))
+        self.assertFalse(_projection_complete(gen, use_cache=False))

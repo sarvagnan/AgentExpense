@@ -132,3 +132,52 @@ class RetentionHistoryTests(Fixture):
             identity = f"{index:016x}"
             self.assertEqual(history.first_commits[identity], index - 1)
             self.assertIn(identity, history.times)
+
+    def test_interrupted_refresh_leaves_cached_ranks_atomic_on_retry(self):
+        import retention
+        from store import load
+
+        subprocess.run(
+            ["jj", "git", "init", "--colocate", str(self.root)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        self._jj("commit", "-m", "Initial import")
+
+        history = AdditionTimes(self.root)
+        self.assertEqual(history.commit_count, 1)
+
+        # Create a commit touching two distinct year files so _read_blobs_batch yields 2 blobs.
+        year_2025 = self.root / "data/expenses/2025.json"
+        dump(year_2025, [entry(identity="0000000000000020", day="2025-12-01")])
+        rows_2026 = load(self.root)[self.year]
+        rows_2026.append(entry(identity="0000000000000021", day="2026-02-01"))
+        dump(self.year, rows_2026)
+
+        self._jj("commit", "-m", "Add two entries in one commit")
+        real_batch = retention._read_blobs_batch
+
+        def interrupted_batch(root, oids, **kwargs):
+            it = iter(real_batch(root, oids, **kwargs))
+            yield next(it)
+            raise RuntimeError("simulated mid-stream read failure")
+
+        with (
+            mock.patch.object(
+                retention, "_read_blobs_batch", side_effect=interrupted_batch
+            ),
+            self.assertRaisesRegex(RuntimeError, "simulated mid-stream read failure"),
+        ):
+            history.refresh()
+
+        # State must remain untouched after failure.
+        self.assertEqual(history.commit_count, 1)
+        self.assertNotIn("0000000000000020", history.first_commits)
+        self.assertNotIn("0000000000000021", history.first_commits)
+
+        # Retry assigns the exact same commit rank (1) to both entries from that commit.
+        history.refresh()
+        self.assertEqual(history.commit_count, 2)
+        self.assertEqual(history.first_commits["0000000000000020"], 1)
+        self.assertEqual(history.first_commits["0000000000000021"], 1)
