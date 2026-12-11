@@ -413,7 +413,10 @@ class IncrementalAgreementTests(Base):
         journal.write_text(
             generate_ledger.render(documents, ledger.root), encoding="utf-8"
         )
-        index = LedgerIndex(documents, ledger.root)
+        # Unverified startup baseline never blesses an on-disk journal without rendering it.
+        unverified = LedgerIndex(documents, ledger.root)
+        self.assertIsNone(unverified.journal_sig)
+        index = LedgerIndex(documents, ledger.root, journal_verified=True)
         manifest_path = ledger.root / "ledger.json"
         manifest = read_json(manifest_path)
         dump(manifest_path, {**manifest, "name": "Renamed Fictional Ledger"})
@@ -440,12 +443,19 @@ class IncrementalAgreementTests(Base):
         documents = load(ledger.root)
         expected_journal = generate_ledger.render(documents, ledger.root)
         journal = ledger.root / "expense_ledger.ledger"
-        journal.write_text(expected_journal, encoding="utf-8")
-        index = LedgerIndex(documents, ledger.root)
-        self.assertIsNotNone(index.journal_sig)
-
+        journal.write_text("; stale journal before startup\n", encoding="utf-8")
+        # Startup LedgerIndex (journal_verified=False) must NOT bless a pre-existing stale journal.
+        startup_index = LedgerIndex(documents, ledger.root)
+        self.assertIsNone(startup_index.journal_sig)
         manifest_path = ledger.root / "ledger.json"
         manifest = read_json(manifest_path)
+        dump(manifest_path, {**manifest, "name": "Renamed Over Stale Startup Journal"})
+        commit.verify(ledger.root, index=startup_index, emit=lambda *args: None)
+        self.assertEqual(journal.read_text(encoding="utf-8"), expected_journal)
+
+        index = LedgerIndex(documents, ledger.root, journal_verified=True)
+        self.assertIsNotNone(index.journal_sig)
+
         dump(manifest_path, {**manifest, "name": "Renamed After Truncation"})
 
         # Truncating expense_ledger.ledger must disable the fast path and regenerate it.

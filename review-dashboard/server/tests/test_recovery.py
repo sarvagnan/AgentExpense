@@ -640,10 +640,17 @@ class RecoveryTests(Fixture):
         for backup_name in backups:
             self.assertTrue((draft_dir / backup_name).exists())
 
+        # Unrelated sibling files in the draft directory must never be deleted even if named in a malformed journal.
+        sibling = draft_dir / "keep-sibling.txt"
+        sibling.write_text("preserve me", encoding="utf-8")
+        saved_journal["files"]["malformed"] = {"backup": sibling.name}
+        tx.journal.write_text(json.dumps(saved_journal), encoding="utf-8")
+
         # Recovery sees the outcome is already committed and removes both sidecar(s) and journal.
         OutcomeTransaction(self.settings, drafts, draft, record).recover_record()
         self.assertFalse(tx.journal.exists())
         for backup_name in backups:
             self.assertFalse((draft_dir / backup_name).exists())
         self.assertFalse(list(draft_dir.glob(f"{tx.journal.stem}.bak.*")))
+        self.assertTrue(sibling.exists(), "unrelated sibling file must be preserved")
         self.assertTrue(any(row["id"] == record["id"] for row in records(self.ledger)))

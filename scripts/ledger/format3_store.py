@@ -1,5 +1,6 @@
 """Shared host callbacks and selection of the activated SQLite adapter."""
 
+from collections import OrderedDict
 from contextlib import ExitStack, contextmanager
 from functools import lru_cache
 import fcntl
@@ -9,6 +10,8 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
+import threading
 
 from ledger_manifest import ACTIVATION, SQLITE_DATABASE, read_manifest, sqlite_identity
 from ledger_lock import acquire_flock, LedgerLockTimeout
@@ -19,22 +22,51 @@ from project_paths import APPLICATION_ROOT
 GENERATION = re.compile(r"[0-9a-f-]{36}-[0-9]{20}")
 PROJECTION_COMPLETE_MARKER = ".projection-complete"
 NO_EVIDENCE_MARKER = ".no-evidence"
+_VERIFIED_PROJECTIONS_LOCK = threading.Lock()
+_VERIFIED_PROJECTIONS: OrderedDict[Path, tuple[int, int, int, int, int]] = OrderedDict()
+_VERIFIED_PROJECTIONS_MAX = 64
 
 
-def _projection_complete(generation: Path) -> bool:
-    """True only when a published projection directory has a valid completion marker."""
+def _safe_projection_file(generation_resolved: Path, rel: str) -> Path | None:
+    if not isinstance(rel, str) or not rel or rel.startswith("/") or "\\" in rel:
+        return None
+    parts = rel.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        return None
+    candidate = generation_resolved.joinpath(*parts)
+    return candidate
+
+
+def _projection_complete(generation: Path, *, use_cache: bool = False) -> bool:
+    """True only when a published projection directory matches its full completion manifest."""
     if not generation.is_dir() or generation.is_symlink():
         return False
     marker = generation / PROJECTION_COMPLETE_MARKER
+    try:
+        marker_info = marker.lstat()
+    except OSError:
+        return False
+    if not stat.S_ISREG(marker_info.st_mode) or marker_info.st_size == 0:
+        return False
+    marker_sig = (
+        marker_info.st_dev,
+        marker_info.st_ino,
+        marker_info.st_size,
+        marker_info.st_mtime_ns,
+        marker_info.st_ctime_ns,
+    )
+    gen_resolved = generation.resolve()
+    if use_cache:
+        with _VERIFIED_PROJECTIONS_LOCK:
+            if _VERIFIED_PROJECTIONS.get(gen_resolved) == marker_sig:
+                _VERIFIED_PROJECTIONS.move_to_end(gen_resolved)
+                return True
     table_file = generation / "ledger-format3.json"
     journal_file = generation / "expense_ledger.ledger"
     try:
-        for required in (marker, table_file, journal_file):
-            if (
-                required.is_symlink()
-                or not required.is_file()
-                or required.stat().st_size == 0
-            ):
+        for required in (table_file, journal_file):
+            info = required.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_size == 0:
                 return False
         meta = json.loads(marker.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -47,11 +79,48 @@ def _projection_complete(generation: Path) -> bool:
     if (mode == "no-evidence") != (generation / NO_EVIDENCE_MARKER).is_file():
         return False
     file_count = meta.get("file_count")
+    total_bytes = meta.get("total_bytes")
+    files = meta.get("files")
     if (
         not isinstance(file_count, int)
         or isinstance(file_count, bool)
         or file_count <= 0
+        or not isinstance(total_bytes, int)
+        or isinstance(total_bytes, bool)
+        or total_bytes < 0
+        or not isinstance(files, list)
+        or len(files) != file_count
     ):
+        return False
+    sum_bytes = 0
+    has_manifest = has_table = has_journal = False
+    for entry in files:
+        if not isinstance(entry, list) or len(entry) != 2:
+            return False
+        rel, expected_size = entry
+        if (
+            not isinstance(expected_size, int)
+            or isinstance(expected_size, bool)
+            or expected_size < 0
+        ):
+            return False
+        target = _safe_projection_file(gen_resolved, rel)
+        if target is None:
+            return False
+        try:
+            info = target.lstat()
+        except OSError:
+            return False
+        if not stat.S_ISREG(info.st_mode) or info.st_size != expected_size:
+            return False
+        sum_bytes += expected_size
+        if rel == "ledger.json":
+            has_manifest = True
+        elif rel == "ledger-format3.json":
+            has_table = True
+        elif rel == "expense_ledger.ledger":
+            has_journal = True
+    if sum_bytes != total_bytes or not (has_manifest and has_table and has_journal):
         return False
     expected_table = meta.get("ledger_format3_sha256")
     expected_journal = meta.get("journal_sha256")
@@ -64,6 +133,11 @@ def _projection_complete(generation: Path) -> bool:
             return False
     except OSError:
         return False
+    with _VERIFIED_PROJECTIONS_LOCK:
+        _VERIFIED_PROJECTIONS[gen_resolved] = marker_sig
+        _VERIFIED_PROJECTIONS.move_to_end(gen_resolved)
+        while len(_VERIFIED_PROJECTIONS) > _VERIFIED_PROJECTIONS_MAX:
+            _VERIFIED_PROJECTIONS.popitem(last=False)
     return True
 
 
@@ -196,7 +270,7 @@ def pinned_export(root, requested=None, *, maintenance=False):
             if not current:
                 raise ValueError("Expected an activated SQLite ledger")
             generation = output / (requested or current)
-            if not _projection_complete(generation):
+            if not _projection_complete(generation, use_cache=True):
                 if requested is not None and requested != current:
                     raise ValueError("revision_unavailable")
                 generation = Path(

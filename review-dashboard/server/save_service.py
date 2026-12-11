@@ -78,7 +78,11 @@ class SaveService:
 
     def accepted(self, identity, documents, native=None):
         self.index = LedgerIndex(
-            documents, self.root, previous=self.index, native=native
+            documents,
+            self.root,
+            previous=self.index,
+            native=native,
+            journal_verified=True,
         )
         self.stamp = fingerprint(self.root)
         self.incremental_checks += 1

@@ -457,7 +457,10 @@ def static_file_response(
             if chosen is not None:
                 served_path, served_stat, tag_suffix = candidates[chosen]
                 encoding = chosen
-                etag = f'"{base_tag}{tag_suffix}"'
+                sidecar_tag = sha256(
+                    f"{base_tag}-{served_stat.st_dev}-{served_stat.st_ino}-{served_stat.st_ctime_ns}-{served_stat.st_mtime_ns}-{served_stat.st_size}".encode()
+                ).hexdigest()[:16]
+                etag = f'"{sidecar_tag}{tag_suffix}"'
 
     headers: dict[str, str] = {
         "ETag": etag,
@@ -2295,10 +2298,17 @@ def create_app(
                 usable=usable,
             )
             if all(identity in result["entries"] for identity in extra_ids):
+                base_rev = sha256(repr((key, stamp, start, end)).encode()).hexdigest()[
+                    :16
+                ]
                 revision = sha256(
                     repr((key, stamp, start, end, None)).encode()
                 ).hexdigest()
-                return conditional_json(request, result, revision=revision)
+                return conditional_json(
+                    request,
+                    {**result, "snapshot_revision": base_rev},
+                    revision=revision,
+                )
             detail_key = (key, stamp, start, end, extra_ids)
             with review_details_lock:
                 cached_detail = review_details_cache.get(detail_key)
@@ -2318,6 +2328,10 @@ def create_app(
                 lines=lines,
                 extra_ids=extra_ids,
             )
+            base_rev2 = sha256(repr((key, stamp2, start2, end2)).encode()).hexdigest()[
+                :16
+            ]
+            scoped = {**scoped, "snapshot_revision": base_rev2}
             detail_rev = sha256(
                 repr((key, stamp2, start2, end2, extra_ids)).encode()
             ).hexdigest()
@@ -2358,7 +2372,11 @@ def create_app(
         # The validity window changes when a doubt becomes due or ages out, even
         # when the files stay unchanged. No per-request/build time enters the tag.
         revision = sha256(repr((key, stamp, start, end, fields)).encode()).hexdigest()
-        value = result if fields is None else {field: result[field] for field in fields}
+        if fields is None:
+            base_rev = sha256(repr((key, stamp, start, end)).encode()).hexdigest()[:16]
+            value = {**result, "snapshot_revision": base_rev}
+        else:
+            value = {field: result[field] for field in fields}
         return snapshot_reply(request, value, revision=revision)
 
     @app.get("/api/review")

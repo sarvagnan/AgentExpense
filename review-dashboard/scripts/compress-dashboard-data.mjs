@@ -7,6 +7,7 @@ import { brotliCompress, constants, gzip } from "node:zlib";
 import { hasExtension, readManifest } from "./ledger-manifest.mjs";
 import { packDashboard } from "./dashboard-wire.mjs";
 import { flushSnapshotWrites, getBuildSnapshot } from "./build-snapshot.mjs";
+import { periodFor } from "./recurring-ui.mjs";
 
 const gzipAsync = promisify(gzip);
 const brotliCompressAsync = promisify(brotliCompress);
@@ -59,6 +60,23 @@ function recentRulePayments(payments) {
   return indexed.slice(-3).map(({ payment }) => payment);
 }
 
+function paidPeriods(rule, payments) {
+  const periods = new Set();
+  for (const payment of payments) {
+    if (!payment || typeof payment !== "object") continue;
+    const occurrence =
+      payment.rule?.id === rule.id && typeof payment.rule?.occurrence === "string"
+        ? payment.rule.occurrence
+        : rule.schedule && typeof payment.date === "string"
+          ? periodFor(rule, payment.date)
+          : typeof payment.date === "string"
+            ? payment.date
+            : "";
+    if (occurrence) periods.add(occurrence);
+  }
+  return [...periods].sort();
+}
+
 // Keep app/data/*.json canonical while encoding compact dashboard wire data and trimming
 // full-history rule payment arrays from the wire files fetched by the browser.
 function wirePayload(name, parsed, snapMeta) {
@@ -71,7 +89,12 @@ function wirePayload(name, parsed, snapMeta) {
     rules: parsed.rules.map((rule) => ({
       ...rule,
       last_payment: slimRulePayment(rule.last_payment),
-      ...(Array.isArray(rule.payments) ? { payments: recentRulePayments(rule.payments) } : {}),
+      ...(Array.isArray(rule.payments)
+        ? {
+            payments: recentRulePayments(rule.payments),
+            ...(rule.payments.length > 3 ? { paid_periods: paidPeriods(rule, rule.payments) } : {}),
+          }
+        : {}),
     })),
   };
 }

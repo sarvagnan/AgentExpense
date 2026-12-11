@@ -254,16 +254,26 @@ class AdditionTimes:
                 ],
                 text=True,
             )
-            # Map each commit that touched data/expenses/*.json to its added/modified blob OIDs.
-            blobs_by_commit = {}
+            # Assign chronological ranks first so streamed blobs fold directly into
+            # self.first_commits / self.initial / self.times without retaining per-blob ID lists.
+            commit_meta = {}
+            for line in commit_lines:
+                parts = line.split(" ", 2)
+                commit = parts[0]
+                stamp = parts[1]
+                is_root = len(parts) < 3 or not parts[2].strip()
+                rank = self.commit_count
+                self.commit_count += 1
+                commit_meta[commit] = (rank, stamp, is_root)
+
+            # Map each unique expense blob OID to the earliest commit that introduced it.
             unique_oids = []
-            seen_oids = set()
-            current_blobs = None
+            oid_first_commit = {}
+            current_commit = None
             for line in raw_log.splitlines():
                 if line.startswith(_COMMIT_PREFIX):
-                    commit = line[len(_COMMIT_PREFIX) :]
-                    current_blobs = blobs_by_commit.setdefault(commit, [])
-                elif line.startswith(":") and current_blobs is not None:
+                    current_commit = line[len(_COMMIT_PREFIX) :]
+                elif line.startswith(":") and current_commit is not None:
                     meta, _, path = line.partition("\t")
                     if not (
                         path.startswith("data/expenses/") and path.endswith(".json")
@@ -275,44 +285,38 @@ class AdditionTimes:
                     new_mode, new_oid, status = fields[1], fields[3], fields[4]
                     if status.startswith("D") or new_mode == "000000":
                         continue
-                    if new_oid not in seen_oids:
-                        seen_oids.add(new_oid)
+                    if (
+                        new_oid not in oid_first_commit
+                        and current_commit in commit_meta
+                    ):
+                        oid_first_commit[new_oid] = current_commit
                         unique_oids.append(new_oid)
-                    current_blobs.append(new_oid)
 
-            blob_ids = {
-                oid: [entry["id"] for entry in json.loads(body)]
-                for oid, body in _read_blobs_batch(root, unique_oids)
-            }
+            unique_oids.sort(key=lambda oid: commit_meta[oid_first_commit[oid]][0])
             known = set(self.times) | self.initial
+            utc_by_commit = {}
             # History is visited only once per process/head, before eligibility uses it.
-            for line in commit_lines:
-                parts = line.split(" ", 2)
-                commit = parts[0]
-                stamp = parts[1]
-                is_root = len(parts) < 3 or not parts[2].strip()
-                rank = self.commit_count
-                self.commit_count += 1
-                oids = blobs_by_commit.get(commit)
-                if not oids:
-                    continue
-                utc_stamp = None
-                for oid in oids:
-                    for identity in blob_ids[oid]:
-                        if identity in known:
-                            continue
-                        known.add(identity)
-                        self.first_commits[identity] = rank
-                        if is_root:
-                            self.initial.add(identity)
-                        else:
-                            if utc_stamp is None:
-                                utc_stamp = (
-                                    datetime.fromisoformat(stamp)
-                                    .astimezone(timezone.utc)
-                                    .isoformat()
-                                )
-                            self.times[identity] = utc_stamp
+            for oid, body in _read_blobs_batch(root, unique_oids):
+                commit = oid_first_commit[oid]
+                rank, stamp, is_root = commit_meta[commit]
+                for entry in json.loads(body):
+                    identity = entry["id"]
+                    if identity in known:
+                        continue
+                    known.add(identity)
+                    self.first_commits[identity] = rank
+                    if is_root:
+                        self.initial.add(identity)
+                    else:
+                        utc_stamp = utc_by_commit.get(commit)
+                        if utc_stamp is None:
+                            utc_stamp = (
+                                datetime.fromisoformat(stamp)
+                                .astimezone(timezone.utc)
+                                .isoformat()
+                            )
+                            utc_by_commit[commit] = utc_stamp
+                        self.times[identity] = utc_stamp
             self.head = head
             if sig_before is not None and _repo_state_signature(root) == sig_before:
                 self._repo_sig = sig_before

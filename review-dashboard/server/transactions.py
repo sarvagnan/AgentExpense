@@ -575,14 +575,18 @@ class Transaction:
         parent = self.journal.parent
         if not parent.is_dir():
             return
+        prefix = f"{self.journal.stem}.bak."
         if isinstance(journal, dict) and isinstance(journal.get("files"), dict):
             for original in journal["files"].values():
                 if isinstance(original, dict) and isinstance(
                     backup := original.get("backup"), str
                 ):
-                    if backup and Path(backup).name == backup:
+                    if (
+                        backup
+                        and Path(backup).name == backup
+                        and backup.startswith(prefix)
+                    ):
                         (parent / backup).unlink(missing_ok=True)
-        prefix = f"{self.journal.stem}.bak."
         for path in parent.iterdir():
             if path.name.startswith(prefix):
                 path.unlink(missing_ok=True)
@@ -902,8 +906,8 @@ class Transaction:
 
     def finish_commit(self, completed=None):
         """Remove the recovery journal only after persisting the success receipt."""
-        self.journal.unlink()
         self._cleanup_backups()
+        self.journal.unlink()
         from data_refresh import get
 
         if job := get(self.root):
@@ -920,6 +924,7 @@ class Transaction:
     def finish_saved(self, completed=None):
         candidate = getattr(completed, "data_candidate", self.data_candidate)
         try:
+            self._cleanup_backups()
             self.journal.unlink(missing_ok=True)
         except OSError:
             if candidate is not None:
@@ -928,7 +933,6 @@ class Transaction:
                 "Saved transaction journal cleanup deferred", exc_info=True
             )
             return
-        self._cleanup_backups()
         retry_candidate = self.drafts.cleanup_candidates.pop(self.draft["id"], None)
         from data_refresh import get
 

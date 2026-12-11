@@ -210,17 +210,38 @@ class ReadonlyCacheTests(Fixture):
         # Missing completion marker must be rejected.
         self.assertFalse(_projection_complete(gen))
 
+        manifest_bytes = b'{"format":2,"name":"Test"}\n'
+        (gen / "ledger.json").write_bytes(manifest_bytes)
+        (gen / "Bills").mkdir()
+        bill_bytes = b"receipt"
+        (gen / "Bills" / "receipt.txt").write_bytes(bill_bytes)
+        inventory = [
+            ("Bills/receipt.txt", len(bill_bytes)),
+            ("expense_ledger.ledger", len(journal_bytes)),
+            ("ledger-format3.json", len(table_bytes)),
+            ("ledger.json", len(manifest_bytes)),
+        ]
         marker = {
             "format": 3,
             "mode": "full",
             "ledger_format3_sha256": hashlib.sha256(table_bytes).hexdigest(),
             "journal_sha256": hashlib.sha256(journal_bytes).hexdigest(),
-            "file_count": 3,
-            "total_bytes": len(table_bytes) + len(journal_bytes),
+            "file_count": len(inventory),
+            "total_bytes": sum(size for _, size in inventory),
+            "files": [[rel, size] for rel, size in inventory],
         }
         (gen / PROJECTION_COMPLETE_MARKER).write_text(
             json.dumps(marker), encoding="utf-8"
         )
+        self.assertTrue(_projection_complete(gen))
+
+        # Missing ledger.json or evidence file fails validation even if marker/table/journal match.
+        (gen / "ledger.json").unlink()
+        self.assertFalse(_projection_complete(gen))
+        (gen / "ledger.json").write_bytes(manifest_bytes)
+        (gen / "Bills" / "receipt.txt").unlink()
+        self.assertFalse(_projection_complete(gen))
+        (gen / "Bills" / "receipt.txt").write_bytes(bill_bytes)
         self.assertTrue(_projection_complete(gen))
 
         # Truncating ledger-format3.json fails validation.
@@ -236,3 +257,10 @@ class ReadonlyCacheTests(Fixture):
             json.dumps({**marker, "mode": "no-evidence"}), encoding="utf-8"
         )
         self.assertTrue(_projection_complete(gen))
+
+        # Warm cache hit skips re-hashing when marker stat is unchanged.
+        with patch(
+            "format3_store.Compatibility.file_sha256",
+            side_effect=AssertionError("should use verified projection cache"),
+        ):
+            self.assertTrue(_projection_complete(gen, use_cache=True))

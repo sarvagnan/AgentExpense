@@ -72,6 +72,7 @@ export type History = {
   changes: ReviewChange[];
 };
 export type Snapshot = {
+  snapshot_revision?: string;
   weekly_history?: ReviewEvent[];
   export_entries: Record<string, Entry>;
   count: number;
@@ -109,7 +110,7 @@ export function legacyDecisionIds(): string[] {
   }
 }
 
-export const REVIEW_DETAILS_ID_CHUNK = 500;
+export const REVIEW_DETAILS_ID_CHUNK = 200;
 
 function detailsPathForIds(fresh: boolean, ids: string[]): string {
   const parts: string[] = [];
@@ -131,14 +132,43 @@ export function reviewDetailsPath(fresh = false): string {
   return reviewDetailsPaths(fresh)[0];
 }
 
+export function snapshotsConsistent(snapshots: Snapshot[]): boolean {
+  if (snapshots.length <= 1) return true;
+  const first = snapshots[0];
+  const baseRev = first.snapshot_revision;
+  for (let i = 1; i < snapshots.length; i++) {
+    const part = snapshots[i];
+    if (baseRev !== undefined || part.snapshot_revision !== undefined) {
+      if (part.snapshot_revision !== baseRev) return false;
+    } else if (
+      part.count !== first.count ||
+      part.important !== first.important ||
+      part.history?.[0]?.id !== first.history?.[0]?.id
+    ) {
+      return false;
+    }
+    for (const [id, entry] of Object.entries(part.entries || {})) {
+      const existing = first.entries?.[id];
+      if (existing && entry.version && existing.version && existing.version !== entry.version) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 export function mergeReviewDetails(snapshots: Snapshot[]): Snapshot {
   const [first, ...rest] = snapshots;
   if (!rest.length) return first;
   const entries = { ...first.entries };
   const export_entries = { ...first.export_entries };
   for (const part of rest) {
-    Object.assign(entries, part.entries);
-    Object.assign(export_entries, part.export_entries);
+    for (const [id, entry] of Object.entries(part.entries || {})) {
+      if (!(id in entries)) entries[id] = entry;
+    }
+    for (const [id, entry] of Object.entries(part.export_entries || {})) {
+      if (!(id in export_entries)) export_entries[id] = entry;
+    }
   }
   return { ...first, entries, export_entries };
 }
@@ -146,8 +176,13 @@ export function mergeReviewDetails(snapshots: Snapshot[]): Snapshot {
 export async function fetchReviewDetails(fresh = false, ids?: string[]): Promise<Snapshot> {
   const paths = reviewDetailsPaths(fresh, ids);
   if (paths.length === 1) return request<Snapshot>(paths[0]);
-  const snapshots = await Promise.all(paths.map((detailsPath) => request<Snapshot>(detailsPath)));
-  return mergeReviewDetails(snapshots);
+  const loadConsistent = async (attempt: number): Promise<Snapshot> => {
+    const snapshots = await Promise.all(paths.map((detailsPath) => request<Snapshot>(detailsPath)));
+    if (snapshotsConsistent(snapshots)) return mergeReviewDetails(snapshots);
+    if (attempt >= 2) throw new Error("Review data changed while loading; please retry.");
+    return loadConsistent(attempt + 1);
+  };
+  return loadConsistent(0);
 }
 
 export type ReviewedVersion = { version: string; ticket: number };
@@ -202,6 +237,10 @@ export function useReview(detailed: boolean, ready = true) {
         );
         if (signal.aborted || ticket < shown.current) return latest.current?.value ?? null;
         if (reads.some((read) => read.fresh === false)) {
+          retry.current?.();
+          return latest.current?.value ?? null;
+        }
+        if (reads.length > 1 && !snapshotsConsistent(reads.map((read) => read.value))) {
           retry.current?.();
           return latest.current?.value ?? null;
         }

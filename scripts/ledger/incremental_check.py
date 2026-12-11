@@ -267,7 +267,15 @@ def _journal_fingerprint(root: Path, *, previous=None):
 
 
 class LedgerIndex:
-    def __init__(self, documents, root, *, previous=None, native=None):
+    def __init__(
+        self,
+        documents,
+        root,
+        *,
+        previous=None,
+        native=None,
+        journal_verified=False,
+    ):
         self.native = native
         self.root = root
         self.documents = documents
@@ -284,7 +292,11 @@ class LedgerIndex:
                 *(p for p in settings_paths(root) if p.name != "ledger.json"),
             ]
         )
-        self.journal_sig = _journal_fingerprint(root, previous=previous)
+        # Only trust expense_ledger.ledger's fingerprint when established by a verified
+        # render (or carried forward from a previously verified baseline with identical stat).
+        self.journal_sig = (
+            _journal_fingerprint(root, previous=previous) if journal_verified else None
+        )
         self.ids = {
             row["id"]: row
             for values in documents.values()
