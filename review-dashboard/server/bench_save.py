@@ -240,6 +240,7 @@ class Bench:
         self.drafts = app.state.drafts
         self.sessions = app.state.statements
         self.data_refresh = app.state.data_refresh
+        self.worker = app.state.worker
         if not self.data_refresh.wait_idle(self.timeout):
             raise RuntimeError("Initial data build did not finish")
         from transactions import refresh
@@ -359,7 +360,7 @@ class Bench:
         since = len(self.lines)
         # Finishing by hand takes a queued item the agent has not started: pause
         # the agent (as during a usage limit) while this item is queued and claimed.
-        pause = self.client.app.state.worker.pause
+        pause = self.worker.pause
         pause.fail("usage_limit")
         try:
             identity = self.ok(

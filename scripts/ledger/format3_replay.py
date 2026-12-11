@@ -85,7 +85,12 @@ FUEL, PRICES, PRICE_OPTIONS = (
     "data/prices/mutual-funds.prices",
     "data/prices/fund-sources.json",
 )
-GENERATED = {"expense_ledger.ledger", "ledger-format3.json"}
+GENERATED = {
+    "expense_ledger.ledger",
+    "ledger-format3.json",
+    ".projection-complete",
+    ".no-evidence",
+}
 # The app's operation names. A hand commit's subject is free text, so any other first word prints as "other".
 OPERATIONS = {
     "Add",

@@ -1,3 +1,4 @@
+import "../styles/live.css";
 import {
   REVIEW_REPLY_FAILED,
   ReviewIssue,
@@ -12,7 +13,8 @@ import { useCommittedError } from "./write-completion";
 import { ActionFeedback } from "./pending-actions";
 import { accountFieldLabel } from "../account-labels";
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { dashboard, fetchGzipJson } from "../data";
+import { dashboard } from "../data";
+import { fetchAddPatterns } from "./add-patterns";
 import { buildSentence, draftPieces, mentionsPoints, type PatternData } from "./builder";
 import { isPointsCurrency, paymentAccounts } from "../../scripts/account-metadata.mjs";
 import { commodityAmount, isCurrency } from "../../scripts/formatting.mjs";
@@ -38,7 +40,7 @@ import Correction from "./correction";
 import CurrencyForm from "./currency-form";
 import StatementDetail from "./statement-detail";
 import { statementHref, type StatementSession } from "./statements-api";
-import { FilePreview } from "./add";
+import { FilePreview } from "./file-preview";
 import { StatementHandover } from "./statement-handover";
 import { LABELS, SOURCES } from "./builder";
 import { isRunning, type LiveDrafts } from "./use-drafts";
@@ -216,7 +218,7 @@ export function DraftDetail({
   useEffect(() => {
     let alive = true;
     if (d.state === "editing")
-      void fetchGzipJson<PatternData>("add-patterns").then(
+      void fetchAddPatterns().then(
         (value) => {
           if (alive) setPatterns(value);
         },

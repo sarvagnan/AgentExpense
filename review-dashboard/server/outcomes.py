@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from datetime import datetime, timezone
+import json
 import os
 import subprocess
 from transactions import Transaction, jj
@@ -89,19 +90,18 @@ class OutcomeTransaction(Transaction):
 
     def recover_record(self):
         if self.journal.exists():
-            journal = __import__("json").loads(self.journal.read_text())
+            journal = json.loads(self.journal.read_text())
             committed = jj(
                 self.root,
                 "log",
                 "-r",
-                "description("
-                + __import__("json").dumps(self.marker)
-                + ") & ancestors(@)",
+                "description(substring:" + json.dumps(self.marker) + ") & ancestors(@)",
                 "--no-graph",
                 "-T",
                 "commit_id",
             )
             if committed:
+                self._cleanup_backups(journal)
                 self.journal.unlink()
                 return
             self.recover()

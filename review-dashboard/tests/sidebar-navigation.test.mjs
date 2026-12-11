@@ -40,7 +40,11 @@ async function navigation(start) {
       "react-dom/client": {
         createRoot: () => ({
           render: (root) => {
-            if (root.props.children?.props?.Dashboard) mounted.resolve(root.props.children);
+            const app =
+              root?.props?.children?.type?.name === "App"
+                ? root.props.children
+                : root?.props?.children?.props?.children;
+            if (app?.type?.name === "App") mounted.resolve(app);
           },
         }),
       },
@@ -53,7 +57,7 @@ async function navigation(start) {
         useAppearance() {},
       },
       "./data": { loadData: () => new Promise(() => {}) },
-      "./first-run": {},
+      "./first-run-state": { needsFirstRun: () => false },
       "./globals.css": {},
       "../scripts/sidebar-navigation.mjs": { sidebarSearch },
     },

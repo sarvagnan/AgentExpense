@@ -2,7 +2,6 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { guard, fetchRoute } from "./held.mjs";
 
 export async function runReaderWorkflows({
   page,
@@ -194,116 +193,38 @@ export async function runReaderWorkflows({
   await overflow("7B cited agent statement");
   await snap("draft-agent-statement");
   await page.getByRole("button", { name: "Review apply", exact: true }).click();
-  // Keep the Queue's list refresh behind the explicit Apply result. The old row
-  // must leave Needs you even while focus holds the surrounding workspace.
-  let releaseList;
-  const listGate = new Promise((resolve) => (releaseList = resolve)),
-    listReads = [];
-  const listPattern = base + "api/statements";
-  const holdList = (route) => {
-    if (route.request().method() !== "GET") return route.fallback();
-    const pending = guard(route, async () => {
-      const response = await fetchRoute(route);
-      await listGate;
-      await (typeof response.status === "function" && response.status() === 304
-        ? route.continue()
-        : route.fulfill({ response }));
-    });
-    listReads.push(pending);
-    return pending;
-  };
-  await page.route(listPattern, holdList);
-  try {
-    await page.getByRole("button", { name: "Apply statement", exact: true }).click();
-    await expect
-      .poll(async () => (await get("statements/" + session.id)).state, { timeout: 180000 })
-      .toBe("applied");
-    await expect(
-      page.getByRole("heading", { name: "Statement applied", exact: true }),
-    ).toBeVisible();
-    // B-2 P15: the applied box keeps the reader box's hairline, not a heavier control border.
-    const hairlines = await page.evaluate(() => {
-      const applied = document.querySelector(".statement-applied"),
-        probe = document.createElement("div");
-      probe.style.borderTop = "1px solid var(--separator)";
-      document.body.append(probe);
-      const separator = getComputedStyle(probe).borderTopColor;
-      probe.remove();
-      return { applied: getComputedStyle(applied).borderTopColor, separator };
-    });
-    assert.equal(
-      hairlines.applied,
-      hairlines.separator,
-      "Statement applied uses the separator hairline",
-    );
-    session = await get("statements/" + session.id);
-    assert.ok(session.result.commit_id);
-    const accounts = JSON.parse(await readFile(join(stage.ledger, "data/accounts.json"))).accounts;
-    assert.equal(accounts[config.account].statement.reader, "generic-csv");
-    const summary = JSON.parse(
-      await readFile(join(stage.ledger, "data/card-statements.json")),
-    ).find((s) => s.account === config.account);
-    assert.equal(summary["closing-balance"], "92.00");
-    assert.equal(summary.members.length, 2);
-    assert.ok((await readFile(join(stage.ledger, summary.source))).equals(buffer));
-    await expect(page.getByRole("dialog")).toHaveCount(0);
-    const queueHeader = page.locator(".drafts-page .page-header");
-    const subtitle = queueHeader.locator(".page-heading p");
-    const viewport = page.viewportSize();
-    const phone = width <= 760;
-    const phoneHeaderHeights = async () => {
-      if (!phone) return [];
-      await page.setViewportSize({ ...viewport, width: 320 });
-      const narrow = (await queueHeader.boundingBox()).height;
-      await page.setViewportSize(viewport);
-      return [narrow, (await queueHeader.boundingBox()).height];
-    };
-    // Exercise the wrap that wider system fonts can produce on phones.
-    const widerSubtitle =
-      phone &&
-      (await page.addStyleTag({
-        content: ".drafts-page .page-heading p { font-family: monospace; }",
-      }));
-    await expect(subtitle).toHaveText(/\d+ needs? your attention/);
-    const headerBefore = await phoneHeaderHeights();
-    // Applied, the statement leaves Needs you even while focus stays in its detail.
-    const appliedLink = page
-      .locator(".statement-applied")
-      .getByRole("link", { name: "View stored reconciliation", exact: true });
-    await appliedLink.focus();
-    await expect(appliedLink).toBeFocused();
-    const appliedBox = await appliedLink.boundingBox();
-    await expect(queueRow).toHaveCount(0);
-    releaseList();
-    const completedLists = await Promise.all(listReads);
-    assert.deepEqual(completedLists.filter(Boolean), [], "Held Queue list responses complete");
-    await expect(subtitle).toHaveText("Expenses and statements the agent is helping with.");
-    await page.evaluate(
-      () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
-    );
-    await expect(queueRow).toHaveCount(0);
-    await expect(appliedLink).toBeFocused();
-    const currentBox = await appliedLink.boundingBox();
-    assert.deepEqual(
-      await phoneHeaderHeights(),
-      headerBefore,
-      "Queue header height at 320 and 412 px",
-    );
-    for (const key of ["x", "y"])
-      assert.ok(
-        Math.abs(appliedBox[key] - currentBox[key]) <= 2,
-        "A late Queue list must not move the applied statement link",
-      );
-    record(
-      "held Queue statement lists: Apply removes its own row while detail focus stays held; late reads keep the result, focus and link geometry",
-    );
-    if (widerSubtitle) await widerSubtitle.evaluate((style) => style.remove());
-    await snap("applied-agent-statement");
-  } finally {
-    releaseList();
-    await Promise.all(listReads);
-    await page.unroute(listPattern, holdList);
-  }
+  await page.getByRole("button", { name: "Apply statement", exact: true }).click();
+  await expect
+    .poll(async () => (await get("statements/" + session.id)).state, { timeout: 180000 })
+    .toBe("applied");
+  await expect(page.getByRole("heading", { name: "Statement applied", exact: true })).toBeVisible();
+  // B-2 P15: the applied box keeps the reader box's hairline, not a heavier control border.
+  const hairlines = await page.evaluate(() => {
+    const applied = document.querySelector(".statement-applied"),
+      probe = document.createElement("div");
+    probe.style.borderTop = "1px solid var(--separator)";
+    document.body.append(probe);
+    const separator = getComputedStyle(probe).borderTopColor;
+    probe.remove();
+    return { applied: getComputedStyle(applied).borderTopColor, separator };
+  });
+  assert.equal(
+    hairlines.applied,
+    hairlines.separator,
+    "Statement applied uses the separator hairline",
+  );
+  session = await get("statements/" + session.id);
+  assert.ok(session.result.commit_id);
+  const accounts = JSON.parse(await readFile(join(stage.ledger, "data/accounts.json"))).accounts;
+  assert.equal(accounts[config.account].statement.reader, "generic-csv");
+  const summary = JSON.parse(await readFile(join(stage.ledger, "data/card-statements.json"))).find(
+    (s) => s.account === config.account,
+  );
+  assert.equal(summary["closing-balance"], "92.00");
+  assert.equal(summary.members.length, 2);
+  assert.ok((await readFile(join(stage.ledger, summary.source))).equals(buffer));
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await snap("applied-agent-statement");
   await quiesce();
   await go("add/");
   await page

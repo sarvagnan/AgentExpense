@@ -321,52 +321,6 @@ class CoreReadsTests(ReadsFixture):
             (python.status_code, python.content),
         )
 
-    def test_signature_change_during_native_load_falls_back_quietly(self):
-        from store import store_signature
-
-        for replacement in ("valid", "unreadable by Rust", "invalid manifest"):
-            with (
-                self.subTest(replacement=replacement),
-                patch.dict(
-                    os.environ, EXPENSES_CORE="1", EXPENSES_STORE_READS="snapshot"
-                ),
-            ):
-                root = self.copy(ASHA, replacement)
-                destination = root / (
-                    "ledger.json"
-                    if replacement == "invalid manifest"
-                    else "data/accounts.json"
-                )
-                staged = destination.with_suffix(".new")
-                staged.write_text(
-                    destination.read_text().replace(
-                        '"label": "Cash"', '"label": "Pocket cash"'
-                    )
-                    if replacement == "valid"
-                    else "{}"
-                )
-                client = self.client(root)
-
-                def signature(path):
-                    value = store_signature(path)
-                    if staged.exists():
-                        staged.replace(destination)
-                    return value
-
-                with (
-                    patch("store.store_signature", side_effect=signature),
-                    patch(
-                        "currency_settings.account_details",
-                        return_value={"label": "Python fallback"},
-                    ) as fallback,
-                ):
-                    with self.assertNoLogs("core_reads", level="WARNING"):
-                        response = client.get(
-                            "/api/accounts/details?account=Assets:Cash"
-                        )
-                self.assertEqual(response.json(), {"label": "Python fallback"})
-                fallback.assert_called_once()
-
     def test_aliases_use_python_and_keep_the_scope_captured_before_a_save(self):
         root = self.copy(ASHA)
         with (

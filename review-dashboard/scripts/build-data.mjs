@@ -14,6 +14,7 @@ if (process.env.EXPENSES_DATA_RENAME_ONLY === "1") {
   const { default: assert } = await import("node:assert/strict");
   const { readFile, writeFile } = await import("node:fs/promises");
   const { loadExpenseStore } = await import("./expense-store.mjs");
+  const { setBuildSnapshot } = await import("./build-snapshot.mjs");
   const { today } = await import("./date-time.mjs");
   const target = dashboardDataPath("app/data/dashboard.json");
   const dashboard = JSON.parse(await readFile(target, "utf8"));
@@ -27,7 +28,14 @@ if (process.env.EXPENSES_DATA_RENAME_ONLY === "1") {
   dashboard.meta.ledger = manifest;
   dashboard.meta.generatedAt = new Date().toISOString();
   await writeFile(target, `${JSON.stringify(dashboard, null, 2)}\n`, "utf8");
+  setBuildSnapshot(target, dashboard, { builtBy: "rename-only" });
 }
-for (const name of [...builders, "check-dashboard-data", "compress-dashboard-data"]) {
-  await import(`./${name}.mjs`);
+const { enableDeferredSnapshotWrites, flushSnapshotWrites } = await import("./build-snapshot.mjs");
+enableDeferredSnapshotWrites();
+try {
+  for (const name of [...builders, "check-dashboard-data", "compress-dashboard-data"]) {
+    await import(`./${name}.mjs`);
+  }
+} finally {
+  await flushSnapshotWrites();
 }

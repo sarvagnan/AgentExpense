@@ -1,11 +1,10 @@
 import assert from "node:assert/strict";
-import { holdResponse } from "./retention-timing.mjs";
+import { hold } from "./held.mjs";
 
 export async function runRetention({
   page,
   base,
   persona,
-  width,
   expect,
   control,
   go,
@@ -356,30 +355,11 @@ export async function runRetention({
   await quiesce();
   await control("reset-review", {});
   await resetDrafts({ persona, empty: true });
-  await go("account-summary/");
-  if (width < 760 && (await page.getByRole("button", { name: "More account context" }).isVisible()))
-    await page.getByRole("button", { name: "More account context" }).click();
-  await overflow("Accounts flat list");
-  await snap("retention-accounts");
-  if (await page.locator(".account-list").count()) {
-    await page.locator(".account-list").scrollIntoViewIfNeeded();
-    await snap("retention-accounts-list");
-    const heading = page.locator(".account-list h3").first();
-    assert.equal(
-      await heading.locator("strong").evaluate((n) => getComputedStyle(n).fontWeight),
-      "600",
-    );
-    const row = page.locator(".account-row").first();
-    assert.equal(await row.evaluate((n) => getComputedStyle(n).borderRadius), "0px");
-  }
-  record("6f C Accounts flat rows, bold group headings, native totals and selection");
-  await quiesce();
-  await resetDrafts({ persona, empty: true });
   const savedStatement = await control("retention-saved-statement", {});
   await go("queue/?session=" + savedStatement.id);
   const savedRow = page.locator(".draft-row").filter({ hasText: "Willow-saved-statement.pdf" });
   await expect(savedRow.locator(".draft-status")).toHaveText("Saved");
-  const statementPoll = await holdResponse(page, base + "api/statements", "GET", null, 2);
+  const statementPoll = await hold(page, base + "api/statements", { method: "GET", count: 2 });
   try {
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     await statementPoll.ready;

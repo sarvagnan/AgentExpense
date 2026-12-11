@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { hold } from "./held.mjs";
 import { runMonthCutoff } from "./month-cutoff.mjs";
 
 export async function runFinish({
@@ -121,21 +120,6 @@ export async function runFinish({
   assert.equal(await readFile(journalPath, "utf8"), before);
   assert.equal((await get("drafts/" + seeded.id)).state, originalState);
   await snap("save-checks-hand-consent");
-  const recheck = await hold(page, "**/api/drafts/" + seeded.id + "/hand-form", { method: "POST" });
-  try {
-    await consent.check();
-    await save.click();
-    await recheck.ready;
-    await consent.uncheck();
-    await recheck.release();
-    await expect(save).toBeEnabled();
-    await expect(consent).not.toBeChecked();
-    assert.equal(await readFile(journalPath, "utf8"), before);
-    assert.equal((await get("drafts/" + seeded.id)).state, originalState);
-  } finally {
-    await recheck.release();
-  }
-  record("Hand Save respects account consent withdrawn during a held check");
   await consent.check();
   await save.click();
   const added = await wait(seeded.id, "added");

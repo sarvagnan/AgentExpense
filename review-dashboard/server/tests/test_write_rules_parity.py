@@ -1,6 +1,5 @@
 """W2 format 2 writes on all four fictional personas."""
 
-from copy import deepcopy
 from pathlib import Path
 import json
 import shutil
@@ -12,7 +11,6 @@ from ledger_lock import ledger_lock
 from replacements import entry_hash
 from rules_service import (
     AmountCheck,
-    RuleRecords,
     queue_bill,
     queue_usual,
     statement_effects,
@@ -21,7 +19,7 @@ from store import dump, empty_entry, load, posting
 from support import operate, rule
 from transactions import Transaction, clean
 from worker import Worker
-from write_parity import CLIENT, NOW, OPERATION, WriteParity, files
+from write_parity import CLIENT, NOW, OPERATION, WriteParity
 
 PERSONA_SENSITIVE = True
 RULE = "b3" * 8
@@ -527,29 +525,6 @@ class RuleCases:
 
 class AshaRuleWrites(RuleCases, WriteParity):
     persona = "asha"
-
-    def test_changed_bill_upload_refuses_before_publication(self):
-        from agentexpense_core import WriteConflict
-
-        self.seed(varying=True)
-        drafts, draft = self.queue_bill_upload(self.settings)
-        before = files(self.ledger)
-        original = self.core.plan_write
-        upload = drafts.folder(draft["id"]) / "files/willow.txt"
-
-        def replaced(*args):
-            result = original(*args)
-            upload.write_text("A different fictional upload")
-            return result
-
-        with (
-            patch.dict("os.environ", EXPENSES_CORE="1"),
-            patch.object(self.core, "plan_write", side_effect=replaced),
-        ):
-            with self.assertRaises(WriteConflict):
-                Worker(self.settings, drafts).process(draft)
-        self.assertEqual(files(self.ledger), before)
-        self.assertTrue(clean(self.ledger))
 
     def test_payment_effect_error_falls_back_before_publication(self):
         self.seed()

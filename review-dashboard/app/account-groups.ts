@@ -85,26 +85,64 @@ export function groupView<T extends Entry>({
   cardStatements?: readonly CardStatement[];
 }) {
   const pointsGroup = group === "Points";
+  const scaleCache = new Map<string, number>();
+  const getScale = (currency: string) => {
+    let factor = scaleCache.get(currency);
+    if (factor === undefined) {
+      factor = scale(currency);
+      scaleCache.set(currency, factor);
+    }
+    return factor;
+  };
+  const toMinorFast = (amount: number | string, currency: string) =>
+    Math.round(Number(amount) * getScale(currency));
+  const fromMinorFast = (value: number, currency: string) => value / getScale(currency) || 0;
   const shownAmount = (amount: number, currency: string) =>
-    pointsGroup ? amount : fromMinor(amount, currency);
+    pointsGroup ? amount : fromMinorFast(amount, currency);
   const inGroup = new Map<string, boolean>();
   const member = (account: string) => {
-    if (!inGroup.has(account))
-      inGroup.set(
-        account,
-        !/^(Expenses|Income|Equity):/.test(account) &&
-          (groupNames[metadata[account]?.kind as keyof typeof groupNames] || "Other accounts") ===
-            group,
-      );
-    return inGroup.get(account)!;
+    let result = inGroup.get(account);
+    if (result === undefined) {
+      result =
+        !account.startsWith("Expenses:") &&
+        !account.startsWith("Income:") &&
+        !account.startsWith("Equity:") &&
+        (groupNames[metadata[account]?.kind as keyof typeof groupNames] || "Other accounts") ===
+          group;
+      inGroup.set(account, result);
+    }
+    return result;
   };
-  const ordered = entries
-    .filter((entry) => entry.date <= asOf)
-    .sort((a, b) => a.date.localeCompare(b.date) || a.sequence - b.sequence);
+  let isSorted = true;
+  let prevDate = "";
+  let prevSeq = -Infinity;
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    if (entry.date < prevDate || (entry.date === prevDate && entry.sequence < prevSeq)) {
+      isSorted = false;
+      break;
+    }
+    prevDate = entry.date;
+    prevSeq = entry.sequence;
+  }
+  let ordered: readonly T[];
+  if (isSorted) {
+    ordered = entries;
+  } else {
+    const filtered: T[] = [];
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i];
+      if (entry.date <= asOf) filtered.push(entry);
+    }
+    filtered.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.sequence - b.sequence));
+    ordered = filtered;
+  }
   type Running = {
     key: string;
     account: string;
     currency: string;
+    sign: number;
+    factor: number;
     opening: number;
     balance: number;
     inflow: number;
@@ -112,53 +150,102 @@ export function groupView<T extends Entry>({
     lastUsed: string | null;
     lastSettled: string | null;
   };
-  const rows = new Map<string, Running>();
+  const rowsByAccount = new Map<string, Running>();
+  let extraRowsByKey: Map<string, Running> | null = null;
+  const allRows: Running[] = [];
+  const createRow = (acct: string, currency: string) => {
+    const row: Running = {
+      key: `${acct}\0${currency}`,
+      account: acct,
+      currency,
+      sign: groupSign(group, acct),
+      factor: pointsGroup ? 1 : getScale(currency),
+      opening: 0,
+      balance: 0,
+      inflow: 0,
+      outflow: 0,
+      lastUsed: null,
+      lastSettled: null,
+    };
+    allRows.push(row);
+    if (!rowsByAccount.has(acct)) {
+      rowsByAccount.set(acct, row);
+    } else {
+      if (extraRowsByKey === null) extraRowsByKey = new Map();
+      extraRowsByKey.set(row.key, row);
+    }
+    return row;
+  };
+  const getOrCreateRow = (acct: string, currency: string) => {
+    let row = rowsByAccount.get(acct);
+    if (row === undefined) return createRow(acct, currency);
+    if (row.currency === currency) return row;
+    const key = `${acct}\0${currency}`;
+    let multi = extraRowsByKey?.get(key);
+    if (multi === undefined) multi = createRow(acct, currency);
+    return multi;
+  };
   if (pointsGroup)
     for (const [account, meta] of Object.entries(metadata)) {
       if (meta.kind !== "points" || !meta.currency) continue;
-      const key = [account, meta.currency].join("\0");
-      rows.set(key, {
-        key,
-        account,
-        currency: meta.currency,
+      createRow(account, meta.currency);
+    }
+  type TotalAcc = {
+    opening: number;
+    balance: number;
+    increase: number;
+    decrease: number;
+    points: { date: string; total: number }[];
+  };
+  const totals = new Map<string, TotalAcc>();
+  const updateTotal = (currency: string, change: number, period: boolean, date: string) => {
+    let total = totals.get(currency);
+    if (total === undefined) {
+      total = {
         opening: 0,
         balance: 0,
-        inflow: 0,
-        outflow: 0,
-        lastUsed: null,
-        lastSettled: null,
-      });
-    }
-  const totals = new Map<
-    string,
-    {
-      opening: number;
-      balance: number;
-      increase: number;
-      decrease: number;
-      points: { date: string; total: number }[];
-    }
-  >();
-  const activity: GroupActivity<T>[] = [];
-  for (const entry of ordered) {
-    const inside = entry.postings.filter((posting) => member(posting.account));
-    if (!inside.length) continue;
-    const period = entry.date >= start;
-    const changes: Record<string, number> = {};
-    for (const posting of inside) {
-      const key = `${posting.account}\0${posting.currency}`;
-      const row = rows.get(key) || {
-        key,
-        account: posting.account,
-        currency: posting.currency,
-        opening: 0,
-        balance: 0,
-        inflow: 0,
-        outflow: 0,
-        lastUsed: null,
-        lastSettled: null,
+        increase: 0,
+        decrease: 0,
+        points: [],
       };
-      const amount = pointsGroup ? posting.amount : toMinor(posting.amount, posting.currency);
+      totals.set(currency, total);
+    }
+    total.balance += change;
+    if (!period) total.opening = total.balance;
+    else if (change > 0) total.increase += change;
+    else total.decrease -= change;
+    if (period) {
+      const pts = total.points;
+      const last = pts.length ? pts[pts.length - 1] : undefined;
+      if (last?.date === date) last.total = total.balance;
+      else pts.push({ date, total: total.balance });
+    }
+  };
+  const activity: GroupActivity<T>[] = [];
+  for (let i = 0; i < ordered.length; i++) {
+    const entry = ordered[i];
+    if (entry.date > asOf) {
+      if (isSorted) break;
+      continue;
+    }
+    const postings = entry.postings;
+    let firstMatch = -1;
+    let matchCount = 0;
+    for (let j = 0; j < postings.length; j++) {
+      if (member(postings[j].account)) {
+        if (firstMatch < 0) firstMatch = j;
+        matchCount++;
+      }
+    }
+    if (matchCount === 0) continue;
+    const period = entry.date >= start;
+    // Fast path: single posting in the group (most common case).
+    if (matchCount === 1) {
+      const posting = postings[firstMatch];
+      const acct = posting.account;
+      const currency = posting.currency;
+      const row = getOrCreateRow(acct, currency);
+      const amount = pointsGroup ? posting.amount : Math.round(posting.amount * row.factor);
       const before = row.balance;
       row.balance += amount;
       if (!period) row.opening = row.balance;
@@ -166,44 +253,61 @@ export function groupView<T extends Entry>({
       else row.outflow -= amount;
       if (amount < 0) row.lastUsed = entry.date;
       if (moving(amount) && before !== 0 && row.balance === 0) row.lastSettled = entry.date;
-      rows.set(key, row);
-      changes[posting.currency] =
-        (changes[posting.currency] || 0) + groupSign(group, posting.account) * amount;
-    }
-    for (const [currency, change] of pointsGroup ? [] : Object.entries(changes)) {
-      const total = totals.get(currency) || {
-        opening: 0,
-        balance: 0,
-        increase: 0,
-        decrease: 0,
-        points: [],
-      };
-      total.balance += change;
-      if (!period) total.opening = total.balance;
-      else if (change > 0) total.increase += change;
-      else total.decrease -= change;
-      if (period) {
-        const last = total.points.at(-1);
-        if (last?.date === entry.date) last.total = total.balance;
-        else total.points.push({ date: entry.date, total: total.balance });
+      const change = row.sign * amount;
+      if (!pointsGroup) updateTotal(currency, change, period, entry.date);
+      if (period && moving(posting.amount)) {
+        activity.push({
+          entry,
+          date: entry.date,
+          changes: { [currency]: pointsGroup ? change : change / row.factor || 0 },
+          accounts: [acct],
+          internal: false,
+        });
       }
-      totals.set(currency, total);
+      continue;
     }
-    if (!period || !inside.some((posting) => moving(posting.amount))) continue;
-    const internal =
-      inside.length === entry.postings.length &&
-      Object.values(changes).every((value) => value === 0) &&
-      new Set(inside.map((posting) => posting.account)).size > 1;
+    const changes: Record<string, number> = {};
+    let hasMoving = false;
+    const accountsList: string[] = [];
+    for (let j = firstMatch; j < postings.length; j++) {
+      const posting = postings[j];
+      const acct = posting.account;
+      if (j !== firstMatch && !member(acct)) continue;
+      const currency = posting.currency;
+      const row = getOrCreateRow(acct, currency);
+      const amount = pointsGroup ? posting.amount : Math.round(posting.amount * row.factor);
+      if (moving(posting.amount)) hasMoving = true;
+      if (accountsList.length === 0 || !accountsList.includes(acct)) {
+        accountsList.push(acct);
+      }
+      const before = row.balance;
+      row.balance += amount;
+      if (!period) row.opening = row.balance;
+      else if (amount > 0) row.inflow += amount;
+      else row.outflow -= amount;
+      if (amount < 0) row.lastUsed = entry.date;
+      if (moving(amount) && before !== 0 && row.balance === 0) row.lastSettled = entry.date;
+      changes[currency] = (changes[currency] || 0) + row.sign * amount;
+    }
+    if (!pointsGroup) {
+      for (const currency in changes) {
+        updateTotal(currency, changes[currency], period, entry.date);
+      }
+    }
+    if (!period || !hasMoving) continue;
+    let allZero = true;
+    const shownChanges: Record<string, number> = {};
+    for (const currency in changes) {
+      const value = changes[currency];
+      if (value !== 0) allZero = false;
+      shownChanges[currency] = shownAmount(value, currency);
+    }
+    const internal = matchCount === postings.length && allZero && accountsList.length > 1;
     activity.push({
       entry,
       date: entry.date,
-      changes: Object.fromEntries(
-        Object.entries(changes).map(([currency, value]) => [
-          currency,
-          shownAmount(value, currency),
-        ]),
-      ),
-      accounts: [...new Set(inside.map((posting) => posting.account))],
+      changes: shownChanges,
+      accounts: accountsList,
       internal,
     });
   }
@@ -211,17 +315,25 @@ export function groupView<T extends Entry>({
     facts: readonly F[],
     row: Running,
     date: (fact: F) => string,
-  ) =>
-    facts
-      .filter(
-        (fact) =>
-          fact.account === row.account && fact.currency === row.currency && date(fact) <= asOf,
-      )
-      .reduce<F | null>((last, fact) => (!last || date(fact) >= date(last) ? fact : last), null);
-  const accounts: GroupRow[] = [...rows.values()]
+  ) => {
+    let last: F | null = null;
+    let lastDate = "";
+    for (let i = 0; i < facts.length; i++) {
+      const fact = facts[i];
+      if (fact.account !== row.account || fact.currency !== row.currency) continue;
+      const factDate = date(fact);
+      if (factDate > asOf) continue;
+      if (!last || factDate >= lastDate) {
+        last = fact;
+        lastDate = factDate;
+      }
+    }
+    return last;
+  };
+  const accounts: GroupRow[] = allRows
     .sort((a, b) => a.account.localeCompare(b.account) || a.currency.localeCompare(b.currency))
     .map((row) => {
-      const sign = groupSign(group, row.account);
+      const sign = row.sign;
       const confirmed = latest(confirmedBalances, row, (fact) => fact.date);
       const statement = latest(cardStatements, row, (fact) => fact.end);
       return {
@@ -235,13 +347,16 @@ export function groupView<T extends Entry>({
         lastConfirmed: confirmed
           ? {
               date: confirmed.date,
-              amount: fromMinor(sign * toMinor(confirmed.amount, row.currency), row.currency),
+              amount: fromMinorFast(
+                sign * toMinorFast(confirmed.amount, row.currency),
+                row.currency,
+              ),
             }
           : null,
         lastStatement: statement
           ? {
               end: statement.end,
-              totalDue: fromMinor(toMinor(statement.totalDue, row.currency), row.currency),
+              totalDue: fromMinorFast(toMinorFast(statement.totalDue, row.currency), row.currency),
             }
           : null,
         lastUsed: row.lastUsed,
@@ -250,18 +365,18 @@ export function groupView<T extends Entry>({
     });
   const groupTotals: GroupTotal[] = [...totals.entries()].map(([currency, total]) => ({
     currency,
-    opening: fromMinor(total.opening, currency),
-    closing: fromMinor(total.balance, currency),
-    increase: fromMinor(total.increase, currency),
-    decrease: fromMinor(total.decrease, currency),
+    opening: fromMinorFast(total.opening, currency),
+    closing: fromMinorFast(total.balance, currency),
+    increase: fromMinorFast(total.increase, currency),
+    decrease: fromMinorFast(total.decrease, currency),
     // A step chart: the opening total at the start, each day's closing total, then the as-of date.
     points: [
-      { date: start, total: fromMinor(total.opening, currency) },
+      { date: start, total: fromMinorFast(total.opening, currency) },
       ...total.points.map((point) => ({
         date: point.date,
-        total: fromMinor(point.total, currency),
+        total: fromMinorFast(point.total, currency),
       })),
-      { date: asOf, total: fromMinor(total.balance, currency) },
+      { date: asOf, total: fromMinorFast(total.balance, currency) },
     ],
   }));
   return { group, totals: groupTotals, accounts, activity: activity.reverse() };

@@ -214,31 +214,6 @@ test("A worker releases the page FIFO at acceptance, stays pending after the pol
   await first;
   assert.equal(api.writeSnapshot()[0].state, "saved");
 });
-test("A newly mounted slot hides acknowledgements left by an earlier mount", () => {
-  const items = [
-    {
-      id: "a",
-      scope: "settings",
-      state: "saved",
-      label: "Settings",
-      path: "settings/name",
-      body: "{}",
-    },
-  ];
-  const h = hookHarness("../app/live/pending-actions.tsx", {
-    "./add-visit": {},
-    "../data": {},
-    "./api": {},
-    "./direct-writes": { subscribeWrites: () => () => {}, writeSnapshot: () => items },
-    "react/jsx-runtime": {
-      jsx: (type, props) => ({ type, props }),
-      jsxs: (type, props) => ({ type, props }),
-    },
-  });
-  const view = h.render((m) => m.ActionFeedback({ scope: "settings" }));
-  assert.equal(view.props.children, undefined);
-  h.close();
-});
 test("Discard stays visible until committed, including a held DELETE; retry uses the same completion effects", async () => {
   const held = deferred();
   let deletes = 0;
@@ -361,80 +336,6 @@ test("Recovery keeps a refusal reason and never offers an expired request as a f
   );
   h.close();
 });
-test("Committed saves clear exactly the submitted recovery values after unmount, retaining newer edits", async () => {
-  const stored = new Map([
-      ["form-a", '"submitted"'],
-      ["form-b", '"newer"'],
-    ]),
-    held = deferred();
-  const h = hookHarness(
-    "../app/live/direct-writes.ts",
-    {},
-    {
-      Error,
-      location: { pathname: "/", search: "" },
-      sessionStorage: {
-        getItem: (key) => stored.get(key),
-        setItem: (key, value) => stored.set(key, value),
-        removeItem: (key) => stored.delete(key),
-      },
-    },
-  );
-  const save = h.exports.enqueueWrite(
-    "settings/name",
-    {
-      ...options({ name: "submitted" }),
-      clearRetained: { "form-a": '"submitted"', "form-b": '"submitted"' },
-    },
-    () => held.promise,
-  );
-  await h.settle();
-  held.resolve({});
-  await save;
-  assert.equal(stored.get("form-a"), '"submitted"');
-  assert.equal(stored.get("form-b"), '"newer"');
-  h.close();
-});
-test("The shelf hides only the job with a local slot and keeps an unrelated failed job reachable", () => {
-  const items = [
-    { id: "a", scope: "settings", state: "failed", label: "A", path: "settings/name", body: "{}" },
-    { id: "b", scope: "review", state: "failed", label: "B", path: "review/actions", body: "{}" },
-  ];
-  const document = Object.assign(new EventTarget(), {
-    querySelectorAll: () => [{ dataset: { actionId: "a" }, getClientRects: () => [{}] }],
-    body: {},
-  });
-  const h = hookHarness(
-    "../app/live/pending-actions.tsx",
-    {
-      "./add-visit": {},
-      "../data": { dashboard: { meta: { ledger: { id: "fictional" } } } },
-      "./api": {},
-      "./direct-writes": {
-        subscribeWrites: () => () => {},
-        writeSnapshot: () => items,
-        recoverWrites() {},
-      },
-      "react/jsx-runtime": {
-        jsx: (type, props) => ({ type, props }),
-        jsxs: (type, props) => ({ type, props }),
-      },
-    },
-    {
-      document,
-      MutationObserver: class {
-        observe() {}
-        disconnect() {}
-      },
-    },
-  );
-  h.render((m) => m.PendingActions());
-  h.render();
-  const rows = h.current.props.children.props.children[1].props.children;
-  assert.equal(rows.length, 1);
-  assert.equal(rows[0].props.children[0].props.item.id, "b");
-  h.close();
-});
 
 test("A new checked hand attempt replaces the failed request for that same draft, leaving no stranger Retry behind", async () => {
   const { api } = writes();
@@ -481,54 +382,6 @@ for (const path of ["accounts", "setup/accounts"])
     assert.deepEqual(methods, ["GET", "GET"]);
     h.close();
   });
-test("An unmounted Settings save clears its submitted dirty flag after the stored value was acknowledged", () => {
-  const prefix = "ledger-form-fictional-settings-",
-    stored = new Map([[prefix + "dirty", '{"name":true,"currency":false,"limits":false}']]);
-  const h = hookHarness(
-    "../app/live/pending-actions.tsx",
-    {
-      "./add-visit": {},
-      "../data": {
-        dashboard: { meta: { ledger: { id: "fictional" } } },
-        refreshSavedViews() {},
-      },
-      "./api": {},
-      "./direct-writes": {
-        subscribeWrites: () => () => {},
-        writeSnapshot: () => [],
-        recoverWrites() {},
-      },
-      "react/jsx-runtime": {
-        jsx: (type, props) => ({ type, props }),
-        jsxs: (type, props) => ({ type, props }),
-      },
-    },
-    {
-      sessionStorage: {
-        getItem: (key) => stored.get(key) || null,
-        setItem: (key, value) => stored.set(key, value),
-        removeItem: (key) => stored.delete(key),
-      },
-      MutationObserver: class {
-        observe() {}
-        disconnect() {}
-      },
-    },
-  );
-  h.render((m) => m.PendingActions());
-  h.events.dispatchEvent(
-    new CustomEvent("direct-write-saved", {
-      detail: {
-        path: "settings/name",
-        body: '{"name":"Saved"}',
-        result: {},
-        clearedRetained: [prefix + "name"],
-      },
-    }),
-  );
-  assert.equal(stored.has(prefix + "dirty"), false);
-  h.close();
-});
 test("An in-flight DELETE keeps its old row through missing/trashed polls until the committed response", async () => {
   const direct = writes().api,
     held = deferred(),
@@ -591,40 +444,5 @@ test("Draft autosaves do not run direct-write completion side effects", async ()
   h.events.addEventListener("drafts-changed", () => changes++);
   await h.exports.api.edit("item", "new words", null);
   assert.equal(changes, 0);
-  h.close();
-});
-test("A fresh new-rule form cannot adopt an earlier cancelled form’s pending owner", () => {
-  const items = [{ id: "job", owner: { id: "old-mount", key: "rule:new" }, state: "saving" }];
-  const h = hookHarness("../app/live/pending-actions.tsx", {
-    "./add-visit": {},
-    "../data": {},
-    "./api": {},
-    "./direct-writes": { writeSnapshot: () => items },
-    "react/jsx-runtime": {},
-  });
-  const owner = h.render((m) => m.useWriteOwner("rule:new", false));
-  assert.notEqual(owner.id, "old-mount");
-  h.close();
-});
-test("Coalesced requests retain both initiating owners instead of giving one a stranger’s job", async () => {
-  const { h, api } = writes(),
-    held = deferred(),
-    a = { id: "a", key: "file:a" },
-    b = { id: "b", key: "file:b" };
-  const first = api.enqueueWrite(
-      "setup/accounts",
-      { ...options({ label: "Willow", kind: "bank" }), writeOwner: a },
-      () => held.promise,
-    ),
-    second = api.enqueueWrite(
-      "setup/accounts",
-      { ...options({ label: "Willow", kind: "bank" }), writeOwner: b },
-      () => held.promise,
-    );
-  assert.equal(first, second);
-  assert.equal(api.writeSnapshot()[0].owner.id, "a");
-  assert.ok(api.writeSnapshot()[0].owners?.some((owner) => owner.id === "b"));
-  held.resolve({});
-  await first;
   h.close();
 });

@@ -1,5 +1,6 @@
 import { hasExtension } from "../scripts/ledger-modules.mjs";
 import { setCurrentAccounts } from "../scripts/account-metadata.mjs";
+import { unpackDashboard } from "../scripts/dashboard-wire.mjs";
 import { setMoneySettings } from "./formatting";
 import { setDateLocale } from "./date-time";
 import { waitForDataProgress } from "./live/api";
@@ -7,9 +8,22 @@ import { waitForDataProgress } from "./live/api";
 import type { DashboardData, ReviewData, FuelData } from "./data-types";
 export type { DashboardData, ReviewData, FuelData, Provenance } from "./data-types";
 
+const emptyReview = (): ReviewData => ({
+  meta: {
+    ledger: "",
+    pendingTransactionCount: 0,
+    pendingNetAmount: {},
+    pendingAbsoluteAmount: {},
+    byKind: {},
+    bySource: {},
+  },
+  transactions: [],
+});
+const emptyFuel = (): FuelData => ({ meta: {}, entries: [] });
+
 export let dashboard: DashboardData;
-export let review: ReviewData;
-export let fuel: FuelData;
+export let review: ReviewData = emptyReview();
+export let fuel: FuelData = emptyFuel();
 const listeners = new Set<() => void>();
 export const subscribeData = (listener: () => void) => {
   listeners.add(listener);
@@ -216,8 +230,84 @@ if (typeof window !== "undefined") {
   });
 }
 
-export function setData(next: { dashboard: DashboardData; review: ReviewData; fuel: FuelData }) {
-  ({ dashboard, review, fuel } = next);
+let snapshotId = 0;
+let fuelLoadedSnapshot: number | null = null;
+let fuelLoadedGeneration: string | null | undefined;
+let fuelInFlight: {
+  snapshot: number;
+  generation: string | null | undefined;
+  promise: Promise<FuelData>;
+} | null = null;
+
+export const isFuelLogLoaded = () =>
+  !hasExtension(dashboard?.meta?.ledger, "fuel") ||
+  (fuelLoadedSnapshot === snapshotId && fuelLoadedGeneration === publishedGeneration);
+
+export async function loadFuelLog(signal?: AbortSignal): Promise<FuelData> {
+  if (!hasExtension(dashboard?.meta?.ledger, "fuel")) {
+    fuel = emptyFuel();
+    fuelLoadedSnapshot = snapshotId;
+    fuelLoadedGeneration = publishedGeneration;
+    return fuel;
+  }
+  if (fuelLoadedSnapshot === snapshotId && fuelLoadedGeneration === publishedGeneration) {
+    return fuel;
+  }
+  signal?.throwIfAborted();
+  const targetSnapshot = snapshotId;
+  const generation = publishedGeneration;
+  let shared = fuelInFlight;
+  if (!shared || shared.snapshot !== targetSnapshot || shared.generation !== generation) {
+    const promise = (async () => {
+      const [loaded] = await Promise.all([
+        fetchGzipJson<FuelData>("fuel-log", generation),
+        import("./styles/fuel.css"),
+      ]);
+      if (targetSnapshot !== snapshotId || generation !== publishedGeneration) {
+        return hasExtension(dashboard?.meta?.ledger, "fuel") && !leaving
+          ? loadFuelLog()
+          : emptyFuel();
+      }
+      fuel = loaded;
+      fuelLoadedSnapshot = targetSnapshot;
+      fuelLoadedGeneration = generation;
+      notifyStatus();
+      return loaded;
+    })().finally(() => {
+      if (fuelInFlight?.promise === promise) fuelInFlight = null;
+    });
+    shared = { snapshot: targetSnapshot, generation, promise };
+    fuelInFlight = shared;
+  }
+  if (!signal) return shared.promise;
+  return new Promise<FuelData>((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    if (signal.aborted) return abort();
+    signal.addEventListener("abort", abort, { once: true });
+    shared.promise.then(
+      (value) => {
+        signal.removeEventListener("abort", abort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", abort);
+        reject(error);
+      },
+    );
+  });
+}
+
+export function setData(next: { dashboard: DashboardData; review?: ReviewData; fuel?: FuelData }) {
+  dashboard = unpackDashboard(next.dashboard);
+  review = next.review ?? emptyReview();
+  fuel = next.fuel ?? emptyFuel();
+  snapshotId++;
+  fuelLoadedSnapshot =
+    next.fuel && (next.fuel.entries?.length || Object.keys(next.fuel.meta || {}).length)
+      ? snapshotId
+      : null;
+  fuelLoadedGeneration = fuelLoadedSnapshot === snapshotId ? publishedGeneration : undefined;
+  fuelInFlight = null;
   setCurrentAccounts(dashboard.meta?.accounts);
   setDateLocale(dashboard.meta?.ledger?.locale);
   setMoneySettings(dashboard.meta?.ledger, dashboard.meta?.currencyMinorUnits);
@@ -234,9 +324,12 @@ export async function fetchGzipJson<T>(
     return withDataDeadline((readSignal) => fetchGzipJson<T>(name, generation, readSignal));
   const visit = departure;
   fence(visit, signal);
+  const headers = name === "dashboard" ? { "X-Dashboard-Wire": "2" } : undefined;
   const response = await fetch(
     `${import.meta.env.BASE_URL}${generation ? `api/data/${generation}/` : "data/"}${name}.json.gz`,
-    generation ? { keepalive: true, signal } : { cache: "no-store", keepalive: true, signal },
+    generation
+      ? { keepalive: true, signal, ...(headers ? { headers } : {}) }
+      : { cache: "no-store", keepalive: true, signal, ...(headers ? { headers } : {}) },
   );
   fence(visit, signal);
   if (!response.ok) throw new Error(`${name}: HTTP ${response.status}`);
@@ -325,17 +418,10 @@ async function readData(signal: AbortSignal, known?: DataStatus) {
         observeDataStatus(status, false);
         return;
       }
-      const [loadedDashboard, review] = await Promise.all([
-        fetchGzipJson<DashboardData>("dashboard", generation, signal),
-        fetchGzipJson<ReviewData>("pending-transactions", generation, signal),
-      ]);
+      // oxlint-disable-next-line no-await-in-loop -- Initial loading waits for a complete generation.
+      const rawDashboard = await fetchGzipJson<DashboardData>("dashboard", generation, signal);
       fence(visit, signal);
-      const fuel = hasExtension(loadedDashboard.meta.ledger, "fuel")
-        ? await fetchGzipJson<FuelData>("fuel-log", generation, signal)
-        : { meta: {}, entries: [] };
-      fence(visit, signal);
-      if (hasExtension(loadedDashboard.meta.ledger, "fuel")) await import("./styles/fuel.css");
-      fence(visit, signal);
+      const loadedDashboard = unpackDashboard(rawDashboard);
       if (revision !== saveRevision) return;
       if (
         status &&
@@ -351,7 +437,7 @@ async function readData(signal: AbortSignal, known?: DataStatus) {
       publishedSaveRevision = revision;
       savedViewsNote = "";
       if (backendStatus) dataStatus = { ...backendStatus };
-      setData({ dashboard: loadedDashboard, review, fuel });
+      setData({ dashboard: loadedDashboard });
       return;
     } catch (error) {
       if (signal.aborted || (!leaving && visit === departure)) throw error;

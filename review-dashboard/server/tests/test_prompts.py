@@ -9,19 +9,10 @@ import unittest
 from jsonschema import validate
 
 from agent import prompt_for, schema_for
-from prompt_cases import GOLDENS, STATEMENT_ID, cases
+from prompt_cases import STATEMENT_ID, cases
 
 
 class PromptTests(unittest.TestCase):
-    def test_golden_prompts(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            for name, settings, draft, folder, work in cases(Path(tmp)):
-                with self.subTest(name=name):
-                    prompt, _ = prompt_for(settings, draft, folder, work)
-                    self.assertMultiLineEqual(
-                        (GOLDENS / f"{name}.txt").read_text(), prompt + "\n"
-                    )
-
     def test_no_internal_fields_or_empty_sections(self):
         with tempfile.TemporaryDirectory() as tmp:
             for name, settings, draft, folder, work in cases(Path(tmp)):

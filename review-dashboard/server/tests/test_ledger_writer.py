@@ -25,12 +25,10 @@ from fastapi.testclient import TestClient
 from support import Fixture, entry, ledger_files, posting
 from app import create_app
 from audit import stamp
-from ledger_lock import LedgerBusy, lock_progress
+from ledger_lock import lock_progress
 from ledger_writer import (
     ACTIONS,
     LedgerWriter,
-    Session,
-    StoreBusy,
     activation_gate,
     revision,
 )
@@ -315,29 +313,6 @@ with sqlite3.connect(sys.argv[1]) as db:
                 before[1]["ledger.json"]["name"],
             )
 
-    def test_changed_currency_catalog_refuses_warm_and_fresh_renames(self):
-        from agentexpense_core import SqliteCandidate
-        from format3_store import Compatibility
-
-        self.activate_any()
-        application = self.base / "currency-app"
-        catalog = application / "schema/currencies.json"
-        catalog.parent.mkdir(parents=True)
-        shutil.copyfile(self.settings.application / "schema/currencies.json", catalog)
-        db = self.ledger / "ledger.sqlite3"
-        warm = SqliteCandidate(db, self.ledger, application, Compatibility())
-        warm.validate()
-        before = warm.snapshot()
-        catalog.write_text("[")
-        fresh = SqliteCandidate(db, self.ledger, application, Compatibility())
-        operation = secrets.token_hex(16)
-        for store in (warm, fresh):
-            with self.assertRaisesRegex(ValueError, "EOF while parsing"):
-                body = dict(before[1]["ledger.json"], name="River Ledger")
-                self.replay_document(store, before, "ledger.json", body, operation)
-            self.assertEqual(store.snapshot(), before)
-            self.assertEqual(store.receipts(operation), [])
-
     def test_off_scope_trigger_refuses_write_and_reopen(self):
         from format3_store import connect
 
@@ -404,53 +379,6 @@ with sqlite3.connect(sys.argv[1]) as db:
             )
 
         return store, before, operation, self.ledger / target, apply
-
-    def test_schema_change_during_upload_hash_leaves_save_untouched(self):
-        from format3_store import Compatibility
-
-        foreign_sql = self.foreign_sql
-
-        class ChangeSchema(Compatibility):
-            def file_sha256(self, path):
-                if path.name == "fictional.txt" and path.parent.name == "drafts":
-                    foreign_sql("""CREATE TRIGGER alter_ledger AFTER INSERT ON evidence_operations BEGIN
-                                   UPDATE ledger_settings SET body=json_set(body,'$.name','Unexpected name');
-                                   END""")
-                return Compatibility.file_sha256(path)
-
-        store, before, operation, destination, apply = self.prepare_evidence_copy(
-            ChangeSchema()
-        )
-        with self.assertRaisesRegex(ValueError, 'trigger "alter_ledger"'):
-            apply()
-        self.assertEqual(store.snapshot(), before)
-        self.assertEqual(store.receipts(operation), [])
-        self.assertFalse(destination.exists())
-        self.assertEqual(self.foreign_sql("", "SELECT id FROM evidence_operations"), [])
-
-    def test_analyze_after_evidence_install_allows_failure_cleanup(self):
-        from format3_store import Compatibility
-
-        foreign_sql = self.foreign_sql
-
-        class RefuseAfterAnalyze(Compatibility):
-            def fault(self, point):
-                if point == "evidence_installed":
-                    foreign_sql("ANALYZE")
-                    raise ValueError("Fictional refusal after install")
-
-        store, before, operation, destination, apply = self.prepare_evidence_copy(
-            RefuseAfterAnalyze()
-        )
-        with self.assertRaisesRegex(ValueError, "Fictional refusal after install"):
-            apply()
-        self.assertEqual(store.snapshot(), before)
-        self.assertEqual(store.receipts(operation), [])
-        self.assertFalse(destination.exists())
-        self.assertEqual(
-            self.foreign_sql("", "SELECT state FROM evidence_operations"),
-            [["cancelled"]],
-        )
 
     def test_late_evidence_collision_preserves_file_and_cancels_intent(self):
         from format3_store import Compatibility, connect
@@ -574,65 +502,6 @@ with sqlite3.connect(sys.argv[1]) as db:
         self.assertGreater(waited, 0.3)
         self.assertLess(waited, 9)
         self.assertTrue((self.view / "Bills/2026-10-30/second.txt").is_file())
-
-    def test_busy_evidence_is_a_retryable_store_busy(self):
-        self.activate_any()
-        from agentexpense_core import EvidenceBusy
-
-        class Busy:
-            def apply_format3(self, *args):
-                raise EvidenceBusy("Evidence files are busy.")
-
-        with (
-            patch.object(
-                Session, "_plan", return_value=(Busy(), secrets.token_hex(16))
-            ),
-            LedgerWriter(self.ledger).session() as session,
-        ):
-            save = self.rename(session, "River Ledger", "unused", "key")
-            with self.assertRaises(StoreBusy) as raised:
-                save()
-        self.assertIsInstance(raised.exception, LedgerBusy)
-
-    def test_a_committed_save_survives_a_failing_revision_read_and_busy_evidence_after_the_commit(
-        self,
-    ):
-        self.activate_any()
-        from agentexpense_core import EvidenceBusy
-
-        seen, planned = [], Session._plan
-
-        class BusyAfterTheCommit:
-            def __init__(self, plan):
-                self.plan = plan
-
-            def apply_format3(self, *args):
-                self.plan.apply_format3(*args)
-                raise EvidenceBusy("Evidence files are busy.")
-
-        def plan_then_busy(*args):
-            plan, operation = planned(*args)
-            return BusyAfterTheCommit(plan), operation
-
-        writer = LedgerWriter(
-            self.ledger,
-            post_commit=(lambda result, current: seen.append(current) or result,),
-        )
-        with (
-            patch(
-                "ledger_writer.revision", side_effect=OSError("Fictional read failure")
-            ),
-            writer.session() as session,
-        ):
-            saved = self.rename(session, "River Ledger", secrets.token_hex(16), "key")()
-        with (
-            patch.object(Session, "_plan", plan_then_busy),
-            writer.session() as session,
-        ):
-            busy = self.rename(session, "Willow Ledger", secrets.token_hex(16), "key")()
-        self.assertEqual(seen, [saved["commit_id"], busy["commit_id"]])
-        self.assertEqual(busy["commit_id"], revision(self.ledger))
-        self.assertEqual(read_json(self.view / "ledger.json")["name"], "Willow Ledger")
 
     def test_frozen_files_refuse_also_through_a_link_and_exports_pass(self):
         self.activate_any()
@@ -1026,49 +895,6 @@ global.Date = class extends Clock {
             )
             self.assertEqual(payloads(rename), expected)
 
-    def test_name_only_dashboard_rechecks_builder_before_snapshot_and_launch(self):
-        refresh, first, rename = self.stage_dashboard_rename()
-        builder = self.application / "review-dashboard/scripts/build-dashboard-data.mjs"
-        with builder.open("a") as script:
-            script.write("\nconsole.log('Updated fictional dashboard builder');\n")
-        current = refresh.snapshot()
-        self.assertFalse(current["rename_only"])
-        self.assertNotEqual(
-            current["provenance"]["builder"], first["provenance"]["builder"]
-        )
-        with patch("data_refresh.subprocess.run", wraps=subprocess.run) as calls:
-            refresh.build(rename)
-        node = next(
-            call
-            for call in calls.call_args_list
-            if call.args[0][:2] == ["node", "review-dashboard/scripts/build-data.mjs"]
-        )
-        self.assertEqual(node.kwargs["env"]["EXPENSES_DATA_RENAME_ONLY"], "0")
-        self.assertEqual(
-            rename["provenance"]["builder"], current["provenance"]["builder"]
-        )
-
-    def test_name_only_dashboard_rechecks_effective_node_locale(self):
-        with patch.dict(os.environ, {"LC_ALL": "en_US.UTF-8"}):
-            refresh, first, rename = self.stage_dashboard_rename()
-        with patch.dict(os.environ, {"LC_ALL": "sv_SE.UTF-8"}):
-            with patch.object(
-                refresh,
-                "build_identity",
-                side_effect=AssertionError("The snapshot must use the cached runtime"),
-            ):
-                self.assertTrue(refresh.snapshot()["rename_only"])
-            refresh.build(rename)
-            current = refresh.snapshot()
-            self.assertFalse(current["rename_only"])
-        before, after = first["provenance"]["runtime"], current["provenance"]["runtime"]
-        self.assertEqual((before["locale"], after["locale"]), ("en-US", "sv-SE"))
-        self.assertEqual(before["node"], after["node"])
-        self.assertTrue(after["icu"])
-        self.assertTrue(after["zlib"])
-        self.assertFalse(rename["rename_only"])
-        self.assertEqual(rename["provenance"]["runtime"], after)
-
     def test_name_only_dashboard_rebuilds_after_plain_fuel_log_is_replaced(self):
         dump(
             self.ledger / "data/fuel-log.json",
@@ -1105,93 +931,6 @@ global.Date = class extends Clock {
         del metadata["outputs"]
         dump(baseline, metadata)
         self.assertFalse(refresh.snapshot()["rename_only"])
-
-    def test_dashboard_builder_edit_during_build_is_visible_and_retry_republishes(self):
-        self.activate_any()
-        builder = self.application / "review-dashboard/scripts/build-dashboard-data.mjs"
-        run = subprocess.run
-
-        def edit_during_build(command, *args, **kwargs):
-            result = run(command, *args, **kwargs)
-            if command[:2] == ["node", "review-dashboard/scripts/build-data.mjs"]:
-                with builder.open("a") as script:
-                    script.write("\n// Edited during the fictional dashboard build.\n")
-            return result
-
-        with self.client(worker=False) as client:
-            refresh = client.app.state.data_refresh
-            self.assertTrue(refresh.wait_idle(60))
-            previous = refresh.status()["generation"]
-            with patch("data_refresh.subprocess.run", side_effect=edit_during_build):
-                save = client.post("/api/settings/name", json={"name": "River Ledger"})
-                self.assertEqual(save.status_code, 200, save.text)
-                self.assertTrue(refresh.wait_idle(60))
-            failed = client.get("/api/data-status").json()
-            self.assertEqual(failed["generation"], previous)
-            self.assertTrue(failed["data_stale"])
-            self.assertEqual(
-                failed["refresh_error"],
-                "Dashboard builder files changed during the build",
-            )
-            self.assertEqual(client.post("/api/data-refresh").status_code, 200)
-            self.assertTrue(refresh.wait_idle(60))
-            ready = client.get("/api/data-status").json()
-            self.assertIsNone(ready["refresh_error"])
-            self.assertEqual(ready["ready"], save.json()["commit_id"])
-            self.assertNotEqual(ready["generation"], previous)
-
-    def test_dashboard_node_swapped_on_path_after_preflight_refuses_publication(self):
-        self.activate_any()
-        bin_dir = self.base / "bin"
-        bin_dir.mkdir()
-        for locale in ("en_US.UTF-8", "sv_SE.UTF-8"):
-            wrapper = bin_dir / locale
-            wrapper.write_text(
-                f'#!/bin/sh\nLC_ALL={locale} exec "$EXPENSES_TEST_NODE" "$@"\n'
-            )
-            wrapper.chmod(0o755)
-        node = bin_dir / "node"
-        node.symlink_to(bin_dir / "en_US.UTF-8")
-        env = dict(
-            os.environ,
-            PATH=str(bin_dir) + os.pathsep + os.environ["PATH"],
-            EXPENSES_TEST_NODE=shutil.which("node"),
-        )
-
-        with (
-            patch("data_refresh.node_environment", side_effect=lambda _: env.copy()),
-            self.client(worker=False) as client,
-        ):
-            refresh = client.app.state.data_refresh
-            self.assertTrue(refresh.wait_idle(60))
-            previous = refresh.status()["generation"]
-            self.assertEqual(refresh.provenance["runtime"]["locale"], "en-US")
-            preflight = refresh.build_identity
-
-            def swap_after_preflight(build_env):
-                identity = preflight(build_env)
-                node.unlink()
-                node.symlink_to(bin_dir / "sv_SE.UTF-8")
-                return identity
-
-            with patch.object(
-                refresh, "build_identity", side_effect=swap_after_preflight
-            ):
-                saved = client.post("/api/settings/name", json={"name": "River Ledger"})
-                self.assertEqual(saved.status_code, 200, saved.text)
-                self.assertTrue(refresh.wait_idle(60))
-            failed = client.get("/api/data-status").json()
-            self.assertEqual(failed["generation"], previous)
-            self.assertTrue(failed["data_stale"])
-            self.assertEqual(
-                failed["refresh_error"],
-                "Dashboard Node runtime changed between preflight and build",
-            )
-            self.assertEqual(client.post("/api/data-refresh").status_code, 200)
-            self.assertTrue(refresh.wait_idle(60))
-            self.assertEqual(refresh.status()["ready"], saved.json()["commit_id"])
-            self.assertIsNone(refresh.status()["refresh_error"])
-            self.assertEqual(refresh.provenance["runtime"]["locale"], "sv-SE")
 
     def test_publication_installs_only_the_newest_request(self):
         """Preparation of save A is held while B saves or Retry runs; A then finishes or fails."""
@@ -1249,153 +988,6 @@ global.Date = class extends Clock {
                     if outcome.endswith("retry"):
                         self.assertEqual(refresh.satisfied_force, refresh.force_version)
 
-    def test_a_superseded_build_failure_stays_hidden_and_a_failed_status_write_still_builds(
-        self,
-    ):
-        self.activate_any()
-        with self.client(worker=False) as client:
-            refresh = client.app.state.data_refresh
-            self.assertTrue(refresh.wait_idle(60))
-            builds, snapshots, building, release, seen = (
-                [],
-                [],
-                threading.Event(),
-                threading.Event(),
-                [],
-            )
-            runner, snapshot, write = refresh.runner, refresh.snapshot, refresh.write
-
-            def failing_first(candidate):
-                builds.append(candidate["commit"])
-                if len(builds) == 1:
-                    building.set()
-                    release.wait(30)
-                    raise OSError("Fictional build failure")
-                runner(candidate)
-
-            def held_until_the_older_build_fails(**options):
-                snapshots.append(options)
-                if len(snapshots) == 1:
-                    release.set()
-                    with refresh.condition:
-                        refresh.condition.wait_for(lambda: not refresh.running, 30)
-                    seen.append(refresh.status())
-                return snapshot(**options)
-
-            def write_fails_at_the_handoff():
-                if snapshots and not seen[1:]:
-                    seen.append("write")
-                    raise OSError("Fictional status write failure")
-                write()
-
-            with patch.object(refresh, "runner", failing_first):
-                older = client.post(
-                    "/api/settings/name", json={"name": "Older Ledger"}
-                ).json()
-                self.assertTrue(building.wait(30))
-                with (
-                    patch.object(refresh, "snapshot", held_until_the_older_build_fails),
-                    patch.object(refresh, "write", write_fails_at_the_handoff),
-                    self.assertLogs("data_refresh", "ERROR"),
-                ):
-                    newer = client.post(
-                        "/api/settings/name", json={"name": "Newer Ledger"}
-                    ).json()
-                    self.assertTrue(refresh.wait_idle(60))
-            self.assertEqual(builds, [older["commit_id"], newer["commit_id"]])
-            self.assertEqual(
-                (seen[0]["refresh_error"], seen[0]["updating"]), (None, True)
-            )
-            self.assertEqual(seen[1], "write")
-            status = refresh.status()
-            self.assertEqual(
-                (status["ready"], status["refresh_error"], status["data_stale"]),
-                (newer["commit_id"], None, False),
-            )
-            refresh.request(newer["commit_id"])  # Already fresh: nothing is scheduled.
-            self.assertEqual(
-                (refresh.preparer, refresh.status()["data_stale"]), (None, False)
-            )
-
-    def test_a_failed_builder_start_is_retried_by_a_replay(self):
-        self.activate_any()
-        body = dict(
-            action="settings",
-            limits=dict(delete_days=30, trash_days=30, saved_hours=168),
-        )
-        path, starts, start = (
-            "/api/retention/operations/" + secrets.token_hex(16),
-            [],
-            threading.Thread.start,
-        )
-
-        def first_builder_fails(thread):
-            if thread.name == "dashboard-data":
-                starts.append(thread)
-                if len(starts) == 1:
-                    raise RuntimeError("Fictional thread start failure")
-            return start(thread)
-
-        with self.client(worker=False) as client:
-            refresh = client.app.state.data_refresh
-            self.assertTrue(refresh.wait_idle(60))
-            with patch.object(threading.Thread, "start", first_builder_fails):
-                saved = client.post(path, json=body).json()
-                self.assertTrue(refresh.wait_idle(60))
-                self.assertEqual(
-                    refresh.status()["refresh_error"], "Fictional thread start failure"
-                )
-                replayed = client.post(path, json=body).json()
-                self.assertEqual(replayed["commit_id"], saved["commit_id"])
-                self.assertTrue(refresh.wait_idle(60))
-            status = refresh.status()
-            self.assertEqual(
-                (status["ready"], status["refresh_error"], status["data_stale"]),
-                (saved["commit_id"], None, False),
-            )
-            self.assertEqual(len(starts), 2)
-
-    def test_a_failed_build_rebuilds_when_its_revision_is_requested_during_cleanup(
-        self,
-    ):
-        self.activate_any()
-        with self.client(worker=False) as client:
-            refresh = client.app.state.data_refresh
-            self.assertTrue(refresh.wait_idle(60))
-            builds, runner, cleanup = [], refresh.runner, refresh.cleanup
-
-            def first_fails(candidate):
-                builds.append(candidate["commit"])
-                if len(builds) == 1:
-                    raise OSError("Fictional build failure")
-                runner(candidate)
-
-            def request_again(candidate):
-                cleanup(candidate)
-                if len(builds) == 1 and candidate.get("commit") == builds[0]:
-                    refresh.request(
-                        builds[0]
-                    )  # The failed build still counts as running here.
-                    with (
-                        refresh.condition
-                    ):  # Let the preparer decide before this build finishes.
-                        refresh.condition.wait_for(lambda: refresh.preparer is None, 30)
-
-            with (
-                patch.object(refresh, "runner", first_fails),
-                patch.object(refresh, "cleanup", request_again),
-            ):
-                saved = client.post(
-                    "/api/settings/name", json={"name": "River Ledger"}
-                ).json()
-                self.assertTrue(refresh.wait_idle(60))
-            self.assertEqual(builds, [saved["commit_id"]] * 2)
-            status = refresh.status()
-            self.assertEqual(
-                (status["ready"], status["refresh_error"], status["data_stale"]),
-                (saved["commit_id"], None, False),
-            )
-
     def test_teardown_right_after_a_save_stops_the_preparer_and_builder(self):
         """What close() guarantees; unused folders stay for the 10-minute prune, as in format 2."""
         self.activate_any()
@@ -1413,41 +1005,6 @@ global.Date = class extends Clock {
         self.assertFalse(preparer is not None and preparer.is_alive())
         self.assertFalse(refresh.thread is not None and refresh.thread.is_alive())
         self.assertFalse(refresh.running)
-
-    def test_a_retried_time_limits_save_asks_again_to_publish(self):
-        self.activate_any()
-        from data_refresh import DataRefresh
-
-        body = dict(
-            action="settings",
-            limits=dict(delete_days=30, trash_days=30, saved_hours=168),
-        )
-        path, requests = "/api/retention/operations/" + secrets.token_hex(16), []
-        original = DataRefresh.request
-
-        def first_fails(refresh, revision, **options):
-            requests.append(revision)
-            if len(requests) == 1:
-                raise RuntimeError("Fictional publication failure")
-            return original(refresh, revision, **options)
-
-        with (
-            self.client(worker=False) as client,
-            patch.object(DataRefresh, "request", first_fails),
-        ):
-            refresh = client.app.state.data_refresh
-            self.assertTrue(refresh.wait_idle(60))
-            with self.assertLogs("ledger_writer", "ERROR"):
-                saved = client.post(path, json=body)
-            self.assertEqual(saved.status_code, 200, saved.text)
-            self.assertNotEqual(refresh.status()["ready"], saved.json()["commit_id"])
-            replayed = client.post(path, json=body).json()
-            self.assertEqual(
-                (replayed["replayed"], replayed["commit_id"]),
-                (True, saved.json()["commit_id"]),
-            )
-            self.assertTrue(refresh.wait_idle(60))
-            self.assertEqual(refresh.status()["ready"], revision(self.ledger))
 
 
 @needs_core

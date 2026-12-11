@@ -66,15 +66,14 @@ export async function contactSheet(manifest) {
 /**
  * The looking-back views as a person first sees them, for grading: populated Explorer, Atlas and
  * Journal months with the inspector opened from a row and moved by keyboard, Explorer's no-match
- * search, Forecast's Overview and Rules on first open, the default Accounts page and, on the phone
- * case, 320 px captures of the five views. Each capture parks the pointer away from the control
- * it just used. Assertions cover the defects these states once showed (grade C round 1).
+ * search, and Forecast's Overview and Rules on first open. Each capture parks the pointer away
+ * from the control it just used. Assertions cover the defects these states once showed (grade C
+ * round 1).
  */
 export async function runViewCaptures({
   page,
   persona,
   width,
-  height,
   expect,
   go,
   snap,
@@ -348,31 +347,4 @@ export async function runViewCaptures({
   record(
     "Forecast overview: window select matches the figures, no 0-month wording, labels clear, table uncut; selected tab readable when hovered and pressed",
   );
-
-  await go("account-summary/");
-  await top();
-  await overflow("Accounts");
-  await snap("accounts-default");
-  record("default Accounts page captured");
-
-  if (width < 760) {
-    await page.setViewportSize({ width: 320, height });
-    try {
-      for (const [route, state] of [
-        [`explorer/?month=${month}`, "explorer-320"],
-        ["account-summary/", "accounts-320"],
-        [`journal/?month=${month}`, "journal-320"],
-        ["forecast/", "forecast-320"],
-        [`atlas/?month=${month}`, "atlas-320"],
-      ]) {
-        await go(route);
-        await top();
-        await overflow(state);
-        await snap(state);
-      }
-    } finally {
-      await page.setViewportSize({ width, height });
-    }
-    record("320px captures of Explorer, Accounts, Journal, Forecast and Atlas");
-  }
 }

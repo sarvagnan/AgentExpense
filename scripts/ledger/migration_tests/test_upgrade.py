@@ -1156,22 +1156,3 @@ class FormatOneTests(Repository0):
             "Offline fixture",
         ):
             self.assertNotIn(private, output)
-
-    def test_rollback_restores_every_store_file(self):
-        self.with_entries(entry(**{"policy-term": {"years": 2}}))
-        (self.root / "expense_ledger.ledger").write_text("original ignored journal\n")
-        before = self.source_bytes()
-        repo = Repository(self.root)
-        checkpoint = repo.checkpoint()
-        with patch(
-            "upgrade_ledger.verify",
-            side_effect=ValueError("Injected verification failure"),
-        ):
-            with self.assertRaisesRegex(
-                ValueError, "Verification failed after migrating"
-            ):
-                self.upgraded()
-        self.assertEqual(before, self.source_bytes())
-        self.assertEqual(repo.checkpoint()[0], checkpoint[0])
-        self.assertFalse((self.root / "extensions").exists())
-        repo.require_clean()

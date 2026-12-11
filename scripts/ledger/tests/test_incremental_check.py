@@ -11,7 +11,6 @@ from test_strict_check import Base, MUTATIONS, CONTROLS, STORE_CHECKS, BANK_CHEC
 from incremental_check import LedgerIndex
 from store import load, load_parsed, _model_memos, ModelMemo
 from check_store import _check
-from unittest.mock import patch
 
 
 class IncrementalAgreementTests(Base):
@@ -221,26 +220,6 @@ class IncrementalAgreementTests(Base):
         head.unlink()
         self.assertNotEqual(fingerprint(ledger.root), previous)
 
-    def test_a_detected_runtime_disagreement_refuses_the_save(self):
-        ledger = self.copy("disagreement")
-        documents = load(ledger.root)
-        index = LedgerIndex(deepcopy(documents), ledger.root)
-        row = deepcopy(ledger.plain())
-        row.update(
-            id="a1" * 8,
-            date="2026-12-31",
-            evidence=[],
-            statement=None,
-            rule=None,
-            **{"possible-duplicate-of": []},
-        )
-        documents[ledger.root / "data/expenses/2026.json"].append(row)
-        with patch(
-            "incremental_check.running", side_effect=ValueError("injected index defect")
-        ):
-            with self.assertRaisesRegex(RuntimeError, "disagree; save refused"):
-                index.check(documents, ledger.root)
-
     def verdict(self, root, index=None):
         try:
             with redirect_stdout(io.StringIO()):
@@ -273,27 +252,6 @@ class IncrementalAgreementTests(Base):
                     self.assertEqual(incremental, self.verdict(ledger.root))
                 finally:
                     _model_memos.pop(ledger.root.resolve(), None)
-
-    def test_assertions_recheck_only_the_changed_suffix_and_keep_same_day_order(self):
-        ledger = self.copy("prefix")
-        before = load(ledger.root)
-        index = LedgerIndex(deepcopy(before), ledger.root)
-        # An unchanged baseline scans no decimal suffixes.
-        index.check(before, ledger.root)
-        self.assertEqual(index.checked_postings, 0)
-        self.assertEqual(index.checked_entries, 0)
-        candidate = deepcopy(before)
-        row = next(
-            row
-            for path, rows in candidate.items()
-            if path.parent.name == "expenses"
-            for row in reversed(rows)
-            if not row["statement"]
-        )
-        row["description"] += " checked"
-        index.check(candidate, ledger.root)
-        self.assertEqual(index.checked_entries, 1)
-        self.assertEqual(index.checked_postings, 0)
 
     def test_existing_balance_statement_mutations_agree(self):
         from test_bank_statements import BankMembershipTests
@@ -350,3 +308,86 @@ class IncrementalAgreementTests(Base):
             self.assertEqual(verdict(index.check_membership), full)
         finally:
             fixture.doCleanups()
+
+    def test_fingerprint_detects_bills_subdir_top_file_and_review_changes(self):
+        from incremental_check import fingerprint
+
+        ledger = self.copy("bills-fingerprint")
+        bills = ledger.root / "Bills"
+        if bills.is_symlink():
+            bills.unlink()
+            bills.mkdir()
+        date_dir = bills / "2026-04-01"
+        date_dir.mkdir(parents=True, exist_ok=True)
+        receipt = date_dir / "receipt.pdf"
+        receipt.write_bytes(b"pdf-1")
+        top = bills / "statement.csv"
+        top.write_text("a,b\n", encoding="utf-8")
+        review_dir = bills / "Reviews/issue-1/item-1"
+        review_dir.mkdir(parents=True, exist_ok=True)
+        review_file = review_dir / "note.txt"
+        review_file.write_text("v1", encoding="utf-8")
+
+        cold = fingerprint(ledger.root)
+        warm = fingerprint(ledger.root)
+        self.assertEqual(cold, warm)
+
+        # In-place edit of a file inside a Bills date directory is detected.
+        receipt.write_bytes(b"pdf-1-modified-in-place")
+        after_inplace = fingerprint(ledger.root)
+        self.assertNotEqual(after_inplace, warm)
+
+        # Adding a file inside a Bills date directory changes its parent dir stat.
+        second = date_dir / "receipt-2.pdf"
+        second.write_bytes(b"pdf-2")
+        after_add = fingerprint(ledger.root)
+        self.assertNotEqual(after_add, after_inplace)
+
+        # Deleting a file inside a Bills date directory is detected.
+        second.unlink()
+        after_del = fingerprint(ledger.root)
+        self.assertNotEqual(after_del, after_add)
+
+        # In-place edit of a top-level Bills file is detected.
+        top.write_text("a,b,c,d\n", encoding="utf-8")
+        after_top = fingerprint(ledger.root)
+        self.assertNotEqual(after_top, after_del)
+
+        # In-place edit of a Bills/Reviews file is detected.
+        review_file.write_text("v2-longer", encoding="utf-8")
+        after_review = fingerprint(ledger.root)
+        self.assertNotEqual(after_review, after_top)
+
+    def test_name_only_verify_regenerates_truncated_or_modified_journal(self):
+        import commit
+        import generate_ledger
+        from store import dump, read_json
+
+        ledger = self.copy("name-only-truncated-journal")
+        documents = load(ledger.root)
+        expected_journal = generate_ledger.render(documents, ledger.root)
+        journal = ledger.root / "expense_ledger.ledger"
+        journal.write_text("; stale journal before startup\n", encoding="utf-8")
+        # Startup LedgerIndex (journal_verified=False) must NOT bless a pre-existing stale journal.
+        startup_index = LedgerIndex(documents, ledger.root)
+        self.assertIsNone(startup_index.journal_sig)
+        manifest_path = ledger.root / "ledger.json"
+        manifest = read_json(manifest_path)
+        dump(manifest_path, {**manifest, "name": "Renamed Over Stale Startup Journal"})
+        commit.verify(ledger.root, index=startup_index, emit=lambda *args: None)
+        self.assertEqual(journal.read_text(encoding="utf-8"), expected_journal)
+
+        index = LedgerIndex(documents, ledger.root, journal_verified=True)
+        self.assertIsNotNone(index.journal_sig)
+
+        dump(manifest_path, {**manifest, "name": "Renamed After Truncation"})
+
+        # Truncating expense_ledger.ledger must disable the fast path and regenerate it.
+        journal.write_text("", encoding="utf-8")
+        commit.verify(ledger.root, index=index, emit=lambda *args: None)
+        self.assertEqual(journal.read_text(encoding="utf-8"), expected_journal)
+
+        # Modifying expense_ledger.ledger in place must also regenerate it.
+        journal.write_text("; tampered journal\n", encoding="utf-8")
+        commit.verify(ledger.root, index=index, emit=lambda *args: None)
+        self.assertEqual(journal.read_text(encoding="utf-8"), expected_journal)

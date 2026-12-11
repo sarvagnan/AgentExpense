@@ -1216,3 +1216,65 @@ class ReviewTests(Fixture):
         self.assertEqual(
             snapshot(self.ledger)["entries"][older["id"]]["postings"], older["postings"]
         )
+
+    def test_review_details_scopes_entries_and_accepts_extra_ids(self):
+        rows = self.seed()
+        unrelated = store_entry(
+            "9999999999999999",
+            "2026-10-05",
+            "Willow unrelated confirmed",
+            [posting("Expenses:Food", "25.00"), posting("Assets:Cash", "-25.00")],
+            status="confirmed",
+        )
+        original_desc = rows[0]["description"]
+        dump(self.ledger / "data/expenses/2026.json", [unrelated, *rows])
+        self.checkpoint("Seed unrelated confirmed entry alongside pending items")
+        expected_ids = {row["id"] for row in rows}
+        with self.client(worker=False) as client:
+            scoped = client.get("/api/review/details")
+            self.assertEqual(scoped.status_code, 200)
+            body = scoped.json()
+            self.assertEqual(set(body["entries"]), expected_ids)
+            self.assertEqual(set(body["export_entries"]), expected_ids)
+            self.assertNotIn(unrelated["id"], body["entries"])
+
+            extra = client.get(
+                f"/api/review/details?ids={unrelated['id']}-INR,not-valid,deadbeefdeadbeef"
+            )
+            self.assertEqual(extra.status_code, 200)
+            extra_body = extra.json()
+            self.assertEqual(
+                set(extra_body["entries"]), expected_ids | {unrelated["id"]}
+            )
+            self.assertEqual(
+                set(extra_body["export_entries"]), expected_ids | {unrelated["id"]}
+            )
+            self.assertEqual(
+                extra_body["entries"][unrelated["id"]]["description"],
+                unrelated["description"],
+            )
+
+            # Querying with extra IDs must not pollute the cached default response.
+            cached = client.get("/api/review/details")
+            self.assertEqual(cached.status_code, 200)
+            self.assertEqual(set(cached.json()["entries"]), expected_ids)
+
+            apply(
+                self.settings,
+                self.body("resolve", rows[0]["id"], decision=self.decide()),
+            )
+            after = client.get(
+                "/api/review/details",
+                headers={"If-None-Match": scoped.headers["etag"]},
+            )
+            self.assertEqual(after.status_code, 200)
+            after_body = after.json()
+            self.assertEqual(set(after_body["entries"]), expected_ids)
+            self.assertEqual(
+                after_body["entries"][rows[0]["id"]]["description"], "Willow class"
+            )
+            self.assertEqual(
+                after_body["export_entries"][rows[0]["id"]]["description"],
+                original_desc,
+            )
+            self.assertNotIn(unrelated["id"], after_body["entries"])

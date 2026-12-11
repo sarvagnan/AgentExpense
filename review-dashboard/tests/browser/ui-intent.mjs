@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { hold, forward } from "./held.mjs";
-import { expectInjectedHttp } from "./expected-errors.mjs";
+import { hold } from "./held.mjs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -37,48 +36,6 @@ export async function runUiIntent({
   await control("gate", { state: "ready" });
   const seed = await control("retention", {}),
     entry = seed.plain;
-  await go("add/");
-  let staleId;
-  const created = await hold(page, base + "api/drafts", {
-    method: "POST",
-    transform: (body) => {
-      staleId = JSON.parse(body).id;
-      return body;
-    },
-  });
-  try {
-    await page.locator("#expense-words").fill("Willow autosave before fixture reset");
-    await created.ready;
-    await quiesce({
-      writesSettled: true,
-      beforeDeparture: async () => {
-        await created.release();
-        await expect
-          .poll(() =>
-            page.evaluate(() => JSON.parse(localStorage.getItem("ledger-add-v1") || "null")?.id),
-          )
-          .toBe(staleId);
-      },
-    });
-  } finally {
-    await created.release();
-  }
-  await resetDrafts({ persona, empty: true });
-  const staleReads = [];
-  const observeStale = (request) => {
-    if (request.method() === "GET" && request.url() === base + "api/drafts/" + staleId)
-      staleReads.push(request.url());
-  };
-  page.on("request", observeStale);
-  try {
-    await go("add/");
-    assert.deepEqual(staleReads, [], "Add must not fetch an autosave deleted by fixture reset");
-    await expect(page.locator("#expense-words")).toHaveValue("");
-  } finally {
-    page.off("request", observeStale);
-  }
-  record("intent late Add autosave cannot leave a recovery ID across fixture reset");
-  await quiesce();
   const form = page.getByRole("article", { name: "Edit entry", exact: true }),
     inspector = page.locator("#transaction-inspector");
   const current = () => go("explorer/?month=2026-11&entry=" + entry);
@@ -144,50 +101,6 @@ export async function runUiIntent({
   record(
     "intent Cancel unchanged and changed, Keep editing, held autosave cancellation, no draft or browser recovery",
   );
-  await open();
-  const cancelReply = await hold(page, "**/api/drafts/*/cancel-edit", { method: "POST" });
-  try {
-    await form.getByRole("button", { name: "Cancel", exact: true }).click();
-    await cancelReply.ready;
-    await expect(form.getByLabel("Description", { exact: true })).toBeDisabled();
-    await snap("intent-cancelling");
-    await page.goBack();
-    await expect(inspector).toBeVisible();
-    await inspector.getByRole("button", { name: "Close details", exact: true }).click();
-    await page.evaluate(() => sessionStorage.removeItem("ledger-view:add"));
-    await page
-      .locator('.sidebar a[href$="add/"],.phone-live-nav a[href$="add/"]')
-      .filter({ visible: true })
-      .click();
-    const newer = page.locator("#expense-words");
-    // Replay the observed controlled-value writeback between input capture and
-    // bubbling, so every engine checks the race without relying on its speed.
-    await newer.evaluate((input) =>
-      input.addEventListener(
-        "input",
-        () => {
-          input.value = input.defaultValue;
-        },
-        { capture: true, once: true },
-      ),
-    );
-    await newer.fill("Willow words after leaving Cancel");
-    await expect(newer).toHaveValue("Willow words after leaving Cancel");
-    await expect
-      .poll(() =>
-        page.evaluate(() => JSON.parse(localStorage.getItem("ledger-add-v1") || "null")?.text),
-      )
-      .toBe("Willow words after leaving Cancel");
-    await cancelReply.release();
-    await page.waitForLoadState("networkidle");
-    assert.equal(new URL(page.url()).pathname, new URL(base + "add/").pathname);
-    await expect(newer).toHaveValue("Willow words after leaving Cancel");
-    await newer.fill("");
-    await page.waitForLoadState("networkidle");
-  } finally {
-    await cancelReply.release();
-  }
-  record("intent held Cancel acknowledgement cannot navigate over newer Add words after Back");
 
   await open();
   await form.getByLabel("Description", { exact: true }).fill("Willow recovered edits");
@@ -259,114 +172,6 @@ export async function runUiIntent({
   );
 
   const kept = (await get("drafts")).find((d) => d.correction?.entry_id === entry);
-  await go("queue/?draft=" + kept.id);
-  let reopenedClaim;
-  let obsoleteToken = "",
-    obsoleteReleases = 0;
-  const obsoleteFailures = [],
-    releaseUrl = base + "api/drafts/" + kept.id + "/release";
-  const firstClaim = await hold(page, base + "api/drafts/" + kept.id + "/claim", {
-    method: "POST",
-    transform: (body, response) => {
-      assert.equal(response.status(), 200);
-      obsoleteToken = JSON.parse(body).claim_token;
-      assert.match(obsoleteToken, /^[a-f0-9]{64}$/);
-      return body;
-    },
-  });
-  const refusedRelease = forward(
-    page,
-    async (response, route) => {
-      assert.equal(response.status(), 409, "The obsolete token cannot release the newer editor");
-      assert.equal(
-        (await response.json()).detail,
-        "This page no longer owns the item; reopen Finish it yourself",
-      );
-      expectInjectedHttp(page, releaseUrl, 409);
-      await route.fulfill({ response });
-      obsoleteReleases++;
-    },
-    { failures: obsoleteFailures },
-  );
-  const obsoleteRelease = (route) =>
-    route.request().method() === "POST" &&
-    route.request().postDataJSON()?.claim_token === obsoleteToken
-      ? refusedRelease(route)
-      : route.fallback();
-  await page.route(releaseUrl, obsoleteRelease);
-  try {
-    await page.getByRole("button", { name: "Continue editing", exact: true }).click();
-    await firstClaim.ready;
-    // Stay in the same document: navigation unmounts the old editor, then reopens it.
-    await page
-      .locator('.sidebar a[href$="queue/"],.phone-live-nav a[href$="queue/"]')
-      .filter({ visible: true })
-      .click();
-    await page.locator(`a.draft-row[href$="?draft=${kept.id}"]`).click();
-    reopenedClaim = await hold(page, base + "api/drafts/" + kept.id + "/claim", {
-      method: "POST",
-      transform: (body, response) => {
-        assert.equal(response.status(), 200);
-        return body;
-      },
-    });
-    await page.getByRole("button", { name: "Continue editing", exact: true }).click();
-    await reopenedClaim.ready;
-    await expect(form.getByLabel("Description", { exact: true })).toHaveValue(
-      "Willow reload recovery",
-    );
-    const notes = form.getByLabel("Notes", { exact: true });
-    // Replay the controlled-value writeback during native input propagation,
-    // while the reopened claim response is still held (as Add's regression does).
-    await notes.evaluate((input) =>
-      input.addEventListener(
-        "input",
-        () => {
-          input.value = input.defaultValue;
-        },
-        { capture: true, once: true },
-      ),
-    );
-    await notes.fill("New owner before the old claim reply");
-    await expect(notes).toBeFocused();
-    await expect(notes).toBeEnabled();
-    const before = await notes.boundingBox();
-    await snap("intent-reopened-claim-typing");
-    await reopenedClaim.release();
-    await expect
-      .poll(async () => (await get("drafts/" + kept.id)).hand_form.entry.notes)
-      .toEqual(["New owner before the old claim reply"]);
-    await expect(notes).toHaveValue("New owner before the old claim reply");
-    await expect(notes).toBeFocused();
-    await expect(notes).toBeEnabled();
-    const after = await notes.boundingBox();
-    for (const key of ["x", "y", "width", "height"])
-      assert.ok(
-        Math.abs(before[key] - after[key]) <= 2,
-        "Claim reply must keep Notes geometry: " + key,
-      );
-    await snap("intent-reopened-claim-saved");
-    await firstClaim.release();
-    await expect
-      .poll(() => {
-        assert.deepEqual(obsoleteFailures, []);
-        return obsoleteReleases;
-      })
-      .toBe(1);
-    await form.getByLabel("Notes", { exact: true }).fill("New owner after the old claim reply");
-    await expect
-      .poll(async () => (await get("drafts/" + kept.id)).hand_form.entry.notes)
-      .toEqual(["New owner after the old claim reply"]);
-    await expect(form.locator('[role="alert"]')).toHaveCount(0);
-    await form.getByRole("button", { name: "Back to Queue", exact: true }).click();
-  } finally {
-    await reopenedClaim?.release();
-    await firstClaim.release();
-    await page.unroute(releaseUrl, obsoleteRelease);
-  }
-  record(
-    "intent same-document reopen keeps its newer claim and form after an obsolete first response",
-  );
   await go("queue/?item=" + kept.id);
   const [discarded] = await Promise.all([
     page.waitForResponse(

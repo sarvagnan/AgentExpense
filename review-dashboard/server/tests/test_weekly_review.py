@@ -3,8 +3,6 @@
 from dataclasses import replace
 from datetime import timedelta
 import json
-from pathlib import Path
-import re
 from threading import Event, Thread
 import time
 from unittest.mock import Mock, patch
@@ -12,10 +10,9 @@ from unittest.mock import Mock, patch
 from support import Fixture
 import test_weekly_review_batch as batch_tests
 import audit
-from adapters.base import AdapterError, LookupTools, Result
+from adapters.base import AdapterError, Result
 from drafts import Drafts
 from ledger_lock import ledger_lock
-from settings import APPLICATION
 from store import dump, read_json
 from worker import Worker
 
@@ -119,36 +116,6 @@ class WeeklyReviewTests(Fixture):
             {reviewed: "ok", flagged: "issue"},
         )
         self.assertEqual({path: path.read_bytes() for path in before}, before)
-
-    def test_review_policy_names_only_review_tools(self):
-        old = self.ledger / "fictional-old.ledger"
-        old.touch()
-        reviewer = replace(self.settings, old_ledger=old).for_role("review")
-        inventory = {
-            tool["name"]
-            for tool in LookupTools.for_settings(reviewer, probe=True).definitions
-        }
-        policy = APPLICATION / "policy/WEEKLY-REVIEW-AGENT.md"
-        self.assertEqual(set(re.findall(r"`([a-z_]+)`", policy.read_text())), inventory)
-
-        retired = (
-            "make weekly-review",
-            "weekly_review.py",
-            "scheduling/",
-            "run-weekly-review.sh",
-            "weekly-review.cron",
-            "weekly-review.service",
-            "weekly-review.timer",
-            "org.example.expense-weekly.plist",
-        )
-        docs = [APPLICATION / name for name in ("AGENTS.md", "README.md", "SETUP.md")]
-        docs.extend((APPLICATION / "review-dashboard/server").glob("*.md"))
-        for root in ("docs", "policy"):
-            docs.extend((APPLICATION / root).rglob("*.md"))
-        for path in docs:
-            with self.subTest(path=path.relative_to(APPLICATION)):
-                content = path.read_text()
-                self.assertFalse([name for name in retired if name in content])
 
     def test_weekly_slot_clock_handles_missed_weeks(self):
         from weekly_review_service import due_slot

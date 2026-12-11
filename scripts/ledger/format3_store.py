@@ -1,13 +1,17 @@
 """Shared host callbacks and selection of the activated SQLite adapter."""
 
+from collections import OrderedDict
 from contextlib import ExitStack, contextmanager
 from functools import lru_cache
 import fcntl
 from hashlib import file_digest
+import json
 import os
 from pathlib import Path
 import re
 import shutil
+import stat
+import threading
 
 from ledger_manifest import ACTIVATION, SQLITE_DATABASE, read_manifest, sqlite_identity
 from ledger_lock import acquire_flock, LedgerLockTimeout
@@ -16,6 +20,212 @@ from project_paths import APPLICATION_ROOT
 
 
 GENERATION = re.compile(r"[0-9a-f-]{36}-[0-9]{20}")
+PROJECTION_COMPLETE_MARKER = ".projection-complete"
+NO_EVIDENCE_MARKER = ".no-evidence"
+_VERIFIED_PROJECTIONS_LOCK = threading.Lock()
+_VERIFIED_PROJECTIONS: OrderedDict[
+    Path,
+    tuple[
+        tuple[int, int, int, int, int],
+        tuple[int, int, int, int, int],
+        tuple[int, int, int, int, int],
+        tuple[tuple[str, int], ...],
+        bool,
+    ],
+] = OrderedDict()
+_VERIFIED_PROJECTIONS_MAX = 64
+
+
+def _lstat_sig(info: os.stat_result) -> tuple[int, int, int, int, int]:
+    return (
+        info.st_dev,
+        info.st_ino,
+        info.st_size,
+        info.st_mtime_ns,
+        info.st_ctime_ns,
+    )
+
+
+def _safe_projection_rel(rel: str) -> bool:
+    if not isinstance(rel, str) or not rel or rel.startswith("/") or "\\" in rel:
+        return False
+    parts = rel.split("/")
+    return not any(part in ("", ".", "..") for part in parts)
+
+
+def _scan_projection_tree(
+    generation: Path,
+) -> (
+    tuple[
+        tuple[tuple[str, int], ...],
+        tuple[int, int, int, int, int] | None,
+        tuple[int, int, int, int, int] | None,
+        bool,
+    ]
+    | None
+):
+    """Walk generation without following symlinks, returning exact (rel, size) inventory."""
+    entries: list[tuple[str, int]] = []
+    table_sig: tuple[int, int, int, int, int] | None = None
+    journal_sig: tuple[int, int, int, int, int] | None = None
+    has_no_evidence = False
+    stack: list[tuple[Path, str]] = [(generation, "")]
+    try:
+        while stack:
+            folder, prefix = stack.pop()
+            with os.scandir(folder) as it:
+                for child in it:
+                    info = child.stat(follow_symlinks=False)
+                    mode = info.st_mode
+                    if stat.S_ISLNK(mode):
+                        return None
+                    rel = f"{prefix}/{child.name}" if prefix else child.name
+                    if stat.S_ISDIR(mode):
+                        stack.append((Path(child.path), rel))
+                    elif stat.S_ISREG(mode):
+                        if rel == PROJECTION_COMPLETE_MARKER:
+                            continue
+                        if rel == NO_EVIDENCE_MARKER:
+                            has_no_evidence = True
+                            continue
+                        entries.append((rel, info.st_size))
+                        if rel == "ledger-format3.json":
+                            table_sig = _lstat_sig(info)
+                        elif rel == "expense_ledger.ledger":
+                            journal_sig = _lstat_sig(info)
+                    else:
+                        return None
+    except OSError:
+        return None
+    entries.sort(key=lambda pair: pair[0])
+    return tuple(entries), table_sig, journal_sig, has_no_evidence
+
+
+def _projection_complete(generation: Path, *, use_cache: bool = False) -> bool:
+    """True only when a published projection directory matches its full completion manifest."""
+    try:
+        gen_info = generation.lstat()
+    except OSError:
+        return False
+    if not stat.S_ISDIR(gen_info.st_mode):
+        return False
+    marker = generation / PROJECTION_COMPLETE_MARKER
+    try:
+        marker_info = marker.lstat()
+    except OSError:
+        return False
+    if not stat.S_ISREG(marker_info.st_mode) or marker_info.st_size == 0:
+        return False
+    marker_sig = _lstat_sig(marker_info)
+    gen_resolved = generation.resolve()
+    scanned = _scan_projection_tree(generation)
+    if scanned is None:
+        with _VERIFIED_PROJECTIONS_LOCK:
+            _VERIFIED_PROJECTIONS.pop(gen_resolved, None)
+        return False
+    actual_inventory, table_sig, journal_sig, has_no_evidence = scanned
+    if (
+        table_sig is None
+        or journal_sig is None
+        or table_sig[2] == 0
+        or journal_sig[2] == 0
+    ):
+        with _VERIFIED_PROJECTIONS_LOCK:
+            _VERIFIED_PROJECTIONS.pop(gen_resolved, None)
+        return False
+    if use_cache:
+        with _VERIFIED_PROJECTIONS_LOCK:
+            cached = _VERIFIED_PROJECTIONS.get(gen_resolved)
+            if (
+                cached is not None
+                and cached[0] == marker_sig
+                and cached[1] == table_sig
+                and cached[2] == journal_sig
+                and cached[3] == actual_inventory
+                and cached[4] == has_no_evidence
+            ):
+                _VERIFIED_PROJECTIONS.move_to_end(gen_resolved)
+                return True
+            if cached is not None:
+                _VERIFIED_PROJECTIONS.pop(gen_resolved, None)
+    table_file = generation / "ledger-format3.json"
+    journal_file = generation / "expense_ledger.ledger"
+    try:
+        meta = json.loads(marker.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(meta, dict) or meta.get("format") != 3:
+        return False
+    mode = meta.get("mode")
+    if mode not in ("full", "no-evidence"):
+        return False
+    if (mode == "no-evidence") != has_no_evidence:
+        return False
+    file_count = meta.get("file_count")
+    total_bytes = meta.get("total_bytes")
+    files = meta.get("files")
+    if (
+        not isinstance(file_count, int)
+        or isinstance(file_count, bool)
+        or file_count <= 0
+        or not isinstance(total_bytes, int)
+        or isinstance(total_bytes, bool)
+        or total_bytes < 0
+        or not isinstance(files, list)
+        or len(files) != file_count
+    ):
+        return False
+    expected_list: list[tuple[str, int]] = []
+    sum_bytes = 0
+    has_manifest = has_table = has_journal = False
+    for entry in files:
+        if not isinstance(entry, list) or len(entry) != 2:
+            return False
+        rel, expected_size = entry
+        if (
+            not _safe_projection_rel(rel)
+            or not isinstance(expected_size, int)
+            or isinstance(expected_size, bool)
+            or expected_size < 0
+        ):
+            return False
+        sum_bytes += expected_size
+        if rel == "ledger.json":
+            has_manifest = True
+        elif rel == "ledger-format3.json":
+            has_table = True
+        elif rel == "expense_ledger.ledger":
+            has_journal = True
+        expected_list.append((rel, expected_size))
+    if sum_bytes != total_bytes or not (has_manifest and has_table and has_journal):
+        return False
+    expected_list.sort(key=lambda pair: pair[0])
+    expected_inventory = tuple(expected_list)
+    if actual_inventory != expected_inventory:
+        return False
+    expected_table = meta.get("ledger_format3_sha256")
+    expected_journal = meta.get("journal_sha256")
+    if not isinstance(expected_table, str) or not isinstance(expected_journal, str):
+        return False
+    try:
+        if Compatibility.file_sha256(table_file) != expected_table:
+            return False
+        if Compatibility.file_sha256(journal_file) != expected_journal:
+            return False
+    except OSError:
+        return False
+    with _VERIFIED_PROJECTIONS_LOCK:
+        _VERIFIED_PROJECTIONS[gen_resolved] = (
+            marker_sig,
+            table_sig,
+            journal_sig,
+            expected_inventory,
+            has_no_evidence,
+        )
+        _VERIFIED_PROJECTIONS.move_to_end(gen_resolved)
+        while len(_VERIFIED_PROJECTIONS) > _VERIFIED_PROJECTIONS_MAX:
+            _VERIFIED_PROJECTIONS.popitem(last=False)
+    return True
 
 
 class Compatibility:
@@ -46,7 +256,7 @@ class Compatibility:
         from generate_ledger import render
         from store import load_parsed
 
-        return render(load_parsed(projection)[0], projection).encode()
+        return render(load_parsed(projection, readonly=True)[0], projection).encode()
 
 
 @lru_cache(maxsize=1)
@@ -147,7 +357,7 @@ def pinned_export(root, requested=None, *, maintenance=False):
             if not current:
                 raise ValueError("Expected an activated SQLite ledger")
             generation = output / (requested or current)
-            if not generation.is_dir() or generation.is_symlink():
+            if not _projection_complete(generation, use_cache=True):
                 if requested is not None and requested != current:
                     raise ValueError("revision_unavailable")
                 generation = Path(

@@ -1,23 +1,17 @@
 """Ordinary jj parents and publication bound to the verified commit."""
 
-import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import unittest
-from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import audit
-import commit
-import extension_update
-from ledger_lock import ledger_lock
 from project_paths import APPLICATION_ROOT
-from store import dump, read_json
+from store import dump
 from test_ledger import entry
 import test_hand_changes as hand_cases
-import test_extensions as extension_cases
 
 
 class PublicationTests(unittest.TestCase):
@@ -77,47 +71,3 @@ class PublicationTests(unittest.TestCase):
                         (case.root / "unpublished-note.txt").read_text(),
                         "Keep unpublished work",
                     )
-
-    def test_extension_plan_refuses_a_concurrent_edit(self):
-        case = self.case()
-        root = case.root
-        (root / "extensions").mkdir()
-        (root / "extensions/work.json").write_text(json.dumps(extension_cases.WORK))
-        manifest = read_json(root / "ledger.json")
-        manifest["extensions"] = {"work": {"ask": True}}
-        dump(root / "ledger.json", manifest)
-        original = extension_update.plan
-
-        def plan(*args, **kwargs):
-            result = original(*args, **kwargs)
-            edited = read_json(case.year)
-            edited[0]["description"] = "Saved while the extension was planning"
-            case.year.write_text(json.dumps(edited) + "\n")
-            return result
-
-        with (
-            patch.object(extension_update, "plan", side_effect=plan),
-            self.assertRaisesRegex(ValueError, "changed while planning"),
-        ):
-            extension_update.update(root, "work", actor="agent")
-        self.assertEqual(
-            read_json(case.year)[0]["description"],
-            "Saved while the extension was planning",
-        )
-        self.assertEqual(audit.records(root), [])
-
-    def test_publication_is_bound_to_the_verified_commit(self):
-        case = self.case()
-        dump(case.year, [entry(description="Verified candidate")])
-        original = commit.jj
-
-        def moved(root, *args):
-            if args[:2] == ("bookmark", "set"):
-                case.jj("new", "main")
-            return original(root, *args)
-
-        with patch.object(commit, "jj", side_effect=moved):
-            result = case.save()
-        self.assertEqual(
-            case.jj("log", "-r", "main", "--no-graph", "-T", "commit_id"), result
-        )

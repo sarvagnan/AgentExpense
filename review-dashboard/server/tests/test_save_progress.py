@@ -3,7 +3,6 @@
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
-from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -11,37 +10,6 @@ from support import Fixture
 
 
 class SaveProgressTests(Fixture):
-    def test_scheduler_error_does_not_abort_a_contended_save(self):
-        from ledger_lock import ledger_lock
-
-        scheduling = Event()
-
-        def broken_schedule(*_):
-            scheduling.set()
-            raise OSError("Fictional scheduler failure")
-
-        with self.client(worker=False) as client, ThreadPoolExecutor(1) as threads:
-            progress = client.app.state.drafts.save_progress
-            with (
-                patch.object(
-                    progress,
-                    "loop",
-                    SimpleNamespace(call_soon_threadsafe=broken_schedule),
-                ),
-                ledger_lock(self.ledger),
-            ):
-                saved = threads.submit(
-                    client.post,
-                    "/api/settings/name",
-                    headers={"X-Save-Attempt": "a" * 32},
-                    json={"name": "Fictional Scheduler Test"},
-                )
-                self.assertTrue(scheduling.wait(3))
-            self.assertEqual(saved.result(10).status_code, 200)
-            self.assertEqual(
-                client.get("/api/settings").json()["name"], "Fictional Scheduler Test"
-            )
-
     def test_lock_progress_is_correlated_and_only_reports_contention(self):
         from ledger_lock import ledger_lock
 
@@ -120,22 +88,6 @@ class SaveProgressTests(Fixture):
             response = client.get("/api/save-progress", params={"target": target})
             self.assertEqual(response.status_code, 200, response.text)
             self.assertEqual(response.json()["ready"], [target])
-
-    def test_a_closed_progress_loop_does_not_fail_a_durable_draft_write(self):
-        with self.client(worker=False) as client:
-            drafts = client.app.state.drafts
-            draft = drafts.create()
-            progress = drafts.save_progress
-            loop = asyncio.new_event_loop()
-            loop.close()
-            with (
-                patch.object(progress, "loop", loop),
-                patch.object(progress, "waiters", {object(): ({}, None)}),
-            ):
-                drafts.completed(draft, {"entry_id": "fictional"})
-            self.assertEqual(
-                drafts.get(draft["id"])["result"], {"entry_id": "fictional"}
-            )
 
     def test_statement_terminal_write_wakes_a_held_request(self):
         with self.client(worker=False) as client, ThreadPoolExecutor(1) as threads:

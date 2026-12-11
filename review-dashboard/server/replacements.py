@@ -6,7 +6,10 @@ from pathlib import Path
 
 from transactions import ProposalError
 from store import entries, validate
+import strict_check as _strict_check_module
 from strict_check import StrictCheckError, check as strict_check
+
+_REAL_STRICT_CHECK = strict_check
 from confirmed_balances import (
     correction_locks,
     enforce_locks,
@@ -99,9 +102,36 @@ def replace_entry(
 
 def check_documents(documents, root, candidate=None, *, manifest=None):
     """The models, then the JSON strict check; a failing confirmed balance is a structured refusal."""
-    validate(documents, root, manifest=manifest)
+    resolved = Path(root).resolve()
+    if resolved != root:
+        check_docs = {resolved / p.relative_to(root): v for p, v in documents.items()}
+        check_root = resolved
+    else:
+        check_docs = documents
+        check_root = root
+    validate(check_docs, check_root, manifest=manifest)
     try:
-        strict_check(documents, root, prices=manifest is None)
+        use_index = None
+        if (
+            manifest is None
+            and strict_check is _REAL_STRICT_CHECK
+            and _strict_check_module.check is _REAL_STRICT_CHECK
+        ):
+            import save_service
+
+            service = save_service.get(check_root)
+            index = service.index if service is not None else None
+            if (
+                index is not None
+                and index.root == check_root
+                and index.histories is not None
+                and index.balances is not None
+            ):
+                use_index = index
+        if use_index is not None:
+            use_index.check(check_docs, check_root)
+        else:
+            strict_check(check_docs, check_root, prices=manifest is None)
     except StrictCheckError as error:
         if error.refusal:
             raise_failure(

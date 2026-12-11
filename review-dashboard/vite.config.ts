@@ -85,7 +85,10 @@ function dashboardBuild(): Plugin {
     },
     transformIndexHtml(_html, { bundle }) {
       const dashboard = Object.values(bundle ?? {}).find(
-        (item) => item.type === "chunk" && item.facadeModuleId?.endsWith("/app/dashboard.tsx"),
+        (item) =>
+          item.type === "chunk" &&
+          (item.facadeModuleId?.endsWith("/app/dashboard.tsx") ||
+            Object.keys(item.modules ?? {}).some((id) => id.endsWith("/app/dashboard.tsx"))),
       );
       if (dashboard?.type !== "chunk") return;
       return [dashboard.fileName, ...(dashboard.viteMetadata?.importedCss ?? [])].map(hint);

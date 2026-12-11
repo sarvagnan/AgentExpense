@@ -36,6 +36,9 @@ GENERIC = {
     "on",
     "for",
 }
+_GENERIC_FROZEN = frozenset(GENERIC)
+_WORD_RE = re.compile(r"[^\W\d_]+", re.UNICODE)
+_TENTH = Decimal(".1")
 # Words that name a kind of account (and its group) never identify one usual payment.
 KIND_WORDS = {
     "bank",
@@ -118,53 +121,190 @@ def active(rule):
     return rule["lifecycle"] == "active"
 
 
+@lru_cache(maxsize=8192)
+def _words_frozen(text):
+    return frozenset(_WORD_RE.findall(text.casefold()))
+
+
+@lru_cache(maxsize=8192)
+def _payee_words(text):
+    return _words_frozen(text) - _GENERIC_FROZEN
+
+
 def words(text):
-    return set(re.findall(r"[^\W\d_]+", text.casefold(), re.UNICODE))
+    return set(_words_frozen(text))
 
 
 @lru_cache(maxsize=4096)
 def main_expense_account(account):
     """Only the immutable account name is cached; investment kinds stay live."""
+    colon = account.find(":")
     return (
-        account.split(":")[0] == "Expenses"
-        and not words(":".join(account.split(":")[1:])) & ANCILLARY
+        account == "Expenses" or (colon == 8 and account.startswith("Expenses:"))
+    ) and not (_words_frozen(account[9:]) & ANCILLARY if colon == 8 else False)
+
+
+def _acct_info(accounts, memo=None):
+    accounts = accounts or {}
+    if memo is None:
+        memo = _PASS.get()
+    if memo is not None:
+        key = ("acct_info", id(accounts))
+        hit = memo.get(key)
+        if hit is not None and hit[0] is accounts:
+            return hit[1]
+    points = _reused(
+        "points", accounts, accounts, lambda: frozenset(points_codes(accounts))
     )
+    investments = frozenset(
+        name for name, meta in accounts.items() if meta.get("kind") == "investment"
+    )
+    payers = frozenset(
+        name for name, meta in accounts.items() if meta.get("kind") in PAYING_KINDS
+    )
+    points_accts = frozenset(
+        name for name, meta in accounts.items() if meta.get("kind") == "points"
+    )
+    info = (points, investments, payers, points_accts)
+    if memo is not None:
+        memo[("acct_info", id(accounts))] = (accounts, info)
+    return info
+
+
+def _main_postings_fast(entry, points, investments):
+    result = []
+    for p in entry["postings"]:
+        if points and p["commodity"] in points:
+            continue
+        amt = p["amount"]
+        if amt[0] == "-":
+            continue
+        acct = p["account"]
+        if (acct in investments or main_expense_account(acct)) and Decimal(amt) > 0:
+            result.append(p)
+    return result
+
+
+def _paying_fast(entry, payers, points_accts):
+    found = None
+    for p in entry["postings"]:
+        acct = p["account"]
+        if points_accts and acct in points_accts and p["cost"]:
+            return None
+        if acct in payers:
+            amt = p["amount"]
+            if amt[0] == "-" and Decimal(amt) < 0:
+                if found is not None:
+                    return None
+                found = p
+    return found
+
+
+def _identity_fast(entry, points, investments, payers, points_accts):
+    main_accts = set()
+    payer = None
+    for p in entry["postings"]:
+        acct = p["account"]
+        if points_accts and acct in points_accts and p["cost"]:
+            return None
+        amt = p["amount"]
+        if acct in payers and amt[0] == "-" and Decimal(amt) < 0:
+            if payer is not None:
+                return None
+            payer = acct
+        if points and p["commodity"] in points:
+            continue
+        if (
+            amt[0] != "-"
+            and (acct in investments or main_expense_account(acct))
+            and Decimal(amt) > 0
+        ):
+            main_accts.add(acct)
+    if not main_accts or payer is None:
+        return None
+    return tuple(sorted(main_accts)), payer
+
+
+def _amounts_fast(entry, points, investments):
+    result = {}
+    for p in entry["postings"]:
+        if points and p["commodity"] in points:
+            continue
+        amt = p["amount"]
+        if amt[0] == "-":
+            continue
+        acct = p["account"]
+        is_inv = acct in investments
+        if not (is_inv or main_expense_account(acct)):
+            continue
+        val = Decimal(amt)
+        if val <= 0:
+            continue
+        cost = p["cost"] if is_inv else None
+        if cost:
+            commodity = cost["commodity"]
+            amount = Decimal(cost["amount"]) * (val if cost["per"] == "unit" else 1)
+        else:
+            commodity = p["commodity"]
+            amount = val
+        result[commodity] = result.get(commodity, Decimal(0)) + amount
+    return result
+
+
+def _simple_info(entry, points, investments, payers, points_accts):
+    """Return (main_posting, payer_posting) if simple_payment holds, else None."""
+    count = 0
+    main_p = None
+    payer_p = None
+    for p in entry["postings"]:
+        acct = p["account"]
+        if points_accts and acct in points_accts and p["cost"]:
+            return None
+        if points and p["commodity"] in points:
+            continue
+        count += 1
+        if count > 2 or p["cost"] or p["assert"]:
+            return None
+        amt = p["amount"]
+        if amt[0] == "-":
+            if acct in payers and Decimal(amt) < 0:
+                if payer_p is not None:
+                    return None
+                payer_p = p
+        else:
+            if (acct in investments or main_expense_account(acct)) and Decimal(amt) > 0:
+                if main_p is not None:
+                    return None
+                main_p = p
+    if (
+        count == 2
+        and main_p is not None
+        and payer_p is not None
+        and main_p["commodity"] == payer_p["commodity"]
+        and Decimal(main_p["amount"]) == -Decimal(payer_p["amount"])
+    ):
+        return main_p, payer_p
+    return None
 
 
 def main_postings(entry, accounts=None):
     """Positive destinations: main expenses or explicitly declared investments."""
-    accounts = accounts or {}
-    return [
-        p
-        for p in rule_postings(entry, accounts)
-        if Decimal(p["amount"]) > 0
-        and (
-            accounts.get(p["account"], {}).get("kind") == "investment"
-            or main_expense_account(p["account"])
-        )
-    ]
+    points, investments, _, _ = _acct_info(accounts)
+    return _main_postings_fast(entry, points, investments)
 
 
 def rule_postings(entry, accounts):
     points = _reused(
         "points", accounts, accounts, lambda: frozenset(points_codes(accounts))
     )
+    if not points:
+        return list(entry["postings"])
     return [p for p in entry["postings"] if p["commodity"] not in points]
 
 
 def paying(entry, accounts):
-    if any(
-        accounts.get(p["account"], {}).get("kind") == "points" and p["cost"]
-        for p in entry["postings"]
-    ):
-        return None
-    rows = [
-        p
-        for p in entry["postings"]
-        if accounts.get(p["account"], {}).get("kind") in PAYING_KINDS
-        and Decimal(p["amount"]) < 0
-    ]
-    return rows[0] if len(rows) == 1 else None
+    _, _, payers, points_accts = _acct_info(accounts)
+    return _paying_fast(entry, payers, points_accts)
 
 
 def identity(entry, accounts):
@@ -172,71 +312,78 @@ def identity(entry, accounts):
 
 
 def _identity(entry, accounts):
-    main, payer = main_postings(entry, accounts), paying(entry, accounts)
-    if not main or not payer:
-        return None
-    return tuple(sorted({p["account"] for p in main})), payer["account"]
+    points, investments, payers, points_accts = _acct_info(accounts)
+    return _identity_fast(entry, points, investments, payers, points_accts)
 
 
 def same_payment(entry, rule, accounts):
     one, two = identity(entry, accounts), identity(rule, accounts)
     # A deliberately unassigned rule still has a balanced placeholder posting.
-    if not two and main_postings(rule, accounts):
-        return bool(
-            one
-            and one[0]
-            == tuple(sorted({p["account"] for p in main_postings(rule, accounts)}))
-        )
+    if not two:
+        rule_main = main_postings(rule, accounts)
+        if rule_main:
+            return bool(
+                one and one[0] == tuple(sorted({p["account"] for p in rule_main}))
+            )
     return one is not None and one == two
 
 
 def amounts(entry, accounts=None):
-    result = {}
-    for p in main_postings(entry, accounts):
-        cost = (
-            p["cost"]
-            if (accounts or {}).get(p["account"], {}).get("kind") == "investment"
-            else None
-        )
-        commodity = cost["commodity"] if cost else p["commodity"]
-        amount = (
-            Decimal(cost["amount"])
-            * (Decimal(p["amount"]) if cost["per"] == "unit" else 1)
-            if cost
-            else Decimal(p["amount"])
-        )
-        result[commodity] = result.get(commodity, Decimal(0)) + amount
-    return result
+    points, investments, _, _ = _acct_info(accounts)
+    return _amounts_fast(entry, points, investments)
+
+
+def _within_ten_amounts(a, b):
+    return bool(
+        a
+        and a.keys() == b.keys()
+        and all(abs(a[c] - b[c]) <= abs(b[c]) * _TENTH for c in a)
+    )
 
 
 def within_ten(one, two, accounts=None):
     a, b = amounts(one, accounts), amounts(two, accounts)
     # Small price changes are usual, while large changes are weaker evidence of a repeat.
-    return bool(
-        a
-        and a.keys() == b.keys()
-        and all(abs(a[c] - b[c]) <= abs(b[c]) * Decimal(".1") for c in a)
-    )
+    return _within_ten_amounts(a, b)
 
 
 def payee_match(one, two):
-    return bool(
-        (words(one["description"]) - GENERIC) & (words(two["description"]) - GENERIC)
-    )
+    return bool(_payee_words(one["description"]) & _payee_words(two["description"]))
 
 
 def simple_payment(rule, accounts):
     """Varying amounts need exactly one destination and one payer in one currency."""
-    main, payer = main_postings(rule, accounts), paying(rule, accounts)
-    postings = rule_postings(rule, accounts)
-    return (
-        len(postings) == 2
-        and len(main) == 1
-        and payer is not None
-        and all(not p["cost"] and not p["assert"] for p in postings)
-        and main[0]["commodity"] == payer["commodity"]
-        and Decimal(main[0]["amount"]) == -Decimal(payer["amount"])
-    )
+    points, investments, payers, points_accts = _acct_info(accounts)
+    return _simple_info(rule, points, investments, payers, points_accts) is not None
+
+
+def _payment_history_index(actual, accounts, memo):
+    key = ("pay_hist_idx", id(actual), id(accounts))
+    hit = memo.get(key)
+    if hit is not None and hit[0] is actual and hit[1] is accounts:
+        return hit[2]
+    points, investments, payers, points_accts = _acct_info(accounts, memo)
+    by_rule = {}
+    unlinked_by_ident = {}
+    unlinked_by_main = {}
+    for i, entry in enumerate(actual):
+        simple = _simple_info(entry, points, investments, payers, points_accts)
+        if simple is None:
+            continue
+        main_p, payer_p = simple
+        currency = main_p["commodity"]
+        link = entry["rule"]
+        if link:
+            by_rule.setdefault(link["id"], []).append((i, entry, currency))
+        elif entry["status"] == "confirmed":
+            main_t = (main_p["account"],)
+            ident = (main_t, payer_p["account"])
+            row = (i, entry, currency)
+            unlinked_by_ident.setdefault(ident, []).append(row)
+            unlinked_by_main.setdefault(main_t, []).append(row)
+    index = (by_rule, unlinked_by_ident, unlinked_by_main)
+    memo[key] = (actual, accounts, index)
+    return index
 
 
 def payment_history(rule, actual, accounts):
@@ -245,30 +392,62 @@ def payment_history(rule, actual, accounts):
     No amount tolerance here: outliers are still payments. Automatic detection
     and the typed-word ranking keep their existing tolerance.
     """
-    currency = main_postings(rule, accounts)[0]["commodity"]
+    memo = _PASS.get()
+    points, investments, payers, points_accts = _acct_info(accounts, memo)
+    rule_main_postings = _main_postings_fast(rule, points, investments)
+    currency = rule_main_postings[0]["commodity"]
+    rule_id = rule["id"]
+    rule_words = _payee_words(rule["description"])
+    rule_ident = _identity_fast(rule, points, investments, payers, points_accts)
+    rule_main_tuple = (
+        tuple(sorted({p["account"] for p in rule_main_postings}))
+        if not rule_ident and rule_main_postings
+        else None
+    )
 
-    def matches(entry):
-        link = entry["rule"]
-        return (
-            (entry["status"] == "confirmed" or link and link["id"] == rule["id"])
-            and simple_payment(entry, accounts)
-            and main_postings(entry, accounts)[0]["commodity"] == currency
-            and (
-                link["id"] == rule["id"]
-                if link
-                else same_payment(entry, rule, accounts) and payee_match(entry, rule)
-            )
+    if memo is not None:
+        by_rule, unlinked_by_ident, unlinked_by_main = _payment_history_index(
+            actual, accounts, memo
         )
+        matched = [(i, e) for i, e, c in by_rule.get(rule_id, ()) if c == currency]
+        pool = (
+            unlinked_by_ident.get(rule_ident, ())
+            if rule_ident is not None
+            else unlinked_by_main.get(rule_main_tuple, ())
+            if rule_main_tuple is not None
+            else ()
+        )
+        if rule_words:
+            for i, e, c in pool:
+                if c == currency and (_payee_words(e["description"]) & rule_words):
+                    matched.append((i, e))
+    else:
+        matched = []
+        for i, entry in enumerate(actual):
+            link = entry["rule"]
+            if entry["status"] != "confirmed" and not (link and link["id"] == rule_id):
+                continue
+            simple = _simple_info(entry, points, investments, payers, points_accts)
+            if simple is None or simple[0]["commodity"] != currency:
+                continue
+            if link:
+                if link["id"] == rule_id:
+                    matched.append((i, entry))
+            else:
+                if not (
+                    rule_words and (_payee_words(entry["description"]) & rule_words)
+                ):
+                    continue
+                e_main_t = (simple[0]["account"],)
+                if rule_ident is not None:
+                    if (e_main_t, simple[1]["account"]) == rule_ident:
+                        matched.append((i, entry))
+                elif rule_main_tuple is not None and e_main_t == rule_main_tuple:
+                    matched.append((i, entry))
 
     # Stable reverse order also respects ledger ordering for same-day payments.
-    return [
-        e
-        for i, e in sorted(
-            ((i, e) for i, e in enumerate(actual) if matches(e)),
-            key=lambda pair: (pair[1]["date"], pair[0]),
-            reverse=True,
-        )
-    ]
+    matched.sort(key=lambda pair: (pair[1]["date"], pair[0]), reverse=True)
+    return [e for _, e in matched]
 
 
 def recompute_estimate(rule, actual, accounts):
@@ -294,21 +473,21 @@ def recompute_estimate(rule, actual, accounts):
     paying(rule, accounts)["amount"] = "-" + value
 
 
-def varying_details(rule, actual, accounts):
+def varying_details(rule, actual, accounts, *, paid=None):
     if rule["amount"] != "varies":
         return {}
-    history = payment_history(rule, actual, accounts)[:12]
-    recent = [Decimal(main_postings(e, accounts)[0]["amount"]) for e in history[:3]]
+    history = (payment_history(rule, actual, accounts) if paid is None else paid)[:12]
+    points, investments, _, _ = _acct_info(accounts)
+    rows = []
+    recent = []
+    for idx, e in enumerate(history):
+        amount = _main_postings_fast(e, points, investments)[0]["amount"]
+        rows.append(dict(id=e["id"], date=e["date"], amount=amount))
+        if idx < 3:
+            recent.append(Decimal(amount))
     return dict(
         varying=dict(
-            history=[
-                dict(
-                    id=e["id"],
-                    date=e["date"],
-                    amount=main_postings(e, accounts)[0]["amount"],
-                )
-                for e in history
-            ],
+            history=rows,
             min=format(min(recent), "f") if recent else None,
             max=format(max(recent), "f") if recent else None,
         )
@@ -659,70 +838,24 @@ SUBSCRIPTION_PERIODS = (
 )
 
 
-def candidate(
-    entry, actual, rules, accounts, settings, today, text="", *, billing_period=None
+def _build_candidate_rule(
+    entry,
+    history,
+    removal,
+    accounts,
+    today,
+    today_date,
+    text,
+    billing_period,
+    points,
 ):
-    """Return a new rule or a weaker suggestion; never writes or calls an agent."""
-    if entry["status"] != "confirmed" or not identity(entry, accounts):
-        return None
-    removed_evidence = {
-        identity
-        for rule in rules
-        if rule["lifecycle"] == "removed"
-        for identity in rule["removal"]["entry-ids"]
-    }
-    if entry["id"] in removed_evidence:
-        return None
-    main_accounts = {p["account"] for p in main_postings(entry, accounts)}
-    if any(
-        active(r) and main_accounts & {p["account"] for p in main_postings(r, accounts)}
-        for r in rules
-    ):
-        return None
-    if any(
-        r["lifecycle"] in ("paused", "ended")
-        and same_payment(entry, r, accounts)
-        and payee_match(entry, r)
-        for r in rules
-    ):
-        return None
-    if any(
-        p["account"] == prefix or p["account"].startswith(prefix + ":")
-        for prefix in settings.get("never-automatic", [])
-        for p in main_postings(entry, accounts)
-    ):
-        return None
-    removal = suppressed(entry, rules, accounts)
-    history = [
-        e
-        for e in actual
-        if e["id"] != entry["id"]
-        and e["id"] not in removed_evidence
-        and e["date"] != entry["date"]
-        and e["status"] == "confirmed"
-        and same_payment(e, entry, accounts)
-        and payee_match(e, entry)
-        and (
-            within_ten(entry, e, accounts)
-            if e["date"] < entry["date"]
-            else within_ten(e, entry, accounts)
-        )
-    ]
-    if removal:
-        if entry["date"] <= removal["removal"]["date"]:
-            return None
-        history = [
-            e
-            for e in history
-            if e["date"] > removal["removal"]["date"]
-            and e["id"] not in removal["removal"]["entry-ids"]
-        ]
-    typed = words(text)
+    typed = _words_frozen(text) if text else frozenset()
     subscription = bool(
         billing_period or typed & {"subscription", "membership", "renewal"}
     ) and not any(w.startswith("cancel") for w in typed)
+    entry_date = entry["date"]
     previous = max(
-        (e for e in history if e["date"] < entry["date"]),
+        (e for e in history if e["date"] < entry_date),
         key=lambda e: e["date"],
         default=None,
     )
@@ -730,25 +863,18 @@ def candidate(
         return None
     if not subscription and not previous:
         return None
-    days = (
-        (date.fromisoformat(entry["date"]) - date.fromisoformat(previous["date"])).days
-        if previous
-        else 0
-    )
-    consecutive = previous and (
-        (
-            date.fromisoformat(entry["date"]).year
-            - date.fromisoformat(previous["date"]).year
-        )
-        * 12
-        + int(entry["date"][5:7])
-        - int(previous["date"][5:7])
-        == 1
-    )
+    entry_day = date.fromisoformat(entry_date)
+    if previous:
+        prev_day = date.fromisoformat(previous["date"])
+        days = (entry_day - prev_day).days
+        consecutive = (
+            entry_day.year - prev_day.year
+        ) * 12 + entry_day.month - prev_day.month == 1
+    else:
+        days = 0
+        consecutive = False
     # A plausible monthly gap allows billing shifts. Recent history keeps old patterns from reactivating.
-    recent = (
-        0 <= (date.fromisoformat(today) - date.fromisoformat(entry["date"])).days <= 40
-    )
+    recent = 0 <= (today_date - entry_day).days <= 40
     automatic = subscription or recent and consecutive and 25 <= days <= 35
     if removal:
         automatic = bool(recent and consecutive and 25 <= days <= 35)
@@ -771,27 +897,32 @@ def candidate(
             ),
             ("month", 1),
         )
+    postings = (
+        deepcopy(entry["postings"])
+        if not points
+        else deepcopy([p for p in entry["postings"] if p["commodity"] not in points])
+    )
+    for p in postings:
+        p["assert"] = None
     rule = new_rule(
         id=secrets.token_hex(8),
-        date=entry["date"],
+        date=entry_date,
         status="confirmed",
         description=entry["description"],
         schedule={
             "every": every,
-            "from": entry["date"],
+            "from": entry_date,
             "interval": interval,
             "anchor-day": None,
         },
         origin=origin,
         created=today,
-        postings=deepcopy(rule_postings(entry, accounts)),
+        postings=postings,
     )
-    for p in rule["postings"]:
-        p["assert"] = None
-    rule = advance(rule, entry["date"])
+    rule = advance(rule, entry_date)
     if automatic:
         for later in sorted(
-            (e for e in history if e["date"] > entry["date"]), key=lambda e: e["date"]
+            (e for e in history if e["date"] > entry_date), key=lambda e: e["date"]
         ):
             through = max(later["date"], period_for(rule, later["date"]))
             if through >= rule["date"]:
@@ -805,42 +936,351 @@ def candidate(
     )
 
 
-def detect(actual, rules, accounts, settings, today):
-    made, suggestions = [], []
-    by_payment = {}
+def candidate(
+    entry, actual, rules, accounts, settings, today, text="", *, billing_period=None
+):
+    """Return a new rule or a weaker suggestion; never writes or calls an agent."""
+    if entry["status"] != "confirmed":
+        return None
+    memo = _PASS.get()
+    points, investments, payers, points_accts = _acct_info(accounts, memo)
+    entry_ident = (
+        identity(entry, accounts)
+        if memo is not None
+        else _identity_fast(entry, points, investments, payers, points_accts)
+    )
+    if not entry_ident:
+        return None
+    removed_evidence = {
+        eid
+        for rule in rules
+        if rule["lifecycle"] == "removed"
+        for eid in rule["removal"]["entry-ids"]
+    }
+    if entry["id"] in removed_evidence:
+        return None
+    main_tuple = entry_ident[0]
+    main_accounts = set(main_tuple)
+    for r in rules:
+        if active(r):
+            r_main = _main_postings_fast(r, points, investments)
+            if any(p["account"] in main_accounts for p in r_main):
+                return None
+    e_words = _payee_words(entry["description"])
+    removed_matches = []
+    for r in rules:
+        life = r["lifecycle"]
+        if life not in ("paused", "ended", "removed"):
+            continue
+        if not (e_words and (e_words & _payee_words(r["description"]))):
+            continue
+        r_ident = _identity_fast(r, points, investments, payers, points_accts)
+        if r_ident is not None:
+            matched = entry_ident == r_ident
+        else:
+            r_main = _main_postings_fast(r, points, investments)
+            matched = bool(r_main) and main_tuple == tuple(
+                sorted({p["account"] for p in r_main})
+            )
+        if not matched:
+            continue
+        if life in ("paused", "ended"):
+            return None
+        removed_matches.append(r)
+    never_prefixes = settings.get("never-automatic", [])
+    if never_prefixes and any(
+        acct == prefix or acct.startswith(prefix + ":")
+        for prefix in never_prefixes
+        for acct in main_tuple
+    ):
+        return None
+    removal = (
+        max(removed_matches, key=lambda r: r["removal"]["date"])
+        if removed_matches
+        else None
+    )
+    if removal and entry["date"] <= removal["removal"]["date"]:
+        return None
+    removal_date = removal["removal"]["date"] if removal else None
+    removal_ids = set(removal["removal"]["entry-ids"]) if removal else frozenset()
+    entry_id = entry["id"]
+    entry_date = entry["date"]
+    entry_amt = _amounts_fast(entry, points, investments)
+    history = []
+    if e_words and entry_amt:
+        for e in actual:
+            if (
+                e["id"] == entry_id
+                or e["date"] == entry_date
+                or e["status"] != "confirmed"
+                or e["id"] in removed_evidence
+            ):
+                continue
+            if removal_date is not None and (
+                e["date"] <= removal_date or e["id"] in removal_ids
+            ):
+                continue
+            if not (e_words & _payee_words(e["description"])):
+                continue
+            other_ident = (
+                identity(e, accounts)
+                if memo is not None
+                else _identity_fast(e, points, investments, payers, points_accts)
+            )
+            if other_ident != entry_ident:
+                continue
+            other_amt = _amounts_fast(e, points, investments)
+            ok = (
+                _within_ten_amounts(entry_amt, other_amt)
+                if e["date"] < entry_date
+                else _within_ten_amounts(other_amt, entry_amt)
+            )
+            if ok:
+                history.append(e)
+    return _build_candidate_rule(
+        entry,
+        history,
+        removal,
+        accounts,
+        today,
+        date.fromisoformat(today),
+        text,
+        billing_period,
+        points,
+    )
+
+
+def _ident_index(actual, accounts, memo):
+    if memo is not None:
+        key = ("ident_index", id(actual), id(accounts))
+        hit = memo.get(key)
+        if hit is not None and hit[0] is actual and hit[1] is accounts:
+            return hit[2]
+    points, investments, payers, points_accts = _acct_info(accounts, memo)
+    entry_idents = {}
+    by_ident = {}
+    by_main = {}
+    acct_id = id(accounts)
     for entry in actual:
-        if key := identity(entry, accounts):
-            by_payment.setdefault(key, []).append(entry)
+        eid = id(entry)
+        if memo is not None:
+            mkey = ("identity", eid, acct_id)
+            mhit = memo.get(mkey)
+            if mhit is not None and mhit[0] is entry and mhit[1] is accounts:
+                ident = mhit[2]
+            else:
+                ident = _identity_fast(entry, points, investments, payers, points_accts)
+                memo[mkey] = (entry, accounts, ident)
+        else:
+            ident = _identity_fast(entry, points, investments, payers, points_accts)
+        if ident is not None:
+            entry_idents[eid] = ident
+            by_ident.setdefault(ident, []).append(entry)
+            by_main.setdefault(ident[0], []).append(entry)
+    index = (entry_idents, by_ident, by_main)
+    if memo is not None:
+        memo[("ident_index", id(actual), id(accounts))] = (actual, accounts, index)
+    return index
+
+
+def detect(actual, rules, accounts, settings, today):
+    memo = _PASS.get()
+    points, investments, payers, points_accts = _acct_info(accounts, memo)
+    entry_idents, by_ident, _ = _ident_index(actual, accounts, memo)
+
+    removed_evidence = {
+        eid
+        for rule in rules
+        if rule["lifecycle"] == "removed"
+        for eid in rule["removal"]["entry-ids"]
+    }
+    active_main_accounts = {
+        p["account"]
+        for r in rules
+        if active(r)
+        for p in _main_postings_fast(r, points, investments)
+    }
+
+    paused_by_ident = {}
+    paused_by_main = {}
+    removed_by_ident = {}
+    removed_by_main = {}
+    for r in rules:
+        life = r["lifecycle"]
+        if life not in ("paused", "ended", "removed"):
+            continue
+        r_words = _payee_words(r["description"])
+        if not r_words:
+            continue
+        r_ident = _identity_fast(r, points, investments, payers, points_accts)
+        if r_ident is not None:
+            if life == "removed":
+                removed_by_ident.setdefault(r_ident, []).append((r, r_words))
+            else:
+                paused_by_ident.setdefault(r_ident, []).append(r_words)
+        else:
+            r_main = _main_postings_fast(r, points, investments)
+            if r_main:
+                mt = tuple(sorted({p["account"] for p in r_main}))
+                if life == "removed":
+                    removed_by_main.setdefault(mt, []).append((r, r_words))
+                else:
+                    paused_by_main.setdefault(mt, []).append(r_words)
+
+    never_prefixes = tuple(settings.get("never-automatic", ()))
+    never_cache = {}
+    confirmed_by_ident = {}
+    for ident, bucket in by_ident.items():
+        if removed_evidence:
+            filtered = [
+                e
+                for e in bucket
+                if e["status"] == "confirmed" and e["id"] not in removed_evidence
+            ]
+        else:
+            filtered = [e for e in bucket if e["status"] == "confirmed"]
+        if filtered:
+            confirmed_by_ident[ident] = filtered
+
+    today_date = date.fromisoformat(today)
+    amounts_cache = {}
+    suggested_idents = set()
+    made, suggestions = [], []
+
     for entry in sorted(actual, key=lambda e: e["date"], reverse=True):
-        history = by_payment.get(identity(entry, accounts), ())
-        found = candidate(entry, history, [*rules, *made], accounts, settings, today)
+        if entry["status"] != "confirmed":
+            continue
+        ident = entry_idents.get(id(entry))
+        if ident is None:
+            continue
+        entry_id = entry["id"]
+        if removed_evidence and entry_id in removed_evidence:
+            continue
+        main_tuple = ident[0]
+        if any(a in active_main_accounts for a in main_tuple):
+            continue
+        if never_prefixes:
+            blocked = False
+            for a in main_tuple:
+                flag = never_cache.get(a)
+                if flag is None:
+                    flag = any(
+                        a == prefix or a.startswith(prefix + ":")
+                        for prefix in never_prefixes
+                    )
+                    never_cache[a] = flag
+                if flag:
+                    blocked = True
+                    break
+            if blocked:
+                continue
+        entry_date = entry["date"]
+        if (
+            ident in suggested_idents
+            and (today_date - date.fromisoformat(entry_date)).days > 40
+        ):
+            continue
+        bucket = confirmed_by_ident.get(ident)
+        if not bucket or len(bucket) < 2:
+            continue
+        e_words = _payee_words(entry["description"])
+        if not e_words:
+            continue
+        if paused_by_ident or paused_by_main:
+            if any(e_words & rw for rw in paused_by_ident.get(ident, ())) or any(
+                e_words & rw for rw in paused_by_main.get(main_tuple, ())
+            ):
+                continue
+        removal = None
+        if removed_by_ident or removed_by_main:
+            matched_removed = [
+                r for r, rw in removed_by_ident.get(ident, ()) if e_words & rw
+            ]
+            if main_tuple in removed_by_main:
+                matched_removed.extend(
+                    r for r, rw in removed_by_main[main_tuple] if e_words & rw
+                )
+            if matched_removed:
+                removal = max(matched_removed, key=lambda r: r["removal"]["date"])
+                if entry_date <= removal["removal"]["date"]:
+                    continue
+        eid = id(entry)
+        e_amt = amounts_cache.get(eid)
+        if e_amt is None:
+            e_amt = amounts_cache[eid] = _amounts_fast(entry, points, investments)
+        if not e_amt:
+            continue
+        removal_date = removal["removal"]["date"] if removal else None
+        removal_ids = set(removal["removal"]["entry-ids"]) if removal else frozenset()
+        history = []
+        for other in bucket:
+            if other["id"] == entry_id or other["date"] == entry_date:
+                continue
+            if removal_date is not None and (
+                other["date"] <= removal_date or other["id"] in removal_ids
+            ):
+                continue
+            if not (e_words & _payee_words(other["description"])):
+                continue
+            oid = id(other)
+            o_amt = amounts_cache.get(oid)
+            if o_amt is None:
+                o_amt = amounts_cache[oid] = _amounts_fast(other, points, investments)
+            ok = (
+                _within_ten_amounts(e_amt, o_amt)
+                if other["date"] < entry_date
+                else _within_ten_amounts(o_amt, e_amt)
+            )
+            if ok:
+                history.append(other)
+        if not history:
+            continue
+        found = _build_candidate_rule(
+            entry, history, removal, accounts, today, today_date, "", None, points
+        )
         if found:
             if found["automatic"]:
                 made.append(found["rule"])
-            elif not any(same_payment(entry, s["rule"], accounts) for s in suggestions):
+                active_main_accounts.update(main_tuple)
+            elif ident not in suggested_idents:
+                suggested_idents.add(ident)
                 suggestions.append(found)
     return made, suggestions
 
 
 def stale_rules(actual, rules, accounts):
+    active_rules = [rule for rule in rules if active(rule)]
+    if not active_rules:
+        return []
+    memo = _PASS.get()
+    points, investments, payers, points_accts = _acct_info(accounts, memo)
+    _, by_ident, by_main = _ident_index(actual, accounts, memo)
     result = []
-    for rule in rules:
-        if not active(rule):
+    for rule in active_rules:
+        rule_ident = _identity_fast(rule, points, investments, payers, points_accts)
+        if rule_ident is not None:
+            pool = by_ident.get(rule_ident, ())
+        else:
+            rule_main = _main_postings_fast(rule, points, investments)
+            if not rule_main:
+                continue
+            pool = by_main.get(tuple(sorted({p["account"] for p in rule_main})), ())
+        if not pool:
             continue
-
-        def paid_date(entry):
-            link = entry["rule"] or {}
-            return (
+        rule_id = rule["id"]
+        rule_date = rule["date"]
+        best = None
+        best_date = None
+        for entry in pool:
+            link = entry["rule"]
+            pd = (
                 max(entry["date"], link["occurrence"])
-                if link.get("id") == rule["id"]
+                if link and link["id"] == rule_id
                 else entry["date"]
             )
-
-        matches = [
-            e
-            for e in actual
-            if same_payment(e, rule, accounts) and paid_date(e) >= rule["date"]
-        ]
-        if matches:
-            result.append((rule, max(matches, key=paid_date)))
+            if pd >= rule_date and (best_date is None or pd > best_date):
+                best = entry
+                best_date = pd
+        if best is not None:
+            result.append((rule, best))
     return result

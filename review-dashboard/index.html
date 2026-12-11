@@ -8,14 +8,12 @@
     />
     <meta name="color-scheme" content="light dark" />
     <script>
-      // Apply the appearance chosen in the sidebar before anything is drawn, so there's no flash.
       try {
         const theme = localStorage.getItem("ledger-appearance");
         if (theme === "light" || theme === "dark") document.documentElement.dataset.theme = theme;
       } catch {}
     </script>
     <style>
-      /* Paint the dashboard background in the right appearance before the bundle loads. */
       html {
         color-scheme: light dark;
       }
@@ -39,7 +37,7 @@
       name="description"
       content="Explore monthly expenses, spending patterns, and source-linked ledger records."
     />
-    <link rel="icon" href="/favicon.svg" />
+    <link rel="icon" href="%BASE_URL%favicon.svg" />
     <title>Ledger</title>
   </head>
   <body>

@@ -18,7 +18,13 @@ from project_paths import ledger_root
 
 HAND, BASE = "drafts/hand", "base.json"
 # Bookkeeping and generated files in the copy are never part of a hand change.
-IGNORED = {BASE, "ledger-format3.json", "expense_ledger.ledger"}
+IGNORED = {
+    BASE,
+    "ledger-format3.json",
+    "expense_ledger.ledger",
+    ".projection-complete",
+    ".no-evidence",
+}
 NEXT = 'then run make commit m="…" by=user|agent'
 
 
@@ -92,7 +98,12 @@ def open_edit(root, session):
     partial = hand / f".{name}.partial"
     for path in sorted(export.rglob("*")):
         rel = path.relative_to(export)
-        if path.is_file() and rel.parts[0] not in (".format3", "ledger-format3.json"):
+        if path.is_file() and rel.parts[0] not in (
+            ".format3",
+            "ledger-format3.json",
+            ".projection-complete",
+            ".no-evidence",
+        ):
             copy(path, partial / rel)
     write_base(partial, session, digests(partial))
     partial.rename(hand / name)

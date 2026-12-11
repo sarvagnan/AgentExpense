@@ -96,6 +96,30 @@ def jj(root, *args):
         ).strip()
 
 
+_REAL_JJ = jj
+_OP_ID_RE = re.compile(r"^[0-9a-f]{32,256}$")
+_SIDECAR_MIN_BYTES = 16 * 1024
+
+
+def _fast_op_id(root):
+    if jj is not _REAL_JJ:
+        return None
+    from store import require_jj_history
+
+    require_jj_history(root)
+    jj_dir = root / ".jj"
+    op_heads = jj_dir / "repo/op_heads/heads"
+    if jj_dir.is_symlink() or not op_heads.is_dir():
+        return None
+    try:
+        heads = os.listdir(op_heads)
+    except OSError:
+        return None
+    if len(heads) == 1 and _OP_ID_RE.match(heads[0]):
+        return heads[0]
+    return None
+
+
 def clean(root):
     return check_baseline(root, not jj(root, "diff", "--summary"))
 
@@ -542,57 +566,111 @@ class Transaction:
             os.fsync(handle.fileno())
         tmp.replace(self.journal)
 
-    def snapshot(self, targets, *, persist=True, before_write=None):
-        with save_timing.step("snapshot"):
-            return self._snapshot(targets, persist=persist, before_write=before_write)
+    def _read_backup(self, original):
+        if "backup" in original:
+            return (self.journal.parent / original["backup"]).read_bytes()
+        return base64.b64decode(original["bytes"])
 
-    def _snapshot(self, targets, *, persist, before_write=None):
-        files = {}
-        directories = set()
+    def _cleanup_backups(self, journal=None):
+        parent = self.journal.parent
+        if not parent.is_dir():
+            return
+        prefix = f"{self.journal.stem}.bak."
+        if isinstance(journal, dict) and isinstance(journal.get("files"), dict):
+            for original in journal["files"].values():
+                if isinstance(original, dict) and isinstance(
+                    backup := original.get("backup"), str
+                ):
+                    if (
+                        backup
+                        and Path(backup).name == backup
+                        and backup.startswith(prefix)
+                    ):
+                        (parent / backup).unlink(missing_ok=True)
+        for path in parent.iterdir():
+            if path.name.startswith(prefix):
+                path.unlink(missing_ok=True)
+
+    def snapshot(self, targets, *, persist=True, before_write=None, inline_paths=()):
+        with save_timing.step("snapshot"):
+            return self._snapshot(
+                targets,
+                persist=persist,
+                before_write=before_write,
+                inline_paths=inline_paths,
+            )
+
+    def _snapshot(self, targets, *, persist, before_write=None, inline_paths=()):
         for path in targets:
             if path.is_symlink():
                 raise ValueError(f"Refusing to replace symlink: {path}")
-            info = path.stat() if path.exists() else None
-            files[str(path.relative_to(self.root))] = (
-                None
-                if info is None
-                else {
-                    "bytes": base64.b64encode(path.read_bytes()).decode(),
-                    "mode": info.st_mode & 0o7777,
-                    "atime": info.st_atime_ns,
-                    "mtime": info.st_mtime_ns,
-                }
-            )
-            parent = path.parent
-            while not parent.exists():
-                directories.add(str(parent.relative_to(self.root)))
-                parent = parent.parent
-        identity = self.baseline or working_copy(self.root)
-        journal = {
-            "files": files,
-            "directories": sorted(directories),
-            "operation": jj(
-                self.root, "op", "log", "--limit", "1", "--no-graph", "-T", "id"
-            ),
-            "parent": identity["parents"][0],
-            "change_id": identity["change_id"],
-            "result": None,
-        }
         if persist:
             self.check_inputs()
         if before_write:
             before_write()
-        from save_service import get
+        inline = set(inline_paths)
+        files = {}
+        directories = set()
+        sidecars = []
+        try:
+            for index, path in enumerate(targets):
+                if path.is_symlink():
+                    raise ValueError(f"Refusing to replace symlink: {path}")
+                info = path.stat() if path.exists() else None
+                rel = str(path.relative_to(self.root))
+                if info is None:
+                    files[rel] = None
+                elif info.st_size >= _SIDECAR_MIN_BYTES and path not in inline:
+                    self.journal.parent.mkdir(parents=True, exist_ok=True)
+                    sidecar = self.journal.parent / f"{self.journal.stem}.bak.{index}"
+                    shutil.copyfile(path, sidecar)
+                    with sidecar.open("r+b") as handle:
+                        os.fsync(handle.fileno())
+                    sidecars.append(sidecar)
+                    files[rel] = {
+                        "backup": sidecar.name,
+                        "mode": info.st_mode & 0o7777,
+                        "atime": info.st_atime_ns,
+                        "mtime": info.st_mtime_ns,
+                    }
+                else:
+                    files[rel] = {
+                        "bytes": base64.b64encode(path.read_bytes()).decode(),
+                        "mode": info.st_mode & 0o7777,
+                        "atime": info.st_atime_ns,
+                        "mtime": info.st_mtime_ns,
+                    }
+                parent = path.parent
+                while not parent.exists():
+                    directories.add(str(parent.relative_to(self.root)))
+                    parent = parent.parent
+            identity = self.baseline or working_copy(self.root)
+            operation = _fast_op_id(self.root) or jj(
+                self.root, "op", "log", "--limit", "1", "--no-graph", "-T", "id"
+            )
+            journal = {
+                "files": files,
+                "directories": sorted(directories),
+                "operation": operation,
+                "parent": identity["parents"][0],
+                "change_id": identity["change_id"],
+                "result": None,
+            }
+            from save_service import get
 
-        if service := get(self.root):
-            service.rollback_operation = journal["operation"]
-            service.checkpoint = service.index
-        if persist:
-            self.save_journal(journal)
-        from audit import reset_appends
+            if service := get(self.root):
+                service.rollback_operation = journal["operation"]
+                service.checkpoint = service.index
+            if persist:
+                self.save_journal(journal)
+            from audit import reset_appends
 
-        reset_appends(self.root, journal["operation"])
-        return journal
+            reset_appends(self.root, journal["operation"])
+            return journal
+        except BaseException:
+            for sidecar in sidecars:
+                sidecar.unlink(missing_ok=True)
+            raise
 
     def rollback(self, journal):
         from commit import rollback_commit
@@ -625,7 +703,10 @@ class Transaction:
             if original is None:
                 path.unlink(missing_ok=True)
             else:
-                path.write_bytes(base64.b64decode(original["bytes"]))
+                if "backup" in original:
+                    shutil.copyfile(self.journal.parent / original["backup"], path)
+                else:
+                    path.write_bytes(base64.b64decode(original["bytes"]))
                 os.chmod(path, original["mode"])
                 os.utime(path, ns=(original["atime"], original["mtime"]))
         for rel in sorted(journal["directories"], key=len, reverse=True):
@@ -641,6 +722,7 @@ class Transaction:
         if data := data_job(self.root):
             data.rolled_back()
         self.journal.unlink()
+        self._cleanup_backups()
 
     def recover(self, *, defer_cleanup=False):
         if not self.journal.exists():
@@ -662,6 +744,7 @@ class Transaction:
             if defer_cleanup:
                 self.finish_saved()
             else:
+                self._cleanup_backups(journal)
                 self.journal.unlink()
             return result
         parent = jj(self.root, "log", "-r", "@-", "--no-graph", "-T", "commit_id")
@@ -703,7 +786,7 @@ class Transaction:
                 if path.exists() or path.is_symlink():
                     check_review_file(self.root, journal["audit_files"][rel])
                 continue
-            before = base64.b64decode(original["bytes"]) if original else b""
+            before = self._read_backup(original) if original else b""
             suffix = journal.get("audit_suffix", {}).get(rel, "").encode()
             actual = (
                 path.read_bytes() if path.is_file() and not path.is_symlink() else b""
@@ -738,27 +821,34 @@ class Transaction:
             raise ValueError("Unsafe review evidence destination")
         if self.baseline is None and not self.clean():
             raise RuntimeError("Working copy changed before the audit append")
+        assert self.baseline is not None
         journal = self.snapshot(
             [self.root / path for path in suffix.keys() | files.keys()], persist=False
         )
-        before = {
-            self.root / rel: base64.b64decode(original["bytes"]) if original else None
-            for rel, original in journal["files"].items()
-            if rel in suffix
-        }
-        # Pin the journal and append prefixes to the same clean revision.
-        current_revision = working_copy(self.root)
-        if any(
-            current_revision[key] != self.baseline[key] for key in ("commit", "main")
-        ) or any(
-            path.is_symlink() or (path.read_bytes() if path.exists() else None) != data
-            for path, data in before.items()
-        ):
-            raise RuntimeError("Working copy changed before the audit append")
-        self.check_inputs()
-        journal["audit_suffix"] = suffix
-        journal["audit_files"] = files
-        self.save_journal(journal)
+        try:
+            before = {
+                self.root / rel: self._read_backup(original) if original else None
+                for rel, original in journal["files"].items()
+                if rel in suffix
+            }
+            # Pin the journal and append prefixes to the same clean revision.
+            current_revision = working_copy(self.root)
+            if any(
+                current_revision[key] != self.baseline[key]
+                for key in ("commit", "main")
+            ) or any(
+                path.is_symlink()
+                or (path.read_bytes() if path.exists() else None) != data
+                for path, data in before.items()
+            ):
+                raise RuntimeError("Working copy changed before the audit append")
+            self.check_inputs()
+            journal["audit_suffix"] = suffix
+            journal["audit_files"] = files
+            self.save_journal(journal)
+        except BaseException:
+            self._cleanup_backups()
+            raise
         from audit_changes import identity
 
         directory = os.open(self.journal.parent, os.O_RDONLY)
@@ -816,6 +906,7 @@ class Transaction:
 
     def finish_commit(self, completed=None):
         """Remove the recovery journal only after persisting the success receipt."""
+        self._cleanup_backups()
         self.journal.unlink()
         from data_refresh import get
 
@@ -833,6 +924,7 @@ class Transaction:
     def finish_saved(self, completed=None):
         candidate = getattr(completed, "data_candidate", self.data_candidate)
         try:
+            self._cleanup_backups()
             self.journal.unlink(missing_ok=True)
         except OSError:
             if candidate is not None:
@@ -941,7 +1033,12 @@ class Transaction:
 
                 documents = committed_inputs(self.root)[1]
             else:
-                documents = load(self.root)
+                from store import load_readonly
+
+                documents = dict(load_readonly(self.root))
+                forecast_path = self.root / "data/forecast.json"
+                if forecast_path in documents:
+                    documents[forecast_path] = deepcopy(documents[forecast_path])
         entry, declarations, new = to_store(
             checked, self.root, len(self.draft["files"]), documents=documents
         )

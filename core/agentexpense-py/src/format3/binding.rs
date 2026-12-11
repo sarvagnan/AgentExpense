@@ -4,7 +4,8 @@ use agentexpense_core::Decode;
 use agentexpense_core::commands::{self, Plan, plan};
 use agentexpense_core::documents::Posting;
 use agentexpense_store::sqlite::format3::{
-    Compatibility, EvidenceBusy as Busy, Format3, Result, committed_read, identity,
+    Compatibility, EvidenceBusy as Busy, Format3, Result, committed_read, identity, sha256_bytes,
+    sha256_file,
 };
 use agentexpense_store::write::{ApplyError, WriteStore};
 use pyo3::prelude::*;
@@ -22,6 +23,22 @@ pyo3::create_exception!(
 struct Host {
     application: PathBuf,
     callbacks: Py<PyAny>,
+    custom_file_sha256: bool,
+}
+
+fn has_custom_file_sha256(callbacks: &Bound<'_, PyAny>) -> bool {
+    let Ok(Some(attr)) = callbacks.getattr_opt("file_sha256") else {
+        return false;
+    };
+    let is_default = (|| -> PyResult<bool> {
+        let module: String = attr.getattr("__module__")?.extract()?;
+        let qualname: String = attr.getattr("__qualname__")?.extract()?;
+        if module != "format3_store" || qualname != "Compatibility.file_sha256" {
+            return Ok(false);
+        }
+        Ok(attr.getattr_opt("__wrapped__")?.is_none() && attr.getattr_opt("__code__")?.is_some())
+    })();
+    !is_default.unwrap_or(false)
 }
 
 #[pyfunction]
@@ -77,16 +94,13 @@ impl Compatibility for Host {
     }
 
     fn sha256(&self, data: &[u8]) -> Result<String> {
-        Python::with_gil(|py| {
-            Ok(py
-                .import("hashlib")?
-                .call_method1("sha256", (PyBytes::new(py, data),))?
-                .call_method0("hexdigest")?
-                .extract()?)
-        })
+        Ok(sha256_bytes(data))
     }
 
     fn file_sha256(&self, path: &Path) -> Result<String> {
+        if !self.custom_file_sha256 {
+            return sha256_file(path);
+        }
         Python::with_gil(|py| {
             Ok(self
                 .callbacks
@@ -190,17 +204,20 @@ impl SqliteCandidate {
 impl SqliteCandidate {
     #[new]
     fn open(
+        py: Python<'_>,
         database: PathBuf,
         root: PathBuf,
         application: PathBuf,
         callbacks: Py<PyAny>,
     ) -> PyResult<Self> {
+        let custom_file_sha256 = has_custom_file_sha256(callbacks.bind(py));
         Format3::open(
             &database,
             &root,
             Host {
                 application,
                 callbacks,
+                custom_file_sha256,
             },
         )
         .map(Self)
@@ -285,9 +302,15 @@ impl SqliteCandidate {
         to_python(py, &self.0.receipts(operation).map_err(value_error)?)
     }
 
-    fn publish(&mut self, py: Python<'_>, output: PathBuf) -> PyResult<PathBuf> {
+    #[pyo3(signature = (output, *, include_evidence = true))]
+    fn publish(
+        &mut self,
+        py: Python<'_>,
+        output: PathBuf,
+        include_evidence: bool,
+    ) -> PyResult<PathBuf> {
         let store = &mut self.0;
-        py.allow_threads(move || store.publish(&output))
+        py.allow_threads(move || store.publish_projection(&output, include_evidence))
             .map_err(store_error)
     }
 

@@ -1,10 +1,12 @@
 """Checked weekly-review suggestions and owner decisions."""
 
+from collections import OrderedDict
 from copy import deepcopy
 from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Lock
 import json
 import re
 import secrets
@@ -14,6 +16,7 @@ from audit_changes import HistoryUnavailable, identity, unrecorded
 from corrections import wire_entry
 from jsonschema import Draft202012Validator
 from ledger_lock import ledger_lock
+from read_cache import main_commit
 from replacements import entry_hash, safe_evidence
 from rules_service import EDIT_FIELDS, digest, ignored_entries, prepare_edit
 from store import entries, load
@@ -65,14 +68,34 @@ def check_owner_prose(field, text):
             )
 
 
-@lru_cache(maxsize=4)
+_published_cache = OrderedDict()
+_published_lock = Lock()
+
+
+def _remember_published(root, revision, rows):
+    key = (Path(root).resolve(), revision)
+    with _published_lock:
+        _published_cache[key] = rows
+        _published_cache.move_to_end(key)
+        while len(_published_cache) > 8:
+            _published_cache.popitem(last=False)
+    return rows
+
+
 def published(root, revision):
     from review_lookup import committed_snapshot
 
+    key = (Path(root).resolve(), revision)
+    with _published_lock:
+        cached = _published_cache.get(key)
+        if cached is not None:
+            _published_cache.move_to_end(key)
+            return cached
     with TemporaryDirectory() as work:
-        return audit.records(
+        rows = audit.records(
             committed_snapshot(root, Path(work), revision, audit_only=True)
         )
+    return _remember_published(root, revision, rows)
 
 
 def open_issues(rows):
@@ -173,9 +196,7 @@ def open_suggestion(settings, link, *, kind=None, target=None, export=False):
     """`export`: settings name a format 3 committed export, read as it is."""
     root = settings.ledger
     suggestion = current_suggestion(
-        audit.records(root)
-        if export
-        else published(root, identity(root, "main")["commit"]),
+        audit.records(root) if export else published(root, main_commit(root)),
         link,
         kind=kind,
         target=target,
@@ -418,17 +439,29 @@ def suggestions_current(settings, review, answer):
 @lru_cache(maxsize=4)
 def queue(settings, revision):
     from review_lookup import committed_snapshot
+    from rules_service import review_proposals
 
     root = settings.ledger
     with TemporaryDirectory() as work:
-        snapshot = committed_snapshot(root, Path(work), revision)
+        snapshot = committed_snapshot(root, Path(work), revision, audit_only=True)
         rows = audit.records(snapshot)
-        documents = load(snapshot)
+        _remember_published(root, revision, rows)
         try:
             history = unrecorded(root, rows, snapshot=snapshot, revision=revision)
         except HistoryUnavailable as exc:
             history = [dict(commit="history", reason=str(exc))]
-    return queue_projection(settings, revision, snapshot, documents, rows, history)
+        needs_store = bool(open_issues(rows)) or any(
+            row["rule_verdict"] == "propose-removal"
+            for row in review_proposals(rows)[0].values()
+        )
+        if needs_store:
+            with TemporaryDirectory() as full_work:
+                full_snapshot = committed_snapshot(root, Path(full_work), revision)
+                documents = load(full_snapshot)
+                return queue_projection(
+                    settings, revision, full_snapshot, documents, rows, history
+                )
+        return queue_projection(settings, revision, snapshot, None, rows, history)
 
 
 def queue_projection(settings, revision, snapshot, documents, rows, history):
@@ -447,14 +480,17 @@ def queue_projection(settings, revision, snapshot, documents, rows, history):
             questions.pop(row["review_issue_id"], None)
         elif row.get("verdict") == "covered":
             covered.setdefault(row["review_issue_id"], []).append(row["line_id"])
-    rules = {
-        r["id"]: r
-        for r in documents[snapshot / "data/forecast.json"]
-        if r["lifecycle"] != "removed"
-    }
-    actual = {e["id"]: e for e in entries(documents)}
-    accounts = documents[snapshot / "data/accounts.json"]["accounts"]
-    statements = documents[snapshot / "data/card-statements.json"]
+    if documents is not None:
+        rules = {
+            r["id"]: r
+            for r in documents[snapshot / "data/forecast.json"]
+            if r["lifecycle"] != "removed"
+        }
+        actual = {e["id"]: e for e in entries(documents)}
+        accounts = documents[snapshot / "data/accounts.json"]["accounts"]
+        statements = documents[snapshot / "data/card-statements.json"]
+    else:
+        rules, actual, accounts, statements = {}, {}, {}, []
     items = []
     for row in open_issues(rows).values():
         source_id = row["line_id"]
@@ -484,11 +520,11 @@ def queue_projection(settings, revision, snapshot, documents, rows, history):
         filed = {
             (s["id"], None): (s, {}) for s in statements if statement_matches(source, s)
         }
-        for identity in sorted(entry_ids & actual.keys()):
-            for summary, members in entry_statements(actual[identity], statements):
+        for entry_id in sorted(entry_ids & actual.keys()):
+            for summary, members in entry_statements(actual[entry_id], statements):
                 for member in members or [{}]:
                     filed[summary["id"], member.get("serial")] = (summary, member)
-        for (identity, serial), (summary, member) in filed.items():
+        for (statement_id, serial), (summary, member) in filed.items():
             citation = member.get("citation") or {}
             label = (
                 accounts[summary["account"]].get("label")
@@ -510,7 +546,7 @@ def queue_projection(settings, revision, snapshot, documents, rows, history):
                 dict(
                     href=base + "queue/?" + urlencode(query),
                     kind="statement",
-                    id=identity,
+                    id=statement_id,
                     label=f"{label} statement · {place}"
                     if place
                     else f"{label} statement",

@@ -15,9 +15,7 @@ import { existsSync } from "node:fs";
 import { createServer } from "node:net";
 import { capture, contactSheet, shots } from "./capture.mjs";
 import { runSuite } from "./suites.mjs";
-import { createFlowRun } from "./flows.mjs";
 
-const flowMode = process.argv.includes("--flows");
 const source = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const cache = join(homedir(), ".cache/expense-playwright");
 const require = createRequire(join(cache, "package.json"));
@@ -48,8 +46,7 @@ const venv = resolve(process.env.BROWSER_VENV || join(source, "review-dashboard/
 const dependencies = resolve(
   process.env.BROWSER_NODE_MODULES || join(source, "review-dashboard/node_modules"),
 );
-const flowRun = flowMode ? await createFlowRun({ engines, themes, personas }) : null;
-if (!flowMode && process.env.CAPTURE !== "0" && !process.env.ENGINES && !process.env.PERSONA)
+if (process.env.CAPTURE !== "0" && !process.env.ENGINES && !process.env.PERSONA)
   await rm(shots, { recursive: true, force: true });
 const manifest = [],
   results = [];
@@ -234,24 +231,22 @@ async function staging(persona) {
     env,
     log: join(root, "build.log"),
   });
-  if (!flowRun) {
-    const vite = createRequire(join(dash, "package.json")).resolve("vite");
-    const { build } = await import(pathToFileURL(vite).href);
-    await build({
-      root: dash,
-      configFile: false,
-      publicDir: false,
-      logLevel: "warn",
-      build: {
-        outDir: "dist/test-modules",
-        lib: {
-          entry: join(dash, "scripts/formatting.mjs"),
-          formats: ["es"],
-          fileName: () => "formatting.mjs",
-        },
+  const vite = createRequire(join(dash, "package.json")).resolve("vite");
+  const { build } = await import(pathToFileURL(vite).href);
+  await build({
+    root: dash,
+    configFile: false,
+    publicDir: false,
+    logLevel: "warn",
+    build: {
+      outDir: "dist/test-modules",
+      lib: {
+        entry: join(dash, "scripts/formatting.mjs"),
+        formats: ["es"],
+        fileName: () => "formatting.mjs",
       },
-    });
-  }
+    },
+  });
   // The app's own activation, as make upgrade-ledger ARGS="--to 3" runs it; it needs the native wheel (make core).
   if (ledgerFormat === "3")
     await run(
@@ -281,7 +276,7 @@ async function staging(persona) {
   });
   await log.close();
   const base = `http://127.0.0.1:${env.EXPENSES_PORT}/expenses/`;
-  const startupTimeout = process.env.BROWSER_FOCUS === "responsiveness" ? 120_000 : 20_000;
+  const startupTimeout = 20_000;
   const deadline = Date.now() + startupTimeout;
   let started = false;
   while (Date.now() < deadline) {
@@ -434,12 +429,6 @@ try {
     stage = await staging(persona);
     for (const engine of engines) {
       activeBrowser = await launch(engine, stage.root);
-      if (flowRun) {
-        await flowRun.run({ browser: activeBrowser, engine, stage, expect });
-        await activeBrowser.close();
-        activeBrowser = null;
-        continue;
-      }
       // The approved mockups live in the ignored tmp/ folder, so a published checkout (CI) has none.
       const mockups = join(source, "tmp/mockups/index.html");
       if (persona === personas[0] && engine === engines[0] && !existsSync(mockups))
@@ -497,13 +486,12 @@ try {
 } finally {
   await activeBrowser?.close();
   await stop(activeServer);
-  if (!flowMode && process.env.CAPTURE !== "0") await contactSheet(manifest);
-  if (flowRun && !(await flowRun.finish())) process.exitCode = 1;
+  if (process.env.CAPTURE !== "0") await contactSheet(manifest);
   await checkpoint();
   console.log(
     "BROWSER_RESULTS " +
       JSON.stringify({ engines, personas, themes, results, captures: manifest.length }),
   );
   await cleanupArtifacts(!process.exitCode);
-  if (!flowMode) console.log(`Screenshot contact sheet: ${shots}/index.html`);
+  console.log(`Screenshot contact sheet: ${shots}/index.html`);
 }

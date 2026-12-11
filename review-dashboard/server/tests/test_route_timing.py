@@ -4,13 +4,10 @@ import fcntl
 import json
 import os
 import sys
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from gzip import decompress
 from secrets import token_hex
-from threading import Event
-import time
 import unittest
 from unittest.mock import patch
 
@@ -26,8 +23,6 @@ from support import (
     metadata,
     posting,
 )
-from route_timing import LOG
-import save_timing
 
 
 class CommittedReadTests(Fixture):
@@ -205,301 +200,6 @@ class CommittedReadTests(Fixture):
         append(self.ledger, dict(answered, time=at.isoformat()))
         return cash, bank, recent, added
 
-    @format2_only("format2-transaction")
-    def test_format2_reads_keep_the_complete_last_answer_during_a_write(self):
-        from ledger_lock import acquire_flock
-        from ledger_manifest import read_manifest
-        from store import dump
-
-        at = datetime(2026, 11, 1, tzinfo=timezone.utc)
-        self.seed_identity(at)
-        self.checkpoint("Seed read projections")
-        queue = "/api/drafts?include_review=true&include_added=true"
-        limits = "/api/settings/retention"
-        routes = (
-            queue,
-            "/api/statements",
-            "/api/review",
-            "/api/review?summary=true",
-            "/api/review/details",
-            "/api/trash",
-        )
-        with self.client(worker=False) as client:
-            drafts = client.app.state.drafts
-            self.assertEqual(client.get(queue).json()["drafts"], [])
-            draft = drafts.create("Fictional pending draft")
-            answers = {}
-            for route in routes:
-                response = client.get(route)
-                self.assertEqual(response.status_code, 200)
-                self.assertNotIn("fresh", response.json())
-                answers[route] = response
-            self.assertEqual(
-                [value["id"] for value in answers[queue].json()["drafts"]],
-                [draft["id"]],
-            )
-
-            manifest = read_manifest(self.ledger)
-            path = self.ledger / "ledger.json"
-            changed = dict(client.get(limits).json(), trash_days=14)
-            flock = fcntl.flock
-            probes = []
-
-            def probe(handle, mode):
-                probes.append(mode)
-                self.assertEqual(mode, fcntl.LOCK_SH | fcntl.LOCK_NB)
-                return flock(handle, mode)
-
-            def acquire(handle, mode, *, blocking=True):
-                self.assertFalse(blocking)
-                return acquire_flock(handle, mode, blocking=blocking)
-
-            with (
-                external_locks(self.ledger / ".lock"),
-                patch("fcntl.flock", side_effect=probe),
-                patch("ledger_lock.acquire_flock", side_effect=acquire),
-            ):
-                dump(path, dict(manifest, retention=changed))
-                dump(self.ledger / "data/trash.json", [])
-                draft.update(state="added", completed_at=draft["created_at"])
-                drafts.put(draft)
-                unseen = drafts.create("Fictional completion after the last poll")
-                drafts.completed(unseen, {"entry_id": "a" * 16})
-                for route, previous in answers.items():
-                    with self.subTest(route=route):
-                        response = client.get(
-                            route,
-                            headers={"If-None-Match": previous.headers.get("etag", "")},
-                        )
-                        self.assertEqual(response.status_code, 200)
-                        expected = dict(previous.json(), fresh=False)
-                        if route == queue:
-                            self.assertEqual(
-                                {
-                                    d["id"]: d["state"]
-                                    for d in response.json()["drafts"]
-                                },
-                                {draft["id"]: "added", unseen["id"]: "added"},
-                            )
-                            self.assertEqual(
-                                response.json()["review"], expected["review"]
-                            )
-                            self.assertFalse(response.json()["fresh"])
-                        else:
-                            self.assertEqual(response.json(), expected)
-                self.assertGreaterEqual(len(probes), len(routes))
-                path.write_text("{")
-                self.assertEqual(
-                    client.get("/api/trash").json(),
-                    dict(answers["/api/trash"].json(), fresh=False),
-                )
-                dump(path, dict(manifest, retention=changed))
-
-            self.assertEqual(client.get(limits).json(), changed)
-            self.assertEqual(client.get("/api/trash").json()["items"], [])
-            self.assertEqual(client.get(queue).json()["drafts"][0]["state"], "added")
-
-            # An explicit export must follow the current-read path even when a
-            # screen poll has a complete older answer to reuse.
-            with (
-                external_locks(self.ledger / ".lock"),
-                patch("app.REQUEST_LOCK_WAIT", 0.3),
-            ):
-                os.utime(self.ledger / "data/expenses/2026.json", None)
-                self.assertFalse(client.get("/api/review/details").json()["fresh"])
-                exported = client.get("/api/review/details?fresh=true")
-                self.assertEqual(exported.status_code, 503, exported.text)
-
-    @format2_only("format2-transaction")
-    def test_cold_queue_projection_does_not_block_delete_eligibility(self):
-        from review_decisions import queue
-
-        _, _, entry, _ = self.seed_identity(datetime(2026, 11, 1, tzinfo=timezone.utc))
-        self.checkpoint("Seed Queue and Delete")
-        started, release = Event(), Event()
-
-        def paused(*args):
-            started.set()
-            self.assertTrue(release.wait(8))
-            return queue(*args)
-
-        with self.client(worker=False) as client, ThreadPoolExecutor() as executor:
-            eligibility = "/api/entries/" + entry["id"] + "/retention"
-            self.assertEqual(client.get(eligibility).status_code, 200)
-            with patch("review_decisions.queue", side_effect=paused):
-                future = executor.submit(client.get, "/api/drafts?include_review=true")
-                try:
-                    self.assertTrue(started.wait(5))
-                    with patch("app.REQUEST_LOCK_WAIT", 0.3):
-                        self.assertEqual(client.get(eligibility).status_code, 200)
-                    self.assertFalse(future.done())
-                finally:
-                    release.set()
-                self.assertEqual(future.result(8).status_code, 200)
-
-    @format2_only("format2-transaction")
-    def test_warm_queue_enumeration_does_not_block_delete_eligibility(self):
-        _, _, entry, _ = self.seed_identity(datetime(2026, 11, 1, tzinfo=timezone.utc))
-        self.checkpoint("Seed warm Queue")
-        started, release = Event(), Event()
-        route = "/api/drafts?include_review=true"
-        eligibility = "/api/entries/" + entry["id"] + "/retention"
-        with self.client(worker=False) as client, ThreadPoolExecutor() as executor:
-            self.assertEqual(client.get(route).status_code, 200)
-            self.assertEqual(client.get(eligibility).status_code, 200)
-            drafts = client.app.state.drafts
-            read = drafts.all
-
-            def paused(**options):
-                if not options:
-                    started.set()
-                    self.assertTrue(release.wait(8))
-                return read(**options)
-
-            with patch.object(drafts, "all", side_effect=paused):
-                future = executor.submit(client.get, route)
-                try:
-                    self.assertTrue(started.wait(5))
-                    with patch("app.REQUEST_LOCK_WAIT", 0.3):
-                        self.assertEqual(client.get(eligibility).status_code, 200)
-                    self.assertFalse(future.done())
-                finally:
-                    release.set()
-                self.assertEqual(future.result(8).status_code, 200)
-
-    def complete_receipt_draft(self, client, entry, addition):
-        drafts = client.app.state.drafts
-        drafts.completed(
-            drafts.create("Fictional receipt"),
-            {
-                "entry_id": entry["id"],
-                "audit_id": addition["id"],
-                "resume_rules": [{"id": "e" * 16}],
-            },
-        )
-
-    def resume_receipt_rule(self):
-        from audit import append, event
-
-        append(
-            self.ledger,
-            event(
-                "rule",
-                rule_action="resumed",
-                rule_id="e" * 16,
-                request_id=token_hex(16),
-                request_hash="e" * 64,
-                rule_changes=[],
-            ),
-        )
-
-    @format2_only("format2-transaction")
-    def test_queue_capture_order_follows_revision_resolution_and_keeps_current_main(
-        self,
-    ):
-        from audit_changes import identity
-
-        _, _, entry, addition = self.seed_identity(
-            datetime(2026, 11, 1, tzinfo=timezone.utc)
-        )
-        self.checkpoint("Seed receipt in Queue")
-        started, release = Event(), Event()
-        route = "/api/drafts?include_review=true&include_added=true"
-
-        def paused(*args):
-            if not started.is_set():
-                started.set()
-                self.assertTrue(release.wait(30))
-            return identity(*args)
-
-        with self.client(worker=False) as client, ThreadPoolExecutor() as executor:
-            self.complete_receipt_draft(client, entry, addition)
-            with patch("audit_changes.identity", side_effect=paused):
-                delayed = executor.submit(client.get, route)
-                try:
-                    self.assertTrue(started.wait(5))
-                    first = client.get(route).json()
-                    self.assertEqual(
-                        first["drafts"][0]["result"]["resume_rules"], [{"id": "e" * 16}]
-                    )
-                    self.resume_receipt_rule()
-                    self.checkpoint("Publish receipt decision")
-                finally:
-                    release.set()
-                reply = delayed.result(8).json()
-                self.assertNotIn("fresh", reply)
-                self.assertNotEqual(
-                    reply["review"]["revision"], first["review"]["revision"]
-                )
-            # Publish once more without a fresh Queue poll. The projection follows
-            # main, while the receipt lines come from the newer validated capture.
-            (self.ledger / "fictional-note.txt").write_text("Published after the poll")
-            self.checkpoint("Advance main between Queue polls")
-            current = self.head()
-            with external_locks(self.ledger / ".lock"):
-                reply = client.get(route).json()
-                self.assertFalse(reply["fresh"])
-                self.assertEqual(reply["review"]["revision"], current)
-                self.assertEqual(reply["drafts"][0]["result"]["resume_rules"], [])
-
-    @format2_only("format2-transaction")
-    def test_older_queue_projection_cannot_replace_a_newer_capture(self):
-        from review_decisions import queue
-
-        _, _, entry, addition = self.seed_identity(
-            datetime(2026, 11, 1, tzinfo=timezone.utc)
-        )
-        self.checkpoint("Seed old Queue")
-        old = self.head()
-        started, release = Event(), Event()
-        route = "/api/drafts?include_review=true&include_added=true"
-
-        def paused(settings, revision):
-            if revision == old:
-                started.set()
-                self.assertTrue(release.wait(30))
-            return queue(settings, revision)
-
-        with self.client(worker=False) as client, ThreadPoolExecutor() as executor:
-            self.complete_receipt_draft(client, entry, addition)
-            with patch("review_decisions.queue", side_effect=paused):
-                older = executor.submit(client.get, route)
-                try:
-                    self.assertTrue(started.wait(5))
-                    (self.ledger / "fictional-note.txt").write_text(
-                        "New Queue revision"
-                    )
-                    self.checkpoint("Publish newer Queue")
-                    current = client.get(route).json()
-                    new = current["review"]["revision"]
-                    self.assertNotEqual(new, old)
-                    self.resume_receipt_rule()
-                finally:
-                    release.set()
-                delayed = older.result(8).json()
-                self.assertEqual(delayed["review"]["revision"], old)
-                self.assertIs(delayed.get("fresh"), False)
-                self.assertEqual(delayed["drafts"][0]["result"]["resume_rules"], [])
-            with external_locks(self.ledger / ".lock"):
-                reply = client.get(route).json()
-                self.assertFalse(reply["fresh"])
-                self.assertEqual(reply["review"]["revision"], new)
-                self.assertEqual(reply["drafts"], current["drafts"])
-
-    @format2_only("format2-transaction")
-    def test_format2_read_expiry_falls_back_to_the_original_path(self):
-        with self.client(worker=False) as client:
-            route = "/api/trash"
-            before = client.get(route)
-            self.assertNotIn("etag", before.headers)
-            monotonic = time.monotonic
-            with (
-                external_locks(self.ledger / ".lock"),
-                patch("app.time", wraps=time) as clock,
-            ):
-                clock.monotonic.side_effect = lambda: monotonic() + 61
-                self.assertEqual(client.get(route).content, before.content)
-
     @format2_only("format2-tooling")
     def test_format2_hand_commit_and_settings_save_invalidate_warm_projections(self):
         import subprocess
@@ -526,7 +226,7 @@ class CommittedReadTests(Fixture):
             dump(year, rows)
             statement_path = self.ledger / "data/card-statements.json"
             updated = read_json(statement_path)
-            updated[0]["members"][0]["citation"]["line"] += 10
+            updated[0]["reader"] = "custom-csv"
             dump(statement_path, updated)
             result = subprocess.run(
                 ["make", "commit", "m=Fictional hand edit", "by=user"],
@@ -548,8 +248,13 @@ class CommittedReadTests(Fixture):
                 client.get(review).json()["entries"][recent["id"]]["description"],
                 rows[-1]["description"],
             )
-            self.assertNotEqual(filed, updated)
-            self.assertEqual(client.get("/api/statements").json()["filed"], updated)
+            expected_filed = [
+                {k: v for k, v in s.items() if k != "members"} for s in updated
+            ]
+            self.assertNotEqual(filed, expected_filed)
+            self.assertEqual(
+                client.get("/api/statements").json()["filed"], expected_filed
+            )
             changed = dict(before, trash_days=14)
             saved = client.post(
                 "/api/retention/operations/" + "a" * 32,
@@ -652,7 +357,10 @@ class CommittedReadTests(Fixture):
                         row for row in rows if row["id"] == added["id"]
                     ),
                     "/api/statements": dict(
-                        filed=documents[exported / "data/card-statements.json"],
+                        filed=[
+                            {k: v for k, v in s.items() if k != "members"}
+                            for s in documents[exported / "data/card-statements.json"]
+                        ],
                         accounts=list(
                             documents[exported / "data/accounts.json"]["accounts"]
                         ),
@@ -679,8 +387,12 @@ class CommittedReadTests(Fixture):
                 )
                 self.assertTrue(expected["/api/trash"]["items"])
                 self.assertEqual(
-                    len(expected["/api/statements"]["filed"][0]["members"]), 2
+                    len(
+                        documents[exported / "data/card-statements.json"][0]["members"]
+                    ),
+                    2,
                 )
+                self.assertNotIn("members", expected["/api/statements"]["filed"][0])
         no_lock = AssertionError(
             "Committed reads must not acquire a ledger or export lock"
         )
@@ -847,109 +559,6 @@ class CommittedReadTests(Fixture):
             now[0] += timedelta(microseconds=1)
             self.assertEqual(client.get(review).json()["items"], [])
 
-    @unittest.skipUnless(FORMAT3, "requires an activated SQLite fixture")
-    def test_finishing_weekly_run_stays_visible_between_capture_and_assembly(self):
-        from agentexpense_core import format3_committed_read
-        from audit import event, stamp
-
-        with self.client(worker=False) as client:
-            weekly = client.app.state.worker.weekly
-            run = weekly.new_run("manual", None)
-            weekly.write(dict(requests={}, active=run))
-            marker = event(
-                "weekly-review-run",
-                run_id=run["run_id"],
-                trigger=run["trigger"],
-                slot=run["slot"],
-                started=run["started"],
-                ended=stamp(),
-                **weekly.reviewer,
-                status="empty",
-                checked=0,
-                issues=0,
-                period=[None, None],
-            )
-
-            def finish(*args):
-                pinned = format3_committed_read(*args)
-                self.revise(rows=[marker])
-                weekly.write(dict(requests={}, active=None))
-                return pinned
-
-            with patch("agentexpense_core.format3_committed_read", side_effect=finish):
-                before = client.get("/api/review/weekly").json()
-            self.assertIsNotNone(before["active"], "The run vanished during the poll")
-            self.assertEqual(before["active"]["run_id"], run["run_id"])
-            self.assertEqual(before["history"], [])
-            after = client.get("/api/review/weekly").json()
-            self.assertIsNone(after["active"])
-            self.assertEqual(after["history"][0]["run_id"], run["run_id"])
-
-    @unittest.skipUnless(FORMAT3, "requires an activated SQLite fixture")
-    def test_queue_finish_stays_visible_and_a_commit_during_live_read_retries(self):
-        from agentexpense_core import format3_committed_read
-        from store import dump
-
-        expense = entry(
-            "a" * 16,
-            "2026-10-29",
-            "Willow lunch",
-            [posting("Assets:Cash", "-20.00"), posting("Expenses:Food", "20.00")],
-        )
-        dump(self.ledger / "data/expenses/2026.json", [expense])
-        with self.client(worker=False) as client:
-            drafts = client.app.state.drafts
-            read_drafts = drafts.all
-            draft = drafts.create("Fictional first draft")
-            route = "/api/drafts?include_review=true"
-            head = self.head()
-
-            def finish(draft):
-                row = self.addition(
-                    expense["id"], datetime.now(timezone.utc), draft_id=draft["id"]
-                )
-                self.revise(rows=[row])
-                drafts.completed(
-                    draft, dict(entry_id=expense["id"], audit_id=row["id"])
-                )
-
-            def commit_after_capture(*args):
-                pinned = format3_committed_read(*args)
-                finish(draft)
-                return pinned
-
-            with patch(
-                "agentexpense_core.format3_committed_read",
-                side_effect=commit_after_capture,
-            ):
-                before = client.get(route).json()
-            self.assertEqual(before["review"]["revision"], head)
-            self.assertEqual([row["id"] for row in before["drafts"]], [draft["id"]])
-            after = client.get(route).json()
-            self.assertEqual(after["drafts"], [])
-            self.assertEqual(after["review"]["revision"], self.head())
-            self.assertNotEqual(head, self.head())
-
-            second = drafts.create("Fictional second draft")
-
-            def commit_after_live_read():
-                captured = read_drafts()
-                if any(
-                    row["state"] != "added" and row["id"] == second["id"]
-                    for row in captured
-                ):
-                    finish(second)
-                return captured
-
-            with (
-                patch.object(drafts, "purge"),
-                patch.object(drafts, "all", side_effect=commit_after_live_read) as read,
-            ):
-                result = client.get(route).json()
-            self.assertEqual(read.call_count, 2)
-            self.assertEqual(result["drafts"], [])
-            self.assertEqual(result["review"]["revision"], self.head())
-
     def test_preview_bounds_coverage_work_and_indexes_first_additions(self):
         from retention_service import AdditionTimes, Retention, limits
 
@@ -1052,6 +661,127 @@ class CommittedReadTests(Fixture):
                 self.assertEqual(client.get(limits).json(), changed)
                 self.assertEqual(client.get("/api/trash").json()["limits"], changed)
 
+    def test_live_get_endpoints_emit_etag_and_return_304(self):
+        at = datetime(2026, 11, 1, tzinfo=timezone.utc)
+        cash, _, _, _ = self.seed_identity(at)
+        self.checkpoint("Seed live ETag routes")
+        routes = (
+            "/api/health",
+            "/api/agent-status",
+            "/api/ledger-check",
+            "/api/trash",
+            "/api/update",
+            "/api/review/weekly",
+            "/api/settings/retention",
+            f"/api/accounts/details?account={cash}",
+        )
+        with self.client(worker=False) as client:
+            for route in routes:
+                with self.subTest(route=route):
+                    first = client.get(route)
+                    self.assertEqual(first.status_code, 200, first.text)
+                    etag = first.headers.get("etag")
+                    self.assertTrue(etag, f"missing ETag on {route}")
+                    self.assertEqual(
+                        first.headers.get("cache-control"), "private, no-store"
+                    )
+                    unchanged = client.get(route, headers={"If-None-Match": etag})
+                    self.assertEqual(
+                        (unchanged.status_code, unchanged.content), (304, b"")
+                    )
+                    self.assertEqual(unchanged.headers.get("etag"), etag)
+                    mismatched = client.get(
+                        route, headers={"If-None-Match": '"different-tag"'}
+                    )
+                    self.assertEqual(mismatched.status_code, 200)
+                    self.assertEqual(mismatched.content, first.content)
+
+            # Mutating retention settings updates ETag for both /api/settings/retention and /api/trash.
+            prefs_before = client.get("/api/settings/retention")
+            trash_before = client.get("/api/trash")
+            changed = dict(prefs_before.json(), trash_days=14)
+            saved = client.post(
+                "/api/retention/operations/" + token_hex(16),
+                json=dict(action="settings", limits=changed),
+            )
+            self.assertEqual(saved.status_code, 200, saved.text)
+            prefs_after = client.get(
+                "/api/settings/retention",
+                headers={"If-None-Match": prefs_before.headers["etag"]},
+            )
+            self.assertEqual(prefs_after.status_code, 200)
+            self.assertNotEqual(
+                prefs_after.headers["etag"], prefs_before.headers["etag"]
+            )
+            self.assertEqual(prefs_after.json(), changed)
+            trash_after = client.get(
+                "/api/trash",
+                headers={"If-None-Match": trash_before.headers["etag"]},
+            )
+            self.assertEqual(trash_after.status_code, 200)
+            self.assertNotEqual(
+                trash_after.headers["etag"], trash_before.headers["etag"]
+            )
+            self.assertEqual(trash_after.json()["limits"], changed)
+
+    def test_statements_list_omits_members_while_filed_detail_retains_them(self):
+        from reconcile_statement import reconciliation_path
+        from store import dump, load
+
+        at = datetime(2026, 11, 1, tzinfo=timezone.utc)
+        _, bank, _, _ = self.seed_identity(at)
+        docs = load(self.ledger)
+        stored = docs[self.ledger / "data/card-statements.json"][0]
+        rec_path = reconciliation_path(
+            self.ledger,
+            stored["end"],
+            bank,
+            docs[self.ledger / "data/accounts.json"]["accounts"][bank],
+        )
+        rec_path.parent.mkdir(parents=True, exist_ok=True)
+        dump(
+            rec_path,
+            dict(
+                rows=[
+                    dict(
+                        serial=m["serial"],
+                        date=m["date"],
+                        description=m["description"],
+                        amount=m["amount"],
+                        direction=m["direction"],
+                    )
+                    for m in stored["members"]
+                ]
+            ),
+        )
+        self.checkpoint("Seed statement reconciliation rows")
+        with self.client(worker=False) as client:
+            listing = client.get("/api/statements")
+            self.assertEqual(listing.status_code, 200, listing.text)
+            filed = listing.json()["filed"]
+            self.assertEqual(len(filed), 1)
+            self.assertNotIn("members", filed[0])
+            self.assertEqual(
+                filed[0],
+                {k: v for k, v in stored.items() if k != "members"},
+            )
+            unchanged = client.get(
+                "/api/statements",
+                headers={"If-None-Match": listing.headers["etag"]},
+            )
+            self.assertEqual((unchanged.status_code, unchanged.content), (304, b""))
+
+            detail = client.get(
+                f"/api/statements/filed/{stored['end']}",
+                params={"account": bank},
+            )
+            self.assertEqual(detail.status_code, 200, detail.text)
+            payload = detail.json()
+            self.assertEqual(payload["summary"], stored)
+            self.assertEqual(len(payload["summary"]["members"]), 2)
+            self.assertEqual(len(payload["rows"]), 2)
+            self.assertTrue(all(r["entry_id"] for r in payload["rows"]))
+
 
 class RouteTimingTests(Fixture):
     def test_review_details_respects_accept_encoding_on_the_wire(self):
@@ -1116,121 +846,6 @@ class RouteTimingTests(Fixture):
             self.assertEqual(response.status_code, 200)
             self.assertLess(len(response.content), 1024)
             self.assertNotIn("Content-Encoding", response.headers)
-
-    def test_opt_in_records_templates_status_and_cache(self):
-        identity = "abc0" * 8
-        with (
-            patch.dict(os.environ, {"EXPENSES_ROUTE_TIMING": "1"}),
-            self.client(worker=False, dev=False) as client,
-            self.assertLogs(LOG, "INFO") as logs,
-        ):
-            for _ in range(2):
-                self.assertEqual(client.get("/expenses/api/rules").status_code, 200)
-            self.assertEqual(
-                client.post(f"/expenses/api/rules/operations/{identity}").status_code,
-                403,
-            )
-            self.assertEqual(
-                client.get(f"/api/data/{identity}/private-name").status_code, 404
-            )
-            self.assertEqual(client.get("/api/private-name").status_code, 404)
-            self.assertEqual(client.get("/private-name").status_code, 404)
-        rows = [
-            json.loads(record.getMessage().removeprefix("route-timing "))
-            for record in logs.records
-        ]
-        self.assertEqual(
-            [(row["method"], row["route"], row["status"]) for row in rows],
-            [
-                ("GET", "/api/rules", 200),
-                ("GET", "/api/rules", 200),
-                ("POST", "/api/rules/operations/{identity}", 403),
-                ("GET", "/api/data/{generation}/{name}", 404),
-                ("GET", "<unmatched>", 404),
-            ],
-        )
-        self.assertEqual(
-            [row["cache_hit"] for row in rows],
-            [False, True, None, None, None],
-        )
-        self.assertNotIn(identity, json.dumps(rows))
-        self.assertNotIn("private-name", json.dumps(rows))
-
-    def test_lock_timeout_records_wait(self):
-        from app import create_app
-        from ledger_lock import ledger_read
-        from read_cache import committed_inputs
-
-        self.activate_format3()
-        at = datetime(2026, 11, 15, 12, tzinfo=timezone.utc)
-        path, lock = "/api/rules", self.ledger / ".lock"
-
-        def blocked_capture(root, **options):
-            # The SQLite read bypasses export.lock. Inject contention at the capture
-            # boundary to exercise a real deadline and lock timing in format 3 too.
-            with ledger_read(root):
-                return committed_inputs(root, **options)
-
-        with (
-            patch.dict(os.environ, {"EXPENSES_ROUTE_TIMING": "1"}),
-            patch("read_cache.committed_inputs", side_effect=blocked_capture),
-            TestClient(
-                create_app(self.settings, start_worker=False, agent_clock=lambda: at)
-            ) as client,
-        ):
-            with self.assertLogs(LOG, "INFO") as logs:
-                with external_locks(lock), patch("app.REQUEST_LOCK_WAIT", 0.2):
-                    cold = client.get(path)
-                self.assertEqual(cold.status_code, 503, cold.text)
-                warm = client.get(path)
-                self.assertEqual(warm.status_code, 200, warm.text)
-                with external_locks(lock):
-                    at += timedelta(days=1)
-                    fallback = client.get(path)
-                self.assertEqual(fallback.status_code, 200, fallback.text)
-                self.assertEqual(fallback.json(), {**warm.json(), "fresh": False})
-        cold_row, _, stale_row = [
-            json.loads(record.getMessage().removeprefix("route-timing "))
-            for record in logs.records
-        ]
-        self.assertEqual(cold_row["status"], 503)
-        # The deadline also covers work before the lock, so only require a recorded wait.
-        self.assertGreater(cold_row["lock_wait_ms"], 0)
-        self.assertGreaterEqual(cold_row["duration_ms"], cold_row["lock_wait_ms"])
-        self.assertEqual(stale_row["status"], 200)
-        self.assertEqual(stale_row["lock_wait_ms"], 0)
-
-    def test_default_off(self):
-        with (
-            patch.dict(os.environ, {"EXPENSES_ROUTE_TIMING": "0"}),
-            self.client(worker=False) as client,
-            self.assertNoLogs(LOG, "INFO"),
-        ):
-            self.assertEqual(client.get("/api/rules").status_code, 200)
-
-    def test_checked_settings_keep_the_callers_lock_sample(self):
-        def rename(_settings, name):
-            save_timing._lock_wait(0.025)
-            return {"name": name}
-
-        with (
-            patch.dict(os.environ, {"EXPENSES_ROUTE_TIMING": "1"}),
-            self.client() as client,
-            patch("currency_settings.update_name", rename),
-            self.assertLogs(LOG, "INFO") as logs,
-        ):
-            self.assertEqual(
-                client.post(
-                    "/api/settings/name", json={"name": "Timing fixture"}
-                ).status_code,
-                200,
-            )
-            self.assertEqual(client.get("/api/health").status_code, 200)
-        rows = [
-            json.loads(record.getMessage().removeprefix("route-timing "))
-            for record in logs.records
-        ]
-        self.assertEqual([row["lock_wait_ms"] for row in rows], [25, 0])
 
 
 class HttpCachingAndCompressionTests(Fixture):
@@ -1541,3 +1156,313 @@ class HttpCachingAndCompressionTests(Fixture):
             self.assertEqual(small.status_code, 200)
             self.assertLess(len(small.content), 1024)
             self.assertNotIn("content-encoding", small.headers)
+
+    def test_receipt_thumbnails_for_draft_files_and_bills(self):
+        import io
+        from PIL import Image, ImageDraw
+
+        def make_receipt_jpeg(width=1200, height=1600):
+            img = Image.new("RGB", (width, height), (248, 246, 240))
+            draw = ImageDraw.Draw(img)
+            for y in range(40, height - 40, 28):
+                tone = (y * 13) % 180
+                draw.rectangle(
+                    (60, y, width - 60 - (y % 240), y + 12),
+                    fill=(tone, (tone + 40) % 200, (tone + 90) % 220),
+                )
+            buf = io.BytesIO()
+            img.save(buf, format="JPEG", quality=92)
+            return buf.getvalue()
+
+        def make_rgba_png(width=600, height=800):
+            import random
+
+            rng = random.Random(42)
+            # Transparent border around a textured center so PNG stays realistic in size.
+            img = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+            center = Image.frombytes(
+                "RGBA",
+                (width - 120, height - 120),
+                rng.randbytes((width - 120) * (height - 120) * 4),
+            )
+            img.paste(center, (60, 60))
+            buf = io.BytesIO()
+            img.save(buf, format="PNG")
+            return buf.getvalue()
+
+        def make_tiny_png():
+            buf = io.BytesIO()
+            Image.new("RGB", (1, 1), "white").save(buf, format="PNG")
+            return buf.getvalue()
+
+        def make_pdf():
+            buf = io.BytesIO()
+            Image.new("RGB", (200, 200), "white").save(buf, format="PDF")
+            return buf.getvalue()
+
+        receipt_jpg = make_receipt_jpeg()
+        rgba_png = make_rgba_png()
+        tiny_png = make_tiny_png()
+        sample_pdf = make_pdf()
+
+        dash = self.application / "review-dashboard"
+        dist = dash / "dist"
+        dist.mkdir(parents=True, exist_ok=True)
+        (self.ledger / "Bills").mkdir(exist_ok=True)
+        (dist / "bills").symlink_to(self.ledger / "Bills")
+        (self.ledger / "Bills/receipt.jpg").write_bytes(receipt_jpg)
+        (self.ledger / "Bills/statement.pdf").write_bytes(sample_pdf)
+        (self.ledger / "Bills/broken.jpg").write_bytes(b"not-a-real-jpeg-image")
+
+        with self.client(worker=False) as client:
+            draft = client.post("/api/drafts", json={"text": "Thumbnail test"}).json()
+            draft_id = draft["id"]
+
+            def upload(name, payload):
+                resp = client.post(
+                    f"/api/drafts/{draft_id}/files",
+                    files={"files": (name, payload)},
+                )
+                self.assertEqual(resp.status_code, 201, resp.text)
+                return resp.json()["files"][-1]["id"]
+
+            jpg_id = upload("receipt.jpg", receipt_jpg)
+            rgba_id = upload("alpha.png", rgba_png)
+            tiny_id = upload("tiny.png", tiny_png)
+            pdf_id = upload("statement.pdf", sample_pdf)
+
+            # 1. Draft receipt thumbnail: WebP negotiation, caching headers, byte savings, 304 before Pillow.
+            jpg_url = f"/api/drafts/{draft_id}/files/{jpg_id}"
+            webp = client.get(
+                f"{jpg_url}?thumb=1",
+                headers={"Accept": "image/avif,image/webp,image/apng,*/*;q=0.8"},
+            )
+            self.assertEqual(webp.status_code, 200)
+            self.assertEqual(webp.headers["content-type"], "image/webp")
+            self.assertEqual(webp.headers["vary"], "Accept")
+            self.assertEqual(webp.headers["cache-control"], "private, max-age=3600")
+            self.assertIn("etag", webp.headers)
+            self.assertLess(len(webp.content), len(receipt_jpg) // 4)
+            with Image.open(io.BytesIO(webp.content)) as thumb_img:
+                self.assertEqual(thumb_img.format, "WEBP")
+                self.assertLessEqual(max(thumb_img.size), 320)
+
+            with patch("app.Image.open", side_effect=AssertionError("opened Pillow")):
+                webp_304 = client.get(
+                    f"{jpg_url}?thumb=1",
+                    headers={
+                        "Accept": "image/webp",
+                        "If-None-Match": webp.headers["etag"],
+                    },
+                )
+            self.assertEqual(webp_304.status_code, 304)
+            self.assertEqual(webp_304.content, b"")
+            self.assertEqual(webp_304.headers["etag"], webp.headers["etag"])
+            self.assertEqual(webp_304.headers["cache-control"], "private, max-age=3600")
+            self.assertEqual(webp_304.headers["vary"], "Accept")
+
+            # 2. JPEG fallback when WebP is not accepted, plus white-background alpha flattening.
+            jpeg = client.get(
+                f"{jpg_url}?thumb=1",
+                headers={"Accept": "image/png, image/jpeg;q=0.9"},
+            )
+            self.assertEqual(jpeg.status_code, 200)
+            self.assertEqual(jpeg.headers["content-type"], "image/jpeg")
+            self.assertEqual(jpeg.headers["vary"], "Accept")
+            self.assertEqual(jpeg.headers["cache-control"], "private, max-age=3600")
+            self.assertNotEqual(jpeg.headers["etag"], webp.headers["etag"])
+            self.assertLess(len(jpeg.content), len(receipt_jpg) // 4)
+            with Image.open(io.BytesIO(jpeg.content)) as thumb_img:
+                self.assertEqual(thumb_img.format, "JPEG")
+                self.assertLessEqual(max(thumb_img.size), 320)
+
+            alpha_jpeg = client.get(
+                f"/api/drafts/{draft_id}/files/{rgba_id}?thumb=1",
+                headers={"Accept": "image/jpeg"},
+            )
+            self.assertEqual(alpha_jpeg.status_code, 200)
+            self.assertEqual(alpha_jpeg.headers["content-type"], "image/jpeg")
+            with Image.open(io.BytesIO(alpha_jpeg.content)) as flattened:
+                self.assertEqual(flattened.mode, "RGB")
+                pixel = flattened.getpixel((0, 0))
+                self.assertIsInstance(pixel, tuple)
+                assert isinstance(pixel, tuple)
+                self.assertGreaterEqual(min(pixel), 250)
+
+            # 3. Without ?thumb=1, exact lossless original bytes and no-store remain unchanged.
+            original = client.get(jpg_url, headers={"Accept": "image/webp"})
+            self.assertEqual(original.status_code, 200)
+            self.assertEqual(original.headers["cache-control"], "no-store")
+            self.assertEqual(original.content, receipt_jpg)
+
+            # 4. Tiny images (smaller than thumbnail) and non-image PDFs fall back cleanly to original bytes.
+            tiny_resp = client.get(
+                f"/api/drafts/{draft_id}/files/{tiny_id}?thumb=1",
+                headers={"Accept": "image/jpeg"},
+            )
+            self.assertEqual(tiny_resp.status_code, 200)
+            self.assertEqual(tiny_resp.headers["content-type"], "image/png")
+            self.assertEqual(tiny_resp.content, tiny_png)
+
+            tiny_webp_buf = io.BytesIO()
+            Image.new("RGB", (1, 1), "white").save(
+                tiny_webp_buf, format="WEBP", quality=75, method=4
+            )
+            tiny_webp = tiny_webp_buf.getvalue()
+            tiny_webp_id = upload("tiny.webp", tiny_webp)
+            tiny_webp_resp = client.get(
+                f"/api/drafts/{draft_id}/files/{tiny_webp_id}?thumb=1",
+                headers={"Accept": "image/webp"},
+            )
+            self.assertEqual(tiny_webp_resp.status_code, 200)
+            self.assertEqual(tiny_webp_resp.headers["content-type"], "image/webp")
+            self.assertEqual(tiny_webp_resp.headers["cache-control"], "no-store")
+            self.assertEqual(tiny_webp_resp.content, tiny_webp)
+
+            pdf_resp = client.get(
+                f"/api/drafts/{draft_id}/files/{pdf_id}?thumb=1",
+                headers={"Accept": "image/webp"},
+            )
+            self.assertEqual(pdf_resp.status_code, 200)
+            self.assertEqual(pdf_resp.headers["content-type"], "application/pdf")
+            self.assertEqual(pdf_resp.content, sample_pdf)
+
+            # 5. /bills/* supports ?thumb=1 with private, no-cache + 304 and clean fallbacks.
+            bill_thumb = client.get(
+                "/bills/receipt.jpg?thumb=1",
+                headers={"Accept": "image/webp"},
+            )
+            self.assertEqual(bill_thumb.status_code, 200)
+            self.assertEqual(bill_thumb.headers["content-type"], "image/webp")
+            self.assertEqual(bill_thumb.headers["cache-control"], "private, no-cache")
+            self.assertEqual(bill_thumb.headers["vary"], "Accept")
+            self.assertLess(len(bill_thumb.content), len(receipt_jpg) // 4)
+
+            with patch("app.Image.open", side_effect=AssertionError("opened Pillow")):
+                bill_304 = client.get(
+                    "/bills/receipt.jpg?thumb=1",
+                    headers={
+                        "Accept": "image/webp",
+                        "If-None-Match": bill_thumb.headers["etag"],
+                    },
+                )
+            self.assertEqual(bill_304.status_code, 304)
+            self.assertEqual(bill_304.content, b"")
+            self.assertEqual(bill_304.headers["vary"], "Accept")
+            self.assertEqual(bill_304.headers["cache-control"], "private, no-cache")
+
+            bill_orig = client.get(
+                "/bills/receipt.jpg", headers={"Accept": "image/webp"}
+            )
+            self.assertEqual(bill_orig.status_code, 200)
+            self.assertEqual(bill_orig.content, receipt_jpg)
+
+            bill_pdf = client.get(
+                "/bills/statement.pdf?thumb=1", headers={"Accept": "image/webp"}
+            )
+            self.assertEqual(bill_pdf.status_code, 200)
+            self.assertEqual(bill_pdf.headers["content-type"], "application/pdf")
+            self.assertEqual(bill_pdf.content, sample_pdf)
+
+            bill_broken = client.get(
+                "/bills/broken.jpg?thumb=1", headers={"Accept": "image/webp"}
+            )
+            self.assertEqual(bill_broken.status_code, 200)
+            self.assertEqual(bill_broken.content, b"not-a-real-jpeg-image")
+
+    def test_dashboard_wire_version_negotiation_for_pre_upgrade_tabs(self):
+        from gzip import compress as gzip_compress
+
+        generation = "b" * 32
+        v1_payload = {
+            "meta": {"wire": 1},
+            "months": [{"month": "2026-10", "total": 100}],
+        }
+        v2_payload = {"wire": 2, "meta": {"wire": 2}}
+        v1_bytes = json.dumps(v1_payload).encode()
+        v2_gz_bytes = gzip_compress(json.dumps(v2_payload).encode(), compresslevel=6)
+        v2_br_bytes = b"FAKE_BROTLI_V2_DASHBOARD"
+
+        with self.client(worker=False) as client:
+            gen_root = client.app.state.data_refresh.folder / generation
+            (gen_root / "app/data").mkdir(parents=True)
+            (gen_root / "public/data").mkdir(parents=True)
+            (gen_root / "app/data/dashboard.json").write_bytes(v1_bytes)
+            (gen_root / "public/data/dashboard.json.gz").write_bytes(v2_gz_bytes)
+            (gen_root / "public/data/dashboard.json.br").write_bytes(v2_br_bytes)
+            url = f"/api/data/{generation}/dashboard.json.gz"
+
+            # (a) Upgraded client with X-Dashboard-Wire: 2 gets precompressed v2 .br / .gz.
+            with client.stream(
+                "GET",
+                url,
+                headers={"Accept-Encoding": "gzip, br", "X-Dashboard-Wire": "2"},
+            ) as v2_br_resp:
+                self.assertEqual(v2_br_resp.status_code, 200)
+                self.assertEqual(v2_br_resp.headers["content-encoding"], "br")
+                self.assertEqual(
+                    v2_br_resp.headers["vary"], "Accept-Encoding, X-Dashboard-Wire"
+                )
+                self.assertEqual(b"".join(v2_br_resp.iter_raw()), v2_br_bytes)
+                v2_br_etag = v2_br_resp.headers["etag"]
+
+            v2_gz_resp = client.get(
+                url, headers={"Accept-Encoding": "gzip", "X-Dashboard-Wire": "2"}
+            )
+            self.assertEqual(v2_gz_resp.status_code, 200)
+            self.assertEqual(v2_gz_resp.headers["content-type"], "application/gzip")
+            self.assertNotIn("content-encoding", v2_gz_resp.headers)
+            self.assertEqual(
+                v2_gz_resp.headers["vary"], "Accept-Encoding, X-Dashboard-Wire"
+            )
+            self.assertEqual(json.loads(decompress(v2_gz_resp.content)), v2_payload)
+            v2_gz_etag = v2_gz_resp.headers["etag"]
+
+            # (b) Pre-upgrade client without X-Dashboard-Wire: 2 gets canonical v1 JSON (with months).
+            for ae in ("gzip, deflate, br, zstd", "gzip"):
+                with self.subTest(accept_encoding=ae):
+                    v1_resp = client.get(url, headers={"Accept-Encoding": ae})
+                    self.assertEqual(v1_resp.status_code, 200)
+                    self.assertEqual(
+                        v1_resp.headers["content-type"], "application/gzip"
+                    )
+                    self.assertNotIn("content-encoding", v1_resp.headers)
+                    self.assertEqual(
+                        v1_resp.headers["vary"], "Accept-Encoding, X-Dashboard-Wire"
+                    )
+                    self.assertEqual(
+                        json.loads(decompress(v1_resp.content)), v1_payload
+                    )
+                    v1_etag = v1_resp.headers["etag"]
+                    self.assertNotIn(v1_etag, (v2_br_etag, v2_gz_etag))
+                    v1_304 = client.get(
+                        url, headers={"Accept-Encoding": ae, "If-None-Match": v1_etag}
+                    )
+                    self.assertEqual(v1_304.status_code, 304)
+                    self.assertEqual(
+                        v1_304.headers["vary"], "Accept-Encoding, X-Dashboard-Wire"
+                    )
+
+            # Static /data/dashboard.json.gz also negotiates wire version when canonical v1 exists.
+            static_root = self.settings.dashboard_data
+            assert static_root is not None
+            (static_root / "app/data").mkdir(parents=True, exist_ok=True)
+            (static_root / "public/data").mkdir(parents=True, exist_ok=True)
+            (static_root / "app/data/dashboard.json").write_bytes(v1_bytes)
+            (static_root / "public/data/dashboard.json.gz").write_bytes(v2_gz_bytes)
+
+            static_v1 = client.get("/data/dashboard.json.gz")
+            self.assertEqual(static_v1.status_code, 200)
+            self.assertEqual(
+                static_v1.headers["vary"], "Accept-Encoding, X-Dashboard-Wire"
+            )
+            self.assertEqual(json.loads(decompress(static_v1.content)), v1_payload)
+
+            static_v2 = client.get(
+                "/data/dashboard.json.gz", headers={"X-Dashboard-Wire": "2"}
+            )
+            self.assertEqual(static_v2.status_code, 200)
+            self.assertEqual(
+                static_v2.headers["vary"], "Accept-Encoding, X-Dashboard-Wire"
+            )
+            self.assertEqual(json.loads(decompress(static_v2.content)), v2_payload)

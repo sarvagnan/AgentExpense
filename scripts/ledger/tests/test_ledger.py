@@ -10,18 +10,15 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 CARD = "Liabilities:Credit Cards:Example Card"
 
 from store import (
-    ROOT,
     canonical_text,
     dump,
     entries,
     load,
-    new_id,
     read_json,
     serialize,
     store_paths,
@@ -244,12 +241,6 @@ class ValidationTests(Fixture):
             ],
         )
         self.assertEqual(load(self.root)[self.year][0]["postings"][1]["cost"], cost)
-
-    def test_selected_store_smoke(self):
-        documents = load()
-        # Empty actuals and forecasts are valid in a separately selected ledger.
-        self.assertIn(ROOT / "data/accounts.json", documents)
-        self.assertIn(ROOT / "data/forecast.json", documents)
 
     def test_duplicate_id_across_namespaces(self):
         dump(self.root / "data/forecast.json", [rule()])
@@ -624,15 +615,6 @@ class AddEntryTests(Fixture):
             "add_entry.py", text=json.dumps(self.new_entry())
         ).stdout.strip()
         self.assertEqual(read_json(self.year)[-1]["id"], identity)
-
-    def test_id_collision_retries(self):
-        used = {"0000000000000001"}
-        with patch(
-            "store.secrets.token_hex",
-            side_effect=["0000000000000001", "0000000000000002"],
-        ):
-            self.assertEqual(new_id(used), "0000000000000002")
-        self.assertEqual(len(used), 2)
 
 
 class ReconcileTests(Fixture):

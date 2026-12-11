@@ -15,7 +15,7 @@ let known: UpdateStatus | null = null,
 /** Read the server's recorded update check (it never contacts the remote on request).
  *  The result is kept for the next Settings view and never changes an open one. */
 export function refreshUpdateStatus() {
-  pending ??= request<UpdateStatus>("update")
+  pending ??= request<UpdateStatus>("update", { conditional: true })
     .then(
       (value) => {
         known = value;

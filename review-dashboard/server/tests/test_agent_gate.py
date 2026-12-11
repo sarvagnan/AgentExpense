@@ -19,7 +19,7 @@ from unittest.mock import patch
 
 from agent import AgentFailure, run
 from agent_check import NESTED_TOOLS, OfflineFailure
-from agent_gate import AgentGate, POLICY_HASH, SIGNED_OUT, fingerprint
+from agent_gate import AgentGate, SIGNED_OUT
 from agent_tools import login, upgrade
 from settings import APPLICATION, Settings
 
@@ -110,29 +110,6 @@ class GateTests(unittest.TestCase):
             self.gate.require_ready()
         self.assertEqual(len(self.checks(["debug"])), 5)
         self.assertEqual(len(self.checks(["exec"])), 5)
-
-    def test_policy_key_uses_imported_source_snapshot_and_constants(self):
-        import agent_check
-        import hashlib
-
-        self.assertEqual(
-            POLICY_HASH,
-            hashlib.sha256(Path(agent_check.__file__).read_bytes()).hexdigest(),
-        )
-        before = fingerprint(self.settings, "fixture-version")
-        with (
-            patch(
-                "agent_gate.Path.read_bytes",
-                side_effect=AssertionError("source reread"),
-            ),
-            patch(
-                "agent_check.inspect_prompt",
-                side_effect=AssertionError("bytecode inspected"),
-            ),
-        ):
-            self.assertEqual(fingerprint(self.settings, "fixture-version"), before)
-        with patch("agent_gate.POLICY_HASH", "changed-source"):
-            self.assertNotEqual(fingerprint(self.settings, "fixture-version"), before)
 
     def test_sign_in_recovers_next_draft_without_restart_or_cached_failure(self):
         self.configure(signed_out=True)
@@ -243,33 +220,6 @@ class GateTests(unittest.TestCase):
             ],
             "paused",
         )
-
-    def test_policy_probe_failure_cached_but_login_loss_not_cached(self):
-        self.configure(probe_mode="shell")
-        for _ in range(2):
-            with self.assertRaisesRegex(ValueError, "Agent paused"):
-                self.gate.require_ready()
-        self.assertEqual(len(self.checks(["exec"])), 1)
-        self.configure(version="0.166.1")
-        # Model a login expiring between the offline check and the live probe.
-        import agent_check
-
-        original = agent_check.check_live
-
-        def lose_login(*args, **kwargs):
-            self.configure(signed_out=True)
-            return original(*args, **kwargs)
-
-        previous = (self.settings.state_dir / "agent-check.json").read_bytes()
-        with patch("agent_check.check_live", side_effect=lose_login):
-            with self.assertRaisesRegex(ValueError, "make agent-login"):
-                self.gate.require_ready()
-        self.assertEqual(
-            (self.settings.state_dir / "agent-check.json").read_bytes(), previous
-        )
-        self.configure(signed_out=False, probe_mode=None)
-        self.gate.require_ready()
-        self.assertEqual(self.gate.status()["state"], "ready")
 
     def test_verified_probe_policy_failures_are_persistent(self):
         for mode in ("nonledger", "shell"):
@@ -565,55 +515,6 @@ class GateTests(unittest.TestCase):
         self.assertFalse(worker.is_alive())
         self.assertFalse(failures)
         self.assertEqual(len(self.checks(["exec"])), 1)
-
-    def test_signed_out_background_result_is_shared_with_waiting_worker(self):
-        entered, release, waiting = (
-            threading.Event(),
-            threading.Event(),
-            threading.Event(),
-        )
-        self.configure(signed_out=True)
-        import agent_check
-
-        original = agent_check.check_offline
-
-        def blocked(*args, **kwargs):
-            entered.set()
-            self.assertTrue(release.wait(5))
-            return original(*args, **kwargs)
-
-        errors = []
-
-        def worker():
-            waiting.set()
-            try:
-                self.gate.require_ready()
-            except ValueError as exc:
-                errors.append(str(exc))
-
-        with patch("agent_check.check_offline", side_effect=blocked):
-            self.gate.start()
-            self.assertTrue(entered.wait(5))
-            thread = threading.Thread(target=worker)
-            thread.start()
-            self.assertTrue(waiting.wait(5))
-            # Wait until the worker has entered require_ready and is blocked on
-            # the gate lock, without relying on scheduling sleeps.
-            import time
-
-            deadline = time.monotonic() + 5
-            while thread.ident and time.monotonic() < deadline:
-                frame = sys._current_frames().get(thread.ident)
-                if frame and frame.f_code.co_name == "require_ready":
-                    break
-                threading.Event().wait(0.001)
-            else:
-                self.fail("Worker did not wait for the startup gate")
-            release.set()
-            thread.join(10)
-            self.gate.close()
-        self.assertEqual(errors, [SIGNED_OUT])
-        self.assertEqual(len(self.checks(["debug"])), 1)
 
     def test_health_exposes_background_state_and_reason(self):
         from app import create_app

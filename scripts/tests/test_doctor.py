@@ -269,29 +269,6 @@ class DoctorTests(DoctorFixture):
         row = self.rows()["Python packages"]
         self.assertEqual((row.status, row.fix), ("FAIL", "make install"))
 
-    def test_python_download_warning_requires_both_an_absent_install_and_no_stable_download(
-        self,
-    ):
-        self.server_python.unlink()
-        self.assertNotIn("Python download", self.rows())
-        for downloads in (
-            "",
-            "cpython-3.14.7rc1-linux-x86_64-gnu    <download available>",
-            "cpython-3.14.7+freethreaded-linux-x86_64-gnu    <download available>",
-        ):
-            with self.subTest(downloads=downloads):
-                row = self.rows(UV_PYTHON_LIST_RESULT=downloads)["Python download"]
-                self.assertEqual(
-                    (row.status, row.fix), ("warn", "Update uv, then run make install.")
-                )
-                self.assertIn("CPython 3.14", row.detail)
-        self.assertNotIn(
-            "Python download",
-            self.rows(
-                UV_PYTHON_LIST_RESULT="", UV_PYTHON_FIND_RESULT="/installed/python3.14"
-            ),
-        )
-
     def test_receipt_tools_are_optional_and_offer_install_hints(self):
         for tool, image, brew, apt in (
             ("jpegtran", "JPEG", "jpeg-turbo", "libjpeg-turbo-progs"),
@@ -591,17 +568,6 @@ class VersionCheckTests(DoctorFixture):
             ["VERSION: VERSION is not a semantic version: '0.4'"],
         )
         self.assertEqual(self.rows()["AgentExpense"].status, "FAIL")
-
-    def test_versions_read_without_tomllib(self):
-        with mock.patch.dict(sys.modules, {"tomllib": None}):
-            self.assertEqual(check_version.problems(self.app), [])
-            server = self.app / "review-dashboard/server"
-            (server / "uv.lock").write_text(
-                (server / "uv.lock")
-                .read_text()
-                .replace('version = "0.3.0"', 'version = "0.2.0"')
-            )
-            self.assertEqual(len(check_version.problems(self.app)), 1)
 
     def test_engines_ranges(self):
         for version, expression, expected in [

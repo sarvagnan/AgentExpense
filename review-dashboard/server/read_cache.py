@@ -1,13 +1,65 @@
 """Single-flight snapshots of ledger reads, scoped to one app and endpoint."""
 
+from collections import OrderedDict
 from hashlib import sha256
+import os
+from pathlib import Path
 from threading import Lock
 
+import audit_changes
 import ledger_lock
 from route_timing import cache_lookup
-from store import activated, file_signature, store_signature
+from store import activated, file_signature, require_jj_history, store_signature
 
 TYPING_PATHS = ("data/forecast.json", "data/accounts.json", "ledger.json")
+_REAL_IDENTITY = audit_changes.identity
+_main_commit_lock = Lock()
+_main_commit_cache = OrderedDict()
+
+
+def _main_repo_signature(root):
+    jj_dir = root / ".jj"
+    op_heads = jj_dir / "repo/op_heads/heads"
+    if jj_dir.is_symlink() or not op_heads.is_dir():
+        return None
+    try:
+        heads = tuple(sorted(os.listdir(op_heads)))
+    except OSError:
+        return None
+    if not heads:
+        return None
+    git_refs = []
+    for rel in (".git/refs/heads/main", ".git/packed-refs", ".git/HEAD"):
+        path = root / rel
+        try:
+            s = path.stat()
+            git_refs.append((s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns))
+        except OSError:
+            git_refs.append(None)
+    return heads, tuple(git_refs)
+
+
+def main_commit(root):
+    """Resolve the ledger's main commit hash with a stat-guarded cache."""
+    if audit_changes.identity is not _REAL_IDENTITY:
+        return audit_changes.identity(root, "main")["commit"]
+    require_jj_history(root)
+    key = Path(root).resolve()
+    sig = _main_repo_signature(key)
+    if sig is not None:
+        with _main_commit_lock:
+            cached = _main_commit_cache.get(key)
+            if cached is not None and cached[0] == sig:
+                _main_commit_cache.move_to_end(key)
+                return cached[1]
+    commit = audit_changes.identity(root, "main")["commit"]
+    if sig is not None and _main_repo_signature(key) == sig:
+        with _main_commit_lock:
+            _main_commit_cache[key] = (sig, commit)
+            _main_commit_cache.move_to_end(key)
+            while len(_main_commit_cache) > 16:
+                _main_commit_cache.popitem(last=False)
+    return commit
 
 
 def typing_signature(root):

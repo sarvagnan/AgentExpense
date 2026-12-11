@@ -1,5 +1,6 @@
 """Live expense backend. Run from this directory with uv run app.py."""
 
+from collections import OrderedDict
 from compression import zstd
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, asynccontextmanager, contextmanager, nullcontext
@@ -41,7 +42,7 @@ from fastapi import (
 from fastapi.responses import FileResponse, JSONResponse
 from starlette.datastructures import Headers
 from starlette.concurrency import run_in_threadpool
-from PIL import Image
+from PIL import Image, ImageOps
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from starlette.middleware.gzip import (
     DEFAULT_EXCLUDED_CONTENT_TYPES,
@@ -422,7 +423,9 @@ def static_file_response(
     if not stat.S_ISREG(st.st_mode):
         raise HTTPException(404)
 
-    base_tag = sha256(f"{st.st_mtime_ns}-{st.st_size}".encode()).hexdigest()[:16]
+    base_tag = sha256(
+        f"{st.st_dev}-{st.st_ino}-{st.st_ctime_ns}-{st.st_mtime_ns}-{st.st_size}".encode()
+    ).hexdigest()[:16]
     served_path = target
     served_stat = st
     encoding: str | None = None
@@ -454,7 +457,10 @@ def static_file_response(
             if chosen is not None:
                 served_path, served_stat, tag_suffix = candidates[chosen]
                 encoding = chosen
-                etag = f'"{base_tag}{tag_suffix}"'
+                sidecar_tag = sha256(
+                    f"{base_tag}-{served_stat.st_dev}-{served_stat.st_ino}-{served_stat.st_ctime_ns}-{served_stat.st_mtime_ns}-{served_stat.st_size}".encode()
+                ).hexdigest()[:16]
+                etag = f'"{sidecar_tag}{tag_suffix}"'
 
     headers: dict[str, str] = {
         "ETag": etag,
@@ -484,6 +490,131 @@ def static_file_response(
         media_type=resolved_media_type,
         stat_result=served_stat,
     )
+
+
+THUMBNAIL_MAX_SIDE = 320
+
+
+def accepts_webp(request: Request) -> bool:
+    accept = request.headers.get("accept", "").lower()
+    if "image/webp" not in accept:
+        return False
+    for item in accept.split(","):
+        media, *params = item.split(";")
+        if media.strip() != "image/webp":
+            continue
+        q = 1.0
+        for param in params:
+            key, sep, raw = param.partition("=")
+            if sep and key.strip() == "q":
+                try:
+                    q = float(raw.strip())
+                except ValueError:
+                    q = 0.0
+        if q > 0.0:
+            return True
+    return False
+
+
+@lru_cache(maxsize=64)
+def _encode_thumbnail(
+    path_str: str,
+    dev: int,
+    ino: int,
+    ctime_ns: int,
+    mtime_ns: int,
+    size: int,
+    fmt: str,
+) -> bytes | None:
+    try:
+        with Image.open(path_str) as opened:
+            img = ImageOps.exif_transpose(opened)
+            try:
+                img.thumbnail(
+                    (THUMBNAIL_MAX_SIDE, THUMBNAIL_MAX_SIDE),
+                    Image.Resampling.LANCZOS,
+                )
+                out = io.BytesIO()
+                has_alpha = img.mode in ("RGBA", "LA") or (
+                    img.mode == "P" and "transparency" in img.info
+                )
+                if fmt == "JPEG":
+                    if has_alpha:
+                        rgba = img.convert("RGBA")
+                        canvas = Image.new("RGB", rgba.size, (255, 255, 255))
+                        canvas.paste(rgba, mask=rgba.getchannel("A"))
+                        canvas.save(out, format="JPEG", quality=80)
+                    else:
+                        rgb = img if img.mode == "RGB" else img.convert("RGB")
+                        rgb.save(out, format="JPEG", quality=80)
+                else:
+                    if has_alpha:
+                        encoded_img = img if img.mode == "RGBA" else img.convert("RGBA")
+                    else:
+                        encoded_img = img if img.mode == "RGB" else img.convert("RGB")
+                    encoded_img.save(out, format="WEBP", quality=75, method=4)
+            finally:
+                if img is not opened:
+                    img.close()
+    except (OSError, ValueError, Image.DecompressionBombError):
+        return None
+    data = out.getvalue()
+    if not data or len(data) >= size:
+        return None
+    return data
+
+
+def thumbnail_response(
+    request: Request,
+    path: Path,
+    media_type: str | None,
+    *,
+    cache_control: str,
+) -> Response | None:
+    if not media_type or not media_type.startswith("image/"):
+        return None
+    try:
+        st = path.stat()
+    except OSError:
+        raise HTTPException(404) from None
+    if not stat.S_ISREG(st.st_mode):
+        raise HTTPException(404)
+
+    if accepts_webp(request):
+        fmt, out_media_type = "WEBP", "image/webp"
+    else:
+        fmt, out_media_type = "JPEG", "image/jpeg"
+
+    tag = sha256(
+        f"{st.st_dev}-{st.st_ino}-{st.st_ctime_ns}-{st.st_mtime_ns}-{st.st_size}-thumb{THUMBNAIL_MAX_SIDE}-{fmt}".encode()
+    ).hexdigest()[:16]
+    etag = f'"{tag}"'
+    headers = {
+        "ETag": etag,
+        "Cache-Control": cache_control,
+        "Vary": "Accept",
+    }
+    if etag_matches(request.headers.get("if-none-match"), etag):
+        return Response(status_code=304, headers=headers)
+
+    data = _encode_thumbnail(
+        str(path),
+        st.st_dev,
+        st.st_ino,
+        st.st_ctime_ns,
+        st.st_mtime_ns,
+        st.st_size,
+        fmt,
+    )
+    if data is None:
+        return None
+    if request.method == "HEAD":
+        return Response(
+            b"",
+            media_type=out_media_type,
+            headers={**headers, "Content-Length": str(len(data))},
+        )
+    return Response(data, media_type=out_media_type, headers=headers)
 
 
 class ZstdResponder(IdentityResponder):
@@ -626,19 +757,42 @@ def create_app(
     ledger_check.on_finished = lambda: worker.wake.set()
     from save_service import SaveService
     from data_refresh import DataRefresh
-    from core_reads import SqliteReads, core_status, read_live, sqlite_backend
+    from core_reads import (
+        SqliteReads,
+        core_loader,
+        core_status,
+        read_live,
+        sqlite_backend,
+    )
     from read_cache import (
         ReadCache,
         audit_signature,
         committed_inputs,
         ledger_signature,
         live_then_committed,
+        main_commit,
         TYPING_PATHS,
         typing_signature,
         typing_stamp,
     )
     from audit import records
-    from store import load, read_json, settings_paths, store_paths
+    from store import (
+        check_document,
+        entries,
+        file_signature,
+        load_readonly,
+        read_json,
+    )
+
+    def trash_signature(root):
+        trash_path = root / "data/trash.json"
+        paths = [root / "ledger.json", *([trash_path] if trash_path.exists() else [])]
+        return file_signature(paths)
+
+    def statement_metadata_signature(root):
+        return file_signature(
+            [root / "data/accounts.json", root / "data/card-statements.json"]
+        )
 
     saves, data_refresh = SaveService(settings), DataRefresh(settings)
     progress = SaveProgress(drafts, statements, data_refresh.status)
@@ -649,10 +803,13 @@ def create_app(
         settings.ledger,
         signature=lambda root: (ledger_signature(root), retention.history.head),
     )
+    review_details_cache = OrderedDict()
+    review_details_lock = Lock()
     receipt_audit_cache = ReadCache(settings.ledger, signature=audit_signature)
     queue_review_cache = ReadCache(settings.ledger)
     retention_cache = ReadCache(settings.ledger)
     rule_match_cache = ReadCache(settings.ledger, signature=typing_signature)
+    from_entry_cache = ReadCache(settings.ledger)
     empty_typing = (
         ([], {}, {"defaultCurrency": None}),
         None,
@@ -662,14 +819,16 @@ def create_app(
     core_cache = ReadCache(settings.ledger)
     sqlite_reads = SqliteReads(settings.ledger)
     setup_cache = ReadCache(settings.ledger)
-    statement_metadata_cache = ReadCache(settings.ledger)
-    trash_cache = ReadCache(settings.ledger)
+    statement_metadata_cache = ReadCache(
+        settings.ledger, signature=statement_metadata_signature
+    )
+    trash_cache = ReadCache(settings.ledger, signature=trash_signature)
     edit_status_cache = ReadCache(settings.ledger)
     last_answers = {}
     answers_lock = Lock()
     captures = count(time.time_ns() // 1000)
 
-    @lru_cache(maxsize=4)
+    @lru_cache(maxsize=16)
     def encode_snapshot(body, stale):
         if stale:
             body = body[:-1] + (b"," if body != b"{}" else b"") + b'"fresh":false}'
@@ -758,6 +917,9 @@ def create_app(
         return agent_clock() if agent_clock else datetime.now().astimezone()
 
     def rebuild_rules():
+        data_refresh.wait_before_warm()
+        if closing:
+            return
         at = rules_clock()
         with request_deadline.set(time.monotonic() + REQUEST_LOCK_WAIT):
             for cache, day, build in (
@@ -896,9 +1058,39 @@ def create_app(
             "add-patterns.json.gz",
         ):
             raise HTTPException(404)
-        folder = data_refresh.folder / generation / "public/data"
+        generation_root = data_refresh.folder / generation
+        folder = generation_root / "public/data"
         gz_path = folder / name
         br_path = folder / (name.removesuffix(".gz") + ".br")
+        vary = (
+            "Accept-Encoding, X-Dashboard-Wire"
+            if name == "dashboard.json.gz"
+            else "Accept-Encoding"
+        )
+        canonical_v1 = (
+            generation_root / "app/data/dashboard.json"
+            if name == "dashboard.json.gz"
+            and request.headers.get("x-dashboard-wire", "").strip() != "2"
+            else None
+        )
+        if canonical_v1 is not None and gz_path.is_file() and canonical_v1.is_file():
+            etag = f'"{generation}-{name}-v1"'
+            headers = {
+                "Cache-Control": "private, max-age=31536000, immutable",
+                "ETag": etag,
+                "Vary": vary,
+            }
+            if etag_matches(request.headers.get("if-none-match"), etag):
+                return Response(status_code=304, headers=headers)
+            try:
+                raw = canonical_v1.read_bytes()
+            except FileNotFoundError:
+                raise HTTPException(404) from None
+            return Response(
+                compress(raw, compresslevel=6),
+                media_type="application/gzip",
+                headers=headers,
+            )
         use_br = (
             name.endswith(".json.gz")
             and negotiate_encoding(request.headers, ("br",), wildcard=()) == "br"
@@ -910,7 +1102,7 @@ def create_app(
         headers = {
             "Cache-Control": "private, max-age=31536000, immutable",
             "ETag": etag,
-            "Vary": "Accept-Encoding",
+            "Vary": vary,
         }
         if etag_matches(request.headers.get("if-none-match"), etag):
             return Response(status_code=304, headers=headers)
@@ -1080,8 +1272,13 @@ def create_app(
             if FORMAT2_GET.fullmatch(endpoint) and (
                 endpoint != "/api/drafts" or review
             ):
-                summary = params.get("summary", "").lower() in TRUE_QUERY
-                request.state.snapshot_key = endpoint, summary
+                from review import parse_extra_ids
+
+                if endpoint != "/api/review/details" or not parse_extra_ids(
+                    params.get("ids")
+                ):
+                    summary = params.get("summary", "").lower() in TRUE_QUERY
+                    request.state.snapshot_key = endpoint, summary
         match_route = request.method == "GET" and endpoint == "/api/rules/match"
         rules_route = request.method == "GET" and endpoint == "/api/rules"
         at = rules_clock() if rules_route else None
@@ -1337,8 +1534,8 @@ def create_app(
         return [public(d, receipt_lines=receipt_lines) for d in values]
 
     def build_rules(at):
-        from rules_service import snapshot
-        from store import file_signature, ledger_models, validate
+        from rules_service import compact_snapshot, snapshot
+        import store as store_module
 
         root = settings.ledger
 
@@ -1346,46 +1543,86 @@ def create_app(
             if active_sqlite:
                 revision, documents, audit, *_ = committed_inputs(root, audit=True)
                 return revision, (revision, documents, audit)
+            cached_docs = None
             with ledger_read(root):
-                files = file_signature(store_paths(root) + [root / "ledger.json"])
-                metadata = file_signature(settings_paths(root))
+                paths = store_module.store_paths(root)
+                files = file_signature(paths + [root / "ledger.json"])
+                metadata = file_signature(store_module.settings_paths(root))
                 audit = audit_signature(root)
-                raw = {path: path.read_bytes() for path, *_ in files}
-                lines = [(path, path.read_bytes()) for path, *_ in audit]
+                manifest = read_manifest(root)
+                lines = records(root)
                 stamp = typing_stamp(root, typing_signature(root))
-            models = ledger_models(root)
-            if metadata != file_signature(settings_paths(root)):
+                if getattr(store_module, "_store_unpatched", lambda: False)():
+                    key = (root, root.resolve())
+                    try:
+                        sig = store_module._readonly_signature(root, paths)
+                    except OSError:
+                        sig = None
+                    if sig is not None:
+                        with store_module._READONLY_LOCK:
+                            hit = store_module._READONLY_CACHE.get(key)
+                            if hit is not None and hit[0] == sig:
+                                cached_docs = hit[1]
+                raw = (
+                    {path: path.read_bytes() for path, *_ in files}
+                    if cached_docs is None
+                    else None
+                )
+            models = store_module.ledger_models(root)
+            if metadata != file_signature(store_module.settings_paths(root)):
                 raise BlockingIOError("Rules settings changed during capture")
-            return ((models, files), audit), (stamp, raw, lines, models)
+            store_stamp = (models, files)
+            if cached_docs is None:
+                return (store_stamp, audit), (
+                    stamp,
+                    None,
+                    manifest,
+                    lines,
+                    raw,
+                    models,
+                )
+            return (store_stamp, audit), (
+                stamp,
+                cached_docs,
+                manifest,
+                lines,
+                None,
+                None,
+            )
 
         def project(pinned):
             if active_sqlite:
                 stamp, documents, lines = pinned
                 manifest = documents[root / "ledger.json"]
             else:
-                stamp, raw, lines, models = pinned
-                manifest = read_manifest(root, raw=raw.pop(root / "ledger.json"))
-                documents = {
-                    path: read_json(path, raw=body) for path, body in raw.items()
-                }
-                validate(documents, root, manifest=manifest, models=models)
-                lines = records(root, captured=lines)
-            return JSONResponse(
-                dict(
-                    snapshot(settings, clock=lambda: at, inputs=(documents, lines)),
-                    stamp=stamp,
-                    projection=next(captures),
-                    defaultCurrency=manifest["defaultCurrency"],
-                )
-            ).body
+                stamp, documents, manifest, lines, raw, models = pinned
+                if documents is None:
+                    manifest = read_manifest(root, raw=raw.pop(root / "ledger.json"))
+                    documents = {
+                        path: read_json(path, raw=body) for path, body in raw.items()
+                    }
+                    store_module.validate(
+                        documents, root, manifest=manifest, models=models
+                    )
+            payload = dict(
+                snapshot(settings, clock=lambda: at, inputs=(documents, lines)),
+                stamp=stamp,
+                projection=next(captures),
+                defaultCurrency=manifest["defaultCurrency"],
+            )
+            return (
+                JSONResponse(payload).body,
+                JSONResponse(compact_snapshot(payload)).body,
+            )
 
         return rules_cache.snapshot(project, key=at.date().isoformat(), pin=pin)
 
     @app.get("/api/rules")
-    async def list_rules(request: Request):
+    async def list_rules(request: Request, compact: bool = False):
         if (reply := getattr(request.state, "rules_reply", None)) is not None:
-            return snapshot_response(request, reply[0], stale=reply[1])
-        day, captured, body = await run_in_threadpool(
+            bodies, stale = reply
+            return snapshot_response(request, bodies[1 if compact else 0], stale=stale)
+        day, captured, bodies = await run_in_threadpool(
             build_rules, request.state.rules_at
         )
         try:
@@ -1395,7 +1632,7 @@ def create_app(
             )
         except (ValueError, OSError):
             stale = True
-        return snapshot_response(request, body, stale=stale)
+        return snapshot_response(request, bodies[1 if compact else 0], stale=stale)
 
     def build_typing(*, blocking):
         from recurring import match_index
@@ -1473,6 +1710,17 @@ def create_app(
                 allocated = new_id(set())
             return allocated
 
+        def build_index():
+            docs = load_readonly(settings.ledger)
+            by_id = {e["id"]: e for e in entries(docs)}
+            used = {
+                item["id"]
+                for value in docs.values()
+                if isinstance(value, list)
+                for item in value
+            }
+            return docs, by_id, used
+
         try:
             if active_sqlite:
                 with committed_reader() as reader:
@@ -1485,13 +1733,18 @@ def create_app(
                     ),
                     lambda: from_entry(settings, identity),
                 )
-            else:
+            elif core_loader():
                 result = read_live(
                     core_cache,
                     lambda view: view.rule_from_entry_json(
                         identity, allocate(view), today()
                     ),
                     lambda: from_entry(settings, identity),
+                )
+            else:
+                docs, by_id, used = from_entry_cache.get(build_index)
+                result = from_entry(
+                    settings, identity, documents=docs, by_id=by_id, used=used
                 )
             return (
                 Response(result, media_type="application/json")
@@ -1678,29 +1931,32 @@ def create_app(
             raise HTTPException(409, error_detail(exc)) from exc
 
     @app.get("/api/health")
-    async def health():
+    async def health(request: Request):
         held = int(time.monotonic() - lock_seen_at) if lock_seen_at is not None else 0
-        return {
-            "ok": True,
-            "base_path": settings.base_path,
-            "worker": bool(worker.thread and worker.thread.is_alive()),
-            "agent": gate.status(),
-            "agent_pause": worker.pause.status(),
-            "data": data_refresh.status(),
-            "ledger_lock": {"held_seconds": held}
-            if lock_seen_at is not None and held >= LOCK_WARNING_SECONDS
-            else None,
-        }
+        return conditional_json(
+            request,
+            {
+                "ok": True,
+                "base_path": settings.base_path,
+                "worker": bool(worker.thread and worker.thread.is_alive()),
+                "agent": gate.status(),
+                "agent_pause": worker.pause.status(),
+                "data": data_refresh.status(),
+                "ledger_lock": {"held_seconds": held}
+                if lock_seen_at is not None and held >= LOCK_WARNING_SECONDS
+                else None,
+            },
+        )
 
     @app.get("/api/update")
-    def update_status():
+    def update_status(request: Request):
         # Reading the notice never contacts the remote; the worker checks at most daily.
-        return update_notice.status()
+        return conditional_json(request, update_notice.status())
 
     @app.get("/api/ledger-check")
-    def ledger_check_status():
+    def ledger_check_status(request: Request):
         # Reading never starts a check; the background check records its own result.
-        return ledger_check.status()
+        return conditional_json(request, ledger_check.status())
 
     @app.post("/api/ledger-check/run")
     def ledger_check_again():
@@ -1728,7 +1984,7 @@ def create_app(
         return public(draft)
 
     @app.get("/api/agent-status")
-    def agent_status():
+    def agent_status(request: Request):
         # Reading status must never start a check or run an agent.
         from adapters import status_details
 
@@ -1738,18 +1994,21 @@ def create_app(
             for key in (selector, "EXPENSES_AGENT_MODEL", "EXPENSES_AGENT_EFFORT")
             if os.environ.get(key)
         ]
-        return {
-            **gate.status(),
-            **status_details(settings),
-            "agent_pause": worker.pause.status(),
-            "profile_overrides": overrides,
-            "reviewer": {
-                **review_gate.status(),
-                **status_details(reviewer),
-                "inherited": settings.review_profile is None,
-                "agent_pause": worker.review_pause.status(),
+        return conditional_json(
+            request,
+            {
+                **gate.status(),
+                **status_details(settings),
+                "agent_pause": worker.pause.status(),
+                "profile_overrides": overrides,
+                "reviewer": {
+                    **review_gate.status(),
+                    **status_details(reviewer),
+                    "inherited": settings.review_profile is None,
+                    "agent_pause": worker.review_pause.status(),
+                },
             },
-        }
+        )
 
     @app.get("/api/settings")
     def committed_settings(account: str | None = None):
@@ -1804,7 +2063,7 @@ def create_app(
             raise HTTPException(409, str(exc)) from exc
 
     @app.get("/api/accounts/details")
-    def account_details_read(account: str):
+    def account_details_read(request: Request, account: str):
         from currency_settings import account_details
 
         def build():
@@ -1831,10 +2090,11 @@ def create_app(
                 )
             else:
                 result = account_details_cache.get(build, key=account)
-            return (
+            return conditional_json(
+                request,
                 Response(result, media_type="application/json")
                 if isinstance(result, bytes)
-                else result
+                else result,
             )
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
@@ -1957,7 +2217,7 @@ def create_app(
         worker.wake.set()
         return dict(sessions=queued)
 
-    def review_snapshot(request, fields=None):
+    def review_snapshot(request, fields=None, extra_ids=()):
         from review import timed_snapshot
 
         at = review_clock() if review_clock else datetime.now(timezone.utc)
@@ -1967,8 +2227,9 @@ def create_app(
             return (start is None or start <= at) and (end is None or at < end)
 
         if active_sqlite:
+            sqlite_key = (at.astimezone().date(), settings.base_path)
 
-            def build(_, documents, rows, *history):
+            def build(committed_rev, documents, rows, *history):
                 result, start, end = timed_snapshot(
                     settings.ledger,
                     at,
@@ -1976,10 +2237,13 @@ def create_app(
                     documents=documents,
                     lines=rows,
                 )
+                base_rev = sha256(
+                    repr((sqlite_key, committed_rev, start, end)).encode()
+                ).hexdigest()[:16]
 
                 @cache
                 def details():
-                    raw = JSONResponse(result).body
+                    raw = JSONResponse({**result, "snapshot_revision": base_rev}).body
                     encoded = {}
                     if len(raw) >= GZIP_MINIMUM_SIZE:
                         encoded["zstd"] = zstd.compress(raw, level=6)
@@ -1990,13 +2254,33 @@ def create_app(
 
             (result, details), _, _ = review_cache.committed(
                 build,
-                key=(at.astimezone().date(), settings.base_path),
+                key=sqlite_key,
                 usable=usable,
                 audit=True,
             )
             if fields is not None:
                 return conditional_json(
                     request, {field: result[field] for field in fields}
+                )
+            if extra_ids and any(
+                identity not in result["entries"] for identity in extra_ids
+            ):
+                committed_rev, documents, rows, *_ = committed_inputs(
+                    settings.ledger, audit=True
+                )
+                scoped, start, end = timed_snapshot(
+                    settings.ledger,
+                    at,
+                    base=settings.base_path,
+                    documents=documents,
+                    lines=rows,
+                    extra_ids=extra_ids,
+                )
+                base_rev = sha256(
+                    repr((sqlite_key, committed_rev, start, end)).encode()
+                ).hexdigest()[:16]
+                return conditional_json(
+                    request, {**scoped, "snapshot_revision": base_rev}
                 )
             raw, encoded, tag = details()
             headers = {}
@@ -2013,6 +2297,64 @@ def create_app(
             )
 
         root = settings.ledger
+        if extra_ids:
+            key, stamp, (result, start, end) = review_cache.snapshot(
+                lambda inputs=None: timed_snapshot(
+                    root,
+                    at,
+                    base=settings.base_path,
+                    **(inputs or dict(documents=load_readonly(root))),
+                ),
+                key=(at.astimezone().date(), settings.base_path),
+                usable=usable,
+            )
+            if all(identity in result["entries"] for identity in extra_ids):
+                base_rev = sha256(repr((key, stamp, start, end)).encode()).hexdigest()[
+                    :16
+                ]
+                revision = sha256(
+                    repr((key, stamp, start, end, None)).encode()
+                ).hexdigest()
+                return conditional_json(
+                    request,
+                    {**result, "snapshot_revision": base_rev},
+                    revision=revision,
+                )
+            detail_key = (key, stamp, start, end, extra_ids)
+            with review_details_lock:
+                cached_detail = review_details_cache.get(detail_key)
+                if cached_detail is not None:
+                    review_details_cache.move_to_end(detail_key)
+            if cached_detail is not None:
+                scoped, detail_rev = cached_detail
+                return conditional_json(request, scoped, revision=detail_rev)
+            with ledger_read(root):
+                stamp2 = review_cache.signature(root)
+                documents, lines = load_readonly(root), records(root)
+            scoped, start2, end2 = timed_snapshot(
+                root,
+                at,
+                base=settings.base_path,
+                documents=documents,
+                lines=lines,
+                extra_ids=extra_ids,
+            )
+            base_rev2 = sha256(repr((key, stamp2, start2, end2)).encode()).hexdigest()[
+                :16
+            ]
+            scoped = {**scoped, "snapshot_revision": base_rev2}
+            detail_rev = sha256(
+                repr((key, stamp2, start2, end2, extra_ids)).encode()
+            ).hexdigest()
+            with review_details_lock:
+                review_details_cache[(key, stamp2, start2, end2, extra_ids)] = (
+                    scoped,
+                    detail_rev,
+                )
+                review_details_cache.move_to_end((key, stamp2, start2, end2, extra_ids))
+                while len(review_details_cache) > 32:
+                    review_details_cache.popitem(last=False)
+            return conditional_json(request, scoped, revision=detail_rev)
         with capture_snapshot(
             request, allow_stale=not request.query_params.get("fresh")
         ) as (lease, previous):
@@ -2022,13 +2364,16 @@ def create_app(
             def pin():
                 assert lease is not None
                 stamp = review_cache.signature(root)
-                inputs = dict(documents=load(root), lines=records(root))
+                inputs = dict(documents=load_readonly(root), lines=records(root))
                 lease.close()
                 return stamp, inputs
 
             key, stamp, (result, start, end) = review_cache.snapshot(
                 lambda inputs=None: timed_snapshot(
-                    root, at, base=settings.base_path, **(inputs or {})
+                    root,
+                    at,
+                    base=settings.base_path,
+                    **(inputs or dict(documents=load_readonly(root))),
                 ),
                 key=(at.astimezone().date(), settings.base_path),
                 usable=usable,
@@ -2038,7 +2383,11 @@ def create_app(
         # The validity window changes when a doubt becomes due or ages out, even
         # when the files stay unchanged. No per-request/build time enters the tag.
         revision = sha256(repr((key, stamp, start, end, fields)).encode()).hexdigest()
-        value = result if fields is None else {field: result[field] for field in fields}
+        if fields is None:
+            base_rev = sha256(repr((key, stamp, start, end)).encode()).hexdigest()[:16]
+            value = {**result, "snapshot_revision": base_rev}
+        else:
+            value = {field: result[field] for field in fields}
         return snapshot_reply(request, value, revision=revision)
 
     @app.get("/api/review")
@@ -2047,15 +2396,19 @@ def create_app(
         return review_snapshot(request, fields)
 
     @app.get("/api/review/details")
-    def review_details(request: Request):
-        return review_snapshot(request)
+    def review_details(request: Request, ids: str | None = None):
+        from review import parse_extra_ids
+
+        return review_snapshot(request, extra_ids=parse_extra_ids(ids))
 
     @app.get("/api/review/weekly")
     def weekly_status(
-        offset: int = Query(0, ge=0), limit: int = Query(20, ge=1, le=100)
+        request: Request,
+        offset: int = Query(0, ge=0),
+        limit: int = Query(20, ge=1, le=100),
     ):
         try:
-            return worker.weekly.status(offset, limit)
+            return conditional_json(request, worker.weekly.status(offset, limit))
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
 
@@ -2075,13 +2428,12 @@ def create_app(
 
     @app.get("/api/review/sources/{identity}")
     def review_source(identity: str):
-        from audit_changes import identity as revision
         from review_decisions import published
 
         if active_sqlite:
             rows = committed_audit()
         else:
-            key = revision(settings.ledger, "main")["commit"]
+            key = main_commit(settings.ledger)
             rows = published(settings.ledger, key)
         if row := next((r for r in rows if r["id"] == identity), None):
             return row
@@ -2157,7 +2509,6 @@ def create_app(
     def entry_review_history(
         entry_id: str, offset: int = Query(0, ge=0), limit: int = Query(20, ge=1, le=50)
     ):
-        from audit_changes import identity
         from review_decisions import entry_issues, issue_history, published
 
         root = settings.ledger
@@ -2166,7 +2517,7 @@ def create_app(
 
             key = revision(root)
         else:
-            key = identity(root, "main")["commit"]
+            key = main_commit(root)
         rows = published(root, key)
         return issue_history(
             rows,
@@ -2260,11 +2611,10 @@ def create_app(
                 lambda: queue_review_cache.committed(build, audit=True, cutover=True),
             )
         elif include_review:
-            from audit_changes import identity
             from review_decisions import published, queue as review_queue_snapshot
 
             root = settings.ledger
-            revision = identity(root, "main")["commit"]
+            revision = main_commit(root)
             committed = review_queue_snapshot(settings, revision)
             rows = published(root, revision)
             draft_rows, weekly_state = drafts.all(), worker.weekly.state()
@@ -2275,7 +2625,7 @@ def create_app(
                     if previous is None
                     else previous
                 )
-            stale = previous is not None or revision != identity(root, "main")["commit"]
+            stale = previous is not None or revision != main_commit(root)
             if ticket is not None and not stale:
                 remember_snapshot(request, ticket, receipts)
         else:
@@ -2410,14 +2760,23 @@ def create_app(
             return public(draft)
 
     @app.get("/api/drafts/{identity}/files/{file_id}")
-    def read_file(identity: str, file_id: str):
+    def read_file(identity: str, file_id: str, request: Request, thumb: bool = False):
         draft = get(identity)
         if draft["state"] == "added" and not draft.get("statement_file"):
             raise HTTPException(404, "Unknown file")
         file = next((f for f in draft["files"] if f["id"] == file_id), None)
         path = drafts.folder(identity) / "files" / file["name"] if file else None
-        if not path or not path.is_file() or path.is_symlink():
+        if not file or not path or not path.is_file() or path.is_symlink():
             raise HTTPException(404, "Unknown file")
+        if thumb:
+            thumb_resp = thumbnail_response(
+                request,
+                path,
+                file["media_type"],
+                cache_control="private, max-age=3600",
+            )
+            if thumb_resp is not None:
+                return thumb_resp
         return FileResponse(
             path, media_type=file["media_type"], headers={"Cache-Control": "no-store"}
         )
@@ -2994,7 +3353,6 @@ def create_app(
 
     @app.get("/api/drafts/{identity}/edit-status")
     def edit_status(identity: str):
-        from store import load, entries
         from replacements import entry_hash
 
         info = get(identity).get("correction")
@@ -3006,7 +3364,7 @@ def create_app(
             documents = (
                 committed_inputs(settings.ledger)[1]
                 if active_sqlite
-                else load(settings.ledger)
+                else load_readonly(settings.ledger)
             )
             return next((e for e in entries(documents) if e["id"] == entry_id), None)
 
@@ -3280,6 +3638,17 @@ def create_app(
         from retention_service import limits
 
         root = settings.ledger
+
+        def load_trash():
+            trash_path = root / "data/trash.json"
+            values = limits(read_manifest(root))
+            if not trash_path.exists():
+                return {trash_path: []}, values
+            items = read_json(trash_path)
+            if isinstance(items, list) and not items:
+                return {trash_path: []}, values
+            return load_readonly(root), values
+
         with capture_snapshot(request) as (lease, previous):
             if previous is not None:
                 return snapshot_response(request, previous[1], stale=True)
@@ -3287,7 +3656,7 @@ def create_app(
                 committed_trash()
                 if active_sqlite
                 else trash_cache.get(
-                    lambda: (load(root), limits(read_manifest(root))),
+                    load_trash,
                     locked=lease is not None,
                 )
             )
@@ -3299,15 +3668,18 @@ def create_app(
             for item in result["items"]:
                 if item["kind"] != "entry":
                     item["version"] = item["removed_at"]
-        return snapshot_reply(request, result, conditional=False)
+        return snapshot_reply(request, result)
 
     @app.get("/api/settings/retention")
-    def retention_settings():
+    def retention_settings(request: Request):
         from retention_service import limits
 
-        if active_sqlite:
-            return committed_trash()[1]
-        return limits(read_manifest(settings.ledger))
+        value = (
+            committed_trash()[1]
+            if active_sqlite
+            else limits(read_manifest(settings.ledger))
+        )
+        return conditional_json(request, value)
 
     def committed_retention():
         from retention_service import history_from_origins, limits
@@ -3539,9 +3911,29 @@ def create_app(
 
         def ledger_metadata(documents=None):
             root = settings.ledger
-            documents = load(root) if documents is None else documents
+            if documents is None:
+                from store_models import Accounts, Statements as StatementsModel
+
+                accounts_path = root / "data/accounts.json"
+                statements_path = root / "data/card-statements.json"
+                accounts_doc = read_json(accounts_path)
+                statements_doc = read_json(statements_path)
+                check_document(accounts_path, accounts_doc, root, model=Accounts)
+                check_document(
+                    statements_path, statements_doc, root, model=StatementsModel
+                )
+                return dict(
+                    filed=[
+                        {k: v for k, v in s.items() if k != "members"}
+                        for s in statements_doc
+                    ],
+                    accounts=list(accounts_doc["accounts"]),
+                )
             return dict(
-                filed=documents[root / "data/card-statements.json"],
+                filed=[
+                    {k: v for k, v in s.items() if k != "members"}
+                    for s in documents[root / "data/card-statements.json"]
+                ],
                 accounts=list(documents[root / "data/accounts.json"]["accounts"]),
             )
 
@@ -3593,12 +3985,11 @@ def create_app(
 
     @app.get("/api/statements/filed/{end}")
     def filed_statement(end: str, account: str | None = None):
-        from store import load
         from reconcile_statement import filed_details
 
         with committed_reader() as reader:
             root = reader.ledger
-            documents = load(root)
+            documents = load_readonly(root)
             matches = [
                 s
                 for s in documents[root / "data/card-statements.json"]
@@ -3920,6 +4311,23 @@ def create_app(
             # A save's rebuild replaces these small files while they are served. Read one
             # opened version, so its length and bytes always agree (FileResponse stats the
             # path, then opens it again).
+            headers = {"Cache-Control": "no-store"}
+            if path == "data/dashboard.json.gz":
+                headers["Vary"] = "Accept-Encoding, X-Dashboard-Wire"
+                canonical_v1 = settings.dashboard_data / "app/data/dashboard.json"
+                if (
+                    request.headers.get("x-dashboard-wire", "").strip() != "2"
+                    and canonical_v1.is_file()
+                ):
+                    try:
+                        raw = canonical_v1.read_bytes()
+                    except FileNotFoundError:
+                        raise HTTPException(404) from None
+                    return Response(
+                        compress(raw, compresslevel=6),
+                        media_type="application/gzip",
+                        headers=headers,
+                    )
             try:
                 content = target.read_bytes()
             except FileNotFoundError:
@@ -3927,9 +4335,21 @@ def create_app(
             return Response(
                 content,
                 media_type=mimetypes.guess_type(target.name)[0] or "text/plain",
-                headers={"Cache-Control": "no-store"},
+                headers=headers,
             )
         if is_bill or is_statement:
+            if is_bill and request.query_params.get("thumb", "").lower() in TRUE_QUERY:
+                resolved_media_type = (
+                    mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+                )
+                thumb_resp = thumbnail_response(
+                    request,
+                    target,
+                    resolved_media_type,
+                    cache_control="private, no-cache",
+                )
+                if thumb_resp is not None:
+                    return thumb_resp
             return static_file_response(
                 request,
                 target,

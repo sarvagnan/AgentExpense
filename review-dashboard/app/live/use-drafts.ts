@@ -1,3 +1,4 @@
+import * as React from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { reloadData, observeDataStatus, savedViewRevision } from "../data";
 import { api, type ApiError, type Draft, request, isRemoved, rememberRemoved } from "./api";
@@ -5,6 +6,12 @@ import type { ReviewQueue } from "../review/weekly-api";
 import type { AgentStatus } from "./agent-status";
 import { statementsApi, type StatementSession } from "./statements-api";
 import type { LedgerCheckStatus } from "./ledger-check";
+
+const useStableMemo: typeof React.useMemo =
+  typeof React.useMemo === "function" ? React.useMemo : (factory) => factory();
+const payloadSignature = (value: unknown) =>
+  value === undefined ? "undefined" : JSON.stringify(value);
+const INITIAL_AGENT: AgentStatus = { state: "checking", reason: null };
 export const statementNeedsAttention = (s: StatementSession) =>
   [
     "account_needed",
@@ -50,21 +57,33 @@ const NO_CHECK: LedgerCheckStatus = { available: false, checking: false, item: n
 export const OFFLINE_RETRY_MS = 2000;
 export function useDrafts(ready = true) {
   const [review, setReview] = useState<ReviewQueue>(),
-    latestReview = useRef<ReviewQueue | undefined>(undefined);
-  const [agent, setAgent] = useState<AgentStatus>({ state: "checking", reason: null });
-  const [statements, setStatements] = useState<StatementSession[]>([]);
+    latestReview = useRef<ReviewQueue | undefined>(undefined),
+    lastReviewSig = useRef(payloadSignature(undefined));
+  const [agent, setAgent] = useState<AgentStatus>(INITIAL_AGENT),
+    lastAgentSig = useRef(payloadSignature(INITIAL_AGENT));
+  const [statements, setStatements] = useState<StatementSession[]>([]),
+    lastStatementsSig = useRef("[]");
   const [ledgerCheck, setLedgerCheck] = useState<LedgerCheckStatus | null>(null),
-    latestCheck = useRef<LedgerCheckStatus | null>(null);
+    latestCheck = useRef<LedgerCheckStatus | null>(null),
+    lastCheckSig = useRef("null");
   const [discarded, setDiscarded] = useState(""),
-    [trashCount, setTrashCount] = useState(0);
+    [trashCount, setTrashCount] = useState(0),
+    lastTrashCount = useRef(0);
   const [drafts, setDrafts] = useState<Draft[]>([]),
+    lastDraftsSig = useRef("[]"),
     [online, setOnline] = useState<boolean | null>(null),
     [error, setError] = useState("");
   const [reloadError, setReloadError] = useState("");
   const latest = useRef<Draft[]>([]),
     latestStatements = useRef<StatementSession[]>([]),
     reloaded = useRef(new Set<string>()),
-    busy = useRef<Promise<void> | null>(null),
+    busy = useRef<{
+      token: number;
+      promise: Promise<void>;
+      passive: boolean;
+      aborted: boolean;
+    } | null>(null),
+    runToken = useRef(0),
     again = useRef(false),
     mounted = useRef(false);
   const leaving = useRef(false),
@@ -73,80 +92,120 @@ export function useDrafts(ready = true) {
   // the quick follow-up check decides, and nothing on screen changes in between.
   const failures = useRef(0),
     stale = useRef(false),
-    retry = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const refresh = useCallback(async () => {
-    if (leaving.current || document.hidden) return;
+    retry = useRef<ReturnType<typeof setTimeout> | undefined>(undefined),
+    retryRun = useRef<() => void>(() => {});
+  const abortActive = useCallback(() => {
+    runToken.current++;
     if (busy.current) {
-      again.current = true;
-      return busy.current;
+      busy.current.aborted = true;
+      busy.current = null;
     }
-    busy.current = (async () => {
+    again.current = false;
+    controller.current?.abort();
+    controller.current = null;
+  }, []);
+  const runRefresh = useCallback(async (passive: boolean) => {
+    if (leaving.current || document.hidden) return;
+    if (busy.current && !busy.current.aborted) {
+      if (passive && busy.current.passive) return busy.current.promise;
+      busy.current.passive = false;
+      again.current = true;
+      return busy.current.promise;
+    }
+    const token = ++runToken.current;
+    const promise = (async () => {
       do {
         again.current = false;
-        controller.current = new AbortController();
+        const requestController = new AbortController();
+        controller.current = requestController;
+        const superseded = () =>
+          token !== runToken.current ||
+          !mounted.current ||
+          leaving.current ||
+          document.hidden ||
+          requestController.signal.aborted;
         try {
           // Let this cheap read finish across navigation. Aborting a health fetch
           // during document teardown can surface a WebKit access-control error.
           const revision = savedViewRevision();
           const health = await api.health();
+          if (token !== runToken.current) return;
           if (!health.ok) throw new Error("The live server is unavailable.");
           if (health.data) observeDataStatus(health.data, true, revision);
           // Any answered check ends a run of failures, even when a newer pass supersedes this one.
           failures.current = 0;
           clearTimeout(retry.current);
           retry.current = undefined;
-          if (
-            !mounted.current ||
-            leaving.current ||
-            document.hidden ||
-            controller.current.signal.aborted
-          )
-            continue;
+          if (superseded()) continue;
           const [{ drafts: listed, review }, status, statementList, trash, check] =
             await Promise.all([
-              api.queue(controller.current.signal).then((result) => {
-                stale.current = result.fresh === false;
+              api.queue(requestController.signal).then((result) => {
+                if (token === runToken.current) stale.current = result.fresh === false;
                 return result;
               }),
-              request<AgentStatus>("agent-status", { signal: controller.current.signal }),
-              statementsApi.list(controller.current.signal),
+              request<AgentStatus>("agent-status", {
+                signal: requestController.signal,
+                conditional: true,
+              }),
+              statementsApi.list(requestController.signal),
               request<{ items: unknown[]; fresh?: false }>("trash", {
-                signal: controller.current.signal,
+                signal: requestController.signal,
+                conditional: true,
               }),
               request<LedgerCheckStatus>("ledger-check", {
-                signal: controller.current.signal,
+                signal: requestController.signal,
+                conditional: true,
               }).catch(() => latestCheck.current ?? NO_CHECK),
             ]);
+          if (token !== runToken.current) return;
           // A write/focus refresh queued while these reads were in flight. Publish
           // only the follow-up snapshot, never the older rows or receipt facts.
           if (again.current) continue;
-          if (
-            !mounted.current ||
-            leaving.current ||
-            document.hidden ||
-            controller.current.signal.aborted
-          )
-            return;
+          if (superseded()) return;
           for (const d of listed) if (d.trashed_at) rememberRemoved(d);
           stale.current ||= statementList.fresh === false || trash.fresh === false;
           const next = newestFirst(listed.filter((d) => !d.trashed_at && !isRemoved(d.id)));
-          if (mounted.current) {
-            if (trash.fresh !== false) setTrashCount(trash.items.length);
-            setAgent(status);
+          const nextStatements = statementList.sessions.filter(
+            (s) => !s.trashed_at && !isRemoved(s.id),
+          );
+          if (mounted.current && token === runToken.current) {
+            if (trash.fresh !== false && trash.items.length !== lastTrashCount.current) {
+              lastTrashCount.current = trash.items.length;
+              setTrashCount(trash.items.length);
+            }
+            const agentSig = payloadSignature(status);
+            if (agentSig !== lastAgentSig.current) {
+              lastAgentSig.current = agentSig;
+              setAgent(status);
+            }
             latestCheck.current = check;
-            setLedgerCheck(check);
-            setStatements(statementList.sessions.filter((s) => !s.trashed_at && !isRemoved(s.id)));
-            latestStatements.current = statementList.sessions.filter(
-              (s) => !s.trashed_at && !isRemoved(s.id),
-            );
+            const checkSig = payloadSignature(check);
+            if (checkSig !== lastCheckSig.current) {
+              lastCheckSig.current = checkSig;
+              setLedgerCheck(check);
+            }
+            latestStatements.current = nextStatements;
+            const statementsSig = payloadSignature(nextStatements);
+            if (statementsSig !== lastStatementsSig.current) {
+              lastStatementsSig.current = statementsSig;
+              setStatements(nextStatements);
+            }
           }
-          if (!mounted.current) return;
-          setOnline(true);
-          setError("");
+          if (!mounted.current || token !== runToken.current) return;
+          setOnline((prev) => (prev === true ? prev : true));
+          setError((prev) => (prev === "" ? prev : ""));
           latest.current = next;
-          setDrafts(next);
+          const draftsSig = payloadSignature(next);
+          if (draftsSig !== lastDraftsSig.current) {
+            lastDraftsSig.current = draftsSig;
+            setDrafts(next);
+          }
           latestReview.current = review;
-          setReview(review);
+          const reviewSig = payloadSignature(review);
+          if (reviewSig !== lastReviewSig.current) {
+            lastReviewSig.current = reviewSig;
+            setReview(review);
+          }
           const additions = next.filter(
             (d) => d.state === "added" && d.result?.entry_id && !reloaded.current.has(d.id),
           );
@@ -163,7 +222,12 @@ export function useDrafts(ready = true) {
             }
           }
         } catch (e) {
-          if (mounted.current && !again.current && !controller.current?.signal.aborted) {
+          if (
+            token === runToken.current &&
+            mounted.current &&
+            !again.current &&
+            !requestController.signal.aborted
+          ) {
             const responseError = e as ApiError | null;
             if (responseError?.status === 503) {
               setOnline((old) => (old === false ? null : old));
@@ -178,28 +242,39 @@ export function useDrafts(ready = true) {
               clearTimeout(retry.current);
               retry.current = setTimeout(() => {
                 retry.current = undefined;
-                void refresh();
+                retryRun.current();
               }, OFFLINE_RETRY_MS);
             }
           }
+        } finally {
+          if (controller.current === requestController) controller.current = null;
         }
-      } while (again.current && mounted.current && !leaving.current && !document.hidden);
+      } while (
+        again.current &&
+        token === runToken.current &&
+        mounted.current &&
+        !leaving.current &&
+        !document.hidden
+      );
     })().finally(() => {
-      busy.current = null;
+      if (busy.current?.token === token) busy.current = null;
     });
-    return busy.current;
+    busy.current = { token, promise, passive, aborted: false };
+    return promise;
   }, []);
+  const refresh = useCallback(() => runRefresh(false), [runRefresh]);
   useEffect(() => {
+    retryRun.current = () => void runRefresh(false);
     mounted.current = true;
     leaving.current = false;
     return () => {
       mounted.current = false;
       leaving.current = true;
-      controller.current?.abort();
+      abortActive();
       clearTimeout(retry.current);
       retry.current = undefined;
     };
-  }, [refresh]);
+  }, [abortActive, runRefresh]);
   const running =
     !!reviewWaiting(review) ||
     drafts.some(isRunning) ||
@@ -210,17 +285,19 @@ export function useDrafts(ready = true) {
     let timer: ReturnType<typeof setTimeout>;
     let active = true,
       generation = 0;
-    const tick = async () => {
-      const run = ++generation;
-      clearTimeout(timer);
+    const tick = async (passive = true) => {
       if (document.hidden || leaving.current) {
-        controller.current?.abort();
+        generation++;
+        clearTimeout(timer);
+        abortActive();
         return;
       }
-      await refresh();
-      if (active && run === generation && !document.hidden)
+      const run = ++generation;
+      clearTimeout(timer);
+      await runRefresh(passive);
+      if (active && run === generation && !document.hidden && !leaving.current)
         timer = setTimeout(
-          tick,
+          () => void tick(true),
           stale.current
             ? 400
             : pollDelay(
@@ -232,24 +309,27 @@ export function useDrafts(ready = true) {
         );
     };
     const focus = () => {
-      void tick();
+      void tick(true);
+    };
+    const changed = () => {
+      void tick(false);
     };
     const hide = () => {
       leaving.current = true;
       generation++;
       clearTimeout(timer);
-      controller.current?.abort();
+      abortActive();
     };
     const show = () => {
       leaving.current = false;
-      void tick();
+      void tick(true);
     };
-    void tick();
+    void tick(true);
     window.addEventListener("pagehide", hide);
     window.addEventListener("pageshow", show);
     window.addEventListener("focus", focus);
     document.addEventListener("visibilitychange", focus);
-    window.addEventListener("drafts-changed", focus);
+    window.addEventListener("drafts-changed", changed);
     return () => {
       active = false;
       generation++;
@@ -258,51 +338,76 @@ export function useDrafts(ready = true) {
       window.removeEventListener("pageshow", show);
       window.removeEventListener("focus", focus);
       document.removeEventListener("visibilitychange", focus);
-      window.removeEventListener("drafts-changed", focus);
+      window.removeEventListener("drafts-changed", changed);
     };
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- A change in running work restarts the poll immediately.
-  }, [ready, refresh, running]);
+  }, [abortActive, ready, runRefresh, running]);
   useEffect(() => {
     const restored = () => setDiscarded("");
     window.addEventListener("item-restored", restored);
     return () => window.removeEventListener("item-restored", restored);
   }, []);
-  async function discard(id: string, claimToken?: string) {
-    const result = await api.discard(id, claimToken);
-    if (result?.trashed === false) {
+  const discard = useCallback(
+    async (id: string, claimToken?: string) => {
+      const result = await api.discard(id, claimToken);
+      if (result?.trashed === false) {
+        await refresh();
+        return result;
+      }
+      setDiscarded(id);
+      const next = latest.current.filter((d) => d.id !== id);
+      latest.current = next;
+      lastDraftsSig.current = payloadSignature(next);
+      setDrafts(next);
       await refresh();
-      return result;
-    }
-    setDiscarded(id);
-    latest.current = latest.current.filter((d) => d.id !== id);
-    setDrafts(latest.current);
-    await refresh();
-  }
-  async function restore(id: string) {
-    await api.restore(id);
-    setDiscarded("");
-    await refresh();
-  }
-  return {
-    agent,
-    review,
-    statements,
-    trashCount,
-    discarded,
-    discard,
-    restore,
-    drafts,
-    online,
-    error,
-    reloadError,
-    refresh,
-    ledgerCheck,
-    attention:
-      drafts.filter(needsAttention).length +
-      statements.filter(statementNeedsAttention).length +
-      (ledgerCheck?.item ? 1 : 0) +
-      (review?.needs_you || 0),
-  };
+    },
+    [refresh],
+  );
+  const restore = useCallback(
+    async (id: string) => {
+      await api.restore(id);
+      setDiscarded("");
+      await refresh();
+    },
+    [refresh],
+  );
+  return useStableMemo(
+    () => ({
+      agent,
+      review,
+      statements,
+      trashCount,
+      discarded,
+      discard,
+      restore,
+      drafts,
+      online,
+      error,
+      reloadError,
+      refresh,
+      ledgerCheck,
+      attention:
+        drafts.filter(needsAttention).length +
+        statements.filter(statementNeedsAttention).length +
+        (ledgerCheck?.item ? 1 : 0) +
+        (review?.needs_you || 0),
+    }),
+    [
+      agent,
+      review,
+      statements,
+      trashCount,
+      discarded,
+      discard,
+      restore,
+      drafts,
+      online,
+      error,
+      reloadError,
+      refresh,
+      ledgerCheck,
+    ],
+  );
 }
 export type LiveDrafts = ReturnType<typeof useDrafts>;
 export const draftsChanged = () => window.dispatchEvent(new Event("drafts-changed"));

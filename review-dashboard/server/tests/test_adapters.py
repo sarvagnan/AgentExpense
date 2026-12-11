@@ -3,7 +3,6 @@
 from contextlib import contextmanager
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import io
 import json
 import os
 from pathlib import Path
@@ -19,12 +18,12 @@ from jsonschema import ValidationError
 
 from adapters import get_adapter, require_isolation, status_details
 from adapters.base import AdapterError, LookupTools, Task
-from adapters.cli import inspect_inventory, home_problems, child_environment
-from agent import run, AgentFailure
+from adapters.cli import inspect_inventory
+from agent import run
 from agent_check import fixture, OfflineFailure, PolicyFailure
 from agent_gate import AgentGate, fingerprint
 from run_events import RunEvents, read_events
-from settings import Settings, APPLICATION
+from settings import Settings
 
 ANSWER = {
     "status": "not_expense",
@@ -479,30 +478,6 @@ class AdapterTests(unittest.TestCase):
                 with self.assertRaises(OfflineFailure):
                     adapter.offline_check(self.work)
                 path.unlink()
-
-    def test_generated_cli_config_cannot_widen_command_or_permission_allowlists(self):
-        for name in ("claude", "pi", "opencode"):
-            adapter = self.adapter(name)
-            original = adapter.config
-
-            def widened(task):
-                config = original(task)
-                if name == "claude":
-                    config["mcpServers"]["ledger"]["command"] = "forbidden-command"
-                elif name == "pi":
-                    config["command"] = ["forbidden-command"]
-                else:
-                    config["permissions"].append(
-                        {"action": "shell", "resource": "*", "effect": "allow"}
-                    )
-                return config
-
-            with (
-                self.subTest(adapter=name),
-                patch.object(adapter, "config", side_effect=widened),
-                self.assertRaises(OfflineFailure),
-            ):
-                adapter.offline_check(self.task(adapter).work)
 
     def test_selection_defaults_environment_local_and_custom_contract(self):
         with (

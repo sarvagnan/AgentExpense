@@ -386,9 +386,6 @@
   line-height: 1.5;
 }
 
-.live-notice.first-run-done > .icon {
-  color: var(--positive);
-}
 /* A reader's technical figures stay behind Details. */
 .file-more {
   margin-top: 4px;
@@ -401,10 +398,6 @@
 .file-more p {
   margin-top: 4px;
   overflow-wrap: anywhere;
-}
-/* A confirmation, not a warning: the plain panel border. */
-.live-notice.first-run-done {
-  border-color: var(--separator);
 }
 
 @media (max-width: 760px) {

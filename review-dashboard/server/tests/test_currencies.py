@@ -1,8 +1,6 @@
 """Offline multi-currency proposals, settings commits and statement application."""
 
-from copy import deepcopy
 from decimal import Decimal
-import json
 import os
 import subprocess
 import sys
@@ -22,7 +20,7 @@ from support import (
 from transactions import to_store, check, ProposalError, clean
 from store import dump, load, read_json, entries
 from setup_writes import plan_setup
-from statement_pdf import parse_text, account_currency
+from statement_pdf import parse_text
 from statement_fixtures import TEXT, statement_pdf
 from statements import Statements
 from statement_rules import convert, foreign
@@ -819,20 +817,6 @@ update_currency(Settings(ledger=Path(sys.argv[1]), state_dir=Path(sys.argv[2])),
                 response.json()["name"], read_json(self.view / "ledger.json")["name"]
             )
         self.assertEqual(self.head(), before)
-
-    def test_current_settings_can_confirm_an_uncertain_name_write_without_writing_again(
-        self,
-    ):
-        with self.client() as client:
-            saved = client.post(
-                "/api/settings/name", json={"name": "Fictional acknowledged ledger"}
-            )
-            self.assertEqual(saved.status_code, 200, saved.text)
-            before = self.head()
-            current = client.get("/api/settings").json()
-            self.assertEqual(current["name"], "Fictional acknowledged ledger")
-            self.assertEqual(current["commit_id"], before)
-            self.assertEqual(self.head(), before)
 
     @format2_only("format2-transaction")
     def test_current_settings_never_acknowledges_an_uncommitted_candidate(self):

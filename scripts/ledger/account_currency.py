@@ -47,6 +47,99 @@ def can_skip_currency_change(root, baseline=None):
     return not any(path for pattern in journals for path in drafts.glob(pattern))
 
 
+def _opening_delta(postings, old):
+    delta = Decimal(0)
+    for posting in postings:
+        if posting["commodity"] == old:
+            delta += Decimal(posting["amount"])
+        elif (posting.get("cost") or {}).get("commodity") == old:
+            cost = posting["cost"]
+            quantity = Decimal(posting["amount"])
+            value = abs(Decimal(cost["amount"])) * (
+                abs(quantity) if cost["per"] == "unit" else 1
+            )
+            delta += value * (-1 if quantity < 0 else 1)
+    return delta
+
+
+def _check_account_currency(documents, root, manifest, account, code):
+    """Validate an account currency change without copying or mutating documents.
+
+    Returns the paths whose opening-balance entries touch ``account``.
+    """
+    declared = documents[root / "data/accounts.json"]
+    metadata = declared["accounts"].get(account)
+    if not metadata or not metadata.get("currency"):
+        raise ValueError("Choose a declared balance-sheet account")
+    if metadata["kind"] == "points":
+        raise ValueError("The programme code is fixed for a points account.")
+    check_code(code)
+    old = metadata["currency"]
+    start_date = manifest.get("startDate")
+    touched = []
+    for path, rows in documents.items():
+        if path.name != "forecast.json" and path.parent.name != "expenses":
+            continue
+        is_expenses = path.parent.name == "expenses"
+        file_touched = False
+        for entry in rows:
+            entry_postings = entry["postings"]
+            postings = [p for p in entry_postings if p["account"] == account]
+            if not postings:
+                continue
+            opening = is_expenses and (
+                any(p["account"] == "Equity:Opening Balances" for p in entry_postings)
+                or (
+                    entry["date"] == start_date
+                    and all(
+                        p.get("assert") and p["amount"].strip("-0.") == ""
+                        for p in entry_postings
+                    )
+                )
+            )
+            if not opening:
+                raise ValueError(
+                    f"{account}: currency is fixed by transaction {entry['id']} on {entry['date']}"
+                )
+            delta = _opening_delta(postings, old)
+            if delta and not any(
+                p["account"] == "Equity:Opening Balances"
+                and p["commodity"] == old
+                and not p.get("cost")
+                for p in entry_postings
+            ):
+                raise ValueError(
+                    f"{account}: opening balance has no matching equity currency {old}"
+                )
+            file_touched = True
+        if file_touched:
+            touched.append(path)
+    if any(
+        s["account"] == account for s in documents[root / "data/card-statements.json"]
+    ):
+        raise ValueError(f"{account}: currency is fixed by a filed statement")
+    return touched
+
+
+def can_change_currency(documents, root, account, *, manifest=None):
+    """Read-only eligibility check returning ``(editable, reason)`` with no deepcopy."""
+    root = Path(root)
+    if manifest is None:
+        manifest_path = root / "ledger.json"
+        manifest = (
+            documents[manifest_path]
+            if manifest_path in documents
+            else read_json(manifest_path)
+        )
+    metadata = documents[root / "data/accounts.json"]["accounts"].get(account)
+    code = metadata.get("currency") if metadata else None
+    try:
+        _check_account_currency(documents, root, manifest, account, code)
+    except ValueError as exc:
+        return False, str(exc)
+    return True, None
+
+
 def currency_changes(
     root,
     code,
@@ -74,7 +167,7 @@ def currency_changes(
         documents = load(root)
         manifest = read_json(path)
     else:
-        manifest = documents[path]
+        manifest = documents[path] if path in documents else read_json(path)
     if session or skip_unchanged:
         current = (
             manifest["defaultCurrency"]
@@ -109,42 +202,21 @@ def currency_changes(
         )
         if native:
             return native(lambda plan: documents_at(root, plan))
-    documents = deepcopy(documents)
     if account is None:
+        manifest = deepcopy(manifest)
         manifest["defaultCurrency"] = code
         return {root / "ledger.json": manifest}
-    declared = documents[root / "data/accounts.json"]
-    metadata = declared["accounts"].get(account)
-    if not metadata or not metadata.get("currency"):
-        raise ValueError("Choose a declared balance-sheet account")
-    if metadata["kind"] == "points":
-        raise ValueError("The programme code is fixed for a points account.")
-    check_code(code)
+    touched = _check_account_currency(documents, root, manifest, account, code)
+    declared = deepcopy(documents[root / "data/accounts.json"])
+    metadata = declared["accounts"][account]
     old = metadata["currency"]
     changed = {}
-    for path, rows in documents.items():
-        if path.name not in ("forecast.json",) and path.parent.name != "expenses":
-            continue
+    for doc_path in touched:
+        rows = deepcopy(documents[doc_path])
         for entry in rows:
             postings = [p for p in entry["postings"] if p["account"] == account]
             if not postings:
                 continue
-            opening = path.parent.name == "expenses" and (
-                any(
-                    p["account"] == "Equity:Opening Balances" for p in entry["postings"]
-                )
-                or (
-                    entry["date"] == manifest.get("startDate")
-                    and all(
-                        p.get("assert") and p["amount"].strip("-0.") == ""
-                        for p in entry["postings"]
-                    )
-                )
-            )
-            if not opening:
-                raise ValueError(
-                    f"{account}: currency is fixed by transaction {entry['id']} on {entry['date']}"
-                )
             equity = [
                 p
                 for p in entry["postings"]
@@ -168,10 +240,6 @@ def currency_changes(
                 if (posting.get("assert") or {}).get("commodity") == old:
                     posting["assert"]["commodity"] = code
             if delta:
-                if not equity:
-                    raise ValueError(
-                        f"{account}: opening balance has no matching equity currency {old}"
-                    )
                 # A shared opening entry may also open other accounts. Split only
                 # this account's equity counterpart; keep every other amount/unit.
                 remainder = Decimal(equity[0]["amount"]) + delta
@@ -189,11 +257,7 @@ def currency_changes(
                             "notes": [],
                         }
                     )
-            changed[path] = rows
-    if any(
-        s["account"] == account for s in documents[root / "data/card-statements.json"]
-    ):
-        raise ValueError(f"{account}: currency is fixed by a filed statement")
+            changed[doc_path] = rows
     metadata["currency"] = code
     if code not in commodities(declared):
         declared["commodities"].append(commodity_directive(code))

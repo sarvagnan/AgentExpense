@@ -707,7 +707,8 @@ export default function StatementDetail({
   );
   const active = useRef(true),
     control = useRef<AbortController | null>(null),
-    refreshing = useRef(false),
+    inFlight = useRef<Promise<void> | null>(null),
+    didMount = useRef(false),
     reportedFinished = useRef(new Set<string>()),
     selectedId = useRef(id),
     destination = useRef(""),
@@ -719,49 +720,53 @@ export default function StatementDetail({
     );
   selectedId.current = id;
   const refresh = useCallback(async () => {
-    if (refreshing.current || !active.current || document.hidden) return;
-    refreshing.current = true;
+    if (!active.current || document.hidden) return;
+    if (inFlight.current) return inFlight.current;
     const c = new AbortController();
     control.current = c;
-    try {
-      const d = await apiS.list(c.signal);
-      const target = selectedId.current;
-      let selected = d.sessions.find((s) => s.id === target) || null;
-      if (target && !selected && !d.recoverable?.some((s) => s.id === target)) {
-        try {
-          selected = await apiS.get(target, c.signal);
-        } catch (e) {
-          if (c.signal.aborted || !(e instanceof ApiError) || e.status !== 404) throw e;
+    const run = (async () => {
+      try {
+        const d = await apiS.list(c.signal);
+        const target = selectedId.current;
+        let selected = d.sessions.find((s) => s.id === target) || null;
+        if (target && !selected && !d.recoverable?.some((s) => s.id === target)) {
+          try {
+            selected = await apiS.get(target, c.signal);
+          } catch (e) {
+            if (c.signal.aborted || !(e instanceof ApiError) || e.status !== 404) throw e;
+          }
         }
+        if (!active.current || c.signal.aborted) return;
+        d.sessions = d.sessions.filter((s) => !s.trashed_at && !isRemoved(s.id));
+        if (selected?.trashed_at || (selected && isRemoved(selected.id))) selected = null;
+        setData(d);
+        if (selectedId.current === target)
+          setCurrent((old) =>
+            old?.id === selected?.id &&
+            old?.updated_at &&
+            selected?.updated_at &&
+            old.updated_at > selected.updated_at
+              ? old
+              : selected,
+          );
+        setLoaded(true);
+        setConnectionError(null);
+        if (
+          (selected?.state === "applied" || selected?.state === "already_filed") &&
+          !reportedFinished.current.has(selected.id)
+        ) {
+          if (selected.state === "applied") await reloadData();
+          reportedFinished.current.add(selected.id);
+          changed(selected);
+        }
+      } catch (e) {
+        if (active.current && !c.signal.aborted) setConnectionError(e as Error);
+      } finally {
+        inFlight.current = null;
       }
-      if (!active.current || c.signal.aborted) return;
-      d.sessions = d.sessions.filter((s) => !s.trashed_at && !isRemoved(s.id));
-      if (selected?.trashed_at || (selected && isRemoved(selected.id))) selected = null;
-      setData(d);
-      if (selectedId.current === target)
-        setCurrent((old) =>
-          old?.id === selected?.id &&
-          old?.updated_at &&
-          selected?.updated_at &&
-          old.updated_at > selected.updated_at
-            ? old
-            : selected,
-        );
-      setLoaded(true);
-      setConnectionError(null);
-      if (
-        (selected?.state === "applied" || selected?.state === "already_filed") &&
-        !reportedFinished.current.has(selected.id)
-      ) {
-        if (selected.state === "applied") await reloadData();
-        reportedFinished.current.add(selected.id);
-        changed(selected);
-      }
-    } catch (e) {
-      if (active.current && !c.signal.aborted) setConnectionError(e as Error);
-    } finally {
-      refreshing.current = false;
-    }
+    })();
+    inFlight.current = run;
+    return run;
   }, []);
   // A shelf, slot or recovered Retry must finish the same local transition as Discard.
   useEffect(() => {
@@ -790,31 +795,56 @@ export default function StatementDetail({
   }, [changed, refresh, setError, setId]);
   useEffect(() => {
     active.current = true;
-    void refresh();
-    const t = setInterval(() => void refresh(), 1500);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let generation = 0;
+    const poll = async () => {
+      const run = ++generation;
+      clearTimeout(timer);
+      if (!active.current || document.hidden) return;
+      await refresh();
+      if (active.current && run === generation && !document.hidden)
+        timer = setTimeout(() => void poll(), 1500);
+    };
     const hide = () => {
       active.current = false;
+      generation++;
+      clearTimeout(timer);
       control.current?.abort();
     };
     const show = () => {
       active.current = true;
-      void refresh();
+      void poll();
     };
+    const visibility = () => {
+      if (document.hidden) {
+        generation++;
+        clearTimeout(timer);
+        control.current?.abort();
+      } else {
+        void poll();
+      }
+    };
+    void poll();
     window.addEventListener("pagehide", hide);
     window.addEventListener("pageshow", show);
     window.addEventListener("focus", show);
+    document.addEventListener("visibilitychange", visibility);
     return () => {
       hide();
-      clearInterval(t);
       window.removeEventListener("pagehide", hide);
       window.removeEventListener("pageshow", show);
       window.removeEventListener("focus", show);
+      document.removeEventListener("visibilitychange", visibility);
     };
   }, [refresh]);
   useEffect(() => {
     setPassword("");
     setConfirm(false);
     setError("");
+    if (!didMount.current) {
+      didMount.current = true;
+      return;
+    }
     void refresh();
   }, [id, filed, refresh]);
 
