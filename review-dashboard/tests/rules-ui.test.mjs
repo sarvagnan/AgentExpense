@@ -496,3 +496,25 @@ test("an early usual payment preview uses the nearby due date, even across month
   );
   assert.equal(nextDueForPayment(r, "2026-10-05"), due);
 });
+
+test("compact rule with 3 latest payments still matches older periods via paid_periods", () => {
+  const r = rule({
+    date: "2026-11-15",
+    schedule: { every: "month", from: "2026-07-15" },
+    payments: [
+      { id: "p3", date: "2026-10-15", rule: { id: rule().id, occurrence: "2026-10-15" } },
+      { id: "p2", date: "2026-09-15", rule: { id: rule().id, occurrence: "2026-09-15" } },
+      { id: "p1", date: "2026-08-15", rule: { id: rule().id, occurrence: "2026-08-15" } },
+    ],
+    paid_periods: ["2026-07-15", "2026-08-15", "2026-09-15", "2026-10-15"],
+  });
+  // Latest 3 match directly with full payment record including id
+  assert.equal(paymentInPeriod(r, "2026-10-14")?.id, "p3");
+  // 4th oldest period (truncated from payments) still matches via paid_periods
+  assert.deepEqual(paymentInPeriod(r, "2026-07-12"), {
+    date: "2026-07-15",
+    rule: { id: r.id, occurrence: "2026-07-15" },
+  });
+  // Unpaid period returns undefined
+  assert.equal(paymentInPeriod(r, "2026-06-15"), undefined);
+});

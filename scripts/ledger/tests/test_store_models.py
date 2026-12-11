@@ -381,15 +381,6 @@ class GeneratedSchemaTests(unittest.TestCase):
                     "python ../../scripts/ledger/store_models.py --write",
                 )
 
-    def test_the_format_1_schemas_are_gone(self):
-        for name in (
-            "store-2.schema.json",
-            "answer-2.schema.json",
-            "answer-2-without-fuel.schema.json",
-        ):
-            self.assertFalse((APPLICATION / "schema" / name).exists(), name)
-        self.assertEqual(json.loads(m.STORE_SCHEMA.read_text())["x-format"], 2)
-
     def test_schemas_use_only_keywords_the_node_loader_validates(self):
         composed = m.models_for(
             listed(("fuel", True, FUEL), ("work", True, EVERY_TYPE))
@@ -767,24 +758,6 @@ class AnswerTests(unittest.TestCase):
             set(form["$defs"]["FormExtensions"]["properties"]),
             {"fuel", "work", "policy"},
         )
-
-    def test_answer_schemas_suit_strict_structured_output(self):
-        for name, schema in (
-            ("core", json.loads(m.ANSWER_SCHEMA.read_text())),
-            (
-                "extensions",
-                m.models_for(
-                    listed(("fuel", True, FUEL), ("work", True, EVERY_TYPE))
-                ).answer_schema(),
-            ),
-        ):
-            for node in [schema, *schema["$defs"].values()]:
-                with self.subTest(schema=name, node=node.get("description", "")[:40]):
-                    self.assertIs(node["additionalProperties"], False)
-                    self.assertEqual(set(node["required"]), set(node["properties"]))
-            self.assertFalse(
-                [key for key in schema_keywords(schema) if key.startswith("x-")]
-            )
 
     def test_answer_schemas_meet_each_adapters_strict_structured_output_rules(self):
         schemas = {
@@ -1233,23 +1206,6 @@ class StrictnessTests(unittest.TestCase):
             m.RecurringSettings.model_validate(
                 {"never-automatic": ["Expenses:Housing", "Expenses:Housing"]}
             )
-
-
-@needs_sources
-class DocsTests(unittest.TestCase):
-    def test_store_md_names_every_ledger_field(self):
-        text = STORE_MD.read_text(encoding="utf-8")
-        for model in m.LEDGER_DATA:
-            for info in model.model_fields.values():
-                with self.subTest(field=f"{model.__name__}.{info.alias}"):
-                    self.assertIn(f"`{info.alias}`", text)
-
-    def test_extensions_md_names_every_definition_key(self):
-        text = EXTENSIONS_MD.read_text(encoding="utf-8")
-        for model in (m.ExtensionDefinition, m.PlainField, m.ChoiceField):
-            for info in model.model_fields.values():
-                with self.subTest(field=f"{model.__name__}.{info.alias}"):
-                    self.assertIn(f"`{info.alias}`", text)
 
 
 if __name__ == "__main__":

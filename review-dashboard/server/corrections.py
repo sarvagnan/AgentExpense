@@ -463,7 +463,12 @@ def apply(
             return {**prior["result"], "audit_id": prior["id"], "replayed": True}
         if not ready:
             raise LedgerBusy("Waiting for a clean ledger before correcting this entry")
-        documents = session.absolute_documents() if session.format3 else load(root)
+        if session.format3:
+            documents = session.absolute_documents()
+        else:
+            from store import load_readonly
+
+            documents = load_readonly(root)
         before = next((e for e in entries(documents) if e["id"] == entry_id), None)
         if prepare_receipt and before is not None:
             # Compare and build the receipt correction under the same lock as the write.
@@ -758,8 +763,6 @@ def apply(
                 evidence=evidence,
                 trailer=trailer,
             )
-            tx.check_inputs()
-            store.put(draft)
             writes = {
                 path: value
                 for path, value in docs.items()
@@ -775,6 +778,7 @@ def apply(
                 moves=moves,
                 checked_changes=writes,
                 audit_lines=lines,
+                before_write=lambda: store.put(draft),
             )
         if body.get("draft_id") and drafts:
             uploaded = drafts.get(body["draft_id"])

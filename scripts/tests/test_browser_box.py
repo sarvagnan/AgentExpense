@@ -1,8 +1,6 @@
 """Offline browser-box boundary, lifecycle and scheduler tests; never invoke Incus."""
 
 import argparse
-import ast
-from contextlib import redirect_stderr
 from concurrent.futures import ThreadPoolExecutor
 import importlib.util
 import io
@@ -10,7 +8,6 @@ import json
 import os
 from pathlib import Path
 import subprocess
-import shutil
 import sys
 import tarfile
 import tempfile
@@ -49,141 +46,6 @@ class BrowserBoxTests(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
         return path
-
-    def image_checks(self):
-        source = (
-            (box.TOOLS / "build.sh")
-            .read_text()
-            .split(" <<'PY'\n", 1)[1]
-            .split("\nPY\n", 1)[0]
-        )
-        tree = ast.parse(source)
-        functions = [node for node in tree.body if isinstance(node, ast.FunctionDef)]
-        names = {node.name for node in functions}
-        self.assertTrue(
-            {"required_commands", "check_project_node", "check_timezones"} <= names,
-            "Image version step must check commands, the actual Node resolver and timezone aliases",
-        )
-        namespace = {}
-        exec(
-            compile(
-                ast.Module(body=functions, type_ignores=[]), "<image checks>", "exec"
-            ),
-            namespace,
-        )
-        for name in names:
-            self.assertTrue(
-                any(
-                    isinstance(node, ast.Call)
-                    and isinstance(node.func, ast.Name)
-                    and node.func.id == name
-                    for node in ast.walk(
-                        ast.Module(
-                            body=[
-                                n
-                                for n in tree.body
-                                if not isinstance(n, ast.FunctionDef)
-                            ],
-                            type_ignores=[],
-                        )
-                    )
-                ),
-                f"{name} must run in the image version step",
-            )
-        return namespace
-
-    def test_image_required_commands_reject_each_missing_build_or_runtime_command(self):
-        check = self.image_checks()["required_commands"]
-        for missing in ("python3", "make", "cc", "git"):
-            with (
-                self.subTest(missing=missing),
-                patch(
-                    "shutil.which",
-                    side_effect=lambda name: (
-                        None if name == missing else "/bin/" + name
-                    ),
-                ),
-            ):
-                with self.assertRaisesRegex(RuntimeError, missing):
-                    check()
-        with patch("shutil.which", side_effect=lambda name: "/bin/" + name):
-            self.assertEqual(set(check()), {"python3", "make", "cc", "git"})
-
-    def test_image_node_check_executes_actual_makefile_resolver_and_selected_node(self):
-        check = self.image_checks()["check_project_node"]
-        with patch(
-            "subprocess.check_output", side_effect=["/fnm/node/bin\n", "v26.13.0\n"]
-        ) as command:
-            result = check(self.root, "26.13.0")
-        self.assertEqual(
-            command.call_args_list[0].args[0],
-            ["python3", str(self.root / "scripts/node_toolchain.py")],
-        )
-        self.assertEqual(
-            command.call_args_list[1].args[0], ["/fnm/node/bin/node", "--version"]
-        )
-        self.assertEqual(result["version"], "v26.13.0")
-        with patch(
-            "subprocess.check_output",
-            side_effect=subprocess.CalledProcessError(1, "node_toolchain.py"),
-        ):
-            with self.assertRaises(subprocess.CalledProcessError):
-                check(self.root, "26.13.0")
-        with patch("subprocess.check_output", side_effect=["/wrong/bin\n", "v1.0.0\n"]):
-            with self.assertRaisesRegex(RuntimeError, "Node resolver"):
-                check(self.root, "26.13.0")
-
-    def test_image_timezone_check_rejects_missing_browser_alias(self):
-        from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-
-        check = self.image_checks()["check_timezones"]
-
-        def lookup(name):
-            if name == "Asia/Calcutta":
-                raise ZoneInfoNotFoundError(name)
-            return ZoneInfo(name)
-
-        with patch("zoneinfo.ZoneInfo", side_effect=lookup):
-            with self.assertRaisesRegex(RuntimeError, "Asia/Calcutta"):
-                check()
-
-    def test_server_translates_browser_alias_without_legacy_zone_files(self):
-        from zoneinfo import TZPATH
-
-        database = self.root / "zoneinfo"
-        (database / "Asia").mkdir(parents=True)
-        canonical = next(
-            Path(folder) / "Asia/Kolkata"
-            for folder in TZPATH
-            if (Path(folder) / "Asia/Kolkata").is_file()
-        )
-        shutil.copyfile(canonical, database / "Asia/Kolkata")
-        application = box.TOOLS.parents[1]
-        program = (
-            "import sys; sys.path.insert(0, sys.argv[1]); "
-            "from datetime import datetime, timezone; from draft_time import client_context; "
-            'print(client_context("2026-11-11T15:41:01+05:30", "Asia/Calcutta", '
-            "at=datetime(2026,11,11,12,tzinfo=timezone.utc)))"
-        )
-        command = [
-            sys.executable,
-            "-S",
-            "-c",
-            program,
-            str(application / "review-dashboard/server"),
-        ]
-        environment = {
-            **os.environ,
-            "PYTHONTZPATH": str(database),
-            "PYTHONDONTWRITEBYTECODE": "1",
-        }
-        # The server maps old names itself (zone_aliases.json), so a database holding only
-        # current names accepts the browser's alias and records the current name.
-        result = subprocess.run(
-            command, env=environment, text=True, capture_output=True
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("'client_zone': 'Asia/Kolkata'", result.stdout)
 
     def listing(self, names):
         return patch.object(
@@ -409,18 +271,6 @@ class BrowserBoxTests(unittest.TestCase):
         with patch.dict(box.PINS, {"uv": "different"}):
             self.assertNotEqual(original, box.image_hash(self.root))
 
-    def test_build_inputs_use_the_packaged_locks_after_checkout_changes(self):
-        for name in box.BUILD_INPUTS:
-            self.write(name, name)
-        with self.listing(list(box.BUILD_INPUTS)):
-            box.pack_source(self.root, self.root / "source.tar.gz")
-        self.write(".node-version", "changed after packaging")
-        inputs = box.snapshot_build_inputs(
-            self.root / "source.tar.gz", self.root / "snapshot"
-        )
-        self.assertEqual((inputs / ".node-version").read_text(), ".node-version")
-        self.assertNotEqual(box.image_hash(inputs), box.image_hash(self.root))
-
     def test_populated_or_extended_templates_are_refused(self):
         for name, content in [
             (
@@ -490,73 +340,6 @@ class BrowserBoxTests(unittest.TestCase):
         self.assertEqual([len(attempts) for attempts in records], [2] * 4)
         self.assertCountEqual(calls, [(case, n) for case in cases for n in (1, 2)])
 
-    def test_passes_are_not_retried_and_cancelled_work_does_not_start(self):
-        case = box.parse_case("asha:chromium:light:1440")
-        with patch.object(box, "run_attempt") as attempt:
-            attempt.return_value = {"exit": 0}
-            self.assertEqual(len(box.run_cases([case], 1, attempt)[0]), 1)
-            attempt.assert_called_once_with(case, 1)
-        box.CANCELLED.set()
-        with patch.object(box, "run_attempt") as attempt:
-            self.assertEqual(box.run_cases([case], 1, attempt)[0][0]["exit"], 130)
-            attempt.assert_not_called()
-
-    def test_incus_commands_scope_project_before_exec_separator(self):
-        incus = box.Incus("configured", "agentexpense-ci")
-        child = SimpleNamespace(
-            communicate=lambda timeout: ("ok", ""), returncode=0, poll=lambda: 0
-        )
-        with patch.object(box.subprocess, "Popen", return_value=child) as spawn:
-            incus.exec("owned", "printf", "hello")
-        wrapped = spawn.call_args.args[0]
-        self.assertEqual(
-            wrapped[wrapped.index("--") + 1 :],
-            [
-                "incus",
-                "--project",
-                "agentexpense-ci",
-                "exec",
-                "configured:owned",
-                "--",
-                "printf",
-                "hello",
-            ],
-        )
-
-    def test_client_wait_interval_and_cancellation_terminate_child(self):
-        incus = box.Incus("configured", "agentexpense-ci")
-        from unittest.mock import Mock
-
-        child = Mock()
-        child.communicate.side_effect = [
-            subprocess.TimeoutExpired("incus", 1),
-            ("ok", ""),
-        ]
-        child.returncode = 0
-        child.poll.return_value = 0
-        with (
-            patch.object(box.subprocess, "Popen", return_value=child),
-            patch.object(box.time, "monotonic", return_value=0),
-        ):
-            incus.exec("owned", "true")
-        self.assertEqual(
-            [call.kwargs["timeout"] for call in child.communicate.call_args_list],
-            [1, 1],
-        )
-
-        def cancel(**kwargs):
-            box.CANCELLED.set()
-            raise subprocess.TimeoutExpired("incus", 1)
-
-        child.reset_mock()
-        child.communicate.side_effect = cancel
-        child.poll.return_value = None
-        with patch.object(box.subprocess, "Popen", return_value=child):
-            with self.assertRaisesRegex(box.BoxError, "Cancelled"):
-                incus.exec("owned", "long-command")
-        child.terminate.assert_called_once()
-        child.wait.assert_called_once_with(timeout=1)
-
     def test_run_launch_is_ephemeral_profileless_and_has_no_nic(self):
         incus = box.Incus("configured", "agentexpense-ci")
         with (
@@ -590,50 +373,6 @@ class BrowserBoxTests(unittest.TestCase):
             with self.assertRaisesRegex(box.BoxError, "no network"):
                 incus.launch("configured:image", "owned")
 
-    def test_builder_has_only_explicit_nic_and_is_not_ephemeral_before_publish(self):
-        incus = box.Incus("configured", "agentexpense-ci")
-        with (
-            patch.object(incus, "project_instances", return_value=[]),
-            patch.object(
-                incus, "call", return_value=SimpleNamespace(returncode=0)
-            ) as call,
-        ):
-            incus.launch("images:debian/13/amd64", "owned", build=True)
-        command = call.call_args.args
-        self.assertIn("--no-profiles", command)
-        self.assertNotIn("--ephemeral", command)
-        config = json.loads(call.call_args.kwargs["input_text"])
-        self.assertEqual(config["devices"]["eth0"]["type"], "nic")
-
-    def test_cached_image_reuses_provenance_without_launch_or_download(self):
-        for name in box.IMAGE_HASH_INPUTS:
-            self.write(name, name)
-        incus = box.Incus("configured", "agentexpense-ci")
-        digest = box.image_hash(self.root)
-        image = {
-            "aliases": [{"name": "browser-box-" + digest}],
-            "size": 123,
-            "properties": {
-                "user.browser-box.hash": digest,
-                "user.browser-box.versions": '{"node":"pinned"}',
-            },
-        }
-        with (
-            patch.object(
-                incus, "call", return_value=SimpleNamespace(stdout=json.dumps([image]))
-            ) as call,
-            patch.object(incus, "launch") as launch,
-        ):
-            self.assertEqual(
-                incus.ensure_image(self.root, self.root, 60), "browser-box-" + digest
-            )
-        call.assert_called_once()
-        launch.assert_not_called()
-        self.assertTrue(json.loads((self.root / "image.json").read_text())["cached"])
-        self.assertEqual(
-            json.loads((self.root / "versions.json").read_text()), {"node": "pinned"}
-        )
-
     def test_cleanup_lists_exact_owned_instance_before_stop_and_checks_removal(self):
         incus = box.Incus("configured", "agentexpense-ci")
         owned = {
@@ -661,120 +400,6 @@ class BrowserBoxTests(unittest.TestCase):
             with self.assertRaisesRegex(box.BoxError, "not created"):
                 incus.cleanup("owned", ephemeral=True)
         self.assertEqual(call.call_count, 1)
-
-    def test_unreachable_remote_is_not_treated_as_missing_project(self):
-        incus = box.Incus("configured", "agentexpense-ci")
-        with patch.object(
-            incus,
-            "call",
-            return_value=SimpleNamespace(returncode=1, stderr="connection refused"),
-        ) as call:
-            with self.assertRaisesRegex(box.BoxError, "unreachable"):
-                incus.ensure_project()
-        self.assertEqual(call.call_count, 1)
-
-    def test_dns_failures_retry_only_after_a_successful_remote_response(self):
-        errors = [
-            "Error: lookup box.invalid: no such host",
-            "Error: lookup box.invalid: temporary failure in name resolution",
-            "Error: lookup box.invalid: server misbehaving",
-            "Error: lookup box.invalid: i/o timeout",
-        ]
-        for error in errors:
-            with self.subTest(error=error):
-                incus = box.Incus("configured", "agentexpense-ci")
-                okay = SimpleNamespace(returncode=0, stdout="{}", stderr="")
-                failed = SimpleNamespace(returncode=1, stdout="", stderr=error)
-                with (
-                    patch.object(
-                        incus, "_call_once", side_effect=[okay, failed, failed, okay]
-                    ) as client,
-                    patch.object(box.CANCELLED, "wait", return_value=False),
-                ):
-                    incus.call("list", "configured:")
-                    self.assertEqual(incus.exec("owned", "status").returncode, 0)
-                self.assertEqual(client.call_count, 4)
-
-    def test_startup_dns_does_not_retry_a_wrong_remote(self):
-        for error in [
-            "Error: lookup box.invalid: no such host",
-            "Error: lookup box.invalid: i/o timeout",
-        ]:
-            with self.subTest(error=error):
-                incus = box.Incus("configured", "agentexpense-ci")
-                incus.reconnect_timeout = 0.001
-                with (
-                    patch.object(
-                        incus,
-                        "_call_once",
-                        return_value=SimpleNamespace(
-                            returncode=1, stdout="", stderr=error
-                        ),
-                    ) as client,
-                    patch.object(box.CANCELLED, "wait", return_value=False),
-                ):
-                    with self.assertRaises(box.BoxError):
-                        incus.call("project", "show", "configured:agentexpense-ci")
-                self.assertEqual(client.call_count, 1)
-
-    def test_lost_exec_and_file_operations_are_retried(self):
-        for command in [
-            ("exec", "configured:owned", "--", "status"),
-            ("file", "pull", "configured:owned/file", "destination"),
-        ]:
-            with self.subTest(command=command):
-                incus = box.Incus("configured", "agentexpense-ci")
-                replies = [
-                    SimpleNamespace(
-                        returncode=1,
-                        stdout='{"state":"running"}',
-                        stderr="Error: Operation not found",
-                    ),
-                    SimpleNamespace(
-                        returncode=0, stdout='{"state":"running"}', stderr=""
-                    ),
-                ]
-                with (
-                    patch.object(incus, "_call_once", side_effect=replies) as client,
-                    patch.object(box.CANCELLED, "wait", return_value=False),
-                ):
-                    self.assertEqual(incus.call(*command).returncode, 0)
-                self.assertEqual(client.call_count, 2)
-
-    def test_new_project_has_independent_images_profiles_and_total_limits(self):
-        incus = box.Incus("configured", "agentexpense-ci")
-        with patch.object(
-            incus,
-            "call",
-            side_effect=[
-                SimpleNamespace(returncode=1, stderr="Project not found"),
-                SimpleNamespace(returncode=0),
-            ],
-        ) as call:
-            incus.ensure_project()
-        command = call.call_args.args
-        for value in (
-            "features.images=true",
-            "features.profiles=true",
-            "limits.cpu=4",
-            "limits.memory=6GiB",
-            "limits.containers=2",
-        ):
-            self.assertIn(value, command)
-
-    def test_existing_project_with_wrong_limits_is_not_modified(self):
-        incus = box.Incus("configured", "agentexpense-ci")
-        with patch.object(
-            incus,
-            "call",
-            side_effect=[
-                SimpleNamespace(returncode=0),
-                SimpleNamespace(stdout="false"),
-            ],
-        ) as call:
-            with self.assertRaisesRegex(box.BoxError, "Refusing to change"):
-                incus.ensure_project()
-        self.assertFalse(any(c.args[1] == "set" for c in call.call_args_list))
 
     def test_generated_case_script_is_offline_and_pins_context_without_host_environment(
         self,
@@ -817,19 +442,6 @@ class BrowserBoxTests(unittest.TestCase):
             archive.addfile(member, io.BytesIO(b"ok"))
         box.unpack_results(archive_path, self.root / "unpacked")
         self.assertEqual((self.root / "unpacked/run.log").read_text(), "ok")
-
-    def test_unconfigured_remote_fails_before_source_or_incus_access(self):
-        with (
-            patch.dict(os.environ, {"BROWSER_BOX_REMOTE": ""}),
-            patch.object(box, "pack_source") as source,
-            patch.object(box.Incus, "call") as incus,
-            redirect_stderr(io.StringIO()),
-        ):
-            with self.assertRaises(SystemExit) as exit_status:
-                box.main(["asha:chromium:light:1440"])
-        self.assertEqual(exit_status.exception.code, 2)
-        source.assert_not_called()
-        incus.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -2,41 +2,111 @@ import currencyCodes from "../../schema/currencies.json" with { type: "json" };
 import currencyMinorUnits from "../../schema/currency-minor-units.json" with { type: "json" };
 import { isPointsCurrency } from "./account-metadata.mjs";
 let minorUnitTable = currencyMinorUnits;
-export const minorUnits = (currency) => minorUnitTable[currency] ?? 2;
-export const currencyNumberFormat = (currency, digits = minorUnits(currency), options = {}) =>
-  new Intl.NumberFormat(locale, {
-    style: "currency",
-    currency,
-    minimumFractionDigits: digits,
-    maximumFractionDigits: digits,
-    ...options,
-  });
 let locale;
 let defaultCurrency;
-/** @param {Record<string, number>} [minorUnits] */
-export function setMoneySettings(settings = {}, minorUnits = currencyMinorUnits) {
-  minorUnitTable = minorUnits;
+
+const currencyFormats = new Map();
+const decimalFormats = new Map();
+const symbolCache = new Map();
+const compactSuffixCache = new Map();
+let countFormat;
+let unitsFormat;
+let compactNumberFormat;
+let cachedLakhLocale;
+
+const COMPACT_CURRENCY_OPTIONS = { notation: "compact", minimumFractionDigits: 0 };
+
+function optionsKey(options) {
+  let key = "";
+  const keys = Object.keys(options);
+  if (keys.length === 0) return "";
+  if (keys.length > 1) keys.sort();
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    if (i) key += "|";
+    key += `${k}:${options[k]}`;
+  }
+  return key;
+}
+
+export const minorUnits = (currency) => minorUnitTable[currency] ?? 2;
+export const currencyNumberFormat = (currency, digits = minorUnits(currency), options) => {
+  const optKey =
+    options === undefined
+      ? ""
+      : options === COMPACT_CURRENCY_OPTIONS
+        ? "compact:0"
+        : optionsKey(options);
+  const key = optKey ? `${currency}\0${digits}\0${optKey}` : `${currency}\0${digits}`;
+  let formatter = currencyFormats.get(key);
+  if (formatter === undefined) {
+    formatter = new Intl.NumberFormat(locale, {
+      style: "currency",
+      currency,
+      minimumFractionDigits: digits,
+      maximumFractionDigits: digits,
+      ...options,
+    });
+    currencyFormats.set(key, formatter);
+  }
+  return formatter;
+};
+/** @param {Record<string, number>} [minorUnitOverrides] */
+export function setMoneySettings(settings = {}, minorUnitOverrides = currencyMinorUnits) {
+  minorUnitTable = minorUnitOverrides;
   locale = settings.locale || undefined;
   defaultCurrency = settings.defaultCurrency;
+  currencyFormats.clear();
+  decimalFormats.clear();
+  symbolCache.clear();
+  compactSuffixCache.clear();
+  countFormat = undefined;
+  unitsFormat = undefined;
+  compactNumberFormat = undefined;
+  cachedLakhLocale = undefined;
 }
 export const moneySettings = () => ({ locale, defaultCurrency });
 const currencies = new Set(currencyCodes);
 export const isCurrency = (currency) => currencies.has(currency);
 const minus = (text) => text.replace(/^-/, "−");
-export const count = (value) => new Intl.NumberFormat(locale).format(value);
+const getCountFormat = () => {
+  if (countFormat === undefined) countFormat = new Intl.NumberFormat(locale);
+  return countFormat;
+};
+const getUnitsFormat = () => {
+  if (unitsFormat === undefined) {
+    unitsFormat = new Intl.NumberFormat(locale, {
+      minimumFractionDigits: 3,
+      maximumFractionDigits: 3,
+    });
+  }
+  return unitsFormat;
+};
+const getDecimalFormat = (digits) => {
+  let formatter = decimalFormats.get(digits);
+  if (formatter === undefined) {
+    formatter = new Intl.NumberFormat(locale, {
+      minimumFractionDigits: digits,
+      maximumFractionDigits: digits,
+    });
+    decimalFormats.set(digits, formatter);
+  }
+  return formatter;
+};
+export const count = (value) => getCountFormat().format(value);
 export const units = (value) =>
-  minus(
-    new Intl.NumberFormat(locale, { minimumFractionDigits: 3, maximumFractionDigits: 3 }).format(
-      Math.abs(value) < 0.0005 ? 0 : value,
-    ),
-  );
+  minus(getUnitsFormat().format(Math.abs(value) < 0.0005 ? 0 : value));
 export function currencySymbol(currency = defaultCurrency) {
   if (!currency || !isCurrency(currency)) return "";
-  return (
-    currencyNumberFormat(currency)
-      .formatToParts(0)
-      .find((part) => part.type === "currency")?.value || currency
-  );
+  let symbol = symbolCache.get(currency);
+  if (symbol === undefined) {
+    symbol =
+      currencyNumberFormat(currency)
+        .formatToParts(0)
+        .find((part) => part.type === "currency")?.value || currency;
+    symbolCache.set(currency, symbol);
+  }
+  return symbol;
 }
 export function money(value, currency = defaultCurrency, digits = minorUnits(currency)) {
   if (!currency) throw new Error("A monetary amount needs a currency");
@@ -56,11 +126,16 @@ export function commodityAmount(value, currency = defaultCurrency, digits = mino
 export function moneyCode(value, currency) {
   if (!isCurrency(currency)) return `${units(value)} ${currency}`;
   const digits = minorUnits(currency);
-  return `${minus(new Intl.NumberFormat(locale, { minimumFractionDigits: digits, maximumFractionDigits: digits }).format(Math.abs(value) < 0.5 * 10 ** -digits ? 0 : value))} ${currency}`;
+  return `${minus(getDecimalFormat(digits).format(Math.abs(value) < 0.5 * 10 ** -digits ? 0 : value))} ${currency}`;
 }
-const lakhLocale = () =>
-  new Intl.NumberFormat(locale).format(100000).replace(/\D/g, "").length === 6 &&
-  new Intl.NumberFormat(locale).format(100000).replace(/\d/g, "").length === 2;
+const lakhLocale = () => {
+  if (cachedLakhLocale === undefined) {
+    const sample = getCountFormat().format(100000);
+    cachedLakhLocale =
+      sample.replace(/\D/g, "").length === 6 && sample.replace(/\d/g, "").length === 2;
+  }
+  return cachedLakhLocale;
+};
 export function compactMoney(value, currency = defaultCurrency) {
   const size = Math.abs(value);
   // Intl's Indian compact notation says T/L instead of the existing K/L. Preserve
@@ -72,11 +147,24 @@ export function compactMoney(value, currency = defaultCurrency) {
     return `${prefix}${Math.round(size)}`;
   }
   return minus(
-    currencyNumberFormat(currency, 1, { notation: "compact", minimumFractionDigits: 0 }).format(
+    currencyNumberFormat(currency, 1, COMPACT_CURRENCY_OPTIONS).format(
       Math.abs(value) < 0.5 ? 0 : value,
     ),
   );
 }
+const compactSuffix = (divisor) => {
+  let suffix = compactSuffixCache.get(divisor);
+  if (suffix === undefined) {
+    if (compactNumberFormat === undefined) {
+      compactNumberFormat = new Intl.NumberFormat(locale, { notation: "compact" });
+    }
+    suffix =
+      compactNumberFormat.formatToParts(divisor).find((part) => part.type === "compact")?.value ||
+      "";
+    compactSuffixCache.set(divisor, suffix);
+  }
+  return suffix;
+};
 export function axisMoney(value, max, currency = defaultCurrency) {
   const symbol = currencySymbol(currency);
   const size = Math.abs(max);
@@ -94,12 +182,7 @@ export function axisMoney(value, max, currency = defaultCurrency) {
   }
   // All ticks use the unit selected by the largest tick.
   const divisor = size >= 1e9 ? 1e9 : size >= 1e6 ? 1e6 : size >= 1e3 ? 1e3 : 1;
-  const suffix =
-    divisor === 1
-      ? ""
-      : new Intl.NumberFormat(locale, { notation: "compact" })
-          .formatToParts(divisor)
-          .find((part) => part.type === "compact")?.value || "";
+  const suffix = divisor === 1 ? "" : compactSuffix(divisor);
   // Whole units print without a decimal (`€0`, `€1k`, `€1.5k`), so nice ticks read cleanly.
   const scaled = value / divisor;
   return `${money(scaled, currency, Number.isInteger(Number(scaled.toFixed(6))) ? 0 : 1)}${value ? suffix : ""}`;

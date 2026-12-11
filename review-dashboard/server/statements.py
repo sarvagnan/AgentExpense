@@ -1751,8 +1751,16 @@ class Statements:
                     ),
                     key=lambda s: (s["queued_at"], s["id"]),
                 )
+                waiting_for_check = (
+                    queued
+                    and queued[0].get("waiting")
+                    == "Waiting for the ledger check of the latest save."
+                    and (check := getattr(self, "ledger_check", None)) is not None
+                    and not check.running
+                )
                 if (
                     queued
+                    and not waiting_for_check
                     and datetime.now(timezone.utc).timestamp()
                     - queued[0].get("last_check", 0)
                     < 0.5

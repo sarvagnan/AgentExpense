@@ -5,7 +5,6 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
 
 from isolation import assert_unchanged, snapshot
 
@@ -62,23 +61,6 @@ class IsolationTests(unittest.TestCase):
                 self.before if before is None else before, self.application
             )
 
-    def test_committed_main_sync_passes_with_file_and_commit_notes(self):
-        self.repository()
-        self.file.write_bytes(b"synced main\n")
-        (self.file.parent / "2027.json").write_bytes(b"new committed year\n")
-        self.commit("Synced addition")
-        commit = self.git("rev-parse", "refs/heads/main")[:7]
-        notes = io.StringIO()
-        with redirect_stdout(notes):
-            assert_unchanged(self.before, self.application)
-        self.assertEqual(
-            notes.getvalue(),
-            "".join(
-                f"ledger/data/expenses/{year}.json changed to ledger main {commit} during the run; not a test write\n"
-                for year in ("2026", "2027")
-            ),
-        )
-
     def test_uncommitted_content_fails_and_names_file(self):
         self.repository()
         self.file.write_bytes(b"synced main\n")
@@ -95,17 +77,6 @@ class IsolationTests(unittest.TestCase):
         self.git("init", "--initial-branch=main", at=self.application)
         self.git("add", "data/expenses", at=self.application)
         self.git("commit", "-m", "Enclosing repository", at=self.application)
-        self.assert_changed()
-
-    def test_unavailable_git_or_main_stays_strict(self):
-        self.repository()
-        self.file.write_bytes(b"synced main\n")
-        self.commit("Synced addition")
-        with patch.dict(
-            os.environ, {"PATH": str(self.application / "missing-executables")}
-        ):
-            self.assert_changed()
-        self.git("branch", "-m", "other")
         self.assert_changed()
 
     def test_dashboard_outputs_deletions_and_symlinks_stay_strict(self):

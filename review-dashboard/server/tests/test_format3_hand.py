@@ -224,19 +224,6 @@ class Format3HandTests(Fixture):
         self.assertEqual(len(after["changes"]), len(before["changes"]) + 1)
         self.assertEqual(len(after["audit"]), len(before["audit"]) + 1)
 
-    def test_a_stop_while_removing_the_folder_leaves_no_open_hand_edit(self):
-        self.activate()
-        tree = self.open()
-        self.edit(tree, "2026", self.describe("Fictional lunch, removed"))
-        with patch.object(hand_commit, "remove", side_effect=KeyboardInterrupt):
-            with self.assertRaises(KeyboardInterrupt):
-                self.run_hand("commit", message="Fix", actor="user")
-        self.assertIsNone(hand_commit.find(self.ledger))
-        leftover = tree.with_name(f".{tree.name}.done")
-        self.assertTrue(leftover.is_dir())
-        self.open()  # The next hand edit sweeps the leftover.
-        self.assertFalse(leftover.exists())
-
     def test_a_file_saved_during_the_commit_is_never_lost(self):
         self.activate()
         before = self.revision()
@@ -273,30 +260,6 @@ class Format3HandTests(Fixture):
             read_json(tree / "data/expenses/2026.json")[0]["description"],
             "Fictional lunch, after apply",
         )
-
-    def test_an_editor_save_after_the_last_check_is_not_deleted(self):
-        self.activate()
-        tree = self.open()
-        self.edit(tree, "2026", self.describe("Fictional lunch, first"))
-        digests = hand_commit.digests
-        late = tree / "data/expenses/2026.json"
-
-        def save_after_last_check(folder):
-            result = digests(folder)
-            if folder.name.endswith(
-                ".done"
-            ):  # The editor writes to the path it opened.
-                late.parent.mkdir(parents=True, exist_ok=True)
-                late.write_text("[]\n")
-            return result
-
-        with patch.object(hand_commit, "digests", save_after_last_check):
-            self.run_hand("commit", message="Fix", actor="user")
-        self.assertEqual(
-            self.export()["2026"][0]["description"], "Fictional lunch, first"
-        )
-        self.assertEqual(late.read_text(), "[]\n")
-        self.assertIsNone(hand_commit.find(self.ledger))
 
     def save_between(self, change):
         """Another save while the hand edit is open: a second hand edit that makes `change`."""

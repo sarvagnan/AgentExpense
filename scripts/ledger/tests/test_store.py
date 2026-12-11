@@ -97,3 +97,23 @@ class RoundTripTests(unittest.TestCase):
                     self.assertEqual(
                         serialize(path, value, root), path.read_text(encoding="utf-8")
                     )
+
+
+class ReadonlyCacheTests(Fixture):
+    def test_load_readonly_caches_invalidates_and_stays_isolated_from_load(self):
+        from store import load, load_readonly
+
+        first = load_readonly(self.root)
+        second = load_readonly(self.root)
+        self.assertIs(first, second)
+        mutable = load(self.root)
+        self.assertIsNot(mutable, first)
+        self.assertEqual(mutable, first)
+        # Mutating load() output must not affect load_readonly() cache.
+        mutable[self.year].append(entry(identity="0000000000000002"))
+        self.assertEqual(len(load_readonly(self.root)[self.year]), 1)
+        # Writing via dump() invalidates load_readonly() cache.
+        dump(self.year, mutable[self.year])
+        refreshed = load_readonly(self.root)
+        self.assertIsNot(refreshed, first)
+        self.assertEqual(len(refreshed[self.year]), 2)

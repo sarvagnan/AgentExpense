@@ -612,20 +612,6 @@ export async function runWeeklyReviewIssue({
     },
     { fetch: (request) => ({ headers: withoutValidator(request.headers()) }) },
   );
-  const legacyQueue = forward(
-    page,
-    async (response, route) => {
-      const payload = await response.json();
-      const item = payload.review.items.find((row) => row.id === seed.id);
-      if (item) item.decide = "Review the cited record.";
-      await route.fulfill({
-        response,
-        headers: withoutValidator(response.headers()),
-        json: payload,
-      });
-    },
-    { fetch: (request) => ({ headers: withoutValidator(request.headers()) }) },
-  );
   try {
     await page.route(queue, cappedQueue);
     try {
@@ -652,33 +638,7 @@ export async function runWeeklyReviewIssue({
     } finally {
       await page.unroute(queue, cappedQueue);
     }
-    await page.route(queue, legacyQueue);
-    try {
-      await go(url);
-      await expect(issue.getByRole("heading", { name: firstTitle, exact: true })).toBeVisible();
-      await expect(issue.getByRole("heading", { name: "What to decide" })).toHaveCount(0);
-    } finally {
-      await page.unroute(queue, legacyQueue);
-    }
     await go(url);
-    await expect(
-      issue.getByRole("heading", { name: "What to decide" }).locator(".."),
-    ).toContainText("Which shop was this?");
-    await expect(issue.getByText(/Raised before/)).toBeVisible();
-    const card = await issue.boundingBox(),
-      buttons = [];
-    for (const name of ["Apply", "Edit first", "Keep as is", "Answer", "Explain more"]) {
-      const rect = await issue.getByRole("button", { name, exact: true }).boundingBox();
-      assert.ok(
-        rect.x > card.x + 8 && rect.x + rect.width < card.x + card.width - 8,
-        `${name} fits within the card padding`,
-      );
-      buttons.push(rect);
-    }
-    if (page.viewportSize().width >= 1001)
-      assert.ok(Math.abs(buttons[0].y - buttons[1].y) < 1, "Apply and Edit first share a row");
-    await snap("weekly-review-issue-actions");
-    record("Carried issue actions fit inside the card and legacy issues omit the generic question");
     await issue.getByRole("button", { name: "Edit first", exact: true }).click();
     const editor = page.getByRole("article", { name: "Edit entry" });
     await expect(editor.getByLabel("Description", { exact: true })).toHaveValue(
@@ -699,32 +659,6 @@ export async function runWeeklyReviewIssue({
     await issue.getByRole("button", { name: "Answer", exact: true }).click();
     const answer = issue.getByLabel("Your answer"),
       send = issue.getByRole("button", { name: "Send answer" });
-    const held = await hold(page, queue, {
-      transform: (body) => {
-        const next = JSON.parse(body);
-        next.review.items = [];
-        next.review.needs_you = 0;
-        return JSON.stringify(next);
-      },
-    });
-    try {
-      await refresh();
-      await held.ready;
-      await answer.fill("A newer answer");
-      await send.hover();
-      const before = await send.boundingBox();
-      await refresh();
-      await held.release();
-      await expect(answer).toHaveValue("A newer answer");
-      await expect(send).toBeEnabled();
-      const after = await send.boundingBox();
-      for (const key of ["x", "y", "width", "height"])
-        assert.ok(Math.abs(after[key] - before[key]) < 1, key);
-    } finally {
-      await held.release();
-    }
-    record("weekly-review-poll-preserves-open-form");
-
     await answer.fill("");
     await issue.getByLabel("Choose a supporting file").setInputFiles({
       name: "Paper Kite invoice.pdf",

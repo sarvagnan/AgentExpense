@@ -1,5 +1,6 @@
 """Queue/Trash lifecycle through the shared checked transaction and FIFO."""
 
+from collections import OrderedDict
 from copy import deepcopy
 from contextlib import ExitStack, nullcontext
 from datetime import datetime, timedelta, timezone
@@ -9,6 +10,7 @@ import logging
 from pathlib import Path
 import re
 import secrets
+from threading import Lock
 import time
 
 from audit import event, records
@@ -31,7 +33,7 @@ from replacements import (
 )
 import format1
 from rules_service import policy, digest, rule_changes, ignored_entries
-from store import activated, load, entries
+from store import activated, load, load_readonly, entries
 from transactions import Transaction, LedgerBusy, clean, refresh
 from write_commands import plan_settings
 from write_format2 import WriteInputs, WriteRefusal, plan_format2
@@ -204,17 +206,43 @@ class Retention:
         self.history.refresh()
         self.next_sweep = 0
         self.statements = None
+        self._eligibility_cache = OrderedDict()
+        self._eligibility_lock = Lock()
 
     def eligibility(self, entry_id):
+        from read_cache import ledger_signature
+
         root = self.settings.ledger
+        cached = None
+        try:
+            self.history.refresh()
+            sig = (ledger_signature(root), self.history.head, entry_id)
+            with self._eligibility_lock:
+                cached = self._eligibility_cache.get(sig)
+                if cached is not None:
+                    self._eligibility_cache.move_to_end(sig)
+        except FileNotFoundError:
+            cached = None
+        if cached is not None:
+            for source in cached["evidence_paths"]:
+                safe_evidence(root, source)
+            return self._finalize_status(cached)
         with ledger_lock(root):
-            docs = load(root)
+            self.history.refresh()
+            sig = (ledger_signature(root), self.history.head, entry_id)
+            docs = load_readonly(root)
             entry = next((e for e in entries(docs) if e["id"] == entry_id), None)
             if not entry:
                 raise ValueError("Unknown entry")
-            return self.entry_status(docs, entry, records(root))
+            static = self._entry_static_status(docs, entry, records(root))
+        with self._eligibility_lock:
+            self._eligibility_cache[sig] = static
+            self._eligibility_cache.move_to_end(sig)
+            while len(self._eligibility_cache) > 64:
+                self._eligibility_cache.popitem(last=False)
+        return self._finalize_status(static)
 
-    def entry_status(
+    def _entry_static_status(
         self, documents, entry, lines, *, before=None, history=None, evidence_root=None
     ):
         history = self.history if history is None else history
@@ -222,7 +250,7 @@ class Retention:
         root = self.settings.ledger
         settings = limits(read_manifest(root)) if before is None else before
         added = history.get(entry["id"], lines)
-        covered = reason = coverage(documents, root, entry)
+        covered = coverage(documents, root, entry)
         until = (
             (
                 datetime.fromisoformat(added) + timedelta(days=settings["delete_days"])
@@ -230,10 +258,6 @@ class Retention:
             if added
             else None
         )
-        if not reason and not added:
-            reason = "The addition time is unknown. Entries from the first ledger commit cannot be deleted."
-        if not reason and utc(self.clock) >= datetime.fromisoformat(until):
-            reason = "The Delete window has passed."
         reserved = []
         link = entry.get("rule")
         rule = next(
@@ -261,24 +285,61 @@ class Retention:
             entry_id=entry["id"],
             description=entry["description"],
             version=entry_hash(entry),
+            covered=covered,
+            added_at=added,
+            delete_until=until,
+            limits=settings,
+            files=tuple(owned),
+            kept=tuple(kept),
+            evidence_paths=tuple((*owned, *(k["path"] for k in kept))),
+            rule=entry.get("rule"),
+        )
+
+    def _finalize_status(self, static):
+        now = utc(self.clock)
+        settings = static["limits"]
+        added = static["added_at"]
+        until = static["delete_until"]
+        covered = static["covered"]
+        reason = covered
+        if not reason and not added:
+            reason = "The addition time is unknown. Entries from the first ledger commit cannot be deleted."
+        if not reason and now >= datetime.fromisoformat(until):
+            reason = "The Delete window has passed."
+        return dict(
+            entry_id=static["entry_id"],
+            description=static["description"],
+            version=static["version"],
             offered=reason is None,
             reason=reason,
             lock="statement" if covered else "clock",
             added_at=added,
             delete_until=until,
-            restore_until=(
-                utc(self.clock) + timedelta(days=settings["trash_days"])
-            ).isoformat(),
+            restore_until=(now + timedelta(days=settings["trash_days"])).isoformat(),
             limits=settings,
-            files=owned,
-            kept=kept,
-            rule=entry.get("rule"),
+            files=list(static["files"]),
+            kept=[dict(k) for k in static["kept"]],
+            rule=static["rule"],
+        )
+
+    def entry_status(
+        self, documents, entry, lines, *, before=None, history=None, evidence_root=None
+    ):
+        return self._finalize_status(
+            self._entry_static_status(
+                documents,
+                entry,
+                lines,
+                before=before,
+                history=history,
+                evidence_root=evidence_root,
+            )
         )
 
     def listing(self, *, documents=None, settings=None, runtime=None):
         root = self.settings.ledger
         settings = settings if settings is not None else limits(read_manifest(root))
-        docs = documents if documents is not None else load(root)
+        docs = documents if documents is not None else load_readonly(root)
         if runtime is None:
             runtime = (
                 self.drafts.all(include_discarded=True),
@@ -341,7 +402,7 @@ class Retention:
         root = self.settings.ledger
         before = limits(read_manifest(root)) if before is None else before
         now = utc(self.clock)
-        docs = load(root) if documents is None else documents
+        docs = load_readonly(root) if documents is None else documents
         trash, saved, token = self.affected_limits(values, before, docs, now)
         reopened = []
         if values["delete_days"] > before["delete_days"]:

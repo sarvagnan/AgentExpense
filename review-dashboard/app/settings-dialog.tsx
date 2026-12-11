@@ -18,7 +18,8 @@ import {
   useQueryState,
 } from "./ui";
 import { request } from "./live/api";
-import { retentionOperation, type Limits } from "./live/retention";
+import "./styles/live.css";
+import { retentionOperation, type Limits } from "./live/retention-notice";
 import { AgentNotice, agentIdentity, type AgentStatus } from "./live/agent-status";
 import { UpdateNotice, knownUpdateStatus, refreshUpdateStatus } from "./live/update-notice";
 
@@ -98,7 +99,7 @@ export function SettingsDialog({ onClose, agent }: { onClose: () => void; agent:
     scheduleRetry = useRef({ signature: "", id: "" });
   useEffect(() => {
     let active = true;
-    void request<typeof schedule>("review/weekly?limit=1").then(
+    void request<typeof schedule>("review/weekly?limit=1", { conditional: true }).then(
       ({ enabled, day }) => {
         if (active && !scheduleDirty.current) setSchedule({ enabled, day });
       },
@@ -124,7 +125,7 @@ export function SettingsDialog({ onClose, agent }: { onClose: () => void; agent:
   }, [dirty.limits, initializeLimits]);
   useEffect(() => {
     let alive = true;
-    void request<Limits>("settings/retention").then(
+    void request<Limits>("settings/retention", { conditional: true }).then(
       (value) => {
         if (alive) {
           if (!limitsForm.current.dirty) limitsForm.current.initializeLimits(value);
@@ -733,6 +734,7 @@ export function AccountDialog({ account, onClose }: { account: string; onClose: 
     const controller = new AbortController();
     void request<AccountDetails>(`accounts/details?account=${encodeURIComponent(account)}`, {
       signal: controller.signal,
+      conditional: true,
     }).then(
       (value) => {
         setDetails(value);

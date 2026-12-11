@@ -10,9 +10,11 @@ import {
 } from "./ledger-manifest.mjs";
 import {
   complexRule,
+  indexVaryingTransactions,
   mainPostings,
   payer,
   varyingDetails,
+  varyingPayments,
   periodFor,
   occurrenceDate,
 } from "./recurring-ui.mjs";
@@ -21,39 +23,49 @@ import { isCurrency } from "./formatting.mjs";
 export { occurrenceDate } from "./recurring-ui.mjs";
 
 const storeRoot = ledgerRoot();
-export const compact = (value) =>
-  String(value ?? "")
-    .replace(/\s+/g, " ")
-    .trim();
+const RE_NEEDS_COMPACT =
+  /^\s|\s$|[\t\r\n\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]| {2}/;
+export const compact = (value) => {
+  const text = String(value ?? "");
+  return RE_NEEDS_COMPACT.test(text) ? text.replace(/\s+/g, " ").trim() : text;
+};
 const isoDay = (date) => date.toISOString().slice(0, 10);
+const RE_DECIMAL = /^-?(0|[1-9]\d*)(?:\.\d+)?$/;
+const RE_ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+const validDates = new Set();
 
 // Match the old hledger quantity conversion, including its floating-point rounding.
 export function decimalNumber(text) {
-  if (typeof text !== "string" || !/^-?(0|[1-9]\d*)(?:\.\d+)?$/.test(text)) {
+  if (typeof text !== "string" || !RE_DECIMAL.test(text)) {
     throw new Error(`Expected a decimal string: ${JSON.stringify(text)}`);
   }
-  const places = text.split(".")[1]?.length || 0;
-  const value = Number(text.replace(".", "")) / 10 ** places;
+  const dot = text.indexOf(".");
+  const value =
+    dot === -1
+      ? Number(text)
+      : Number(text.slice(0, dot) + text.slice(dot + 1)) / 10 ** (text.length - dot - 1);
   if (!Number.isFinite(value)) throw new Error(`Non-finite decimal: ${text}`);
   return value === 0 ? 0 : value;
 }
 
 function checkDate(day) {
+  if (typeof day === "string" && validDates.has(day)) return;
   if (
     typeof day !== "string" ||
-    !/^\d{4}-\d{2}-\d{2}$/.test(day) ||
+    !RE_ISO_DATE.test(day) ||
     Number.isNaN(Date.parse(`${day}T00:00:00Z`)) ||
     isoDay(new Date(`${day}T00:00:00Z`)) !== day
   ) {
     throw new Error(`Invalid store date: ${day}`);
   }
+  if (validDates.size < 8192) validDates.add(day);
 }
 
 // A real zero-value entry without assertions still belongs in the dashboard.
 export function isAssertionOnly(entry) {
   return (
     entry.postings.length > 0 &&
-    entry.postings.every((posting) => decimalNumber(posting.amount) === 0 && posting.assert != null)
+    entry.postings.every((posting) => posting.assert != null && decimalNumber(posting.amount) === 0)
   );
 }
 
@@ -317,30 +329,49 @@ async function readExpenseStore(root) {
   }
   const actuals = years.flat();
   const ids = new Set();
-  for (const entry of [...actuals, ...rawRules]) {
-    if (ids.has(entry.id)) throw new Error(`Duplicate store ID: ${entry.id}`);
-    ids.add(entry.id);
+  const actualIds = new Set();
+  for (let i = 0; i < actuals.length; i++) {
+    const id = actuals[i].id;
+    if (ids.has(id)) throw new Error(`Duplicate store ID: ${id}`);
+    ids.add(id);
+    actualIds.add(id);
   }
-  const actualIds = new Set(actuals.map((entry) => entry.id));
-  if ([...trashedIds].some((id) => actualIds.has(id)))
-    throw new Error("Trash entries must be absent from the ledger");
-  for (const entry of actuals) {
-    if (entry.rule && !rawRules.some((rule) => rule.id === entry.rule.id))
-      throw new Error("Unknown rule link");
-    const targets = entry["possible-duplicate-of"].map((link) => link.id);
-    if (
-      new Set(targets).size !== targets.length ||
-      targets.join() !== [...targets].sort().join() ||
-      targets.some((id) => !actualIds.has(id) || id <= entry.id)
-    )
-      throw new Error("Duplicate links must name unique, sorted, greater actual entry IDs");
+  const ruleIds = new Set();
+  for (let i = 0; i < rawRules.length; i++) {
+    const id = rawRules[i].id;
+    if (ids.has(id)) throw new Error(`Duplicate store ID: ${id}`);
+    ids.add(id);
+    ruleIds.add(id);
   }
-  if (actuals.some((entry, index) => index && entry.date < actuals[index - 1].date))
-    throw new Error("Expenses are not in date order");
+  for (const id of trashedIds) {
+    if (actualIds.has(id)) throw new Error("Trash entries must be absent from the ledger");
+  }
+  for (let i = 0; i < actuals.length; i++) {
+    const entry = actuals[i];
+    if (entry.rule && !ruleIds.has(entry.rule.id)) throw new Error("Unknown rule link");
+    const dups = entry["possible-duplicate-of"];
+    if (dups.length > 0) {
+      const targets = dups.map((link) => link.id);
+      if (
+        new Set(targets).size !== targets.length ||
+        targets.join() !== [...targets].sort().join() ||
+        targets.some((id) => !actualIds.has(id) || id <= entry.id)
+      )
+        throw new Error("Duplicate links must name unique, sorted, greater actual entry IDs");
+    }
+  }
+  for (let i = 1; i < actuals.length; i++) {
+    if (actuals[i].date < actuals[i - 1].date) throw new Error("Expenses are not in date order");
+  }
   // Normalize before filtering so bad assertion entries cannot silently bypass input checks.
-  const transactions = actuals
-    .map((entry) => toTransaction(entry, declarations.accounts, points))
-    .filter((_, index) => !isAssertionOnly(actuals[index]));
+  const transactions = [];
+  for (let i = 0; i < actuals.length; i++) {
+    const entry = actuals[i];
+    const tx = toTransaction(entry, declarations.accounts, points);
+    if (!isAssertionOnly(entry)) transactions.push(tx);
+  }
+  const hasVarying = rawRules.some((rule) => rule.amount === "varies");
+  const varyingIndex = hasVarying ? indexVaryingTransactions(actuals, declarations.accounts) : null;
   const rules = rawRules.map((rule) => {
     scheduleText(rule.schedule);
     if (occurrenceDate(rule.schedule.from, 0, rule.schedule["anchor-day"]) !== rule.date)
@@ -354,7 +385,14 @@ async function readExpenseStore(root) {
     return {
       ...toTransaction(rule, declarations.accounts, points),
       ...(rule.amount === "varies"
-        ? { varying: varyingDetails(rule, actuals, declarations.accounts) }
+        ? {
+            varying: varyingDetails(
+              rule,
+              actuals,
+              declarations.accounts,
+              varyingPayments(rule, actuals, declarations.accounts, varyingIndex),
+            ),
+          }
         : {}),
     };
   });

@@ -5,7 +5,7 @@ import { clientTime } from "../date-time";
 import { dashboard } from "../data";
 import { paymentAccounts } from "../../scripts/account-metadata.mjs";
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
-import { fetchGzipJson } from "../data";
+import { fetchAddPatterns } from "./add-patterns";
 import { announce } from "../ui";
 import {
   api,
@@ -110,15 +110,36 @@ export function useComposer(active: boolean) {
     saving,
   );
   const current = useRef(form),
+    draftRef = useRef(draft),
+    syncedRef = useRef(synced),
+    lastPatched = useRef<{
+      id: string;
+      pieces: string;
+      declined_rules: string;
+      file_choices: string;
+    } | null>(null),
     uploads = useRef(pending),
     creation = useRef<Promise<Draft> | null>(null),
     syncing = useRef<Promise<void> | null>(null),
     savingRef = useRef(false),
     generation = useRef(0),
     fileRequest = useRef(0),
+    removalEpoch = useRef(0),
     restoration = useRef<Promise<void> | null>(null);
   current.current = form;
+  draftRef.current = draft;
+  syncedRef.current = synced;
   uploads.current = pending;
+  function setDraftNow(next: Draft | null | ((old: Draft | null) => Draft | null)) {
+    const value = typeof next === "function" ? next(draftRef.current) : next;
+    draftRef.current = value;
+    if (!value) lastPatched.current = null;
+    setDraft(value);
+  }
+  function setSyncedNow(value: string) {
+    syncedRef.current = value;
+    setSynced(value);
+  }
   const { accounts, ledger } = dashboard.meta;
   const patternData = useMemo(
     () => ({ ...patterns, extensions: ledger.extensions, payments: paymentAccounts(accounts) }),
@@ -170,7 +191,8 @@ export function useComposer(active: boolean) {
           fingerprint(next) !== fingerprint(usualRetry.current.submitted)))
     ) {
       next = { ...next, id: null };
-      setDraft(null);
+      setDraftNow(null);
+      setSyncedNow("");
       setDirectPath(null);
     }
     if (next.id && next.id === previous.id && next.declined_rules !== previous.declined_rules) {
@@ -204,7 +226,7 @@ export function useComposer(active: boolean) {
   useEffect(() => {
     if (!active) return;
     let alive = true;
-    void fetchGzipJson<PatternData>("add-patterns").then(
+    void fetchAddPatterns().then(
       (x) => {
         if (alive) setPatterns(x);
       },
@@ -221,34 +243,94 @@ export function useComposer(active: boolean) {
   }, [active]);
   async function ensureDraft(): Promise<Draft> {
     await restoration.current;
-    if (current.current.id) {
-      const d = await api.get(current.current.id);
+    const draftId = current.current.id;
+    if (draftId) {
+      const cached = draftRef.current;
+      if (
+        cached &&
+        cached.id === draftId &&
+        cached.state === "editing" &&
+        !cached.trashed_at &&
+        !isRemoved(draftId)
+      )
+        return cached;
+      const d = await api.get(draftId);
       if (d.trashed_at) {
         forgetDiscarded(d.id);
         throw Error("This item moved to Trash.");
       }
+      if (current.current.id === d.id) setDraftNow(d);
       return d;
     }
     const value = current.current;
-    if (!creation.current)
+    if (!creation.current) {
+      const createdPieces = pieces(value, hasFiles);
       creation.current = api
-        .create(value.text, pieces(value, hasFiles), value.updatedAt || 0, value.declined_rules)
+        .create(value.text, createdPieces, value.updatedAt || 0, value.declined_rules)
         .then((d) => {
           update({ ...current.current, id: d.id });
-          setDraft(d);
+          setDraftNow(d);
+          lastPatched.current = {
+            id: d.id,
+            pieces: JSON.stringify(createdPieces),
+            declined_rules: JSON.stringify(d.declined_rules ?? value.declined_rules ?? []),
+            file_choices: JSON.stringify(d.file_choices || {}),
+          };
+          if (!Object.keys(value.fileChoices || {}).length && Boolean(d.files?.length) === hasFiles)
+            setSyncedNow(fingerprint(value));
           draftsChanged();
           return d;
         })
         .finally(() => {
           creation.current = null;
         });
+    }
     return creation.current;
+  }
+  async function patchDraft(d: Draft, copy: Recovery) {
+    const prev = lastPatched.current?.id === d.id ? lastPatched.current : null;
+    const nextPieces = pieces(copy, !!d.files.length);
+    const piecesKey = JSON.stringify(nextPieces);
+    const sendPieces = prev && prev.pieces === piecesKey ? undefined : nextPieces;
+    const declined = copy.declined_rules || [];
+    const declinedKey = JSON.stringify(declined);
+    const sendDeclined =
+      declined.length && (!prev || prev.declined_rules !== declinedKey) ? declined : undefined;
+    const choices = copy.fileChoices || {};
+    const choicesKey = JSON.stringify(choices);
+    const prevChoices = prev ? prev.file_choices : JSON.stringify(d.file_choices || {});
+    const sendChoices =
+      choicesKey !== prevChoices && (Object.keys(choices).length > 0 || prevChoices !== "{}")
+        ? choices
+        : undefined;
+    const saved = await api.edit(
+      d.id,
+      copy.text,
+      sendPieces,
+      copy.updatedAt || 0,
+      sendDeclined,
+      sendChoices,
+    );
+    lastPatched.current = {
+      id: d.id,
+      pieces: piecesKey,
+      declined_rules: JSON.stringify(saved.declined_rules ?? declined),
+      file_choices: choicesKey,
+    };
+    return saved;
   }
   async function sync() {
     await restoration.current;
     if (savingRef.current) return;
     if (syncing.current) return syncing.current;
     if (!current.current.id && !current.current.text.trim()) return;
+    if (current.current.id && usualRetry.current?.id === current.current.id) return;
+    if (
+      current.current.id &&
+      fingerprint(current.current) === syncedRef.current &&
+      lastPatched.current?.id === current.current.id
+    )
+      return;
     const run = generation.current;
     syncing.current = (async () => {
       try {
@@ -268,23 +350,28 @@ export function useComposer(active: boolean) {
           return;
         }
         if (d.state !== "editing") return;
+        if (
+          fingerprint(current.current) === syncedRef.current &&
+          lastPatched.current?.id === d.id
+        ) {
+          setSyncError("");
+          return;
+        }
         let copy: Recovery;
         do {
           copy = current.current;
-          const saved = await api.edit(
-            d.id,
-            copy.text,
-            pieces(copy, !!d.files.length),
-            copy.updatedAt || 0,
-            copy.declined_rules,
-            copy.fileChoices,
-          );
+          // oxlint-disable-next-line no-await-in-loop -- Serialize autosave edits.
+          const saved = await patchDraft(d, copy);
           if (isRemoved(d.id) || current.current.id !== d.id) return;
-          if (saved.declined_rules?.some((id) => !current.current.declined_rules?.includes(id)))
+          if (
+            saved.declined_rules?.some(
+              (ruleId) => !current.current.declined_rules?.includes(ruleId),
+            )
+          )
             update({ ...current.current, declined_rules: saved.declined_rules });
-          setSynced(fingerprint(copy));
+          setSyncedNow(fingerprint(copy));
           setSyncError("");
-          setDraft((old) => (old?.id === saved.id ? { ...saved, files: old.files } : saved));
+          setDraftNow((old) => (old?.id === saved.id ? { ...saved, files: old.files } : saved));
         } while (fingerprint(copy) !== fingerprint(current.current) && !savingRef.current);
       } catch (e) {
         if (run === generation.current && (e as Error).name !== "AbortError")
@@ -347,7 +434,13 @@ export function useComposer(active: boolean) {
           (ticket === fileRequest.current && current.current.id === id) ||
           (!edited && ticket === fileRequest.current)
         )
-          setDraft(d);
+          setDraftNow(d);
+        lastPatched.current = {
+          id,
+          pieces: JSON.stringify(d.pieces ?? null),
+          declined_rules: JSON.stringify(d.declined_rules || []),
+          file_choices: JSON.stringify(d.file_choices || {}),
+        };
         if (
           !edited &&
           (id !== current.current.id ||
@@ -365,7 +458,7 @@ export function useComposer(active: boolean) {
           current.current = next;
           setForm(next);
           persist(next);
-          setSynced(fingerprint(next));
+          setSyncedNow(fingerprint(next));
         }
         if (d.declined_rules?.some((id) => !current.current.declined_rules?.includes(id)))
           update({
@@ -394,10 +487,12 @@ export function useComposer(active: boolean) {
         }
         if (current.current === started) {
           update(blank());
-          setDraft(null);
+          setDraftNow(null);
+          setSyncedNow("");
         } else if (current.current.id === id) {
           update({ ...current.current, id: null });
-          setDraft(null);
+          setDraftNow(null);
+          setSyncedNow("");
         }
         setSuccess("Your previous item is in Queue.");
       }
@@ -414,7 +509,8 @@ export function useComposer(active: boolean) {
         }
         if (current.current.id === id) {
           update({ ...current.current, id: null });
-          setDraft(null);
+          setDraftNow(null);
+          setSyncedNow("");
         }
         setError(
           "Your previous item is no longer available. Your words are kept; choose any files again.",
@@ -427,7 +523,21 @@ export function useComposer(active: boolean) {
   async function refreshFiles(id: string) {
     const ticket = ++fileRequest.current;
     const d = await api.get(id);
-    if (current.current.id === id && ticket === fileRequest.current) setDraft(d);
+    if (current.current.id === id && ticket === fileRequest.current) setDraftNow(d);
+    draftsChanged();
+  }
+  function applyUploadedDraft(id: string, updated: Draft) {
+    if (current.current.id === id)
+      setDraftNow((old) => {
+        if (!old || old.id !== updated.id) return updated;
+        if (updated.updated_at && old.updated_at) {
+          if (updated.updated_at < old.updated_at) return old;
+          if (updated.updated_at === old.updated_at && updated.files.length < old.files.length)
+            return old;
+          return updated;
+        }
+        return updated.files.length >= old.files.length ? updated : old;
+      });
     draftsChanged();
   }
   // Three requests keep uploads moving without starting the two-minute XHR clock
@@ -453,7 +563,8 @@ export function useComposer(active: boolean) {
       const d = await target;
       if (d.state !== "editing") throw Error("This item has already been saved. Open Queue.");
       if (item.controller?.signal.aborted) return;
-      await upload(
+      const epoch = removalEpoch.current;
+      const uploaded = await upload(
         d.id,
         item.file!,
         (progress) =>
@@ -461,8 +572,23 @@ export function useComposer(active: boolean) {
         item.controller?.signal,
         item.key,
       );
-      if (item.controller?.signal.aborted) await api.cancelUpload(d.id, item.key);
-      await refreshFiles(d.id);
+      if (item.controller?.signal.aborted) {
+        const ticket = ++fileRequest.current;
+        removalEpoch.current++;
+        const cancelled = await api.cancelUpload(d.id, item.key);
+        if (cancelled?.id) {
+          if (current.current.id === d.id && ticket === fileRequest.current) setDraftNow(cancelled);
+          draftsChanged();
+        } else await refreshFiles(d.id);
+      } else if (uploaded?.id) {
+        const racedWithRemoval =
+          removalEpoch.current !== epoch &&
+          (!uploaded.updated_at ||
+            !draftRef.current?.updated_at ||
+            uploaded.updated_at <= draftRef.current.updated_at);
+        if (racedWithRemoval) await refreshFiles(d.id);
+        else applyUploadedDraft(d.id, uploaded);
+      } else await refreshFiles(d.id);
       changeUploads((xs) => xs.filter((p) => p.key !== item.key));
     } catch (e) {
       if (!item.controller?.signal.aborted)
@@ -499,8 +625,13 @@ export function useComposer(active: boolean) {
     );
     try {
       const d = await ensureDraft();
-      await api.cancelUpload(d.id, item.key);
-      await refreshFiles(d.id);
+      const ticket = ++fileRequest.current;
+      removalEpoch.current++;
+      const updated = await api.cancelUpload(d.id, item.key);
+      if (updated?.id) {
+        if (current.current.id === d.id && ticket === fileRequest.current) setDraftNow(updated);
+        draftsChanged();
+      } else await refreshFiles(d.id);
       changeUploads((xs) => xs.filter((p) => p.key !== item.key));
     } catch (e) {
       changeUploads((xs) =>
@@ -525,15 +656,41 @@ export function useComposer(active: boolean) {
     changeUploads((xs) => xs.filter((p) => p.key !== item.key));
     pick([item.file]);
   }
-  async function remove(file: Attachment) {
-    const id = current.current.id!;
-    await api.remove(id, file.id);
-    if (current.current.id === id && current.current.fileChoices?.[file.id]) {
-      const fileChoices = { ...current.current.fileChoices };
-      delete fileChoices[file.id];
-      update({ ...current.current, fileChoices }, true);
-    }
-    await refreshFiles(id);
+  const removeQueues = useRef<Map<string, Promise<void>>>(new Map());
+  function remove(file: Attachment) {
+    const id = current.current.id;
+    if (!id) return Promise.resolve();
+    const prev = removeQueues.current.get(id) ?? Promise.resolve();
+    const mutation = prev.then(async () => {
+      if (current.current.id !== id) return { skipped: true as const };
+      const ticket = ++fileRequest.current;
+      removalEpoch.current++;
+      const updated = await api.remove(id, file.id);
+      if (current.current.id === id && current.current.fileChoices?.[file.id]) {
+        const fileChoices = { ...current.current.fileChoices };
+        delete fileChoices[file.id];
+        update({ ...current.current, fileChoices }, true);
+      }
+      if (updated?.id) {
+        if (current.current.id === id && ticket === fileRequest.current) setDraftNow(updated);
+        draftsChanged();
+      }
+      return { skipped: false as const, updated };
+    });
+    const cleanup = mutation
+      .then(
+        () => {},
+        () => {},
+      )
+      .then(() => {
+        if (removeQueues.current.get(id) === cleanup) removeQueues.current.delete(id);
+      });
+    removeQueues.current.set(id, cleanup);
+    return mutation.then(async (result) => {
+      if (!result.skipped && !result.updated?.id && current.current.id === id) {
+        await refreshFiles(id);
+      }
+    });
   }
   // The usual-payment card on show: a fixed card offers Add as usual first; a varying card needs a choice before anything is sent.
   const [directPath, setDirectPath] = useState<string | null>(null);
@@ -557,10 +714,10 @@ export function useComposer(active: boolean) {
           ? blank()
           : { ...current.current, id: null },
       );
-      setDraft(null);
+      setDraftNow(null);
       setPasswords({});
       changeUploads(() => []);
-      setSynced("");
+      setSyncedNow("");
     }
     setError("");
     setLastSavedId(id);
@@ -665,14 +822,12 @@ export function useComposer(active: boolean) {
       await syncing.current;
       const d = await ensureDraft();
       if (d.state === "editing") {
-        await api.edit(
-          d.id,
-          submitted.text,
-          pieces(submitted, !!d.files.length),
-          submitted.updatedAt || 0,
-          submitted.declined_rules,
-          submitted.fileChoices,
-        );
+        if (fingerprint(submitted) !== syncedRef.current || lastPatched.current?.id !== d.id) {
+          const saved = await patchDraft(d, submitted);
+          setSyncedNow(fingerprint(submitted));
+          if (current.current.id === d.id)
+            setDraftNow((old) => (old?.id === saved.id ? { ...saved, files: old.files } : saved));
+        }
         if (usual) {
           const signature = JSON.stringify(usual);
           if (usualRetry.current?.id !== d.id || usualRetry.current.signature !== signature)
@@ -727,10 +882,10 @@ export function useComposer(active: boolean) {
             ? blank()
             : { ...current.current, id: null },
         );
-      setDraft(null);
+      setDraftNow(null);
       setPasswords({});
       changeUploads(() => []);
-      setSynced("");
+      setSyncedNow("");
       setLastSavedId(d.id);
       setSuccess("Saved. The agent is working on it in Queue.");
       draftsChanged();
@@ -775,11 +930,11 @@ export function useComposer(active: boolean) {
     fileRequest.current++;
     setRecovering(false);
     update(blank());
-    setDraft(null);
+    setDraftNow(null);
     setPasswords({});
     setError("");
     setSyncError("");
-    setSynced("");
+    setSyncedNow("");
   }
   function retryStorage() {
     persist();

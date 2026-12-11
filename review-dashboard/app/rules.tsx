@@ -3,8 +3,10 @@ import { retryWrite, writeSnapshot, type DirectWrite } from "./live/direct-write
 import { useActionGuard, useInteractionSnapshot } from "./live/interaction";
 import { ActionFeedback } from "./live/pending-actions";
 import { useEffect, useState } from "react";
+import "./styles/live.css";
 import { dashboard } from "./data";
 import { localDate } from "./date-time";
+import { entryHref, ruleHref } from "./entry-links";
 import { dayLabel, Icon, money, PageHeader, useQueryState } from "./ui";
 import {
   cadenceLabel,
@@ -19,13 +21,7 @@ import { RuleEditor } from "./rule-editor";
 import { accountFieldLabel } from "./account-labels";
 import type { Rule, RulePosting } from "./live/rules-api";
 import { useRules, useRuleOperation } from "./live/rules-api";
-/** A rule's row (and its saved bill) on Forecast › Rules. */
-export const ruleHref = (id: string) =>
-  `${import.meta.env.BASE_URL}forecast/?section=rules#rule-${encodeURIComponent(id)}`;
-export const entryHref = (id: string) => {
-  const row = dashboard.transactions.find((e) => e.id === id || e.storeId === id);
-  return `${import.meta.env.BASE_URL}explorer/?month=${row?.date.slice(0, 7) || localDate().slice(0, 7)}&entry=${encodeURIComponent(row?.id || id)}`;
-};
+export { entryHref, ruleHref };
 export function RuleAmounts({ rule }: { rule: Rule }) {
   return (
     <>

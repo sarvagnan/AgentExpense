@@ -28,6 +28,28 @@ from second_check import committed as current_commit
 
 _active = {}
 LOG = logging.getLogger(__name__)
+_REAL_WHICH = shutil.which
+_REAL_COPYFILE = shutil.copyfile
+_REAL_READ_BYTES = Path.read_bytes
+_REAL_CHECK_OUTPUT = subprocess.check_output
+_REAL_RUN = subprocess.run
+_BUILDER_CACHE_LOCK = threading.Lock()
+_BUILDER_CACHE = {}
+_RUNTIME_CACHE_LOCK = threading.Lock()
+_RUNTIME_CACHE = {}
+_RUNTIME_ENV_KEYS = (
+    "LC_ALL",
+    "LC_COLLATE",
+    "LC_CTYPE",
+    "LC_MESSAGES",
+    "LC_NUMERIC",
+    "LC_TIME",
+    "LANG",
+    "LANGUAGE",
+    "TZ",
+    "NODE_ICU_DATA",
+    "NODE_OPTIONS",
+)
 BUILDERS = (
     "copy-fuel-log",
     "build-dashboard-data",
@@ -140,27 +162,120 @@ class DataRefresh:
         # Format 3: the one desired request (revision, force version, day) and the request the queued
         # or running candidate serves. Every preparer and builder outcome is compared with `desired`.
         self.preparer = self.desired = self.scheduled = None
+        self._spawned = threading.Event()
+        self._spawned.set()
 
     def builder_identity(self):
         application = self.settings.application
+        files = []
+        folders = (
+            (application / "scripts", True),
+            (application / "review-dashboard/scripts", False),
+            (application / "schema", False),
+            (application / "extensions", False),
+        )
+        for folder, mjs_only in folders:
+            try:
+                with os.scandir(folder) as entries:
+                    for entry in entries:
+                        if mjs_only and not entry.name.endswith(".mjs"):
+                            continue
+                        try:
+                            info = entry.stat()
+                        except OSError:
+                            continue
+                        if not os.path.isfile(entry.path):
+                            continue
+                        path = Path(entry.path)
+                        files.append(
+                            (
+                                path,
+                                str(path.relative_to(application)),
+                                (
+                                    info.st_dev,
+                                    info.st_ino,
+                                    info.st_mtime_ns,
+                                    info.st_ctime_ns,
+                                    info.st_size,
+                                ),
+                            )
+                        )
+            except OSError:
+                continue
+        files.sort(key=lambda item: item[0])
+        cacheable = Path.read_bytes is _REAL_READ_BYTES
+        cache_key = (
+            str(application),
+            tuple((rel, stat_key) for _, rel, stat_key in files),
+        )
+        if cacheable:
+            with _BUILDER_CACHE_LOCK:
+                cached = _BUILDER_CACHE.get(cache_key)
+            if cached is not None:
+                return cached
         digest = hashlib.sha256()
-        files = list((application / "scripts").glob("*.mjs"))
-        for folder in (
-            application / "review-dashboard/scripts",
-            application / "schema",
-            application / "extensions",
-        ):
-            files.extend(folder.glob("*"))
-        for path in sorted(files):
-            if path.is_file():
-                digest.update(str(path.relative_to(application)).encode() + b"\0")
-                digest.update(path.read_bytes())
-        return digest.hexdigest()
+        for path, rel, _ in files:
+            digest.update(rel.encode() + b"\0")
+            digest.update(path.read_bytes())
+        result = digest.hexdigest()
+        if cacheable:
+            with _BUILDER_CACHE_LOCK:
+                if len(_BUILDER_CACHE) >= 32:
+                    _BUILDER_CACHE.clear()
+                _BUILDER_CACHE[cache_key] = result
+        return result
 
     def build_identity(self, env=None):
         application = self.settings.application
         if env is None:
             env = node_environment(application)
+        cache_key = None
+        if (
+            subprocess.check_output is _REAL_CHECK_OUTPUT
+            and shutil.which is _REAL_WHICH
+        ):
+            node_bin = shutil.which("node", path=env.get("PATH"))
+            toolchain = application / "scripts/node-toolchain.mjs"
+            if node_bin:
+                try:
+                    node_lstat = os.lstat(node_bin)
+                    node_stat = os.stat(node_bin)
+                    tool_stat = os.stat(toolchain)
+                    cache_key = (
+                        node_bin,
+                        os.path.realpath(node_bin),
+                        (
+                            node_lstat.st_dev,
+                            node_lstat.st_ino,
+                            node_lstat.st_mtime_ns,
+                            node_lstat.st_ctime_ns,
+                            node_lstat.st_size,
+                        ),
+                        (
+                            node_stat.st_dev,
+                            node_stat.st_ino,
+                            node_stat.st_mtime_ns,
+                            node_stat.st_ctime_ns,
+                            node_stat.st_size,
+                        ),
+                        (
+                            tool_stat.st_dev,
+                            tool_stat.st_ino,
+                            tool_stat.st_mtime_ns,
+                            tool_stat.st_ctime_ns,
+                            tool_stat.st_size,
+                        ),
+                        tuple(env.get(k) for k in _RUNTIME_ENV_KEYS),
+                    )
+                except OSError:
+                    cache_key = None
+        if cache_key is not None:
+            with _RUNTIME_CACHE_LOCK:
+                cached_runtime = _RUNTIME_CACHE.get(cache_key)
+            if cached_runtime is not None:
+                return dict(
+                    builder=self.builder_identity(), runtime=dict(cached_runtime)
+                )
         runtime = subprocess.check_output(
             [
                 "node",
@@ -173,7 +288,13 @@ class DataRefresh:
             text=True,
             timeout=10,
         )
-        return dict(builder=self.builder_identity(), runtime=json.loads(runtime))
+        parsed = json.loads(runtime)
+        if cache_key is not None:
+            with _RUNTIME_CACHE_LOCK:
+                if len(_RUNTIME_CACHE) >= 32:
+                    _RUNTIME_CACHE.clear()
+                _RUNTIME_CACHE[cache_key] = dict(parsed)
+        return dict(builder=self.builder_identity(), runtime=parsed)
 
     def write(self):
         self.record.parent.mkdir(parents=True, exist_ok=True)
@@ -326,6 +447,7 @@ class DataRefresh:
     def close(self):
         with self.condition:
             self.closed = True
+            self._spawned.set()
             self.condition.notify_all()
             self.condition.wait_for(lambda: self.preparer is None, 130)
         if self.thread and self.thread.ident is not None:
@@ -377,22 +499,51 @@ class DataRefresh:
                 shutil.rmtree(source, ignore_errors=True)
                 shutil.rmtree(work, ignore_errors=True)
                 raise
+            inputs = {
+                str(path.relative_to(source)): hashlib.sha256(
+                    path.read_bytes()
+                ).hexdigest()
+                for path in source.rglob("*")
+                if path.is_file()
+            }
         else:
             base = self.root
-            shutil.copyfile(base / "ledger.json", source / "ledger.json")
-            (source / "data").mkdir()
+            inputs = {}
+
+            def copy_and_hash(src, rel):
+                dst = source / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                if shutil.copyfile is _REAL_COPYFILE:
+                    data = src.read_bytes()
+                    dst.write_bytes(data)
+                else:
+                    shutil.copyfile(src, dst)
+                    data = dst.read_bytes()
+                inputs[rel] = hashlib.sha256(data).hexdigest()
+
+            copy_and_hash(base / "ledger.json", "ledger.json")
+            (source / "data").mkdir(exist_ok=True)
             for path in (base / "data").glob("*.json"):
-                shutil.copyfile(path, source / "data" / path.name)
+                copy_and_hash(path, f"data/{path.name}")
             for name in ("expenses", "prices", "additions"):
-                if (base / "data" / name).exists():
-                    shutil.copytree(base / "data" / name, source / "data" / name)
-            if (base / "extensions").exists():
-                shutil.copytree(base / "extensions", source / "extensions")
-        inputs = {
-            str(path.relative_to(source)): hashlib.sha256(path.read_bytes()).hexdigest()
-            for path in source.rglob("*")
-            if path.is_file()
-        }
+                folder = base / "data" / name
+                if folder.exists():
+                    (source / "data" / name).mkdir(parents=True, exist_ok=True)
+                    for path in folder.rglob("*"):
+                        if path.is_file():
+                            copy_and_hash(
+                                path,
+                                f"data/{name}/{path.relative_to(folder).as_posix()}",
+                            )
+            ext_folder = base / "extensions"
+            if ext_folder.exists():
+                (source / "extensions").mkdir(parents=True, exist_ok=True)
+                for path in ext_folder.rglob("*"):
+                    if path.is_file():
+                        copy_and_hash(
+                            path,
+                            f"extensions/{path.relative_to(ext_folder).as_posix()}",
+                        )
         changed = {
             name
             for name in inputs.keys() | previous_inputs.keys()
@@ -412,11 +563,10 @@ class DataRefresh:
             shutil.copytree(
                 previous / "app/data", carried, ignore=shutil.ignore_patterns(".*")
             )
-            if active_sqlite:
-                try:
-                    reuse = json.loads((previous / "rename-inputs.json").read_bytes())
-                except (OSError, ValueError):
-                    pass
+            try:
+                reuse = json.loads((previous / "rename-inputs.json").read_bytes())
+            except (OSError, ValueError):
+                pass
             common = any(
                 name == "ledger.json"
                 or name.startswith(("extensions/", "@extensions/", "data/expenses/"))
@@ -440,24 +590,22 @@ class DataRefresh:
                 for name in changed
             ):
                 builders.append("build-add-patterns")
-        reusable = None
-        if active_sqlite:
-            reusable, rename_only = rename_inputs(
-                source, inputs, previous_inputs, changed, reuse
-            )
+        reusable, rename_only = rename_inputs(
+            source, inputs, previous_inputs, changed, reuse
+        )
+        if rename_only:
+            try:
+                expected = reuse.get("outputs")
+                rename_only = (
+                    bool(expected) and plain_output_digests(carried) == expected
+                )
+            except OSError:
+                rename_only = False
             if rename_only:
-                try:
-                    expected = reuse.get("outputs")
-                    rename_only = (
-                        bool(expected) and plain_output_digests(carried) == expected
-                    )
-                except OSError:
-                    rename_only = False
-                if rename_only:
-                    builders = []
-                else:
-                    shutil.rmtree(carried)
-                    builders = list(BUILDERS)
+                builders = []
+            else:
+                shutil.rmtree(carried)
+                builders = list(BUILDERS)
         (work / "inputs.json").write_text(json.dumps(inputs))
         return dict(
             id=identity,
@@ -500,38 +648,44 @@ class DataRefresh:
         One preparer thread snapshots the current revision into its own candidate and hands it to the
         builder only if it still matches the desired request; otherwise, also after a failure, it
         continues with the desired one."""
-        self.warm_rules()
-        with self.condition:
-            if self.closed:
-                return
-            if force:
-                self.force_version += 1
-            revision = newer(self.desired and self.desired[0], revision)
-            self.desired = revision, self.force_version, day
-            if (
-                not force
-                and self.ready == revision
-                and not self.stale
-                and (day is None or self.provenance.get("day") == day)
-            ):
-                return  # Already fresh: nothing to schedule.
-            self.wanted, self.committed_at, self.error, self.stale = (
-                revision,
-                time.perf_counter(),
-                None,
-                True,
-            )
-            self.safe_write()
-            if self.preparer is None:
-                self.preparer = threading.Thread(
-                    target=self.prepare_requests, name="dashboard-request", daemon=True
+        try:
+            with self.condition:
+                if self.closed:
+                    return
+                if force:
+                    self.force_version += 1
+                revision = newer(self.desired and self.desired[0], revision)
+                self.desired = revision, self.force_version, day
+                if (
+                    not force
+                    and self.ready == revision
+                    and not self.stale
+                    and (day is None or self.provenance.get("day") == day)
+                ):
+                    return  # Already fresh: nothing to schedule.
+                self.wanted, self.committed_at, self.error, self.stale = (
+                    revision,
+                    time.perf_counter(),
+                    None,
+                    True,
                 )
-                try:
-                    self.preparer.start()
-                except Exception as exc:
-                    self.preparer, self.error = None, str(exc)
-                    self.safe_write()
-                    LOG.warning("Dashboard data request deferred", exc_info=True)
+                self.safe_write()
+                if self.preparer is None:
+                    self._spawned.clear()
+                    self.preparer = threading.Thread(
+                        target=self.prepare_requests,
+                        name="dashboard-request",
+                        daemon=True,
+                    )
+                    try:
+                        self.preparer.start()
+                    except Exception as exc:
+                        self.preparer, self.error = None, str(exc)
+                        self._spawned.set()
+                        self.safe_write()
+                        LOG.warning("Dashboard data request deferred", exc_info=True)
+        finally:
+            self.warm_rules()
 
     def prepare_requests(self):
         try:
@@ -543,6 +697,10 @@ class DataRefresh:
                 self.preparer, self.error, self.stale = None, str(exc), True
                 self.safe_write()
             LOG.warning("Dashboard data request stopped", exc_info=True)
+        finally:
+            with self.condition:
+                if not self.running:
+                    self._spawned.set()
 
     def serve_requests(self):
         while True:
@@ -607,12 +765,18 @@ class DataRefresh:
 
     def activate(self, candidate_id):
         """Acknowledge exactly this candidate after its durable receipt boundary."""
-        self.warm_rules()
         with self.condition:
-            if self.pending is None or self.pending["id"] != candidate_id:
+            if self.pending is not None and self.pending["id"] == candidate_id:
+                self.pending["eligible"] = True
+                self.start_builder()
+        self.warm_rules()
+
+    def wait_before_warm(self, timeout=0.5):
+        """Let the dashboard builder spawn Node before CPU-bound rules warmup competes for the GIL."""
+        with self.condition:
+            if self.closed or self.runner != self.build:
                 return
-            self.pending["eligible"] = True
-            self.start_builder()
+        self._spawned.wait(timeout)
 
     def safe_write(self):
         """Background status I/O cannot strand the worker or undo a saved receipt."""
@@ -633,6 +797,8 @@ class DataRefresh:
         ):
             return
         self.running = True
+        if self.runner == self.build:
+            self._spawned.clear()
         self.thread = threading.Thread(
             target=self.loop, name="dashboard-data", daemon=True
         )
@@ -641,6 +807,7 @@ class DataRefresh:
         except Exception as exc:
             candidate, self.pending = self.pending, None
             self.running = False
+            self._spawned.set()
             self.error, self.stale = str(exc), True
             self.safe_write()
             (self.discard if self.format3 else self.cleanup)(candidate)
@@ -756,14 +923,36 @@ class DataRefresh:
         )
 
         def run_build():
-            completed = subprocess.run(
-                ["node", "review-dashboard/scripts/build-data.mjs"],
-                cwd=self.settings.application,
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=120,
-            )
+            command = ["node", "review-dashboard/scripts/build-data.mjs"]
+            if subprocess.run is _REAL_RUN:
+                proc = subprocess.Popen(
+                    command,
+                    cwd=self.settings.application,
+                    env=env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                self._spawned.set()
+                try:
+                    stdout, stderr = proc.communicate(timeout=120)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.communicate()
+                    raise
+                completed = subprocess.CompletedProcess(
+                    command, proc.returncode, stdout, stderr
+                )
+            else:
+                self._spawned.set()
+                completed = subprocess.run(
+                    command,
+                    cwd=self.settings.application,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=120,
+                )
             report = next(
                 (
                     line.removeprefix(RUNTIME_REPORT)
@@ -821,6 +1010,7 @@ class DataRefresh:
         finally:
             with self.condition:
                 self.running = False
+                self._spawned.set()
                 self.condition.notify_all()
                 # An activation racing the previous thread's exit must not be
                 # lost. An unreceipted pending candidate remains paused.

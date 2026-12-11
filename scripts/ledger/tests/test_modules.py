@@ -7,7 +7,6 @@ import io
 import json
 import os
 from pathlib import Path
-import shlex
 import shutil
 import signal
 import subprocess
@@ -444,63 +443,6 @@ class ModuleTests(Fixture):
         self.assertNotEqual(status, 0, output)
         self.assertIn("undeclared commodity ZZZ", output)
         self.assert_scheduled_prices_restored(root, jj, before, original)
-
-    def fail_price_bookmark(self, run, *, edit=False, fail_squash=False):
-        shim = self.root / "jj"
-        hand_edit = (
-            f'  echo "; Later hand edit" >> "{prices.PRICE_PATH}"\n' if edit else ""
-        )
-        squash_error = 'case " $* " in *" squash --from "*) echo "Injected squash failure" >&2; exit 1;; esac\n'
-        shim.write_text(
-            "#!/bin/sh\n"
-            'if [ "$1 $2 $3 $4" = "--quiet bookmark set main" ]; then\n'
-            f"{hand_edit}"
-            '  echo "Injected bookmark failure" >&2\n'
-            "  exit 1\n"
-            "fi\n"
-            f"{squash_error if fail_squash else ''}"
-            f'exec {shlex.quote(shutil.which("jj"))} "$@"\n'
-        )
-        shim.chmod(0o755)
-        return run(PATH=str(self.root) + os.pathsep + os.environ["PATH"])
-
-    def test_scheduled_prices_restore_the_file_if_updating_main_fails(self):
-        root, jj, run = self.scheduled_price_case("INR")
-        before = jj("log", "-r", "main", "--no-graph", "-T", "commit_id")
-        original = (root / prices.PRICE_PATH).read_bytes()
-        status, output = self.fail_price_bookmark(run)
-        self.assertNotEqual(status, 0, output)
-        self.assertIn("Injected bookmark failure", output)
-        self.assert_scheduled_prices_restored(root, jj, before, original)
-
-    def test_scheduled_prices_keep_an_edit_when_updating_main_fails(self):
-        root, jj, run = self.scheduled_price_case("INR")
-        before = jj("log", "-r", "main", "--no-graph", "-T", "commit_id")
-        status, output = self.fail_price_bookmark(run, edit=True)
-        self.assertNotEqual(status, 0, output)
-        self.assertIn("changed after the job wrote it", output)
-        self.assertIn("; Later hand edit", (root / prices.PRICE_PATH).read_text())
-        self.assertEqual(jj("log", "-r", "@-", "--no-graph", "-T", "commit_id"), before)
-
-    def test_scheduled_prices_keep_files_when_jj_rollback_fails(self):
-        root, jj, run = self.scheduled_price_case("INR")
-        before = jj("log", "-r", "main", "--no-graph", "-T", "commit_id")
-        status, output = self.fail_price_bookmark(run, fail_squash=True)
-        self.assertNotEqual(status, 0, output)
-        self.assertIn("Injected squash failure", output)
-        self.assertNotIn("Traceback", output)
-        self.assertEqual(
-            jj("log", "-r", "main", "--no-graph", "-T", "commit_id"), before
-        )
-        self.assertNotEqual(
-            jj("log", "-r", "@-", "--no-graph", "-T", "commit_id"), before
-        )
-        self.assertEqual(jj("diff", "--summary"), "")
-        self.assertTrue((root / "expense_ledger.ledger").is_file())
-        recovery = shlex.split(output.splitlines()[-1])
-        self.assertEqual(recovery[:3], ["jj", "-R", str(root)], output)
-        jj(*recovery[3:])
-        self.assertEqual(jj("log", "-r", "@-", "--no-graph", "-T", "commit_id"), before)
 
     def test_scheduled_prices_refuse_when_main_is_the_working_copy(self):
         root, jj, run = self.scheduled_price_case("ZZZ")

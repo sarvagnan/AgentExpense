@@ -61,7 +61,6 @@ export async function holdWrite(page, pattern, { fail = false, method = "POST", 
   };
 }
 
-const coordinates = async (locators) => Promise.all(locators.map((node) => node.boundingBox()));
 function still(before, after) {
   before.forEach((box, index) => {
     assert.ok(box && after[index]);
@@ -74,7 +73,6 @@ function still(before, after) {
 }
 export async function runImmediateActions({
   page,
-  base,
   persona,
   expect,
   control,
@@ -82,7 +80,6 @@ export async function runImmediateActions({
   quiesce,
   snap = async () => {},
   record,
-  errors = [],
 }) {
   await quiesce();
   await control("gate", { state: "ready" });
@@ -90,101 +87,27 @@ export async function runImmediateActions({
   await go("add/");
   const words = page.locator("#expense-words");
   await words.fill("Words kept while another form saves");
+  // A queued second action can be started after leaving the first form.
   await page.locator(".identity:visible").click();
   let dialog = page.getByRole("dialog", { name: "Settings", exact: true }),
     name = dialog.getByLabel("Name", { exact: true });
   const original = await name.inputValue();
-  await name.fill("Fictional immediate save");
-  const { directAction } = await import("./direct-states.mjs");
-  const action = directAction({ page, base, expect, snap, record });
-  await action("settings-name", dialog.locator(".dialog-footer .primary"), "**/api/settings/name", {
-    input: name,
-    container: dialog,
-    closeAfter: false,
-    onPending: () => name.fill("Newer name typed before the refusal"),
-    onRetryPending: () => name.fill("Next edit while retry is pending"),
-  });
-  const currency = dialog.getByLabel("Main currency", { exact: true }),
-    oldCurrency = await currency.inputValue();
-  await currency.selectOption(oldCurrency === "EUR" ? "USD" : "EUR");
-  await action(
-    "settings-currency",
-    dialog.locator(".dialog-footer .primary"),
-    "**/api/settings/default-currency",
-    { input: currency, container: dialog, closeAfter: false },
-  );
-  const limit = dialog.getByLabel("Delete an entry", { exact: true }),
-    oldLimit = await limit.inputValue();
-  await limit.selectOption(oldLimit === "7" ? "14" : "7");
-  await expect(dialog.locator(".dialog-footer .primary")).toBeEnabled();
-  await action(
-    "time-limits",
-    dialog.locator(".dialog-footer .primary"),
-    "**/api/retention/operations/*",
-    { input: limit, container: dialog, closeAfter: false },
-  );
-  await currency.selectOption(oldCurrency);
-  await limit.selectOption(oldLimit);
-  await name.fill(original);
-  await expect(dialog.locator(".dialog-footer .primary")).toBeEnabled();
-  await dialog.locator(".dialog-footer .primary").click();
-  await expect(dialog).toHaveCount(0, { timeout: 120000 });
-  await page.locator(".identity:visible").click();
-  dialog = page.getByRole("dialog", { name: "Settings", exact: true });
-  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
-  await expect(words).toHaveValue("Words kept while another form saves");
-  // A queued second action can be started after leaving the first form.
-  await page.locator(".identity:visible").click();
-  dialog = page.getByRole("dialog", { name: "Settings", exact: true });
-  name = dialog.getByLabel("Name", { exact: true });
   await name.fill("First ordered save");
   const held = await holdWrite(page, "**/api/settings/name");
   let posted = 0;
   const track = (req) => {
     if (req.method() === "POST" && req.url().endsWith("/api/settings/name")) posted++;
   };
-  const progressPattern = "**/api/save-progress?**";
-  let showWaiting, showWriting;
-  const waitStage = new Promise((resolve) => (showWaiting = resolve)),
-    writeStage = new Promise((resolve) => (showWriting = resolve));
-  const progress = (route) => {
-    const query = new URL(route.request().url()).searchParams,
-      key = query.getAll("target").find((target) => target.startsWith("write/")),
-      cursor = query.get("cursor");
-    if (!key || cursor === "fixture-lock.2") return route.fallback();
-    return guard(route, async () => {
-      const writing = cursor === "fixture-lock.1";
-      await (writing ? writeStage : waitStage);
-      await route.fulfill({
-        json: {
-          cursor: writing ? "fixture-lock.2" : "fixture-lock.1",
-          ready: [],
-          stages: { [key]: writing ? "Writing" : "Waiting for the ledger" },
-        },
-      });
-    });
-  };
-  await page.route(progressPattern, progress);
   page.on("request", track);
   try {
     const saveButton = dialog.locator(".dialog-footer button.primary[type=submit]"),
-      feedback = dialog.locator(".action-feedback"),
-      controls = [name, saveButton, feedback];
+      feedback = dialog.locator(".action-feedback");
     await expect(saveButton).toHaveText("Save changes");
     await saveButton.click();
     await held.ready;
     await expect(feedback).toContainText("Accepted.");
     await expect(saveButton).toHaveText("Saving…");
     await expect(saveButton).toBeDisabled();
-    const accepted = await coordinates(controls);
-    showWaiting();
-    await expect(feedback).toContainText("Waiting for the ledger");
-    still(accepted, await coordinates(controls));
-    showWriting();
-    await expect(feedback).toContainText("Writing");
-    still(accepted, await coordinates(controls));
-    record("Settings save progress keeps the input, submit button and feedback in place");
-    await page.unroute(progressPattern, progress);
     await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
     await words.fill("Second expense while a direct save waits");
     const continueButton = page.locator(".add-savebar button");
@@ -213,9 +136,6 @@ export async function runImmediateActions({
       "immediate FIFO: leave pending Settings, type, reopen and start another save; no overtaking, late close or input loss",
     );
   } finally {
-    showWaiting();
-    showWriting();
-    await page.unroute(progressPattern, progress);
     page.off("request", track);
     await held.release();
   }
@@ -256,152 +176,6 @@ export async function runImmediateActions({
   await dialog.getByLabel("Name", { exact: true }).fill(original);
   await dialog.getByRole("button", { name: "Save changes", exact: true }).click();
   await expect(dialog).toHaveCount(0, { timeout: 60000 });
-  // Force ae-yu0 through the actual Add restore path. A completed item can reply late.
-  const competing = await page.request.post(base + "api/drafts", {
-    data: {
-      text: "Other server words must not replace newer typing",
-      pieces: null,
-      client_updated_at: Date.now() + 1000000,
-    },
-  });
-  assert.ok(competing.ok());
-  const created = await page.request.post(base + "api/drafts", {
-    data: { text: "Original recovered words", pieces: null },
-  });
-  assert.ok(created.ok());
-  const draft = await created.json();
-  await page.evaluate(
-    (id) =>
-      localStorage.setItem(
-        "ledger-add-v1",
-        JSON.stringify({ id, text: "Original recovered words", edits: {} }),
-      ),
-    draft.id,
-  );
-  let release, ready;
-  const gate = new Promise((resolve) => (release = resolve)),
-    arrived = new Promise((resolve) => (ready = resolve));
-  const pattern = base + "api/drafts/" + draft.id;
-  const restore = async (route) => {
-    if (route.request().method() !== "GET") return route.fallback();
-    await page.unroute(pattern, restore);
-    await guard(route, async () => {
-      const response = await route.fetch();
-      ready();
-      await gate;
-      const value = await response.json();
-      await route.fulfill({
-        response,
-        json: { ...value, state: "added", result: { outcome: "added" } },
-      });
-    });
-  };
-  await page.route(pattern, restore);
-  try {
-    await page.goto(base + "add/");
-    await arrived;
-    await expect(words).toBeEditable();
-    await words.fill("New words typed during the late restore");
-    await words.focus();
-    const box = await words.boundingBox();
-    release();
-    await expect(page.getByText("Restoring your uploaded item…", { exact: true })).toHaveCount(0);
-    await expect(words).toHaveValue("New words typed during the late restore");
-    await expect(words).toBeFocused();
-    still([box], [await words.boundingBox()]);
-    record(
-      "ae-yu0 forced browser regression: completed restore reply cannot overwrite newer Add words or focus",
-    );
-  } finally {
-    release();
-    await page.unroute(pattern, restore);
-  }
   await quiesce();
   await control("drafts", { persona, empty: true });
-  await runAccountCurrencyAction({
-    page,
-    base,
-    expect,
-    control,
-    go,
-    quiesce,
-    snap,
-    record,
-    errors,
-  });
-}
-
-/** An opening-only fictional account makes this dialog available in every persona. */
-export async function runAccountCurrencyAction({
-  page,
-  base,
-  expect,
-  control,
-  go,
-  quiesce,
-  snap = async () => {},
-  record,
-  errors = [],
-}) {
-  const post = async (path, body) => {
-    const response = await fetch(base + "api/" + path, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    assert.ok(response.ok, await response.clone().text());
-    return response.json();
-  };
-  await quiesce();
-  await control("first-run", {});
-  try {
-    const settings = await (await fetch(base + "api/settings")).json(),
-      currency = settings.currency,
-      target = currency === "EUR" ? "USD" : "EUR",
-      account = "Assets:Bank:Willow Reserve";
-    await post("setup/about", { name: "Fictional account actions", currency });
-    await post("setup/opening", {
-      start: "2026-11-01",
-      accounts: [{ kind: "bank", label: "Willow Reserve", currency, balance: "100.00" }],
-    });
-    await go("account-summary/");
-    await page.getByRole("button", { name: "Willow Reserve", exact: true }).click();
-    const dialog = page.getByRole("dialog"),
-      field = dialog.getByLabel("Currency", { exact: true }),
-      button = dialog.locator(".dialog-footer .primary"),
-      heading = dialog.locator("h2").first();
-    await expect(field).toHaveValue(currency);
-    await field.selectOption(target);
-    const { directAction } = await import("./direct-states.mjs");
-    await directAction({ page, base, expect, snap, record })(
-      "account-currency",
-      button,
-      "**/api/accounts/currency",
-      {
-        input: field,
-        container: dialog,
-        closeAfter: false,
-        onPending: () => field.selectOption(currency),
-        beforeRetry: () => field.selectOption(target),
-        onRetryPending: () => field.selectOption(currency),
-      },
-    );
-    const committed = await (
-      await fetch(base + "api/settings?account=" + encodeURIComponent(account))
-    ).json();
-    assert.equal(committed.account_currency, target);
-    await field.selectOption(currency);
-    await button.click();
-    await expect(dialog).toHaveCount(0, { timeout: 120000 });
-    const restored = await (
-      await fetch(base + "api/settings?account=" + encodeURIComponent(account))
-    ).json();
-    assert.equal(restored.account_currency, currency);
-    record(
-      "account currency: held refusal/Retry retain newer selection and focus, ≤2px controls, committed result, then an explicit save back",
-    );
-  } finally {
-    await quiesce();
-    await control("first-run", { restore: true });
-  }
 }

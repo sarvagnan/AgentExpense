@@ -1,8 +1,8 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { dashboard, dataStatus } from "../data";
 import { announce, money, useQueryState, Icon } from "../ui";
-import { plainReason } from "../first-run";
-import { ruleHref } from "../rules";
+import { plainReason } from "../first-run-state";
+import { ruleHref } from "../entry-links";
 import { api, type Draft, isRemoved } from "./api";
 import { statementsApi, statementHref, filedHref, type StatementSession } from "./statements-api";
 import { readVisit, forgetResult, type VisitResult } from "./add-visit";

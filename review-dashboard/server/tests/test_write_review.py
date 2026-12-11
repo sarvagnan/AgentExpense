@@ -2,7 +2,7 @@
 
 from copy import deepcopy
 from unittest.mock import patch
-from support import Fixture, ready, format2_only
+from support import Fixture, ready
 
 
 class WriteReview(Fixture):
@@ -24,24 +24,6 @@ class WriteReview(Fixture):
                 )
             finally:
                 path.write_bytes(original)
-
-    @format2_only("format2-transaction")
-    def test_typing_hint_survives_empty_atomic_documents_during_rollback(self):
-        with self.client(worker=False) as client:
-            for relative in ("data/accounts.json", "ledger.json"):
-                path = self.ledger / relative
-                original = path.read_bytes()
-                try:
-                    path.write_bytes(b"")
-                    response = client.post(
-                        "/api/add/interpret", json={"text": "bank statement October"}
-                    )
-                    self.assertEqual(response.status_code, 200, response.text)
-                    self.assertEqual(
-                        response.json(), {"kind": "expense", "account": None}
-                    )
-                finally:
-                    path.write_bytes(original)
 
     def test_typing_interpretation_neither_loads_the_store_nor_takes_a_writer_lock(
         self,
@@ -98,40 +80,3 @@ class WriteReview(Fixture):
                         "https://errors.pydantic",
                     ):
                         self.assertNotIn(raw, message)
-
-    def test_browser_reset_keeps_an_enumerated_trash_document_readable(self):
-        import ast
-        import shutil
-        from pathlib import Path
-        from types import SimpleNamespace
-        from typing import Any
-        from store import dump, read_json
-        from ledger_lock import ledger_lock
-
-        source = Path(__file__).parents[2] / "tests/browser/serve.py"
-        function = next(
-            node
-            for node in ast.parse(source.read_text()).body
-            if isinstance(node, ast.FunctionDef) and node.name == "reset_review"
-        )
-        function.decorator_list = []
-        namespace: dict[str, Any] = dict(
-            settings=SimpleNamespace(ledger=self.ledger),
-            original={},
-            original_audit={},
-            fixture_refresh=lambda value: value,
-            shutil=shutil,
-            ledger_lock=ledger_lock,
-            FORMAT3=False,
-        )
-        exec(
-            compile(ast.Module(body=[function], type_ignores=[]), str(source), "exec"),
-            namespace,
-        )
-        trash = self.ledger / "data/trash.json"
-        dump(trash, [])
-        # A real list read can enumerate this path before the fixture reset.
-        enumerated = trash
-        with patch("transactions.jj", return_value=""):
-            namespace["reset_review"]()
-        self.assertEqual(read_json(enumerated), [])

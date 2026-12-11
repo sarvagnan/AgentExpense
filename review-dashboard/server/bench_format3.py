@@ -271,16 +271,15 @@ def main(argv=None):
         )
         with ExitStack() as stack:
             started = time.perf_counter()
-            client = stack.enter_context(
-                TestClient(create_app(settings, start_worker=True))
-            )
+            app = create_app(settings, start_worker=True)
+            client = stack.enter_context(TestClient(app))
             rows.append(
                 (
                     "Server startup (recovery, validation)",
                     f"{time.perf_counter() - started:.2f} s",
                 )
             )
-            refresh = client.app.state.data_refresh
+            refresh = app.state.data_refresh
             published_writer = LedgerWriter(
                 target, post_commit=(after_commit(settings),)
             )
@@ -297,7 +296,7 @@ def main(argv=None):
             def save(name):
                 started = time.perf_counter()
                 if args.plan == "add":
-                    result = client.app.state.worker.call(
+                    result = app.state.worker.call(
                         lambda: add_expense(published_writer, name), "bench-add"
                     )
                     return time.perf_counter() - started, result["commit_id"]
@@ -356,7 +355,7 @@ def main(argv=None):
                 rows.append(
                     (
                         "Background hledger check runs",
-                        str(client.app.state.ledger_check.runs),
+                        str(app.state.ledger_check.runs),
                     )
                 )
         save_timing.LOG.removeHandler(handler)

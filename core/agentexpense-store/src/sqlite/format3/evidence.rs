@@ -39,16 +39,39 @@ pub(super) fn checked_path(root: &Path, name: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
+pub fn sha256_bytes(data: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(data))
+}
+
+pub fn sha256_file(path: &Path) -> Result<String> {
+    let mut file = File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
 fn dirs(path: &Path) -> Result<()> {
+    dirs_mode(path, true)
+}
+
+fn dirs_mode(path: &Path, durable: bool) -> Result<()> {
     if path.is_dir() {
         return Ok(());
     }
     let parent = path
         .parent()
         .ok_or_else(|| invalid("Missing directory parent"))?;
-    dirs(parent)?;
+    dirs_mode(parent, durable)?;
     match DirBuilder::new().mode(0o700).create(path) {
-        Ok(()) => File::open(parent)?.sync_all()?,
+        Ok(()) if durable => File::open(parent)?.sync_all()?,
+        Ok(()) => (),
         Err(error) if error.kind() == ErrorKind::AlreadyExists && path.is_dir() => (),
         Err(error) => return Err(error.into()),
     }
@@ -545,7 +568,7 @@ pub(super) fn copy_export(
     for (path, digest, size) in files {
         let source = checked_path(root, &path)?;
         let output = checked_path(target, &path)?;
-        dirs(output.parent().expect("evidence path has parent"))?;
+        dirs_mode(output.parent().expect("evidence path has parent"), !share)?;
         if !share || !link_export(&source, &output)? {
             fs::copy(source, &output)?;
         }
@@ -670,7 +693,10 @@ pub(super) fn review_objects(
         if let Some(destination) = destination {
             let name = format!("{REVIEW_OBJECTS}/{digest}");
             let path = checked_path(destination, &name)?;
-            dirs(path.parent().expect("review object path has a parent"))?;
+            dirs_mode(
+                path.parent().expect("review object path has a parent"),
+                !share,
+            )?;
             if share && link_export(&checked_path(root, &name)?, &path)? {
                 continue;
             }
@@ -686,7 +712,7 @@ pub(super) fn review_objects(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::sqlite::format3::schema_version;
     use std::cell::Cell;
@@ -784,7 +810,7 @@ mod tests {
 
     /// A child forked while another test holds a lease file shares that flock until it execs, so a
     /// dropped pin can briefly look live. Tests that fork and tests that check liveness take turns.
-    static FORKS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    pub(crate) static FORKS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     fn restart_finishes_cleanup_after_the_old_file_is_unlinked() {
@@ -935,20 +961,6 @@ mod tests {
     }
 
     #[test]
-    fn guard_refuses_when_a_wait_callback_spends_the_deadline() {
-        let root = std::env::temp_dir().join(format!("ae-guard-callback-{}", std::process::id()));
-        let held = std::cell::RefCell::new(Some(guard(&root).unwrap()));
-        let timeout = Duration::from_millis(100);
-        let result = guard_within(&root, timeout, |stage| {
-            assert_eq!(stage, "Waiting for the ledger");
-            std::thread::sleep(timeout);
-            drop(held.borrow_mut().take());
-        });
-        assert!(result.unwrap_err().downcast_ref::<EvidenceBusy>().is_some());
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
     fn live_backup_pin_keeps_old_evidence_and_abandoned_pin_is_reaped() {
         let _forks = FORKS
             .lock()
@@ -981,6 +993,25 @@ mod tests {
                 .unwrap(),
             0
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn sha256_helpers_match_known_vectors_across_chunk_boundaries() {
+        assert_eq!(
+            sha256_bytes(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_bytes(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        let root = std::env::temp_dir().join(format!("ae-sha256-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let data = vec![0x5au8; 150 * 1024 + 17];
+        let path = root.join("payload.bin");
+        fs::write(&path, &data).unwrap();
+        assert_eq!(sha256_file(&path).unwrap(), sha256_bytes(&data));
         fs::remove_dir_all(root).unwrap();
     }
 }

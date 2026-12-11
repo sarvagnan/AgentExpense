@@ -36,7 +36,6 @@ describes every field and docs/EXTENSIONS.md the extensions.
 from __future__ import annotations
 
 import argparse
-from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal, localcontext
@@ -139,11 +138,22 @@ def _calendar_day(text: str) -> str:
 
 def _moment(text: str) -> str:
     # RFC 3339 and Python 3.14 accept 24:00 as the end of a day; Python 3.11-3.13 do not.
-    datetime.fromisoformat(re.sub(r"T24:00:00(\.0+)?(?=[+-]|Z)", r"T00:00:00\1", text))
+    normalized = (
+        re.sub(r"T24:00:00(\.0+)?(?=[+-]|Z)", r"T00:00:00\1", text)
+        if "T24:00:00" in text
+        else text
+    )
+    datetime.fromisoformat(normalized)
     return text
 
 
 def _unique(values: list) -> list:
+    if len(values) < 2:
+        return values
+    if all(type(value) is str for value in values):
+        if len(set(values)) != len(values):
+            raise ValueError("items must be unique")
+        return values
     if len({json.dumps(value, sort_keys=True) for value in values}) != len(values):
         raise ValueError("items must be unique")
     return values
@@ -291,6 +301,9 @@ class Posting(Strict):
         return self
 
 
+_ZERO = Decimal(0)
+
+
 def balance(postings: list) -> dict[str, Decimal]:
     """Each commodity's exact sum, with a costed posting counted in its cost commodity.
 
@@ -300,26 +313,40 @@ def balance(postings: list) -> dict[str, Decimal]:
     signed like the posting. Accepts models or store dictionaries. Only the
     commodities that don't sum to zero are returned.
     """
-    totals: dict[str, Decimal] = defaultdict(Decimal)
+    totals: dict[str, Decimal] = {}
     with localcontext() as context:
         context.prec = 200  # exact for any amount the store can hold
         for posting in postings:
-            raw = (
-                posting
-                if isinstance(posting, dict)
-                else posting.model_dump(by_alias=True)
-            )
-            amount = Decimal(raw["amount"])
-            cost = raw.get("cost")
-            if cost is None:
-                totals[raw["commodity"]] += amount
-                continue
-            price = Decimal(cost["amount"])
-            totals[cost["commodity"]] += (
-                (-price if amount < 0 else price)
-                if cost["per"] == "total"
-                else price * amount
-            )
+            if isinstance(posting, dict):
+                amount = Decimal(posting["amount"])
+                cost = posting.get("cost")
+                if cost is None:
+                    commodity = posting["commodity"]
+                    totals[commodity] = totals.get(commodity, _ZERO) + amount
+                    continue
+                price = Decimal(cost["amount"])
+                commodity = cost["commodity"]
+                delta = (
+                    (-price if amount < 0 else price)
+                    if cost["per"] == "total"
+                    else price * amount
+                )
+                totals[commodity] = totals.get(commodity, _ZERO) + delta
+            else:
+                amount = Decimal(posting.amount)
+                cost = posting.cost
+                if cost is None:
+                    commodity = posting.commodity
+                    totals[commodity] = totals.get(commodity, _ZERO) + amount
+                    continue
+                price = Decimal(cost.amount)
+                commodity = cost.commodity
+                delta = (
+                    (-price if amount < 0 else price)
+                    if cost.per == "total"
+                    else price * amount
+                )
+                totals[commodity] = totals.get(commodity, _ZERO) + delta
     return {commodity: total for commodity, total in totals.items() if total != 0}
 
 
@@ -329,18 +356,20 @@ def unbalanced(postings: list) -> str | None:
     residue = balance(postings)
     if not residue:
         return None
-    raw = [
-        posting if isinstance(posting, dict) else posting.model_dump(by_alias=True)
-        for posting in postings
-    ]
+    commodities: set[str] = set()
+    for posting in postings:
+        if isinstance(posting, dict):
+            commodities.add(posting["commodity"])
+            cost = posting.get("cost")
+            if cost:
+                commodities.add(cost["commodity"])
+        else:
+            commodities.add(posting.commodity)
+            cost = posting.cost
+            if cost is not None:
+                commodities.add(cost.commodity)
     text = "the postings do not balance exactly in " + ", ".join(sorted(residue))
-    if (
-        len(
-            {p["commodity"] for p in raw}
-            | {p["cost"]["commodity"] for p in raw if p.get("cost")}
-        )
-        > 1
-    ):
+    if len(commodities) > 1:
         text += (
             "; amounts in different commodities need a cost (no implicit conversion)"
         )
@@ -521,13 +550,15 @@ class Entry(Strict):
             and (row.serial is None or row.page is None)
         ):
             raise ValueError("a card statement row needs its serial and page")
-        targets = [link.id for link in self.possible_duplicate_of]
-        if targets != sorted(set(targets)) or any(
-            target <= self.id for target in targets
-        ):
-            raise ValueError(
-                "possible-duplicate-of needs unique, sorted IDs greater than the entry ID"
-            )
+        dups = self.possible_duplicate_of
+        if dups:
+            targets = [link.id for link in dups]
+            if targets != sorted(set(targets)) or any(
+                target <= self.id for target in targets
+            ):
+                raise ValueError(
+                    "possible-duplicate-of needs unique, sorted IDs greater than the entry ID"
+                )
         return self
 
 
@@ -922,6 +953,12 @@ class ExpenseYear(RootModel[list[Entry]]):
     model_config = ConfigDict(strict=True)
 
 
+_SCHEDULE_NOTE_RE = re.compile(
+    r"\bnext (?:forecast )?(?:payment|renewal|contribution|due)\b|\bforecast starts\b",
+    re.I,
+)
+
+
 class Forecast(RootModel[list[Rule]]):
     """data/forecast.json: the recurring rules in order."""
 
@@ -931,11 +968,7 @@ class Forecast(RootModel[list[Rule]]):
     def _notes_exclude_schedule(self):
         for rule in self.root:
             for note in rule.notes:
-                if re.search(
-                    r"\bnext (?:forecast )?(?:payment|renewal|contribution|due)\b|\bforecast starts\b",
-                    note,
-                    re.I,
-                ):
+                if _SCHEDULE_NOTE_RE.search(note):
                     raise ValueError(
                         f"Rule {rule.id} ({rule.description}): use the next date and schedule "
                         f"for the next occurrence. Reword or remove note {json.dumps(note, ensure_ascii=False)}."

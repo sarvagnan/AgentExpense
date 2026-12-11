@@ -24,8 +24,29 @@ import {
   type FormEvent,
   type ReactNode,
 } from "react";
+import "./styles/live.css";
 import "./styles/first-run.css";
-import { dashboard, dataStatus, dataVersion, reloadData, subscribeData } from "./data";
+import { dashboard, dataVersion, reloadData, subscribeData } from "./data";
+import {
+  clearFirstRunDone,
+  firstRunDone,
+  flagged,
+  needsFirstRun,
+  plainReason,
+  readStep,
+  setFirstRunDone,
+  setFlag,
+  type FirstRunDone,
+  type Step,
+} from "./first-run-state";
+export {
+  clearFirstRunDone,
+  firstRunDone,
+  needsFirstRun,
+  plainReason,
+  type FirstRunDone,
+  type Step,
+};
 import { Icon, dayLabel, money, useAppearance } from "./ui";
 import { CurrencyOptions } from "./settings-dialog";
 import { request } from "./live/api";
@@ -38,14 +59,6 @@ import { minorUnits } from "./formatting";
 /** The first-run screens of a ledger with no accounts: About you → How to start →
  * opening balances or past statements → Add. Every save is one locked, verified
  * commit on the server; nothing here writes the ledger directly. */
-export type Step = "about" | "start" | "today" | "import";
-export type FirstRunDone = {
-  path: "today" | "import";
-  entries?: number;
-  review?: number;
-  unsaved?: number;
-  unread?: number;
-};
 type Kind = "bank" | "card" | "cash" | "wallet" | "loan" | "investment" | "person";
 type AboutValues = { name: string; currency: string };
 export type AccountRow = {
@@ -61,50 +74,12 @@ export type AccountRow = {
 export const POLL_MS = 1500;
 const POLLED = new Set(["reading", "agent_waiting", "applying"]);
 const SETTLED = new Set(["applied", "failed", "couldnt_read", "wrong_file", "already_filed"]);
-const FLAG = "ledger-first-run";
-
-let done: FirstRunDone | null = null;
-/** What Add shows once, after the first run lands there. */
-export const firstRunDone = () => done;
-export const clearFirstRunDone = () => {
-  done = null;
-};
-
-function flagged() {
-  try {
-    return localStorage.getItem(FLAG) === dashboard.meta.ledger.id;
-  } catch {
-    return false;
-  }
-}
-function setFlag(on: boolean) {
-  try {
-    if (on) localStorage.setItem(FLAG, dashboard.meta.ledger.id);
-    else localStorage.removeItem(FLAG);
-  } catch {
-    /* the server state still decides */
-  }
-}
-
-/** A ledger with no entries opens the first run while it has no accounts, or while
- * this browser is bringing in statements (which creates accounts before any entry). */
-export function needsFirstRun(active = false) {
-  if (dataStatus?.data_stale && !active) return false;
-  const accounts = Object.values(dashboard.meta.accounts).some((meta) => meta.kind);
-  // An address naming a setup step (Accounts’ “Set up opening balances”) opens it while the ledger is fresh.
-  return dashboard.transactions.length === 0 && (!accounts || flagged() || readStep() !== null);
-}
 
 const post = (body: unknown): RequestInit => ({
   method: "POST",
   headers: { "Content-Type": "application/json" },
   body: JSON.stringify(body),
 });
-const steps: Step[] = ["about", "start", "today", "import"];
-const readStep = (): Step | null => {
-  const value = new URLSearchParams(window.location.search).get("setup");
-  return steps.includes(value as Step) ? (value as Step) : null;
-};
 let counter = 0,
   versions = 0;
 const nextKey = () => `row-${++counter}-${crypto.randomUUID()}`;
@@ -185,7 +160,7 @@ export default function FirstRun({ onDone }: { onDone: (result: FirstRunDone) =>
     (result: FirstRunDone) => {
       clearRetainedPrefix("setup-");
       setFlag(false);
-      done = result;
+      setFirstRunDone(result);
       onDone(result);
     },
     [onDone],
@@ -850,11 +825,6 @@ const chosen = (row: FileRow) =>
   row.session?.suggested_account ??
   "";
 // A read file stays read while a mismatching account is only chosen on this page (nothing is sent).
-/** The first sentence of a reader's message, and the technical rest. */
-export const plainReason = (text: string): [string, string] => {
-  const end = text.search(/[.!?] /);
-  return end > 0 ? [text.slice(0, end + 1), text.slice(end + 2).trim()] : [text, ""];
-};
 const read = (row: FileRow) =>
   !!row.session &&
   ["found", "review"].includes(row.session.state) &&

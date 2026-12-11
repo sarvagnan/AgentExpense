@@ -7,17 +7,47 @@ import { fromMinor, groupSign, groupView, toMinor, type GroupRow } from "./accou
 import { displayAccountLabel } from "./account-labels";
 import { defaultAccount } from "../scripts/account-metadata.mjs";
 import {
+  memo,
   useCallback,
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
   type KeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import { dashboard as data, type DashboardData } from "./data";
+import { dashboard as data, subscribeData, type DashboardData } from "./data";
+const getDashboard = () => data;
+const useDashboard = () => useSyncExternalStore(subscribeData, getDashboard, getDashboard);
+
+const dayTimeCache = new Map<string, number>();
+function dayTime(day: string): number {
+  let ms = dayTimeCache.get(day);
+  if (ms === undefined) {
+    if (day.length >= 10 && day.charCodeAt(4) === 45 && day.charCodeAt(7) === 45) {
+      ms = Date.UTC(
+        Number(day.slice(0, 4)),
+        Number(day.slice(5, 7)) - 1,
+        Number(day.slice(8, 10)),
+        12,
+      );
+    } else {
+      ms = new Date(`${day}T12:00:00Z`).getTime();
+    }
+    if (dayTimeCache.size > 4096) dayTimeCache.clear();
+    dayTimeCache.set(day, ms);
+  }
+  return ms;
+}
+const descriptionCollator = new Intl.Collator();
+const isValidPeriod = (value: string) => value in PERIODS;
+const isShownTransfers = (value: string) => value === "shown";
+const isValidActivitySort = (value: string) =>
+  /^(date|description|in|out|balance)-(asc|desc)$/.test(value);
 import {
   accountActivity,
   balanceAccounts,
@@ -80,7 +110,7 @@ const percent = (value: number, base: number) =>
 type ValuePoint = { day: string; value: number; cost: number; navNote?: string };
 
 /** Market value against cost, with a crosshair and tooltip for the nearest NAV date. */
-function ValueChart({
+const ValueChart = memo(function ValueChart({
   points,
   label,
   caption,
@@ -113,13 +143,51 @@ function ValueChart({
   };
   const [tooltipLeft, setTooltipLeft] = useState(0);
   useEscape(hover !== null, () => setHover(null));
+  const geometry = useMemo(() => {
+    const first = points[0].day;
+    const last = points.at(-1)!.day;
+    const firstTime = dayTime(first);
+    const span = Math.max(1, dayTime(last) - firstTime);
+    let low = Infinity;
+    let high = -Infinity;
+    for (const point of points) {
+      if (point.value < low) low = point.value;
+      if (point.value > high) high = point.value;
+      if (showCost) {
+        if (point.cost < low) low = point.cost;
+        if (point.cost > high) high = point.cost;
+      }
+    }
+    const ySpan = Math.max(1, high - low);
+    const x = (day: string) => 8 + ((dayTime(day) - firstTime) / span) * 984;
+    const y = (value: number) => 150 - ((value - low) / ySpan) * 136;
+    const pointXs = points.map((point) => x(point.day));
+    const valuePolyline = points
+      .map((item, index) => `${pointXs[index]},${y(item.value)}`)
+      .join(" ");
+    let costPolyline = "";
+    if (showCost) {
+      const costCoords: string[] = [];
+      for (let index = 0; index < points.length; index++) {
+        const item = points[index];
+        const px = pointXs[index];
+        if (index && item.cost !== points[index - 1].cost) {
+          costCoords.push(`${px},${y(points[index - 1].cost)}`);
+        }
+        costCoords.push(`${px},${y(item.cost)}`);
+      }
+      costPolyline = costCoords.join(" ");
+    }
+    return { first, last, low, high, x, y, pointXs, valuePolyline, costPolyline };
+  }, [points, showCost]);
+  const { first, last, low, high, x, y, pointXs, valuePolyline, costPolyline } = geometry;
   // Measure both boxes: text, zoom and a resized panel can all change the available width.
   useLayoutEffect(() => {
-    if (hover === null || !plot.current || !tooltip.current) return;
+    if (hover === null || !plot.current || !tooltip.current || revealRequest < 0) return;
     const place = () => {
       const width = plot.current!.getBoundingClientRect().width;
       const tipWidth = tooltip.current!.getBoundingClientRect().width;
-      const crosshair = (x(points[hover].day) / 1000) * width;
+      const crosshair = (pointXs[hover] / 1000) * width;
       const preferred = crosshair > width / 2 ? crosshair - tipWidth - 12 : crosshair + 12;
       setTooltipLeft(Math.max(0, Math.min(preferred, width - tipWidth)));
     };
@@ -160,30 +228,19 @@ function ValueChart({
       observer.disconnect();
       cancelAnimationFrame(revealFrame);
     };
-  }, [hover, points, revealRequest]);
-  const first = points[0].day;
-  const last = points.at(-1)!.day;
-  const values = points.flatMap((point) => (showCost ? [point.value, point.cost] : [point.value]));
-  const low = Math.min(...values);
-  const high = Math.max(...values);
-  const time = (day: string) => new Date(`${day}T12:00:00Z`).getTime();
-  const x = (day: string) =>
-    8 + ((time(day) - time(first)) / Math.max(1, time(last) - time(first))) * 984;
-  const y = (value: number) => 150 - ((value - low) / Math.max(1, high - low)) * 136;
-  // Cost changes only on a purchase or sale, so it steps; market value moves with each NAV.
-  const costSteps = points.flatMap((point, index) =>
-    index && point.cost !== points[index - 1].cost
-      ? [{ ...point, cost: points[index - 1].cost }, point]
-      : [point],
-  );
+  }, [hover, pointXs, revealRequest]);
   const move = (event: ReactPointerEvent<SVGRectElement>) => {
     const box = event.currentTarget.getBoundingClientRect();
     const target = ((event.clientX - box.left) / box.width) * 1000;
     let nearest = 0;
-    points.forEach((point, index) => {
-      if (Math.abs(x(point.day) - target) < Math.abs(x(points[nearest].day) - target))
+    let bestDist = Math.abs(pointXs[0] - target);
+    for (let index = 1; index < pointXs.length; index++) {
+      const dist = Math.abs(pointXs[index] - target);
+      if (dist < bestDist) {
+        bestDist = dist;
         nearest = index;
-    });
+      }
+    }
     if (matchMedia("(max-width: 760px)").matches) pointerScroll.current = window.scrollY;
     selectedPoint.current = nearest;
     setHover(nearest);
@@ -287,7 +344,7 @@ function ValueChart({
             />
             {showCost && (
               <polyline
-                points={costSteps.map((item) => `${x(item.day)},${y(item.cost)}`).join(" ")}
+                points={costPolyline}
                 fill="none"
                 style={{ stroke: "var(--series-compare)" }}
                 strokeWidth="2"
@@ -296,7 +353,7 @@ function ValueChart({
               />
             )}
             <polyline
-              points={points.map((item) => `${x(item.day)},${y(item.value)}`).join(" ")}
+              points={valuePolyline}
               fill="none"
               style={{ stroke: "var(--series-focus)" }}
               strokeWidth="2"
@@ -407,7 +464,7 @@ function ValueChart({
       </div>
     </>
   );
-}
+});
 
 type GroupColumns = {
   balance: string;
@@ -464,7 +521,7 @@ function groupLast(group: string, row: GroupRow) {
 const signedMoney = (value: number, currency: string) =>
   `${value > 0 ? "+" : ""}${money(value, currency)}`;
 /** A running total that changes only on entry dates, drawn as steps. */
-function StepChart({
+const StepChart = memo(function StepChart({
   points,
   currency,
   label,
@@ -479,19 +536,29 @@ function StepChart({
   start: string;
   end: string;
 }) {
-  const low = Math.min(...points.map((point) => point.total));
-  const high = Math.max(...points.map((point) => point.total));
-  const flat = high === low;
-  const time = (day: string) => new Date(`${day}T12:00:00Z`).getTime();
-  const steps = points.flatMap((point, index) =>
-    index ? [{ date: point.date, total: points[index - 1].total }, point] : [point],
-  );
-  const coords = steps
-    .map(
-      (point) =>
-        `${8 + ((time(point.date) - time(start)) / Math.max(1, time(end) - time(start))) * 984},${flat ? 82 : 150 - ((point.total - low) / (high - low)) * 136}`,
-    )
-    .join(" ");
+  const { low, high, flat, coords } = useMemo(() => {
+    let min = Infinity;
+    let max = -Infinity;
+    for (const point of points) {
+      if (point.total < min) min = point.total;
+      if (point.total > max) max = point.total;
+    }
+    const isFlat = max === min;
+    const startTime = dayTime(start);
+    const span = Math.max(1, dayTime(end) - startTime);
+    const ySpan = max - min;
+    const out: string[] = [];
+    for (let index = 0; index < points.length; index++) {
+      const point = points[index];
+      const px = 8 + ((dayTime(point.date) - startTime) / span) * 984;
+      if (index) {
+        const prevTotal = points[index - 1].total;
+        out.push(`${px},${isFlat ? 82 : 150 - ((prevTotal - min) / ySpan) * 136}`);
+      }
+      out.push(`${px},${isFlat ? 82 : 150 - ((point.total - min) / ySpan) * 136}`);
+    }
+    return { low: min, high: max, flat: isFlat, coords: out.join(" ") };
+  }, [points, start, end]);
   return (
     <>
       <div className={`account-chart-plot${flat ? " account-chart-flat" : ""}`}>
@@ -522,31 +589,37 @@ function StepChart({
       </div>
     </>
   );
-}
+});
 /** List amounts: the main currency needs no code; others show it after the amount (`120.00 USD`). */
 const listAmount = (value: number, currency: string) =>
   currency === data.meta.ledger.defaultCurrency || !isCurrency(currency)
     ? money(value, currency)
     : moneyCode(value, currency);
-const openingOnly = () =>
-  data.transactions.every((entry) =>
+const openingOnly = (snapshot: DashboardData) =>
+  snapshot.transactions.every((entry) =>
     entry.postings.some((posting) => posting.account === "Equity:Opening Balances"),
   );
 const visibleAccountGroup = (group: string, investmentsEnabled: boolean) =>
   group !== "People" &&
   group !== "Other accounts" &&
   (investmentsEnabled || group !== "Investments");
-export default function AccountSummary() {
-  const unitHoldings =
-    moduleSettings(data.meta.ledger).investments !== false &&
-    data.transactions.some((entry) =>
-      entry.postings.some(
-        (posting) =>
-          isFund(posting.currency) && data.meta.accounts[posting.account]?.kind === "investment",
-      ),
-    );
-  return openingOnly() && !unitHoldings ? <OpeningAccounts /> : <DetailedAccounts />;
-}
+const AccountSummary = memo(function AccountSummary() {
+  const snapshot = useDashboard();
+  const showOpening = useMemo(() => {
+    const unitHoldings =
+      moduleSettings(snapshot.meta.ledger).investments !== false &&
+      snapshot.transactions.some((entry) =>
+        entry.postings.some(
+          (posting) =>
+            isFund(posting.currency) &&
+            snapshot.meta.accounts[posting.account]?.kind === "investment",
+        ),
+      );
+    return !unitHoldings && openingOnly(snapshot);
+  }, [snapshot]);
+  return showOpening ? <OpeningAccounts /> : <DetailedAccounts />;
+});
+export default AccountSummary;
 /** Each currency's own total and its groups, never its accounts: the list beside it names each account once. */
 function CurrencySummary({
   accounts,
@@ -676,17 +749,25 @@ function CurrencyGroups({
   );
 }
 function OpeningAccounts() {
+  const snapshot = useDashboard();
   const [detailsAccount, setDetailsAccount] = useState<string | null>(null);
-  const date =
-    data.transactions.reduce((last, entry) => (entry.date > last ? entry.date : last), "") ||
-    data.meta.ledger.startDate;
-  const investmentsEnabled = moduleSettings(data.meta.ledger).investments !== false;
-  const accounts = balanceAccounts(data.transactions, date || "9999-12-31").filter((account) =>
-    visibleAccountGroup(account.group, investmentsEnabled),
-  );
-  const points = accounts.filter((account) => account.group === "Points");
-  const monetary = accounts.filter((account) => account.group !== "Points");
-  const mixed = currencyOrder(monetary.map((account) => account.currency)).length > 1;
+  const { date, points, monetary, mixed } = useMemo(() => {
+    let last = "";
+    for (const entry of snapshot.transactions) if (entry.date > last) last = entry.date;
+    const openingDate = last || snapshot.meta.ledger.startDate;
+    const investmentsEnabled = moduleSettings(snapshot.meta.ledger).investments !== false;
+    const accounts = balanceAccounts(snapshot.transactions, openingDate || "9999-12-31").filter(
+      (account) => visibleAccountGroup(account.group, investmentsEnabled),
+    );
+    const pointsAccounts = accounts.filter((account) => account.group === "Points");
+    const monetaryAccounts = accounts.filter((account) => account.group !== "Points");
+    return {
+      date: openingDate,
+      points: pointsAccounts,
+      monetary: monetaryAccounts,
+      mixed: currencyOrder(monetaryAccounts.map((account) => account.currency)).length > 1,
+    };
+  }, [snapshot]);
   const invitation = (
     <section className="empty viewing-empty opening-invitation">
       <Icon name="accounts" />
@@ -762,67 +843,329 @@ function OpeningAccounts() {
   );
 }
 
-function DetailedAccounts() {
-  const [detailsAccount, setDetailsAccount] = useState<string | null>(null);
-  const investmentsEnabled = moduleSettings(data.meta.ledger).investments !== false;
-  const selectableAccounts = Object.fromEntries(
-    Object.entries(data.meta.accounts).filter(
-      ([, meta]) => meta.kind !== "person" && (investmentsEnabled || meta.kind !== "investment"),
-    ),
-  );
-  const priced = investmentsEnabled && data.prices.length > 0;
-  const visibleGroups = groups.filter((group) => visibleAccountGroup(group, investmentsEnabled));
-  const recorded = data.transactions.reduce(
-    (last, entry) => (entry.date > last ? entry.date : last),
-    "",
-  );
-  // A NAV published after the last recorded entry still moves fund values, so the date can reach it.
-  const latest = data.prices.reduce(
-    (last, series) => (series.dates.at(-1)! > last ? series.dates.at(-1)! : last),
-    recorded,
-  );
-  const earliest = data.transactions.reduce(
-    (first, entry) => (entry.date < first ? entry.date : first),
-    latest,
-  );
-  const [asOf, setAsOf] = useQueryState(
-    "asOf",
-    latest,
-    (value) => /^\d{4}-\d{2}-\d{2}$/.test(value) && value >= earliest && value <= latest,
-  );
-  // The address names the account, adding its currency when it differs from the default.
-  const [accountParam, setAccountParam] = useQueryState(
-    "account",
-    defaultAccount(selectableAccounts),
-  );
+type BalanceAccount = ReturnType<typeof balanceAccounts>[number];
+type Holding = {
+  account: BalanceAccount;
+  activity: ReturnType<typeof accountActivity<Transaction>>;
+  prices: DashboardData["prices"][number] | undefined;
+  price: ReturnType<typeof priceOn>;
+  currency: string;
+  costCurrency: string;
+  costs: Record<string, number>;
+  value: number;
+  cost: number;
+};
+
+function buildValueSeries(
+  items: Holding[],
+  start: string,
+  earliest: string,
+  asOf: string,
+): ValuePoint[] {
+  return valueSeries(
+    items.map((item) => ({
+      ...item,
+      activity: item.activity.map((row) => ({ ...row, cost: row.costs[item.currency] || 0 })),
+    })),
+    start < earliest ? earliest : start,
+    asOf,
+  ).map((point) => {
+    const carriedDates = [
+      ...new Set(
+        items
+          .filter((item) => item.activity.some((row) => row.date <= point.day && row.balance !== 0))
+          .map((item) => priceOn(item.prices, point.day)?.date)
+          .filter((date): date is string => !!date && date !== point.day),
+      ),
+    ];
+    return {
+      day: point.day,
+      value: point.value,
+      cost: point.cost,
+      navNote: carriedDates.length
+        ? `NAV of ${carriedDates.map(dayLabel).join(" and ")} (carried forward)`
+        : undefined,
+    };
+  });
+}
+
+function combinedCurrencyMaps(...maps: Record<string, number>[]) {
+  const sum: Record<string, number> = {};
+  for (const map of maps) {
+    for (const [code, value] of Object.entries(map)) sum[code] = (sum[code] || 0) + value;
+  }
+  return sum;
+}
+
+const isContextMenuKey = (event: KeyboardEvent<HTMLElement>) =>
+  event.key === "ContextMenu" || (event.shiftKey && event.key === "F10");
+
+/** Left-hand account search and list; owns "find" query state so typing never re-renders the activity table. */
+const AccountListNav = memo(function AccountListNav({
+  accounts,
+  visibleGroups,
+  holdingsByKey,
+  priced,
+  portfolio,
+  openGroup,
+  selectedKey,
+  chooseAccount,
+  openGroupView,
+  buildAccountMenu,
+  openContextMenu,
+}: {
+  accounts: BalanceAccount[];
+  visibleGroups: string[];
+  holdingsByKey: Map<string, Holding>;
+  priced: boolean;
+  portfolio: boolean;
+  openGroup: string;
+  selectedKey: string | undefined;
+  chooseAccount: (
+    account: { account: string; currency: string },
+    mode?: "push" | "replace",
+  ) => void;
+  openGroupView: (group: string, mode?: "push" | "replace") => void;
+  buildAccountMenu: (account: BalanceAccount, onShowActivity: () => void) => MenuItem[];
+  openContextMenu: ReturnType<typeof useContextMenu>["open"];
+}) {
   const [query, setQuery] = useQueryState("find", "");
+  const needle = query.trim().toLowerCase();
+  const { listed, listItems, groupedMembers } = useMemo(() => {
+    const membersByGroup = new Map<string, BalanceAccount[]>();
+    const allListed: BalanceAccount[] = [];
+    const items: { key: string; group: string; account?: BalanceAccount }[] = [];
+    for (const group of visibleGroups) {
+      const members = accounts.filter(
+        (account) => account.group === group && account.account.toLowerCase().includes(needle),
+      );
+      if (members.length) {
+        membersByGroup.set(group, members);
+        allListed.push(...members);
+        items.push({ key: `group:${group}`, group });
+        for (const account of members) items.push({ key: account.key, group, account });
+      }
+    }
+    return { listed: allListed, listItems: items, groupedMembers: membersByGroup };
+  }, [visibleGroups, accounts, needle]);
+  const accountId = useCallback((account: { key: string }) => account.key, []);
+  const moveInList = useCallback(
+    (
+      item: { key: string; group: string; account?: BalanceAccount },
+      mode: "push" | "replace" = "push",
+    ) => (item.account ? chooseAccount(item.account, mode) : openGroupView(item.group, mode)),
+    [chooseAccount, openGroupView],
+  );
+  const itemText = useCallback(
+    (item: { key: string; group: string; account?: BalanceAccount }) =>
+      item.account ? short(item.account.account) : item.group,
+    [],
+  );
+  const activeItem = portfolio
+    ? `group:${PORTFOLIO}`
+    : openGroup
+      ? `group:${openGroup}`
+      : selectedKey || null;
+  const accountNav = useRowNavigation(listItems, accountId, activeItem, moveInList, 0, itemText);
+  return (
+    <nav className="panel account-list" id="account-context" aria-label="Accounts">
+      <div className="account-list-search">
+        <SearchField
+          id="account-search"
+          value={query}
+          onChange={setQuery}
+          label="Find an account"
+          placeholder="Find"
+          scope="Accounts"
+        />
+      </div>
+      <div onKeyDown={accountNav.onKeyDown}>
+        {visibleGroups.map((group) => {
+          const members = groupedMembers.get(group);
+          if (!members || !members.length) return null;
+          // Totals per currency, never converted; cards and loans read as the amount owed.
+          const minor: Record<string, number> = {};
+          const fundTotals: Record<string, number> = {};
+          for (const account of group === "Points" ? [] : members) {
+            const fund = holdingsByKey.get(account.key);
+            if (fund) {
+              if (priced) fundTotals[fund.currency] = (fundTotals[fund.currency] || 0) + fund.value;
+              else
+                for (const [code, value] of Object.entries(fund.costs))
+                  fundTotals[code] = (fundTotals[code] || 0) + Number(value);
+            } else
+              minor[account.currency] =
+                (minor[account.currency] || 0) +
+                groupSign(group, account.account) * toMinor(account.balance, account.currency);
+          }
+          const totals = { ...fundTotals };
+          for (const [code, value] of Object.entries(minor))
+            totals[code] = (totals[code] || 0) + fromMinor(value, code);
+          const open = group === PORTFOLIO ? portfolio : openGroup === group;
+          const heading = { key: `group:${group}`, group };
+          return (
+            <section key={group} aria-label={group}>
+              <h3>
+                <button
+                  type="button"
+                  className="account-group-open"
+                  {...accountNav.rowProps(heading)}
+                  aria-current={open ? "true" : undefined}
+                  title={
+                    group === PORTFOLIO
+                      ? "Show every investment together"
+                      : `Show ${group}: all accounts`
+                  }
+                  onClick={() => openGroupView(group)}
+                >
+                  <span className="account-group-name">
+                    <strong>{group}</strong>
+                    <Icon name="chevron-right" />
+                  </span>
+                  {group !== "Points" && (
+                    <span className="account-group-total">
+                      {currencyOrder(Object.keys(totals))
+                        .map((code) => listAmount(totals[code], code))
+                        .join(" · ")}
+                    </span>
+                  )}
+                </button>
+              </h3>
+              {members.map((account) => {
+                const fund = holdingsByKey.get(account.key);
+                const amount = fund
+                  ? priced
+                    ? listAmount(fund.value, fund.currency)
+                    : moneyTotal(fund.costs)
+                  : listAmount(
+                      groupSign(group, account.account) * account.balance,
+                      account.currency,
+                    );
+                const name = short(account.account);
+                const openMenuItems = () =>
+                  buildAccountMenu(account, () => {
+                    chooseAccount(account);
+                    accountNav.focusRow(account.key);
+                  });
+                return (
+                  <button
+                    key={account.key}
+                    type="button"
+                    className="account-row"
+                    {...accountNav.rowProps({ key: account.key, group, account })}
+                    aria-current={account.key === selectedKey ? "true" : undefined}
+                    onClick={() => chooseAccount(account)}
+                    data-copy={`${name}\t${amount}`}
+                    onContextMenu={(event) =>
+                      openContextMenu(event, openMenuItems(), event.currentTarget)
+                    }
+                    onKeyDownCapture={(event) => {
+                      if (isContextMenuKey(event))
+                        openContextMenu(event, openMenuItems(), event.currentTarget);
+                    }}
+                  >
+                    <span className="account-row-name" title={name}>
+                      {name}
+                    </span>
+                    <span className="num">{amount}</span>
+                  </button>
+                );
+              })}
+            </section>
+          );
+        })}
+        {!listed.length && (
+          <div className="empty">
+            <strong>No accounts match</strong>
+            <span>Check the spelling, or clear the search.</span>
+            <button
+              type="button"
+              className="button"
+              onClick={() => {
+                setQuery("");
+                requestAnimationFrame(() =>
+                  document.getElementById("account-search")?.focus({ preventScroll: true }),
+                );
+              }}
+            >
+              Clear Search
+            </button>
+          </div>
+        )}
+      </div>
+    </nav>
+  );
+});
+
+function DetailedAccounts() {
+  const snapshot = useDashboard();
+  const [detailsAccount, setDetailsAccount] = useState<string | null>(null);
+  const { investmentsEnabled, priced, visibleGroups, latest, earliest, defaultAcct } =
+    useMemo(() => {
+      const invEnabled = moduleSettings(snapshot.meta.ledger).investments !== false;
+      const selectable = Object.fromEntries(
+        Object.entries(snapshot.meta.accounts).filter(
+          ([, meta]) => meta.kind !== "person" && (invEnabled || meta.kind !== "investment"),
+        ),
+      );
+      const hasPrices = invEnabled && snapshot.prices.length > 0;
+      const visGroups = groups.filter((group) => visibleAccountGroup(group, invEnabled));
+      let maxDate = "";
+      let minDate = "";
+      for (const entry of snapshot.transactions) {
+        if (entry.date > maxDate) maxDate = entry.date;
+        if (!minDate || entry.date < minDate) minDate = entry.date;
+      }
+      // A NAV published after the last recorded entry still moves fund values, so the date can reach it.
+      let latestDate = maxDate;
+      for (const series of snapshot.prices) {
+        const endDate = series.dates.at(-1);
+        if (endDate && endDate > latestDate) latestDate = endDate;
+      }
+      const earliestDate = minDate && minDate < latestDate ? minDate : latestDate;
+      return {
+        investmentsEnabled: invEnabled,
+        priced: hasPrices,
+        visibleGroups: visGroups,
+        latest: latestDate,
+        earliest: earliestDate,
+        defaultAcct: defaultAccount(selectable),
+      };
+    }, [snapshot]);
+  const isValidAsOf = useCallback(
+    (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value) && value >= earliest && value <= latest,
+    [earliest, latest],
+  );
+  const [asOf, setAsOf] = useQueryState("asOf", latest, isValidAsOf);
+  // The address names the account, adding its currency when it differs from the default.
+  const [accountParam, setAccountParam] = useQueryState("account", defaultAcct);
   // A group view starts with the last 30 days; an account keeps this month to date.
   const groupNamed =
     accountParam !== PORTFOLIO && (visibleGroups as string[]).includes(accountParam);
-  const [period, setPeriod] = useQueryState(
-    "period",
-    groupNamed ? "30" : "month",
-    (value) => value in PERIODS,
-  );
-  const [transfersParam, setTransfers] = useQueryState(
-    "transfers",
-    "",
-    (value) => value === "shown",
-  );
+  const [period, setPeriod] = useQueryState("period", groupNamed ? "30" : "month", isValidPeriod);
+  const [transfersParam, setTransfers] = useQueryState("transfers", "", isShownTransfers);
   const [selectedId, setSelectedId] = useQueryState("entry", "");
-  const accounts = balanceAccounts(data.transactions, asOf).filter((account) =>
-    visibleAccountGroup(account.group, investmentsEnabled),
-  );
-  const monetary = accounts.filter((account) => account.group !== "Points");
-  const currencyAccounts = monetary.filter((account) => !isFund(account.currency));
+  const { accounts, monetary, currencyAccounts } = useMemo(() => {
+    const all = balanceAccounts(snapshot.transactions, asOf).filter((account) =>
+      visibleAccountGroup(account.group, investmentsEnabled),
+    );
+    const mon = all.filter((account) => account.group !== "Points");
+    const cur = mon.filter((account) => !isFund(account.currency));
+    return { accounts: all, monetary: mon, currencyAccounts: cur };
+  }, [snapshot, asOf, investmentsEnabled]);
   const portfolio = investmentsEnabled && accountParam === PORTFOLIO;
   const openGroup =
     groupNamed && accounts.some((account) => account.group === accountParam) ? accountParam : "";
   const showTransfers = transfersParam === "shown";
   const [paramAccount, paramCurrency] = accountParam.split("|");
-  const matches = accounts.filter(
-    (account) =>
-      account.account === paramAccount && (!paramCurrency || account.currency === paramCurrency),
+  const matches = useMemo(
+    () =>
+      accounts.filter(
+        (account) =>
+          account.account === paramAccount &&
+          (!paramCurrency || account.currency === paramCurrency),
+      ),
+    [accounts, paramAccount, paramCurrency],
   );
   const selected = !portfolio && matches.length === 1 ? matches[0] : undefined;
   useEffect(() => {
@@ -856,101 +1199,142 @@ function DetailedAccounts() {
     return () => observer.disconnect();
   }, [portfolio]);
   // Fund units at the latest NAV on or before the date, against the cost of the units held.
-  const holdings = accounts
-    .filter((account) => isFund(account.currency))
-    .map((account) => {
-      const activity = accountActivity(data.transactions, account.account, account.currency, asOf);
-      const series =
-        data.prices.find(
-          (item) =>
-            item.commodity === account.currency &&
-            item.currency === data.meta.accounts[account.account]?.currency,
-        ) || data.prices.find((item) => item.commodity === account.currency);
-      const price = priceOn(series, asOf);
-      const costs = activity.at(-1)?.costs || {};
-      const declaredCurrency = data.meta.accounts[account.account]?.currency;
-      const costCurrency =
-        declaredCurrency && isCurrency(declaredCurrency)
-          ? declaredCurrency
-          : Object.keys(costs)[0] || data.meta.ledger.defaultCurrency;
-      const currency = series?.currency || costCurrency;
+  const { holdings, holdingsByKey } = useMemo(() => {
+    const items: Holding[] = accounts
+      .filter((account) => isFund(account.currency))
+      .map((account) => {
+        const fundActivity = accountActivity(
+          snapshot.transactions,
+          account.account,
+          account.currency,
+          asOf,
+        );
+        const series =
+          snapshot.prices.find(
+            (item) =>
+              item.commodity === account.currency &&
+              item.currency === snapshot.meta.accounts[account.account]?.currency,
+          ) || snapshot.prices.find((item) => item.commodity === account.currency);
+        const price = priceOn(series, asOf);
+        const costs = fundActivity.at(-1)?.costs || {};
+        const declaredCurrency = snapshot.meta.accounts[account.account]?.currency;
+        const costCurrency =
+          declaredCurrency && isCurrency(declaredCurrency)
+            ? declaredCurrency
+            : Object.keys(costs)[0] || snapshot.meta.ledger.defaultCurrency;
+        const currency = series?.currency || costCurrency;
+        return {
+          account,
+          activity: fundActivity,
+          prices: series,
+          price,
+          currency,
+          costCurrency,
+          costs,
+          value: price ? marketValue(account.balance, price.nav) : costs[currency] || 0,
+          cost: costs[currency] || 0,
+        };
+      });
+    return {
+      holdings: items,
+      holdingsByKey: new Map(items.map((item) => [item.account.key, item])),
+    };
+  }, [snapshot, accounts, asOf]);
+  const holding = selected ? holdingsByKey.get(selected.key) : undefined;
+  const activity = useMemo(
+    () =>
+      holding
+        ? holding.activity
+        : selected
+          ? accountActivity(snapshot.transactions, selected.account, selected.currency, asOf)
+          : [],
+    [snapshot, holding, selected, asOf],
+  );
+  const start = useMemo(() => {
+    if (period === "all") return earliest;
+    if (period === "month") return `${asOf.slice(0, 7)}-01`;
+    const date = new Date(dayTime(asOf));
+    date.setUTCDate(date.getUTCDate() - 29);
+    return date.toISOString().slice(0, 10);
+  }, [period, earliest, asOf]);
+  const { visible, showActivityYear, opening } = useMemo(() => {
+    const asOfYear = asOf.slice(0, 4);
+    const vis: typeof activity = [];
+    let openBal = 0;
+    let hasOtherYear = false;
+    for (const row of activity) {
+      if (row.date < start) {
+        openBal = row.balance;
+      } else {
+        vis.push(row);
+        if (!hasOtherYear && row.date.slice(0, 4) !== asOfYear) hasOtherYear = true;
+      }
+    }
+    return { visible: vis, showActivityYear: hasOtherYear, opening: openBal };
+  }, [activity, start, asOf]);
+  const grouped = useMemo(
+    () =>
+      openGroup
+        ? groupView({
+            entries: snapshot.transactions,
+            group: openGroup,
+            start,
+            asOf,
+            metadata: snapshot.meta.accounts,
+            confirmedBalances: snapshot.confirmedBalances ?? [],
+            cardStatements: snapshot.cardStatements ?? [],
+          })
+        : null,
+    [snapshot, openGroup, start, asOf],
+  );
+  const { transfers, groupRows } = useMemo(() => {
+    if (!grouped)
       return {
-        account,
-        activity,
-        prices: series,
-        price,
-        currency,
-        costCurrency,
-        costs,
-        value: price ? marketValue(account.balance, price.nav) : costs[currency] || 0,
-        cost: costs[currency] || 0,
+        transfers: 0,
+        groupRows: [] as typeof grouped extends null
+          ? never
+          : NonNullable<typeof grouped>["activity"],
       };
-    });
-  const holding = holdings.find((item) => item.account.key === selected?.key);
-  const valueOf = (account: (typeof accounts)[number]) =>
-    holdings.find((item) => item.account.key === account.key)?.value ?? account.balance;
-  const activity = holding
-    ? holding.activity
-    : selected
-      ? accountActivity(data.transactions, selected.account, selected.currency, asOf)
-      : [];
-  const start =
-    period === "all"
-      ? earliest
-      : period === "month"
-        ? `${asOf.slice(0, 7)}-01`
-        : (() => {
-            const date = new Date(`${asOf}T12:00:00Z`);
-            date.setUTCDate(date.getUTCDate() - 29);
-            return date.toISOString().slice(0, 10);
-          })();
-  const visible = activity.filter((row) => row.date >= start);
-  const grouped = openGroup
-    ? groupView({
-        entries: data.transactions,
-        group: openGroup,
-        start,
-        asOf,
-        metadata: data.meta.accounts,
-        confirmedBalances: data.confirmedBalances ?? [],
-        cardStatements: data.cardStatements ?? [],
-      })
-    : null;
-  const transfers = grouped ? grouped.activity.filter((row) => row.internal).length : 0;
-  const groupRows = grouped ? grouped.activity.filter((row) => showTransfers || !row.internal) : [];
-  const showActivityYear = visible.some((row) => row.date.slice(0, 4) !== asOf.slice(0, 4));
-  const opening = activity.filter((row) => row.date < start).at(-1)?.balance || 0;
+    let internalCount = 0;
+    for (const row of grouped.activity) if (row.internal) internalCount++;
+    const filtered = showTransfers
+      ? grouped.activity
+      : grouped.activity.filter((row) => !row.internal);
+    return { transfers: internalCount, groupRows: filtered };
+  }, [grouped, showTransfers]);
   const card = selected?.group === "Credit cards";
   // A card's ledger balance is negative while money is owed; show what's owed as a positive amount.
   const shown = (balance: number) => (card ? -balance : balance);
-  const points = [
-    { date: start, balance: shown(opening) },
-    ...visible.map((row) => ({ date: row.date, balance: shown(row.balance) })),
-    { date: asOf, balance: shown(selected?.balance || 0) },
-  ];
-  const low = Math.min(...points.map((point) => point.balance));
-  const high = Math.max(...points.map((point) => point.balance));
-  const flat = high === low;
-  const time = (day: string) => new Date(`${day}T12:00:00Z`).getTime();
-  const steps = points.flatMap((point, index) =>
-    index ? [{ date: point.date, balance: points[index - 1].balance }, point] : [point],
-  );
-  const coords = steps
-    .map(
-      (point) =>
-        `${8 + ((time(point.date) - time(start)) / Math.max(1, time(asOf) - time(start))) * 984},${flat ? 82 : 150 - ((point.balance - low) / (high - low)) * 136}`,
-    )
-    .join(" ");
-  const needle = query.trim().toLowerCase();
-  const listed = visibleGroups.flatMap((group) =>
-    accounts.filter(
-      (account) => account.group === group && account.account.toLowerCase().includes(needle),
-    ),
-  );
+  const { low, high, flat, coords } = useMemo(() => {
+    if (!selected || holding) return { low: 0, high: 0, flat: true, coords: "" };
+    const sign = card ? -1 : 1;
+    const pts: { date: string; balance: number }[] = [{ date: start, balance: sign * opening }];
+    for (const row of visible) pts.push({ date: row.date, balance: sign * row.balance });
+    pts.push({ date: asOf, balance: sign * selected.balance });
+    let min = Infinity;
+    let max = -Infinity;
+    for (const pt of pts) {
+      if (pt.balance < min) min = pt.balance;
+      if (pt.balance > max) max = pt.balance;
+    }
+    const isFlat = max === min;
+    const startTime = dayTime(start);
+    const span = Math.max(1, dayTime(asOf) - startTime);
+    const ySpan = max - min;
+    const out: string[] = [];
+    for (let index = 0; index < pts.length; index++) {
+      const pt = pts[index];
+      const px = 8 + ((dayTime(pt.date) - startTime) / span) * 984;
+      if (index) {
+        const prevBal = pts[index - 1].balance;
+        out.push(`${px},${isFlat ? 82 : 150 - ((prevBal - min) / ySpan) * 136}`);
+      }
+      out.push(`${px},${isFlat ? 82 : 150 - ((pt.balance - min) / ySpan) * 136}`);
+    }
+    return { low: min, high: max, flat: isFlat, coords: out.join(" ") };
+  }, [selected, holding, card, start, opening, visible, asOf]);
   type ActivityKey = "date" | "description" | "in" | "out" | "balance";
-  const [sort, setSort] = useQueryState("sort", "date-desc", (value) =>
-    /^(date|description|in|out|balance)-(asc|desc)$/.test(value),
-  );
+  const [sort, setSort] = useQueryState("sort", "date-desc", isValidActivitySort);
   const [sortKey, sortDirection] = sort.split("-") as [ActivityKey, "asc" | "desc"];
   const cashColumns = useColumnWidths("ledger-activity-columns-v2", {
     date: 76,
@@ -967,30 +1351,28 @@ function DetailedAccounts() {
     balance: 112,
   });
   const { widths, resizer } = holding ? fundColumns : cashColumns;
-  const factor = sortDirection === "asc" ? 1 : -1;
   // Date order keeps the ledger's own sequence; the running balance always follows that order.
-  const rows =
-    sortKey === "date"
-      ? sortDirection === "desc"
-        ? [...visible].reverse()
-        : visible
-      : [...visible].sort(
-          (a, b) =>
-            factor *
-            (sortKey === "description"
-              ? a.entry.description.localeCompare(b.entry.description)
-              : holding
-                ? sortKey === "in"
-                  ? a.change - b.change
-                  : sortKey === "out"
-                    ? a.costChange - b.costChange
-                    : a.balance - b.balance
-                : sortKey === "in"
-                  ? Math.max(0, a.change) - Math.max(0, b.change)
-                  : sortKey === "out"
-                    ? Math.max(0, -a.change) - Math.max(0, -b.change)
-                    : a.balance - b.balance),
-        );
+  const rows = useMemo(() => {
+    const factor = sortDirection === "asc" ? 1 : -1;
+    if (sortKey === "date") return sortDirection === "desc" ? [...visible].reverse() : visible;
+    return [...visible].sort(
+      (a, b) =>
+        factor *
+        (sortKey === "description"
+          ? descriptionCollator.compare(a.entry.description, b.entry.description)
+          : holding
+            ? sortKey === "in"
+              ? a.change - b.change
+              : sortKey === "out"
+                ? a.costChange - b.costChange
+                : a.balance - b.balance
+            : sortKey === "in"
+              ? Math.max(0, a.change) - Math.max(0, b.change)
+              : sortKey === "out"
+                ? Math.max(0, -a.change) - Math.max(0, -b.change)
+                : a.balance - b.balance),
+    );
+  }, [visible, sortKey, sortDirection, holding]);
   const heading = (key: ActivityKey, label: string, numeric = false) => (
     <th
       scope="col"
@@ -1038,11 +1420,18 @@ function DetailedAccounts() {
     }
   };
   const entryRows: { entry: { id: string; description: string } }[] = openGroup ? groupRows : rows;
-  const selectedEntry = entryRows.find((row) => row.entry.id === selectedId)?.entry as
-    | Transaction
-    | undefined;
+  const detailEntries = useMemo(
+    () => entryRows.map((row) => row.entry as Transaction),
+    [entryRows],
+  );
+  const selectedEntry = useMemo(
+    () =>
+      selectedId
+        ? (entryRows.find((row) => row.entry.id === selectedId)?.entry as Transaction | undefined)
+        : undefined,
+    [entryRows, selectedId],
+  );
 
-  const accountId = useCallback((account: { key: string }) => account.key, []);
   const chooseAccount = useCallback(
     (account: { account: string; currency: string }, mode: "push" | "replace" = "push") => {
       setAccountParam(
@@ -1062,88 +1451,66 @@ function DetailedAccounts() {
     },
     [setAccountParam, setSelectedId],
   );
-  // Group headings and their accounts share one list: the arrow keys move through both.
-  type ListItem = { key: string; group: string; account?: (typeof accounts)[number] };
-  const listItems: ListItem[] = visibleGroups.flatMap((group) => {
-    const members = listed.filter((account) => account.group === group);
-    return members.length
-      ? [
-          { key: `group:${group}`, group },
-          ...members.map((account) => ({ key: account.key, group, account })),
-        ]
-      : [];
-  });
-  const moveInList = useCallback(
-    (item: ListItem, mode: "push" | "replace" = "push") =>
-      item.account ? chooseAccount(item.account, mode) : openGroupView(item.group, mode),
-    [chooseAccount, openGroupView],
+  const buildAccountMenu = useCallback(
+    (account: BalanceAccount, onShowActivity: () => void): MenuItem[] => {
+      const fund = holdingsByKey.get(account.key);
+      return [
+        { label: "Show Activity", action: onShowActivity },
+        {
+          label: "Find Its Entries in Explorer",
+          action: () =>
+            navigate(
+              `explorer/?q=${encodeURIComponent(short(account.account).split(" · ").at(-1) || "")}`,
+            ),
+        },
+        "separator",
+        {
+          label: "Copy Account Name",
+          action: () => copyAndAnnounce(short(account.account), "account name"),
+        },
+        {
+          label: "Copy Ledger Account",
+          action: () => copyAndAnnounce(account.account, "ledger account"),
+        },
+        ...(isFund(account.currency)
+          ? [
+              {
+                label: priced ? "Copy Market Value" : "Copy Recorded Cost",
+                action: () =>
+                  copyAndAnnounce(
+                    priced
+                      ? (fund?.value ?? account.balance).toFixed(2)
+                      : moneyTotal(fund?.costs || {}),
+                    priced ? "market value" : "recorded cost",
+                  ),
+              },
+              {
+                label: "Copy Units",
+                action: () => copyAndAnnounce(account.balance.toFixed(3), "units"),
+              },
+            ]
+          : [
+              {
+                label: "Copy Balance",
+                action: () =>
+                  copyAndAnnounce(
+                    (account.group === "Credit cards"
+                      ? Math.abs(account.balance)
+                      : account.balance
+                    ).toFixed(account.group === "Points" ? 0 : 2),
+                    "balance",
+                  ),
+              },
+            ]),
+      ];
+    },
+    [holdingsByKey, priced],
   );
-  const activeItem = portfolio
-    ? `group:${PORTFOLIO}`
-    : openGroup
-      ? `group:${openGroup}`
-      : selected?.key || null;
-  const accountNav = useRowNavigation(listItems, accountId, activeItem, moveInList, 0, (item) =>
-    item.account ? short(item.account.account) : item.group,
-  );
-  const accountMenu = (account: (typeof accounts)[number]): MenuItem[] => [
-    {
-      label: "Show Activity",
-      action: () => {
-        chooseAccount(account);
-        accountNav.focusRow(account.key);
-      },
-    },
-    {
-      label: "Find Its Entries in Explorer",
-      action: () =>
-        navigate(
-          `explorer/?q=${encodeURIComponent(short(account.account).split(" · ").at(-1) || "")}`,
-        ),
-    },
-    "separator",
-    {
-      label: "Copy Account Name",
-      action: () => copyAndAnnounce(short(account.account), "account name"),
-    },
-    {
-      label: "Copy Ledger Account",
-      action: () => copyAndAnnounce(account.account, "ledger account"),
-    },
-    ...(isFund(account.currency)
-      ? [
-          {
-            label: priced ? "Copy Market Value" : "Copy Recorded Cost",
-            action: () =>
-              copyAndAnnounce(
-                priced
-                  ? valueOf(account).toFixed(2)
-                  : moneyTotal(
-                      holdings.find((item) => item.account.key === account.key)?.costs || {},
-                    ),
-                priced ? "market value" : "recorded cost",
-              ),
-          },
-          {
-            label: "Copy Units",
-            action: () => copyAndAnnounce(account.balance.toFixed(3), "units"),
-          },
-        ]
-      : [
-          {
-            label: "Copy Balance",
-            action: () =>
-              copyAndAnnounce(
-                (account.group === "Credit cards"
-                  ? Math.abs(account.balance)
-                  : account.balance
-                ).toFixed(account.group === "Points" ? 0 : 2),
-                "balance",
-              ),
-          },
-        ]),
-  ];
   const rowId = useCallback((row: { entry: { id: string } }) => row.entry.id, []);
+  const rowDescription = useCallback(
+    (row: { entry: { description: string } }) => row.entry.description,
+    [],
+  );
   const follow = useCallback(
     (row: { entry: { id: string } }) => {
       if (selectedId) setSelectedId(row.entry.id, "replace");
@@ -1156,7 +1523,7 @@ function DetailedAccounts() {
     selectedId || null,
     follow,
     0,
-    (row) => row.entry.description,
+    rowDescription,
   );
   const close = useCallback(() => {
     const id = selectedId;
@@ -1166,38 +1533,74 @@ function DetailedAccounts() {
   useEscape(!!selectedEntry, close);
 
   // Funds first, then the accounts valued at what's been paid in.
-  const investments = accounts
-    .filter((account) => account.group === "Investments")
-    .sort((a, b) => Number(isFund(b.currency)) - Number(isFund(a.currency)));
-  const fundValue = sumCurrencies(holdings, (item: (typeof holdings)[number]) => item.value);
-  const fundCost: Record<string, number> = {};
-  for (const item of holdings)
-    for (const [currency, cost] of Object.entries(item.costs))
-      fundCost[currency] = (fundCost[currency] || 0) + cost;
-  const contributions = sumCurrencies(
-    investments.filter((account) => !isFund(account.currency)),
-    (account: (typeof accounts)[number]) => account.balance,
-  );
-  const combined = (...maps: Record<string, number>[]) =>
-    maps.reduce((sum, map) => {
-      for (const [code, value] of Object.entries(map)) sum[code] = (sum[code] || 0) + value;
-      return sum;
-    }, {});
-  const gainTotals = sumCurrencies(
-    holdings.filter((item) => Object.keys(item.costs).every((code) => code === item.currency)),
-    (item: (typeof holdings)[number]) => item.value - item.cost,
-  );
-  const investmentTotals = combined(priced ? fundValue : fundCost, contributions);
-  const valueCurrency = (account: (typeof accounts)[number]) =>
-    holdings.find((item) => item.account.key === account.key)?.currency || account.currency;
-  const netWorth = combined(
-    !priced ? fundCost : {},
-    sumCurrencies(
-      priced ? monetary : currencyAccounts,
-      (account: (typeof accounts)[number]) => valueOf(account),
-      (account: (typeof accounts)[number]) => valueCurrency(account),
-    ),
-  );
+  const {
+    investments,
+    fundValue,
+    fundCost,
+    contributions,
+    gainTotals,
+    investmentTotals,
+    netWorth,
+    groupTotals,
+  } = useMemo(() => {
+    const valueOf = (account: BalanceAccount) =>
+      holdingsByKey.get(account.key)?.value ?? account.balance;
+    const valueCurrency = (account: BalanceAccount) =>
+      holdingsByKey.get(account.key)?.currency || account.currency;
+    const inv = accounts
+      .filter((account) => account.group === "Investments")
+      .sort((a, b) => Number(isFund(b.currency)) - Number(isFund(a.currency)));
+    const fVal = sumCurrencies(holdings, (item: Holding) => item.value);
+    const fCost: Record<string, number> = {};
+    for (const item of holdings)
+      for (const [currency, cost] of Object.entries(item.costs))
+        fCost[currency] = (fCost[currency] || 0) + cost;
+    const contrib = sumCurrencies(
+      inv.filter((account) => !isFund(account.currency)),
+      (account: BalanceAccount) => account.balance,
+    );
+    const gains = sumCurrencies(
+      holdings.filter((item) => Object.keys(item.costs).every((code) => code === item.currency)),
+      (item: Holding) => item.value - item.cost,
+    );
+    const invTotals = combinedCurrencyMaps(priced ? fVal : fCost, contrib);
+    const nw = combinedCurrencyMaps(
+      !priced ? fCost : {},
+      sumCurrencies(
+        priced ? monetary : currencyAccounts,
+        (account: BalanceAccount) => valueOf(account),
+        (account: BalanceAccount) => valueCurrency(account),
+      ),
+    );
+    const metricGroups = [
+      "Banks",
+      "Prepaid",
+      "Credit cards",
+      ...(investmentsEnabled ? ["Investments"] : []),
+    ];
+    const gTotals = metricGroups.map((group) => {
+      const members = accounts.filter((account) => account.group === group);
+      const total =
+        group === "Investments" && !priced
+          ? invTotals
+          : sumCurrencies(
+              members,
+              (account: BalanceAccount) => valueOf(account) * (group === "Credit cards" ? -1 : 1),
+              (account: BalanceAccount) => valueCurrency(account),
+            );
+      return { group, count: members.length, total };
+    });
+    return {
+      investments: inv,
+      fundValue: fVal,
+      fundCost: fCost,
+      contributions: contrib,
+      gainTotals: gains,
+      investmentTotals: invTotals,
+      netWorth: nw,
+      groupTotals: gTotals,
+    };
+  }, [accounts, holdings, holdingsByKey, priced, monetary, currencyAccounts, investmentsEnabled]);
   useLayoutEffect(() => {
     const changedAccount = previousAccount.current !== accountParam;
     previousAccount.current = accountParam;
@@ -1216,17 +1619,17 @@ function DetailedAccounts() {
       ].find((link) => link.dataset.account === returnHolding.current);
       link?.focus();
     }
-  }, [accountParam, portfolio, selected?.account, asOf]);
+  }, [accountParam, portfolio, selected, asOf]);
   useEffect(() => {
     if (announceDate.current !== asOf) return;
     announceDate.current = null;
     const balance = portfolio
       ? `Investments ${moneyTotal(investmentTotals)}`
       : selected
-        ? `${short(selected.account)} ${holding ? (priced ? "market value" : "recorded cost") : "balance"} ${holding ? (priced ? money(holding.value, holding.currency) : moneyTotal(holding.costs)) : money(shown(selected.balance), selected.currency)}`
+        ? `${short(selected.account)} ${holding ? (priced ? "market value" : "recorded cost") : "balance"} ${holding ? (priced ? money(holding.value, holding.currency) : moneyTotal(holding.costs)) : money(card ? -selected.balance : selected.balance, selected.currency)}`
         : "Account not found";
     announce(`Balances as of ${dayLabel(asOf)}; ${balance}.`);
-  }, [asOf, portfolio, selected, holding, fundValue, contributions]);
+  }, [asOf, portfolio, selected, holding, priced, investmentTotals, card]);
   const accountTitle = portfolio
     ? "Investments"
     : openGroup || (selected ? short(selected.account) : "Account not found");
@@ -1284,32 +1687,24 @@ function DetailedAccounts() {
       </span>
     </span>
   );
-  const series = (items: typeof holdings): ValuePoint[] =>
-    valueSeries(
-      items.map((item) => ({
-        ...item,
-        activity: item.activity.map((row) => ({ ...row, cost: row.costs[item.currency] || 0 })),
-      })),
-      start < earliest ? earliest : start,
-      asOf,
-    ).map((point) => {
-      const carriedDates = [
-        ...new Set(
-          items
-            .filter((item) =>
-              item.activity.some((row) => row.date <= point.day && row.balance !== 0),
-            )
-            .map((item) => priceOn(item.prices, point.day)?.date)
-            .filter((date): date is string => !!date && date !== point.day),
-        ),
-      ];
+  const portfolioSeries = useMemo(() => {
+    if (!portfolio || !priced || !holdings.length) return [];
+    return currencyOrder(holdings.map((item) => item.currency)).map((currency) => {
+      const currencyHoldings = holdings.filter((item) => item.currency === currency);
+      const showCost = currencyHoldings.every((item) =>
+        Object.keys(item.costs).every((code) => code === currency),
+      );
       return {
-        ...point,
-        navNote: carriedDates.length
-          ? `NAV of ${carriedDates.map(dayLabel).join(" and ")} (carried forward)`
-          : undefined,
+        currency,
+        items: buildValueSeries(currencyHoldings, start, earliest, asOf),
+        showCost,
       };
     });
+  }, [portfolio, priced, holdings, start, earliest, asOf]);
+  const holdingSeries = useMemo(
+    () => (holding && priced ? buildValueSeries([holding], start, earliest, asOf) : null),
+    [holding, priced, start, earliest, asOf],
+  );
   const describe = (
     name: string,
     items: { day: string; value: number; cost: number }[],
@@ -1445,22 +1840,7 @@ function DetailedAccounts() {
             </>
           )}
           <section className="metrics" id="account-totals" aria-label="Totals by kind of account">
-            {[
-              "Banks",
-              "Prepaid",
-              "Credit cards",
-              ...(investmentsEnabled ? ["Investments"] : []),
-            ].map((group) => {
-              const members = accounts.filter((account) => account.group === group);
-              const total =
-                group === "Investments" && !priced
-                  ? investmentTotals
-                  : sumCurrencies(
-                      members,
-                      (account: (typeof accounts)[number]) =>
-                        valueOf(account) * (group === "Credit cards" ? -1 : 1),
-                      (account: (typeof accounts)[number]) => valueCurrency(account),
-                    );
+            {groupTotals.map(({ group, count: memberCount, total }) => {
               const note =
                 group === "Investments" && !priced
                   ? "Recorded cost and contributions"
@@ -1481,7 +1861,7 @@ function DetailedAccounts() {
                   </p>
                   <p className="metric-value">{moneyTotal(total)}</p>
                   <p className="metric-note" title={note}>
-                    {plural(members.length, "account")} · {note}
+                    {plural(memberCount, "account")} · {note}
                   </p>
                 </div>
               );
@@ -1549,128 +1929,19 @@ function DetailedAccounts() {
             </select>
           </label>
           <div className="accounts-workspace">
-            <nav className="panel account-list" id="account-context" aria-label="Accounts">
-              <div className="account-list-search">
-                <SearchField
-                  id="account-search"
-                  value={query}
-                  onChange={setQuery}
-                  label="Find an account"
-                  placeholder="Find"
-                  scope="Accounts"
-                />
-              </div>
-              <div onKeyDown={accountNav.onKeyDown}>
-                {visibleGroups.map((group) => {
-                  const members = listed.filter((account) => account.group === group);
-                  if (!members.length) return null;
-                  // Totals per currency, never converted; cards and loans read as the amount owed.
-                  const minor: Record<string, number> = {};
-                  const fundTotals: Record<string, number> = {};
-                  for (const account of group === "Points" ? [] : members) {
-                    const fund = holdings.find((item) => item.account.key === account.key);
-                    if (fund) {
-                      if (priced)
-                        fundTotals[fund.currency] = (fundTotals[fund.currency] || 0) + fund.value;
-                      else
-                        for (const [code, value] of Object.entries(fund.costs))
-                          fundTotals[code] = (fundTotals[code] || 0) + Number(value);
-                    } else
-                      minor[account.currency] =
-                        (minor[account.currency] || 0) +
-                        groupSign(group, account.account) *
-                          toMinor(account.balance, account.currency);
-                  }
-                  const totals = { ...fundTotals };
-                  for (const [code, value] of Object.entries(minor))
-                    totals[code] = (totals[code] || 0) + fromMinor(value, code);
-                  const open = group === PORTFOLIO ? portfolio : openGroup === group;
-                  const heading = { key: `group:${group}`, group };
-                  return (
-                    <section key={group} aria-label={group}>
-                      <h3>
-                        <button
-                          type="button"
-                          className="account-group-open"
-                          {...accountNav.rowProps(heading)}
-                          aria-current={open ? "true" : undefined}
-                          title={
-                            group === PORTFOLIO
-                              ? "Show every investment together"
-                              : `Show ${group}: all accounts`
-                          }
-                          onClick={() => openGroupView(group)}
-                        >
-                          <span className="account-group-name">
-                            <strong>{group}</strong>
-                            <Icon name="chevron-right" />
-                          </span>
-                          {group !== "Points" && (
-                            <span className="account-group-total">
-                              {currencyOrder(Object.keys(totals))
-                                .map((code) => listAmount(totals[code], code))
-                                .join(" · ")}
-                            </span>
-                          )}
-                        </button>
-                      </h3>
-                      {members.map((account) => {
-                        const fund = holdings.find((item) => item.account.key === account.key);
-                        const amount = fund
-                          ? priced
-                            ? listAmount(fund.value, fund.currency)
-                            : moneyTotal(fund.costs)
-                          : listAmount(
-                              groupSign(group, account.account) * account.balance,
-                              account.currency,
-                            );
-                        return (
-                          <button
-                            key={account.key}
-                            type="button"
-                            className="account-row"
-                            {...accountNav.rowProps({ key: account.key, group, account })}
-                            aria-current={account.key === selected?.key ? "true" : undefined}
-                            onClick={() => chooseAccount(account)}
-                            data-copy={[short(account.account), amount].join("\t")}
-                            onContextMenu={(event) =>
-                              menu.open(event, accountMenu(account), event.currentTarget)
-                            }
-                            onKeyDownCapture={(event) => {
-                              if (menu.keyOpens(event))
-                                menu.open(event, accountMenu(account), event.currentTarget);
-                            }}
-                          >
-                            <span className="account-row-name" title={short(account.account)}>
-                              {short(account.account)}
-                            </span>
-                            <span className="num">{amount}</span>
-                          </button>
-                        );
-                      })}
-                    </section>
-                  );
-                })}
-                {!listed.length && (
-                  <div className="empty">
-                    <strong>No accounts match</strong>
-                    <span>Check the spelling, or clear the search.</span>
-                    <button
-                      type="button"
-                      className="button"
-                      onClick={() => {
-                        setQuery("");
-                        requestAnimationFrame(() =>
-                          document.getElementById("account-search")?.focus({ preventScroll: true }),
-                        );
-                      }}
-                    >
-                      Clear Search
-                    </button>
-                  </div>
-                )}
-              </div>
-            </nav>
+            <AccountListNav
+              accounts={accounts}
+              visibleGroups={visibleGroups}
+              holdingsByKey={holdingsByKey}
+              priced={priced}
+              portfolio={portfolio}
+              openGroup={openGroup}
+              selectedKey={selected?.key}
+              chooseAccount={chooseAccount}
+              openGroupView={openGroupView}
+              buildAccountMenu={buildAccountMenu}
+              openContextMenu={menu.open}
+            />
             {!portfolio && !openGroup && !selected && (
               <section className="panel account-not-found">
                 <PanelHeader
@@ -1755,40 +2026,24 @@ function DetailedAccounts() {
                       </dd>
                     </div>
                   </dl>
-                  {priced && holdings.length
-                    ? currencyOrder(holdings.map((item) => item.currency)).map((currency) => {
-                        const items = series(holdings.filter((item) => item.currency === currency));
-                        return (
-                          <div className="account-chart" key={currency}>
-                            <div className="account-chart-head">
-                              <h3>Mutual funds over time · {currency}</h3>
-                              {legend}
-                              {periodSelect}
-                            </div>
-                            <ValueChart
-                              key={`${accountParam}-${start}-${asOf}-${items.length}`}
-                              points={items}
-                              showCost={holdings
-                                .filter((item) => item.currency === currency)
-                                .every((item) =>
-                                  Object.keys(item.costs).every((code) => code === currency),
-                                )}
-                              currency={currency}
-                              label={describe(
-                                "All mutual funds",
-                                items,
-                                currency,
-                                holdings
-                                  .filter((item) => item.currency === currency)
-                                  .every((item) =>
-                                    Object.keys(item.costs).every((code) => code === currency),
-                                  ),
-                              )}
-                              caption="Units at the latest available NAV on each date, against the cost of the units held"
-                            />
+                  {portfolioSeries.length
+                    ? portfolioSeries.map(({ currency, items, showCost }) => (
+                        <div className="account-chart" key={currency}>
+                          <div className="account-chart-head">
+                            <h3>Mutual funds over time · {currency}</h3>
+                            {legend}
+                            {periodSelect}
                           </div>
-                        );
-                      })
+                          <ValueChart
+                            key={`${accountParam}-${start}-${asOf}-${items.length}`}
+                            points={items}
+                            showCost={showCost}
+                            currency={currency}
+                            label={describe("All mutual funds", items, currency, showCost)}
+                            caption="Units at the latest available NAV on each date, against the cost of the units held"
+                          />
+                        </div>
+                      ))
                     : null}
                 </section>
                 <section className="panel">
@@ -1827,7 +2082,7 @@ function DetailedAccounts() {
                       </thead>
                       <tbody>
                         {investments.map((account) => {
-                          const fund = holdings.find((item) => item.account.key === account.key);
+                          const fund = holdingsByKey.get(account.key);
                           return (
                             <tr
                               key={account.key}
@@ -1850,10 +2105,7 @@ function DetailedAccounts() {
                               onContextMenu={(event) =>
                                 menu.open(
                                   event,
-                                  [
-                                    { label: "Show Activity", action: () => drillInto(account) },
-                                    ...accountMenu(account).slice(1),
-                                  ],
+                                  buildAccountMenu(account, () => drillInto(account)),
                                   event.currentTarget,
                                 )
                               }
@@ -1861,10 +2113,7 @@ function DetailedAccounts() {
                                 if (menu.keyOpens(event))
                                   menu.open(
                                     event,
-                                    [
-                                      { label: "Show Activity", action: () => drillInto(account) },
-                                      ...accountMenu(account).slice(1),
-                                    ],
+                                    buildAccountMenu(account, () => drillInto(account)),
                                     event.currentTarget,
                                   );
                               }}
@@ -1947,7 +2196,9 @@ function DetailedAccounts() {
                           <td>Total</td>
                           <td />
                           {priced && <td />}
-                          <td className="num">{moneyTotal(combined(fundCost, contributions))}</td>
+                          <td className="num">
+                            {moneyTotal(combinedCurrencyMaps(fundCost, contributions))}
+                          </td>
                           <td className="num">{moneyTotal(investmentTotals)}</td>
                           {priced && (
                             <td className="num">{holdings.length ? moneyTotal(gainTotals) : ""}</td>
@@ -2154,84 +2405,94 @@ function DetailedAccounts() {
                               </tr>
                             </thead>
                             <tbody onKeyDown={entryNav.onKeyDown}>
-                              {groupRows.map((row) => (
-                                <tr
-                                  key={row.entry.id}
-                                  className="interactive"
-                                  data-selected={selectedId === row.entry.id}
-                                  data-internal={row.internal ? "true" : undefined}
-                                  onClick={(event) => {
-                                    if (hasSelectedText(event)) return;
-                                    setSelectedId(row.entry.id);
-                                    entryNav.focusRow(row.entry.id);
-                                  }}
-                                  onContextMenu={(event) =>
-                                    menu.open(
-                                      event,
-                                      entryMenu(
-                                        row.entry as Transaction,
-                                        () => setSelectedId(row.entry.id),
-                                        "journal",
-                                        row.entry.date.slice(0, 7),
-                                      ),
-                                      event.currentTarget,
-                                    )
-                                  }
-                                >
-                                  <td className="date">
-                                    <time dateTime={row.date} aria-label={dayLabel(row.date)}>
-                                      {showYear ? dayLabel(row.date) : dayShort(row.date)}
-                                    </time>
-                                  </td>
-                                  <td>
-                                    <EntryLink
-                                      entryId={row.entry.id}
-                                      className="row-open"
-                                      {...entryNav.rowProps(row)}
-                                      aria-current={
-                                        selectedId === row.entry.id ? "true" : undefined
-                                      }
-                                      aria-controls="transaction-inspector"
-                                      data-copy={[
-                                        dayLabel(row.date),
-                                        row.entry.description,
-                                        ...Object.entries(row.changes).map(([code, value]) =>
-                                          money(value, code),
+                              {groupRows.map((row) => {
+                                const dateLabel = dayLabel(row.date);
+                                const isSelected = selectedId === row.entry.id;
+                                const changeEntries = Object.entries(row.changes);
+                                const changeCodes =
+                                  changeEntries.length <= 1
+                                    ? changeEntries.map(([code]) => code)
+                                    : currencyOrder(changeEntries.map(([code]) => code));
+                                const copyChanges = changeEntries.map(([code, value]) =>
+                                  money(value, code),
+                                );
+                                return (
+                                  <tr
+                                    key={row.entry.id}
+                                    className="interactive"
+                                    data-selected={isSelected}
+                                    data-internal={row.internal ? "true" : undefined}
+                                    onClick={(event) => {
+                                      if (hasSelectedText(event)) return;
+                                      setSelectedId(row.entry.id);
+                                      entryNav.focusRow(row.entry.id);
+                                    }}
+                                    onContextMenu={(event) =>
+                                      menu.open(
+                                        event,
+                                        entryMenu(
+                                          row.entry as Transaction,
+                                          () => setSelectedId(row.entry.id),
+                                          "journal",
+                                          row.entry.date.slice(0, 7),
                                         ),
-                                      ].join("\t")}
-                                      onOpen={() => {
-                                        setSelectedId(row.entry.id);
-                                        entryNav.focusRow(row.entry.id);
-                                      }}
-                                      onKeyDown={(event) => {
-                                        if (menu.keyOpens(event))
-                                          menu.open(
-                                            event,
-                                            entryMenu(
-                                              row.entry as Transaction,
-                                              () => setSelectedId(row.entry.id),
-                                              "journal",
-                                              row.entry.date.slice(0, 7),
-                                            ),
-                                            event.currentTarget.closest("tr"),
-                                          );
-                                      }}
-                                    >
-                                      <span className="row-title">{row.entry.description}</span>
-                                      <span className="row-sub">
-                                        {row.internal
-                                          ? `Transfer between ${row.accounts.map((name) => short(name)).join(" and ")}`
-                                          : row.accounts.map((name) => short(name)).join(", ")}
-                                      </span>
-                                    </EntryLink>
-                                  </td>
-                                  <td className="num group-change" data-label="Change">
-                                    {currencyOrder(Object.keys(row.changes)).map((code) => (
-                                      <span key={code}>{signedMoney(row.changes[code], code)}</span>
-                                    ))}
-                                  </td>
-                                </tr>
-                              ))}
+                                        event.currentTarget,
+                                      )
+                                    }
+                                  >
+                                    <td className="date">
+                                      <time dateTime={row.date} aria-label={dateLabel}>
+                                        {showYear ? dateLabel : dayShort(row.date)}
+                                      </time>
+                                    </td>
+                                    <td>
+                                      <EntryLink
+                                        entryId={row.entry.id}
+                                        className="row-open"
+                                        {...entryNav.rowProps(row)}
+                                        aria-current={isSelected ? "true" : undefined}
+                                        aria-controls="transaction-inspector"
+                                        data-copy={[
+                                          dateLabel,
+                                          row.entry.description,
+                                          ...copyChanges,
+                                        ].join("\t")}
+                                        onOpen={() => {
+                                          setSelectedId(row.entry.id);
+                                          entryNav.focusRow(row.entry.id);
+                                        }}
+                                        onKeyDown={(event) => {
+                                          if (menu.keyOpens(event))
+                                            menu.open(
+                                              event,
+                                              entryMenu(
+                                                row.entry as Transaction,
+                                                () => setSelectedId(row.entry.id),
+                                                "journal",
+                                                row.entry.date.slice(0, 7),
+                                              ),
+                                              event.currentTarget.closest("tr"),
+                                            );
+                                        }}
+                                      >
+                                        <span className="row-title">{row.entry.description}</span>
+                                        <span className="row-sub">
+                                          {row.internal
+                                            ? `Transfer between ${row.accounts.map((name) => short(name)).join(" and ")}`
+                                            : row.accounts.map((name) => short(name)).join(", ")}
+                                        </span>
+                                      </EntryLink>
+                                    </td>
+                                    <td className="num group-change" data-label="Change">
+                                      {changeCodes.map((code) => (
+                                        <span key={code}>
+                                          {signedMoney(row.changes[code], code)}
+                                        </span>
+                                      ))}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
                             </tbody>
                           </table>
                         </div>
@@ -2338,36 +2599,29 @@ function DetailedAccounts() {
                     </p>
                   )}
                   {holding ? (
-                    priced ? (
-                      (() => {
-                        const items = series([holding]);
-                        return (
-                          <div className="account-chart">
-                            <div className="account-chart-head">
-                              <h3>Market value over time</h3>
-                              {legend}
-                              {periodSelect}
-                            </div>
-                            <ValueChart
-                              key={`${accountParam}-${start}-${asOf}-${items.length}`}
-                              points={items}
-                              showCost={Object.keys(holding.costs).every(
-                                (code) => code === holding.currency,
-                              )}
-                              currency={holding.currency}
-                              label={describe(
-                                short(selected.account),
-                                items,
-                                holding.currency,
-                                Object.keys(holding.costs).every(
-                                  (code) => code === holding.currency,
-                                ),
-                              )}
-                              caption="Units held at the latest available NAV on each date"
-                            />
-                          </div>
-                        );
-                      })()
+                    holdingSeries ? (
+                      <div className="account-chart">
+                        <div className="account-chart-head">
+                          <h3>Market value over time</h3>
+                          {legend}
+                          {periodSelect}
+                        </div>
+                        <ValueChart
+                          key={`${accountParam}-${start}-${asOf}-${holdingSeries.length}`}
+                          points={holdingSeries}
+                          showCost={Object.keys(holding.costs).every(
+                            (code) => code === holding.currency,
+                          )}
+                          currency={holding.currency}
+                          label={describe(
+                            short(selected.account),
+                            holdingSeries,
+                            holding.currency,
+                            Object.keys(holding.costs).every((code) => code === holding.currency),
+                          )}
+                          caption="Units held at the latest available NAV on each date"
+                        />
+                      </div>
                     ) : null
                   ) : (
                     <div className="account-chart">
@@ -2486,118 +2740,120 @@ function DetailedAccounts() {
                           </tr>
                         </thead>
                         <tbody onKeyDown={entryNav.onKeyDown}>
-                          {rows.map((row) => (
-                            <tr
-                              key={`${row.entry.id}-${row.date}`}
-                              className="interactive"
-                              data-selected={selectedId === row.entry.id}
-                              onClick={(event) => {
-                                if (hasSelectedText(event)) return;
-                                setSelectedId(row.entry.id);
-                                entryNav.focusRow(row.entry.id);
-                              }}
-                              onContextMenu={(event) =>
-                                menu.open(
-                                  event,
-                                  entryMenu(
-                                    row.entry as Transaction,
-                                    () => setSelectedId(row.entry.id),
-                                    "journal",
-                                    row.entry.date.slice(0, 7),
-                                  ),
-                                  event.currentTarget,
-                                )
-                              }
-                            >
-                              <td className="date">
-                                <time dateTime={row.date} aria-label={dayLabel(row.date)}>
-                                  {showActivityYear ? dayLabel(row.date) : dayShort(row.date)}
-                                </time>
-                              </td>
-                              <td>
-                                <EntryLink
-                                  entryId={row.entry.id}
-                                  className="row-open"
-                                  {...entryNav.rowProps(row)}
-                                  aria-current={selectedId === row.entry.id ? "true" : undefined}
-                                  aria-controls="transaction-inspector"
-                                  data-copy={[
-                                    dayLabel(row.date),
-                                    row.entry.description,
-                                    money(row.change, selected.currency),
-                                    selected.account,
-                                  ].join("\t")}
-                                  onOpen={() => {
-                                    setSelectedId(row.entry.id);
-                                    entryNav.focusRow(row.entry.id);
-                                  }}
-                                  onKeyDown={(event) => {
-                                    if (menu.keyOpens(event))
-                                      menu.open(
-                                        event,
-                                        entryMenu(
-                                          row.entry as Transaction,
-                                          () => setSelectedId(row.entry.id),
-                                          "journal",
-                                          row.entry.date.slice(0, 7),
-                                        ),
-                                        event.currentTarget.closest("tr"),
-                                      );
-                                  }}
-                                >
-                                  <span className="row-title">{row.entry.description}</span>
-                                  <span className="row-sub">
-                                    {row.entry.status === "Pending" ? "Unclassified" : "Cleared"}
-                                  </span>
-                                </EntryLink>
-                              </td>
-                              {holding ? (
-                                <>
-                                  <td
-                                    className={`num${row.change > 0 ? " credit" : ""}`}
-                                    data-label="Units"
-                                  >
-                                    {row.change > 0 ? "+" : ""}
-                                    {units(row.change)}
-                                  </td>
-                                  <td className="num" data-label="Cost per unit">
-                                    {row.change
-                                      ? moneyTotal(
-                                          Object.fromEntries(
-                                            Object.entries(row.costChanges).map(([code, value]) => [
-                                              code,
-                                              Math.abs(value / row.change),
-                                            ]),
+                          {rows.map((row) => {
+                            const dateLabel = dayLabel(row.date);
+                            const isSelected = selectedId === row.entry.id;
+                            const changeText = money(row.change, selected.currency);
+                            return (
+                              <tr
+                                key={`${row.entry.id}-${row.date}`}
+                                className="interactive"
+                                data-selected={isSelected}
+                                onClick={(event) => {
+                                  if (hasSelectedText(event)) return;
+                                  setSelectedId(row.entry.id);
+                                  entryNav.focusRow(row.entry.id);
+                                }}
+                                onContextMenu={(event) =>
+                                  menu.open(
+                                    event,
+                                    entryMenu(
+                                      row.entry as Transaction,
+                                      () => setSelectedId(row.entry.id),
+                                      "journal",
+                                      row.entry.date.slice(0, 7),
+                                    ),
+                                    event.currentTarget,
+                                  )
+                                }
+                              >
+                                <td className="date">
+                                  <time dateTime={row.date} aria-label={dateLabel}>
+                                    {showActivityYear ? dateLabel : dayShort(row.date)}
+                                  </time>
+                                </td>
+                                <td>
+                                  <EntryLink
+                                    entryId={row.entry.id}
+                                    className="row-open"
+                                    {...entryNav.rowProps(row)}
+                                    aria-current={isSelected ? "true" : undefined}
+                                    aria-controls="transaction-inspector"
+                                    data-copy={`${dateLabel}\t${row.entry.description}\t${changeText}\t${selected.account}`}
+                                    onOpen={() => {
+                                      setSelectedId(row.entry.id);
+                                      entryNav.focusRow(row.entry.id);
+                                    }}
+                                    onKeyDown={(event) => {
+                                      if (menu.keyOpens(event))
+                                        menu.open(
+                                          event,
+                                          entryMenu(
+                                            row.entry as Transaction,
+                                            () => setSelectedId(row.entry.id),
+                                            "journal",
+                                            row.entry.date.slice(0, 7),
                                           ),
-                                          4,
-                                        )
-                                      : ""}
-                                  </td>
-                                  <td className="num" data-label="Cost">
-                                    {moneyTotal(row.costChanges)}
-                                  </td>
-                                  <td className="num activity-balance" data-label="Units held">
-                                    {units(row.balance)}
-                                  </td>
-                                </>
-                              ) : (
-                                <>
-                                  <td className="num credit" data-label={card ? "Paid" : "In"}>
-                                    {row.change > 0 ? money(row.change, selected.currency) : ""}
-                                  </td>
-                                  <td className="num" data-label={card ? "Charged" : "Out"}>
-                                    {row.change < 0 ? money(-row.change, selected.currency) : ""}
-                                  </td>
-                                  <td
-                                    className="num activity-balance"
-                                    data-label={card ? "Owed" : "Balance"}
+                                          event.currentTarget.closest("tr"),
+                                        );
+                                    }}
                                   >
-                                    {money(shown(row.balance), selected.currency)}
-                                  </td>
-                                </>
-                              )}
-                            </tr>
-                          ))}
+                                    <span className="row-title">{row.entry.description}</span>
+                                    <span className="row-sub">
+                                      {row.entry.status === "Pending" ? "Unclassified" : "Cleared"}
+                                    </span>
+                                  </EntryLink>
+                                </td>
+                                {holding ? (
+                                  <>
+                                    <td
+                                      className={`num${row.change > 0 ? " credit" : ""}`}
+                                      data-label="Units"
+                                    >
+                                      {row.change > 0 ? "+" : ""}
+                                      {units(row.change)}
+                                    </td>
+                                    <td className="num" data-label="Cost per unit">
+                                      {row.change
+                                        ? moneyTotal(
+                                            Object.fromEntries(
+                                              Object.entries(row.costChanges).map(
+                                                ([code, value]) => [
+                                                  code,
+                                                  Math.abs(value / row.change),
+                                                ],
+                                              ),
+                                            ),
+                                            4,
+                                          )
+                                        : ""}
+                                    </td>
+                                    <td className="num" data-label="Cost">
+                                      {moneyTotal(row.costChanges)}
+                                    </td>
+                                    <td className="num activity-balance" data-label="Units held">
+                                      {units(row.balance)}
+                                    </td>
+                                  </>
+                                ) : (
+                                  <>
+                                    <td className="num credit" data-label={card ? "Paid" : "In"}>
+                                      {row.change > 0 ? changeText : ""}
+                                    </td>
+                                    <td className="num" data-label={card ? "Charged" : "Out"}>
+                                      {row.change < 0 ? money(-row.change, selected.currency) : ""}
+                                    </td>
+                                    <td
+                                      className="num activity-balance"
+                                      data-label={card ? "Owed" : "Balance"}
+                                    >
+                                      {money(shown(row.balance), selected.currency)}
+                                    </td>
+                                  </>
+                                )}
+                              </tr>
+                            );
+                          })}
                         </tbody>
                       </table>
                     </div>
@@ -2620,7 +2876,7 @@ function DetailedAccounts() {
         <TransactionDetails
           transaction={selectedEntry || null}
           onClose={close}
-          entries={entryRows.map((row) => row.entry as Transaction)}
+          entries={detailEntries}
           onStep={(id) => setSelectedId(id, "replace")}
         />
         {menu.element}

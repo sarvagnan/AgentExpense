@@ -1,8 +1,9 @@
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { ledgerRoot } from "../../scripts/project-paths.mjs";
-/** Publish the compact evidence of creation, leaving runs/tool payloads in the log. */
-export async function auditRecords(root = ledgerRoot()) {
+const snapshotAuditRecords = new Map();
+
+async function readAuditRecords(root) {
   const directory = path.join(root, "data/additions"),
     result = [],
     ids = new Set();
@@ -13,11 +14,18 @@ export async function auditRecords(root = ledgerRoot()) {
     if (error.code === "ENOENT") return result;
     throw error;
   }
-  for (const file of files.sort()) {
+  const sorted = files.sort();
+  for (const file of sorted) {
     if (!/^\d{4}\.jsonl$/.test(file)) throw Error(`Invalid audit file: ${file}`);
-    for (const line of (await readFile(path.join(directory, file), "utf8"))
-      .split("\n")
-      .filter(Boolean)) {
+  }
+  const contents = await Promise.all(
+    sorted.map((file) => readFile(path.join(directory, file), "utf8")),
+  );
+  for (let f = 0; f < contents.length; f++) {
+    const lines = contents[f].split("\n");
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (!line) continue;
       const record = JSON.parse(line);
       if (record.version !== 1 || !/^[a-f0-9]{32}$/.test(record.id) || ids.has(record.id))
         throw Error("Invalid or duplicate audit record");
@@ -26,6 +34,21 @@ export async function auditRecords(root = ledgerRoot()) {
     }
   }
   return result;
+}
+
+/** Publish the compact evidence of creation, leaving runs/tool payloads in the log. */
+export function auditRecords(root = ledgerRoot()) {
+  if (process.env.EXPENSES_BUILD_SNAPSHOT !== "1") return readAuditRecords(root);
+  const key = path.resolve(root);
+  let pending = snapshotAuditRecords.get(key);
+  if (!pending) {
+    pending = readAuditRecords(root).catch((error) => {
+      snapshotAuditRecords.delete(key);
+      throw error;
+    });
+    snapshotAuditRecords.set(key, pending);
+  }
+  return pending;
 }
 
 export async function auditProvenance(root = ledgerRoot()) {

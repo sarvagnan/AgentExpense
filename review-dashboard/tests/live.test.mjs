@@ -7,7 +7,6 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { buildPatterns, patternOf } from "../scripts/add-patterns.mjs";
 import { loadExpenseStore } from "../scripts/expense-store.mjs";
-import { gzipSync } from "node:zlib";
 import { buildSentence, draftPieces, PATTERN_DEFS, payLabel } from "../app/live/builder.ts";
 const PAYS = { savings: bank, card, cash: "Pocket", wallet };
 const data = {
@@ -32,33 +31,6 @@ test("Add treats a typed points count as units and accepts an explicit money val
   const redeemed = build("Redeemed 500 Fern Rewards points for lunch worth 125 USD").fields;
   assert.equal(redeemed.amount.value, "125");
   assert.equal(redeemed.currency.value, "USD");
-});
-test("runtime data decoding survives a retired document blob origin", async () => {
-  const server = await createServer({
-    optimizeDeps: { noDiscovery: true, include: [] },
-    server: { middlewareMode: true, hmr: false, ws: false },
-    appType: "custom",
-  });
-  const originalFetch = globalThis.fetch,
-    originalStream = Blob.prototype.stream;
-  try {
-    const { fetchGzipJson } = await server.ssrLoadModule("/app/data.ts");
-    const expected = { description: "Fictional data", amount: "51.48" };
-    Blob.prototype.stream = () => {
-      throw new Error("The previous document can no longer load its blob URL");
-    };
-    for (const bytes of [
-      Buffer.from(JSON.stringify(expected)),
-      gzipSync(JSON.stringify(expected)),
-    ]) {
-      globalThis.fetch = async () => new Response(bytes);
-      assert.deepEqual(await fetchGzipJson("dashboard"), expected);
-    }
-  } finally {
-    globalThis.fetch = originalFetch;
-    Blob.prototype.stream = originalStream;
-    await server.close();
-  }
 });
 test("prototype examples identify all seven familiar patterns and something new", () => {
   for (const [text, pattern] of [
@@ -331,8 +303,10 @@ test("API URLs, action errors, timeouts and atomic concurrent data reload", asyn
     let notified = 0;
     const off = m.subscribeData(() => notified++);
     let calls = 0;
+    const fetchedUrls = [];
     globalThis.fetch = async (url, init) => {
       calls++;
+      fetchedUrls.push(String(url));
       assert.equal(init.cache, "no-store");
       return new Response(
         JSON.stringify({
@@ -350,8 +324,13 @@ test("API URLs, action errors, timeouts and atomic concurrent data reload", asyn
     await Promise.all([a, b]);
     assert.equal(
       calls,
-      8,
-      "Two status reads and two whole snapshots: the first read and one shared follow-up",
+      4,
+      "Two status reads and two dashboard reads: the first read and one shared follow-up",
+    );
+    assert.equal(
+      fetchedUrls.some((url) => url.includes("pending-transactions") || url.includes("fuel-log")),
+      false,
+      "reloadData fetches only dashboard eagerly (no pending-transactions or fuel-log)",
     );
     assert.equal(notified, 2);
     const prior = m.dashboard;
@@ -359,6 +338,53 @@ test("API URLs, action errors, timeouts and atomic concurrent data reload", asyn
     await assert.rejects(m.reloadData(), /HTTP 500/);
     assert.equal(m.dashboard, prior);
     assert.equal(notified, 2, "A failed read publishes nothing");
+
+    // Generation-addressed data fetches allow immutable HTTP caching; unversioned fallback keeps no-store.
+    const seen = [];
+    const generation = "a".repeat(32);
+    globalThis.fetch = async (url, init) => {
+      seen.push({ url, cache: init?.cache });
+      if (String(url).endsWith("api/data-status")) {
+        return Response.json({
+          version: 1,
+          epoch: "cache-test",
+          generation,
+          data_stale: false,
+          updating: false,
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          tag: "immutable",
+          url,
+          meta: { ledger: { extensions: {} } },
+        }),
+      );
+    };
+    await m.reloadData();
+    const statusFetch = seen.find((item) => String(item.url).endsWith("api/data-status"));
+    const immutableFetches = seen.filter((item) =>
+      String(item.url).includes(`/api/data/${generation}/`),
+    );
+    assert.equal(statusFetch?.cache, "no-store", "api/data-status always bypasses browser cache");
+    assert.equal(immutableFetches.length, 1, "only dashboard loads eagerly from generation URL");
+    assert.match(String(immutableFetches[0].url), /\/dashboard\.json\.gz$/);
+    for (const item of immutableFetches) {
+      assert.equal(
+        item.cache,
+        undefined,
+        "Generation-addressed data fetches omit cache: no-store so HTTP immutable caching applies",
+      );
+    }
+    seen.length = 0;
+    await m.fetchGzipJson("dashboard", null);
+    assert.equal(seen.length, 1);
+    assert.match(String(seen[0].url), /\/data\/dashboard\.json\.gz$/);
+    assert.equal(
+      seen[0].cache,
+      "no-store",
+      "Unversioned static /data/*.json.gz fallback retains cache: no-store",
+    );
     off();
   } finally {
     globalThis.fetch = original;

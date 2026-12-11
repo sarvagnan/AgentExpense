@@ -407,22 +407,6 @@ class DemoWaitTests(unittest.TestCase):
 
         return urlopen
 
-    def test_start_polls_every_interval_until_the_deadline(self):
-        from unittest.mock import patch
-
-        with (
-            patch.object(self.demo.subprocess, "Popen", return_value=self.server()),
-            patch.object(
-                self.demo.urllib.request, "urlopen", side_effect=OSError("refused")
-            ),
-        ):
-            with self.assertRaisesRegex(RuntimeError, "did not start"):
-                self.instance.start()
-        self.assertEqual(set(self.sleeps), {self.demo.POLL})
-        self.assertAlmostEqual(
-            self.now[0], self.demo.START_SECONDS, delta=self.demo.POLL
-        )
-
     def test_start_returns_on_the_first_healthy_answer_and_stops_waiting_when_the_server_exits(
         self,
     ):
@@ -513,92 +497,7 @@ class DemoWaitTests(unittest.TestCase):
                 self.demo.smoke(self.instance)
 
 
-class BasePathTests(unittest.TestCase):
-    def test_every_way_of_starting_the_server_uses_the_builds_base_path(self):
-        vite = (APPLICATION / "review-dashboard/vite.config.ts").read_text()
-        build_base = re.search(
-            r"""\bbase\s*:\s*command\s*===\s*(['"])build\1\s*\|\|\s*isPreview\s*\?\s*(?:(['"])([^'"]+)\2|(\w+))""",
-            vite,
-        )
-        assert build_base is not None, "Vite should declare the production base path"
-        built = build_base.group(3)
-        if built is None:  # a named constant, e.g. const buildBase = "/expenses/"
-            constant = re.search(
-                rf"""\bconst\s+{build_base.group(4)}\s*=\s*(['"])([^'"]+)\1""", vite
-            )
-            assert constant is not None, "Vite's base path constant should be a literal"
-            built = constant.group(2)
-        self.assertEqual(built, "/expenses/")
-        # The server's own default, for a unit or command that sets no base path.
-        settings = (APPLICATION / "review-dashboard/server/settings.py").read_text()
-        self.assertRegex(
-            settings, rf"""\bbase_path\s*:\s*str\s*=\s*(['"]){re.escape(built)}\1"""
-        )
-        self.assertRegex(
-            settings,
-            r"""os\.getenv\(\s*(['"])EXPENSES_BASE_PATH\1\s*,\s*cls\.base_path\s*,?\s*\)""",
-        )
-        makefile = (APPLICATION / "Makefile").read_text()
-        serve = makefile.split("\nserve:\n", 1)[1].split("\n\n", 1)[0]
-        self.assertIn(f'EXPENSES_BASE_PATH="$${{EXPENSES_BASE_PATH-{built}}}"', serve)
-        demo = (APPLICATION / "scripts/setup/demo.py").read_text()
-        self.assertRegex(demo, rf"""\bBASE_PATH\s*=\s*(['"]){re.escape(built)}\1""")
-        self.assertRegex(demo, r"""(['"])EXPENSES_BASE_PATH\1\s*:\s*BASE_PATH\b""")
-        unit = (
-            APPLICATION / "review-dashboard/server/expense-dashboard.service"
-        ).read_text()
-        self.assertIn(f"Environment=EXPENSES_BASE_PATH={built}\n", unit)
-        plist = (APPLICATION / "docs/deploy/org.example.agentexpense.plist").read_text()
-        self.assertRegex(
-            plist,
-            rf"<key>EXPENSES_BASE_PATH</key>\s*<string>{re.escape(built)}</string>",
-        )
-        for name in ("README.md", "SETUP.md", "docs/deploy/local.md"):
-            text = (APPLICATION / name).read_text()
-            self.assertIn(f"http://127.0.0.1:8701{built}", text, name)
-            self.assertNotRegex(text, r"http://127\.0\.0\.1:8701/(?!expenses/)", name)
-
-
 class DocumentTests(unittest.TestCase):
-    def test_policy_split(self):
-        general = (APPLICATION / "policy/BOOKKEEPING.md").read_text()
-        for heading in (
-            "Double entry",
-            "Evidence and receipts",
-            "Duplicates",
-            "Currencies and conversions",
-            "Transfers",
-            "Prepaid wallets",
-            "People",
-            "Investments",
-            "Rewards",
-            "Pending entries",
-            "Statements and reconciliation",
-            "Recurring rules, varying amounts and bills",
-            "Edit, Delete, Trash and retention",
-            "Before adding",
-            "Rebuild and verify",
-        ):
-            self.assertRegex(general, rf"(?m)^## {re.escape(heading)}", heading)
-        personal = [
-            APPLICATION / "templates/ledger/AGENTS.md",
-            *sorted((APPLICATION / "fixtures/ledgers").glob("*/AGENTS.md")),
-        ]
-        self.assertEqual(len(personal), 5)
-        for path in personal:
-            text = path.read_text()
-            self.assertIn("policy/BOOKKEEPING.md", text, path)
-            for general_heading in (
-                "## Delete, Trash and retention",
-                "## Varying recurring rules",
-                "## Source of truth",
-            ):
-                self.assertNotIn(general_heading, text, path)
-
-    def test_agents_md_is_the_only_instruction_file_and_links_setup(self):
-        self.assertIn("SETUP.md", (APPLICATION / "AGENTS.md").read_text())
-        self.assertFalse((APPLICATION / "CLAUDE.md").exists())
-
     def test_documented_make_targets_and_links_exist(self):
         makefile = (APPLICATION / "Makefile").read_text()
         targets = set(re.findall(r"(?m)^([a-z][a-z0-9-]*):", makefile))

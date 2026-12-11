@@ -538,12 +538,31 @@ def sqlite_changed_entries(target, base):
     return sorted(changed, key=lambda e: (e["date"], e["id"]), reverse=True)
 
 
-def sqlite_snapshot(root, base, hledger, *, hledger_result=None):
-    from format3_store import pinned_export
+def sqlite_snapshot(root, base, hledger, *, hledger_result=None, work=None):
+    from contextlib import ExitStack
+    import tempfile
+    from format3_store import connect, pinned_export
     from time import perf_counter
 
     start = perf_counter()
-    with pinned_export(root) as target:
+    with ExitStack() as stack:
+        export_dir = (
+            Path(work) / "export"
+            if work is not None
+            else Path(
+                stack.enter_context(
+                    tempfile.TemporaryDirectory(
+                        prefix="expense-second-check-f3-",
+                        dir=os.environ.get("EXPENSES_TEST_TMP"),
+                    )
+                )
+            )
+        )
+        try:
+            target = Path(connect(root).publish(export_dir, include_evidence=False))
+        except TypeError:
+            # Compatibility fallback for older agentexpense_core wheels.
+            target = stack.enter_context(pinned_export(root))
         journal = target / JOURNAL
         ok, output = (
             hledger_result(journal, journal.read_text())
@@ -583,7 +602,9 @@ def check_committed(
     from ledger_manifest import sqlite_identity
 
     if sqlite_identity(root):
-        return sqlite_snapshot(root, base, hledger, hledger_result=hledger_result)
+        return sqlite_snapshot(
+            root, base, hledger, hledger_result=hledger_result, work=work
+        )
     return snapshot(root, commit, base, hledger, work, hledger_result=hledger_result)
 
 

@@ -2,6 +2,7 @@ import { createReadStream, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { dashboardDataPath } from "../scripts/dashboard-data.mjs";
 import { ledgerRoot } from "../scripts/project-paths.mjs";
+import { precompressDirectory } from "./scripts/precompress-dist.mjs";
 import react from "@vitejs/plugin-react";
 import { defineConfig, type Plugin } from "vite";
 
@@ -74,6 +75,40 @@ function evidence(): Plugin {
   };
 }
 
+function dashboardBuild(): Plugin {
+  let outDir = "";
+  return {
+    name: "dashboard-build",
+    apply: "build",
+    configResolved(config) {
+      outDir = path.resolve(config.root, config.build.outDir);
+    },
+    transformIndexHtml(_html, { bundle }) {
+      const dashboard = Object.values(bundle ?? {}).find(
+        (item) =>
+          item.type === "chunk" &&
+          (item.facadeModuleId?.endsWith("/app/dashboard.tsx") ||
+            Object.keys(item.modules ?? {}).some((id) => id.endsWith("/app/dashboard.tsx"))),
+      );
+      if (dashboard?.type !== "chunk") return;
+      return [dashboard.fileName, ...(dashboard.viteMetadata?.importedCss ?? [])].map(hint);
+    },
+    generateBundle() {
+      const version = readFileSync(new URL("../VERSION", import.meta.url), "utf8").trim();
+      this.emitFile({ type: "asset", fileName: ".app-version", source: version + "\n" });
+      this.emitFile({
+        type: "asset",
+        fileName: "favicon.svg",
+        source: readFileSync(new URL("./public/favicon.svg", import.meta.url)),
+      });
+    },
+    closeBundle(error?: Error) {
+      if (error || !outDir) return;
+      precompressDirectory(outDir);
+    },
+  };
+}
+
 export default defineConfig(({ command, isPreview }) => ({
   publicDir: false,
   define: { "import.meta.env.DASHBOARD_TODAY": JSON.stringify(process.env.DASHBOARD_TODAY || "") },
@@ -90,23 +125,5 @@ export default defineConfig(({ command, isPreview }) => ({
         : undefined,
   },
   preview: { host: "127.0.0.1" },
-  plugins: [
-    react(),
-    evidence(),
-    {
-      name: "dashboard-build",
-      apply: "build",
-      transformIndexHtml(_html, { bundle }) {
-        const dashboard = Object.values(bundle ?? {}).find(
-          (item) => item.type === "chunk" && item.facadeModuleId?.endsWith("/app/dashboard.tsx"),
-        );
-        if (dashboard?.type !== "chunk") return;
-        return [dashboard.fileName, ...(dashboard.viteMetadata?.importedCss ?? [])].map(hint);
-      },
-      generateBundle() {
-        const version = readFileSync(new URL("../VERSION", import.meta.url), "utf8").trim();
-        this.emitFile({ type: "asset", fileName: ".app-version", source: version + "\n" });
-      },
-    },
-  ],
+  plugins: [react(), evidence(), dashboardBuild()],
 }));

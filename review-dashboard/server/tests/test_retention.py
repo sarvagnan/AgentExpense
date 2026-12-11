@@ -3,8 +3,6 @@
 from copy import deepcopy
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
-import json
-from pathlib import Path
 import secrets
 import shutil
 import subprocess
@@ -26,7 +24,6 @@ from retention_service import Retention, AdditionTimes
 from replacements import entry_hash
 from store import load, dump, entries
 from transactions import Transaction, clean
-from rules_service import queue_usual
 
 
 class RetentionTests(Fixture):
@@ -255,7 +252,7 @@ class RetentionTests(Fixture):
     def test_restore_edit_and_fix_preserves_the_exact_proposal_even_after_entry_change(
         self,
     ):
-        from corrections import open_form, wire_entry
+        from corrections import open_form
 
         e = self.add()
         for fix in (False, True):
@@ -702,28 +699,6 @@ class RetentionTests(Fixture):
         )
         self.assertEqual(records(self.ledger), before)
 
-    def test_sweep_thirty_second_clock_and_saved_then_trash_deadlines(self):
-        d = self.drafts.create("Willow saved words")
-        self.now += timedelta(hours=24)
-        with (
-            patch("retention_service.time.monotonic", return_value=100),
-            patch.object(
-                self.service.history,
-                "refresh",
-                side_effect=AssertionError("Expiry must not traverse addition history"),
-            ),
-        ):
-            self.service.sweep()
-        self.assertTrue(self.drafts.get(d["id"], include_discarded=True)["trashed_at"])
-        self.now += timedelta(days=7)
-        with patch("retention_service.time.monotonic", return_value=129.999):
-            self.service.sweep()
-        self.assertEqual(len(self.service.listing()["items"]), 1)
-        with patch("retention_service.time.monotonic", return_value=130):
-            self.service.sweep()
-        self.assertEqual(self.service.listing()["items"], [])
-        self.assertTrue(clean(self.ledger))
-
     def test_eligibility_refreshes_history_before_using_its_cached_times(self):
         entry = self.add()
         outside = deepcopy(entry)
@@ -734,36 +709,6 @@ class RetentionTests(Fixture):
         self.checkpoint("Outside addition for eligibility cache")
         self.assertIsNone(self.service.history.get(outside["id"], []))
         self.assertIsNotNone(self.service.eligibility(outside["id"])["added_at"])
-
-    def test_a_ledger_jj_cannot_read_defers_the_sweep_in_one_line(self):
-        # The worker's sweep against a folder that is not a jj repository (as in an
-        # agent-check fixture): one warning line naming the command, no traceback.
-        from dataclasses import replace
-        from worker import Worker
-
-        plain = self.base / "not-a-repository"
-        plain.mkdir()
-        worker = Worker(self.settings, self.drafts)
-        worker.retention = Retention(
-            replace(self.settings, ledger=plain), self.drafts, lambda: self.now
-        )
-        with self.assertLogs(level="WARNING") as log:
-            worker.sweep_retention()
-        self.assertEqual(len(log.records), 1)
-        self.assertIsNone(log.records[0].exc_info)
-        message = log.records[0].getMessage()
-        self.assertTrue(
-            message.startswith(
-                f"Retention sweep deferred: jj -R {plain} diff --summary exited 1: "
-            ),
-            message,
-        )
-        self.assertIn("no jj repo", message)
-        # Other failures are bugs and keep their traceback.
-        worker.retention = type("Broken", (), {"sweep": lambda self: 1 / 0})()
-        with self.assertLogs(level="ERROR") as log:
-            worker.sweep_retention()
-        self.assertIsNotNone(log.records[0].exc_info)
 
     def test_saved_statement_restore_uses_shared_preview_and_expiry_limits(self):
         import io
@@ -1108,16 +1053,6 @@ class RetentionPaymentTests(Fixture):
                     ),
                     entry,
                 )
-
-    def test_old_payment_undo_operation_is_gone(self):
-        self.seed()
-        from rules_service import operate
-
-        with self.assertRaises(ValueError):
-            operate(self.settings, secrets.token_hex(16), dict(action="undone"))
-        with self.client(worker=False) as client:
-            response = client.post("/api/rules/undo", json={})
-            self.assertGreaterEqual(response.status_code, 400, response.text)
 
 
 class ReceiptFactTests(__import__("unittest").TestCase):

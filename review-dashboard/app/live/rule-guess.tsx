@@ -483,11 +483,15 @@ function FixedRuleChoice({
       {paid && (
         <div className="rule-already" id={`rule-paid-${rule.id}`}>
           <p>
-            Already added for {monthLong(periodFor(rule, date))} on {dayLabel(paid.date)}.
+            {paid.id
+              ? `Already added for ${monthLong(periodFor(rule, date))} on ${dayLabel(paid.date)}.`
+              : `Already added for ${monthLong(periodFor(rule, date))}.`}
           </p>
-          <a className="button" href={entryHref(paid.id)}>
-            View entry
-          </a>
+          {paid.id && (
+            <a className="button" href={entryHref(paid.id)}>
+              View entry
+            </a>
+          )}
           <label className="rule-check">
             <input
               type="checkbox"
@@ -675,9 +679,11 @@ function VaryingRuleChoice({
       {paying && paid && (
         <div className="rule-already" id={`rule-paid-${rule.id}`}>
           <p>Already added for {monthLong(bill?.occurrence || periodFor(rule, date))}.</p>
-          <a className="button" href={entryHref(paid.id)}>
-            View entry
-          </a>
+          {paid.id && (
+            <a className="button" href={entryHref(paid.id)}>
+              View entry
+            </a>
+          )}
           <label className="rule-check">
             <input
               type="checkbox"

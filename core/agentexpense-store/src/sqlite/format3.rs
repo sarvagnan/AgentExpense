@@ -10,7 +10,7 @@ pub const OLD_SCHEMA: &str = "This format 3 ledger uses SQLite schema 2 and this
 pub const CREATE_SCHEMA: &str = include_str!("schema_v3.sql");
 
 mod evidence;
-pub use evidence::EvidenceBusy;
+pub use evidence::{EvidenceBusy, sha256_bytes, sha256_file};
 mod export;
 mod history;
 mod projection;
@@ -367,6 +367,10 @@ impl<H: Compatibility> Format3<H> {
     }
 
     pub fn publish(&self, output: &Path) -> Result<PathBuf> {
+        self.publish_projection(output, true)
+    }
+
+    pub fn publish_projection(&self, output: &Path, include_evidence: bool) -> Result<PathBuf> {
         export::publish(
             &self.db,
             &self.schema_version,
@@ -374,6 +378,7 @@ impl<H: Compatibility> Format3<H> {
             output,
             &self.host,
             false,
+            include_evidence,
         )
     }
 
@@ -396,6 +401,7 @@ impl<H: Compatibility> Format3<H> {
             &self.root,
             output,
             &self.host,
+            true,
             true,
         )
     }

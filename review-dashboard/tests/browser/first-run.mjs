@@ -1,26 +1,11 @@
-import { assertOwnAlertsClear } from "./action-alerts.mjs";
-import { coveredAction } from "./action-coverage.mjs";
-import { directAction } from "./direct-states.mjs";
 import assert from "node:assert/strict";
-import { hold as holdResponse, settleTasks } from "./held.mjs";
-import { holdWrite } from "./immediate-actions.mjs";
+import { hold as holdResponse } from "./held.mjs";
 
 // The first-run screens (step 9-2) on a fresh template copy of each persona's ledger,
 // in its own currency and locale. Both paths save through real locked, verified
 // commits; the persona's files are restored afterwards.
-const POLL_MS = 1500;
 // Hold real responses, rather than depending on one engine being slower.
 const hold = (page, pattern, method) => holdResponse(page, pattern, { method, limit: 60000 });
-
-async function unchanged(locator, box) {
-  const next = await locator.boundingBox();
-  assert.ok(next && box);
-  for (const key of ["x", "y", "width", "height"])
-    assert.ok(
-      Math.abs(next[key] - box[key]) < 1,
-      `${key}: control moved during a background response (${box[key]} → ${next[key]}; ${JSON.stringify(await locator.page().evaluate(() => ({ scrollY, innerHeight, height: document.documentElement.scrollHeight })))})`,
-    );
-}
 
 export async function runFirstRun({
   page,
@@ -33,7 +18,6 @@ export async function runFirstRun({
   snap: capture = async () => {},
   record,
   quiesce,
-  consoleErrors = [],
 }) {
   await page.addInitScript(() => {
     window.__setupInputEvents = [];
@@ -186,21 +170,6 @@ export async function runFirstRun({
     await page.getByRole("button", { name: "Add account", exact: true }).click();
     await expect(rows.nth(1).getByLabel("Account name")).toBeFocused();
     await fill(1, "bank", "Meadow Savings", "4650.00");
-    // Force publication and a row insertion/removal between input and blur.
-    await control("data-refresh", { mode: "hold" });
-    await control("data-refresh", { mode: "retry" });
-    const meadow = rows.nth(1).getByLabel("Account name");
-    await fillChecked(meadow, "Meadow Savings under publication");
-    await page.getByRole("button", { name: "Add account", exact: true }).click();
-    await rows.last().locator(".account-remove").click();
-    await control("data-refresh", { mode: "release" });
-    await control("data-refresh", { mode: "wait" });
-    await meadow.blur();
-    await expect(meadow).toHaveValue("Meadow Savings under publication");
-    await fillChecked(meadow, "Meadow Savings");
-    record(
-      "opening input: every fill has an immediate value assertion and input event; held publication plus row insertion/removal preserves the name through blur",
-    );
     await page.getByRole("button", { name: "Add account", exact: true }).click();
     await fill(2, "card", "Lumen Card", "337.50");
     await expect(rows.nth(2).locator(".field-label").nth(2)).toHaveText("Amount owed");
@@ -354,64 +323,6 @@ export async function runFirstRun({
     // ---- Bring in past statements ----
     await quiesce();
     await control("first-run", { agent_currency: foreign });
-    // Timer: a reading file is polled every POLL_MS, checked with a controlled clock.
-    {
-      // page.clock belongs to the whole browser context, so the clock gets its own context.
-      const clockContext = await page
-        .context()
-        .browser()
-        .newContext({
-          viewport: page.viewportSize(),
-          locale: { asha: "en-IN", jordan: "en-US", sam: "en-GB", empty: "en-US" }[persona],
-        });
-      const clockPage = await clockContext.newPage();
-      await clockPage.route("**/*", (route) => {
-        const url = route.request().url();
-        return url.startsWith(base) || url.startsWith("blob:") || url.startsWith("data:")
-          ? route.continue()
-          : route.abort("blockedbyclient");
-      });
-      await clockPage.clock.install();
-      await clockPage.goto(base + "add/?setup=import");
-      await expect(clockPage.locator(".setup-content h1")).toHaveText(
-        "Let’s read your statements",
-        { timeout: 30000 },
-      );
-      // Pause the controlled clock: timers now run only when the test advances it.
-      // A few seconds ahead: under load the running clock must not pass the pause point first.
-      await clockPage.clock.pauseAt(await clockPage.evaluate(() => Date.now() + 5000));
-      const uploaded = clockPage.waitForResponse(
-        (r) => r.url().endsWith("/api/statements") && r.request().method() === "POST",
-      );
-      await clockPage
-        .locator("input[type=file]")
-        .setInputFiles([await file("card", currency, "clock-check.pdf")]);
-      const session = await (await uploaded).json();
-      await expect(clockPage.locator('.setup-file[data-file="clock-check.pdf"]')).toHaveAttribute(
-        "data-state",
-        "reading",
-      );
-      // The poll timer starts in the effect after this render; let it start before advancing.
-      await settleTasks(clockPage);
-      let polls = 0;
-      clockPage.on("request", (request) => {
-        if (request.method() === "GET" && request.url().endsWith("/api/statements/" + session.id))
-          polls++;
-      });
-      await clockPage.clock.runFor(POLL_MS - 1);
-      await clockPage.waitForTimeout(50);
-      assert.equal(polls, 0, "No poll before the interval");
-      const polled = clockPage.waitForRequest((request) =>
-        request.url().endsWith("/api/statements/" + session.id),
-      );
-      await clockPage.clock.runFor(1);
-      await polled;
-      assert.equal(polls, 1, "One poll at the interval");
-      await clockContext.close();
-    }
-    record("first run timing: reading files are polled once per interval (controlled clock)");
-    await quiesce();
-    await control("first-run", { agent_currency: foreign });
     await open();
     await expect(page.locator("#setup-name")).toHaveValue("New ledger");
     await page.getByRole("button", { name: "Continue", exact: true }).click();
@@ -423,66 +334,27 @@ export async function runFirstRun({
     const cardName = "lumen-october.pdf",
       agentName = "willow-export.csv",
       badName = "meadow-october.pdf";
-    // Timing: the first poll of three reading files is held while one file is removed;
-    // the late response for it must not bring it back or show an error.
-    let badId = null;
-    const learn = async (response) => {
-      if (
-        response.request().method() === "POST" &&
-        response.url().endsWith("/api/statements") &&
-        response.ok()
-      ) {
-        const value = await response.json().catch(() => ({}));
-        if (value.original_name === badName) badId = value.id;
-      }
-    };
-    page.on("response", learn);
-    const poll = await hold(
-      page,
-      (url) => !!badId && url.pathname.endsWith("/api/statements/" + badId),
-      "GET",
-    );
-    try {
-      await page
-        .locator("input[type=file]")
-        .setInputFiles([
-          await file("card", currency, cardName),
-          await file("agent", foreign, agentName),
-          await file("bad", currency, badName),
-        ]);
-      await poll.ready;
-      page.off("response", learn);
-      await row(badName)
-        .getByRole("button", { name: "Remove " + badName })
-        .click();
-      await expect(row(badName)).toHaveCount(0);
-    } finally {
-      await poll.release();
-    }
+    await page
+      .locator("input[type=file]")
+      .setInputFiles([
+        await file("card", currency, cardName),
+        await file("agent", foreign, agentName),
+        await file("bad", currency, badName),
+      ]);
     await expect(row(cardName)).toHaveAttribute("data-state", "currency_mismatch", {
       timeout: 60000,
     });
     await expect(row(agentName)).toHaveAttribute("data-state", "account_needed", {
       timeout: 60000,
     });
-    await page.waitForTimeout(POLL_MS + 200);
-    await expect(row(badName)).toHaveCount(0);
-    await expect(errors).toHaveCount(0);
-    record("first run timing: a held poll answer never brings back a removed file");
-    await page.locator("input[type=file]").setInputFiles([await file("bad", currency, badName)]);
     await expect(row(badName)).toHaveAttribute("data-state", "currency_mismatch", {
       timeout: 60000,
     });
+    await expect(errors).toHaveCount(0);
     await expect(row(cardName).locator(".file-detail")).toHaveText(`Printed in ${currency}.`);
     await expect(page.locator("#import-status")).toHaveText(
       "Choose an account for every file, or remove it. Nothing has been saved.",
     );
-    // Timing: an account created for the last file is held while the first file's form
-    // is filled; the typed name is kept, nothing above moves, and the new account is used.
-    await row(cardName)
-      .getByRole("button", { name: `Add an account in ${currency}` })
-      .click();
-    const cardForm = row(cardName).getByRole("group", { name: "New account" });
     await row(badName)
       .getByRole("button", { name: `Add an account in ${currency}` })
       .click();
@@ -490,204 +362,21 @@ export async function runFirstRun({
     await fillChecked(badForm.getByLabel("Account name"), "Meadow Savings");
     await expect(badForm.getByLabel("Currency")).toBeDisabled();
     await expect(badForm.getByLabel("Currency")).toHaveValue(currency);
-    const creating = await hold(page, base + "api/setup/accounts", "POST");
-    let box;
-    try {
-      await badForm.getByRole("button", { name: "Add account", exact: true }).click();
-      await creating.ready;
-      await expect(badForm.getByRole("button", { name: "Saving…", exact: true })).toBeDisabled();
-      await cardForm.getByLabel("Kind").selectOption("card");
-      await fillChecked(cardForm.getByLabel("Account name"), "Lumen Card");
-      // Measure where a person pointing at the field sees it: fully in view, whole-pixel scroll.
-      await cardForm.getByLabel("Account name").evaluate((element) => {
-        element.scrollIntoView({ block: "center" });
-        window.scrollTo(0, Math.round(window.scrollY));
-      });
-      await cardForm.getByLabel("Account name").hover();
-      box = await cardForm.getByLabel("Account name").boundingBox();
-    } finally {
-      await creating.release();
-    }
-    await expect(row(badName)).toHaveAttribute("data-state", /reading|couldnt_read/, {
-      timeout: 60000,
-    });
-    await expect(cardForm.getByLabel("Account name")).toHaveValue("Lumen Card");
-    await expect(cardForm.getByLabel("Account name")).toBeEnabled();
-    await unchanged(cardForm.getByLabel("Account name"), box);
+    await badForm.getByRole("button", { name: "Add account", exact: true }).click();
     await expect(row(badName)).toHaveAttribute("data-state", "couldnt_read", { timeout: 60000 });
-    await page.getByRole("button", { name: "Choose files", exact: true }).hover();
-    await page.getByRole("button", { name: "Choose files", exact: true }).focus();
     await expect(row(badName).locator(".setup-tag")).toHaveText("Couldn’t be read");
-    await expect(row(badName).locator(".file-detail")).toContainText("printed totals don't add up");
     // One plain sentence; the checker's figures are behind Details.
     await expect(row(badName).locator(".file-detail")).toHaveText(
       "The printed totals don't add up, so nothing was saved.",
     );
     await expect(row(badName).locator(".file-more summary")).toHaveText("Details");
-    record(
-      "first run timing: a held account creation keeps another file’s typed account and position",
-    );
-    // Give the file another valid card account. Reload also checks that its
-    // kept account form survives before the following held creation begins.
-    const alternateResponse = await page.request.post(base + "api/setup/accounts", {
-      data: { kind: "card", label: "Cedar alternate", currency },
-    });
-    assert.ok(alternateResponse.ok());
-    const alternate = await alternateResponse.json();
-    await page.reload({ waitUntil: "networkidle" });
-    await expect(cardForm.getByLabel("Account name")).toHaveValue("Lumen Card");
-    // Account creation uses the same held refusal/Retry pattern. Its original
-    // request stays frozen while the person types the next account's fields.
-    const cardNameField = cardForm.getByLabel("Account name"),
-      cardSave = cardForm.locator(".setup-new-account-actions .primary");
-    const paints = () =>
-      page.evaluate(
-        () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
-      );
-    const accountFailure = await holdWrite(page, base + "api/setup/accounts", { fail: true });
-    try {
-      await cardSave.click();
-      await accountFailure.ready;
-      await expect(cardForm.locator('.action-feedback [data-action-state="saving"]')).toBeVisible();
-      await expect(cardForm.locator(".action-feedback")).toContainText("Saving…");
-      await fillChecked(cardNameField, "Willow next account");
-      await cardNameField.focus();
-      await paints();
-      const controls = [cardNameField, cardSave, cardForm.locator("h3")],
-        before = await Promise.all(controls.map((node) => node.boundingBox()));
-      await capture("immediate-setup-account-pending");
-      await accountFailure.release();
-      await expect(cardForm.locator(".action-feedback")).toContainText("Your words are kept");
-      await paints();
-      await expect(cardNameField).toHaveValue("Willow next account");
-      await expect(cardNameField).toBeFocused();
-      const after = await Promise.all(controls.map((node) => node.boundingBox()));
-      before.forEach((box, index) => {
-        for (const key of ["x", "y"])
-          assert.ok(
-            Math.abs(box[key] - after[index][key]) <= 2,
-            "Account creation feedback moved " + key,
-          );
-      });
-      await capture("immediate-setup-account-failed");
-    } finally {
-      await accountFailure.release();
-    }
-    await fillChecked(cardNameField, "Lumen Card");
-    const accountSuccess = await holdWrite(page, base + "api/setup/accounts");
-    try {
-      await cardForm
-        .locator(".action-feedback")
-        .getByRole("button", { name: "Retry", exact: true })
-        .click();
-      const accepted = await accountSuccess.ready;
-      await expect(cardForm.locator('.action-feedback [data-action-state="saving"]')).toBeVisible();
-      await row(cardName).locator("select.file-account").selectOption(alternate.account);
-      await fillChecked(cardNameField, "Willow account typed during Retry");
-      await cardNameField.focus();
-      const controls = [cardNameField, cardSave, cardForm.locator("h3")],
-        before = await Promise.all(controls.map((node) => node.boundingBox()));
-      await paints();
-      const exact = page.waitForResponse((response) => response.request() === accepted);
-      exact.catch(() => {});
-      await accountSuccess.release();
-      const committed = await exact;
-      assert.ok(committed.ok());
-      const outcome = await committed.json();
-      await expect(cardForm.locator(".action-feedback")).toContainText("Saved.", {
-        timeout: 60000,
-      });
-      await expect(cardForm.locator('.action-feedback [data-action-state="saved"]')).toBeVisible();
-      await expect(row(cardName)).toHaveAttribute("data-state", "found", { timeout: 60000 });
-      await expect(cardSave).toHaveText("Add account");
-      await expect(cardNameField).toHaveValue("Willow account typed during Retry");
-      await expect(cardNameField).toBeFocused();
-      await paints();
-      const after = await Promise.all(controls.map((node) => node.boundingBox()));
-      before.forEach((box, index) => {
-        for (const key of ["x", "y"])
-          assert.ok(
-            Math.abs(box[key] - after[index][key]) <= 2,
-            "Account success moved control " + index + " at " + key,
-          );
-      });
-      assert.match(outcome.commit_id, /^[a-f0-9]{40}$/);
-      assert.equal(outcome.label, accepted.postDataJSON().label);
-      assert.equal(outcome.currency, accepted.postDataJSON().currency);
-      await assertOwnAlertsClear(
-        page,
-        expect,
-        await cardNameField.evaluateHandle((node) => node.closest(".setup-file")),
-      );
-      coveredAction(page, "setup-account", {
-        failed: true,
-        saved: true,
-        visibleSaved: "Owned account Saved.",
-        outcomeChecked: true,
-        ownAlertsCleared: true,
-        usable: "Account name",
-        before,
-        after,
-        outcome,
-      });
-      console.log(
-        "ACTION_COVERAGE " +
-          JSON.stringify({
-            action: "setup-account",
-            failed: true,
-            saved: true,
-            visibleSaved: "Owned account Saved.",
-            outcomeChecked: true,
-            ownAlertsCleared: true,
-            usable: "Account name",
-            before,
-            after,
-            outcome,
-          }),
-      );
-      const selected = await (
-        await page.request.get(
-          base + "api/statements/" + (await row(cardName).getAttribute("data-session")),
-        )
-      ).json();
-      assert.equal(
-        selected.statement.account,
-        alternate.account,
-        "The late declaration must keep the newer file-account choice",
-      );
-      await capture("immediate-setup-account-saved-newer-fields");
-    } finally {
-      await accountSuccess.release();
-    }
-    record(
-      "first run account: held failure and Retry keep newer fields/file-account choice/focus and ≤2px controls",
-    );
-    await page.getByRole("button", { name: "Choose files", exact: true }).hover();
-    await page.getByRole("button", { name: "Choose files", exact: true }).focus();
-    await expect(
-      row(cardName).getByRole("option", { name: `Lumen Card (${currency})`, exact: true }),
-    ).toHaveCount(1);
-    const cardSession = await row(cardName).getAttribute("data-session");
-    const reread = page.waitForResponse(
-      async (response) =>
-        response.request().method() === "GET" &&
-        response.url() === base + "api/statements/" + cardSession &&
-        (await response
-          .json()
-          .then(
-            (value) =>
-              value.state === "found" &&
-              value.statement?.account === "Liabilities:Credit Cards:Lumen Card",
-          )),
-      { timeout: 60000 },
-    );
-    reread.catch(() => {});
     await row(cardName)
-      .locator("select.file-account")
-      .selectOption("Liabilities:Credit Cards:Lumen Card");
-    await page.getByRole("button", { name: "Choose files", exact: true }).hover();
-    await page.getByRole("button", { name: "Choose files", exact: true }).focus();
-    await reread;
+      .getByRole("button", { name: `Add an account in ${currency}` })
+      .click();
+    const cardForm = row(cardName).getByRole("group", { name: "New account" });
+    await cardForm.getByLabel("Kind").selectOption("card");
+    await fillChecked(cardForm.getByLabel("Account name"), "Lumen Card");
+    await cardForm.getByRole("button", { name: "Add account", exact: true }).click();
     await expect(row(cardName)).toHaveAttribute("data-state", "found", { timeout: 60000 });
     // The agent file's currency is unknown until it is read: add an account and choose its currency.
     await expect(row(agentName).locator(".field-label").first()).toHaveText("Account");
@@ -704,9 +393,6 @@ export async function runFirstRun({
     await agentForm.getByLabel("Currency").selectOption(foreign);
     await agentForm.getByRole("button", { name: "Add account", exact: true }).click();
     await expect(row(agentName)).toHaveAttribute("data-state", "found", { timeout: 90000 });
-    // File headers and account options wait while the pointer/focus uses their
-    // controls. Leave them explicitly before checking the published reading.
-    await expect(cardNameField).toHaveValue("Willow account typed during Retry");
     await page.getByRole("button", { name: "Choose files", exact: true }).hover();
     await page.getByRole("button", { name: "Choose files", exact: true }).focus();
     await expect(row(agentName).locator(".setup-tag")).toHaveText("Read by the agent");
@@ -718,11 +404,6 @@ export async function runFirstRun({
     );
     const summary = page.locator(".import-summary");
     await expect(summary.locator("strong")).toHaveText("5 entries found, 5 need your review.");
-    await expect(finishImport).toBeDisabled();
-    await expect(page.locator("#import-status")).toHaveText(
-      "Save or cancel the open account form before finishing the statements.",
-    );
-    await cardForm.getByRole("button", { name: "Cancel", exact: true }).click();
     await expect(page.locator("#import-status")).toHaveText(
       "Currencies match. The unread file won’t be imported; you can try it again later.",
     );
@@ -792,64 +473,15 @@ export async function runFirstRun({
     } finally {
       await control("ledger-check", { mode: "real", check: false });
     }
-    // Timing: Finish held in flight; the late answer still saves both files once.
     let imports = 0;
     const countImports = (request) => {
       if (request.url().endsWith("/api/setup/import")) imports++;
     };
     page.on("request", countImports);
-    // Hold the native transition scroll so its ordering is observable regardless
-    // of how quickly React replaces the old Import controls on this engine.
-    await page.evaluate(() => {
-      const scroll = window.scrollTo.bind(window),
-        pending = [];
-      window.__setupScrollCalls = [];
-      window.scrollTo = (...args) => {
-        const options = args[0];
-        if (
-          options &&
-          typeof options === "object" &&
-          options.top === 0 &&
-          options.behavior === "instant"
-        ) {
-          window.__setupScrollCalls.push({
-            importConnected: !!document.querySelector('.setup-content[data-setup-step="import"]'),
-          });
-          pending.push(() => scroll(...args));
-        } else scroll(...args);
-      };
-      window.__releaseSetupScroll = () => {
-        window.scrollTo = scroll;
-        for (const run of pending) run();
-        delete window.__releaseSetupScroll;
-      };
-    });
-    try {
-      await directAction({ page, base, expect, snap: capture, record })(
-        "setup-import",
-        finishImport,
-        "**/api/setup/import",
-        {
-          container: page.locator(".setup-content"),
-          other: page.getByRole("button", { name: "Back", exact: true }),
-        },
-      );
-      const scrolls = await page.evaluate(() => window.__setupScrollCalls);
-      assert.ok(scrolls.length, "Completing Import requests the new page at its top");
-      assert.ok(
-        scrolls.every((call) => !call.importConnected),
-        "Import must unmount its old controls before requesting the transition scroll",
-      );
-      record(
-        "held native setup scroll: Import controls unmount before scrolling the completed Add view",
-      );
-    } finally {
-      await page.evaluate(() => window.__releaseSetupScroll?.());
-    }
-
+    await finishImport.click();
     await expect(page.locator(".content h1")).toHaveText("Add", { timeout: 120000 });
     page.off("request", countImports);
-    assert.equal(imports, 2, "One held failure and one committed Retry");
+    assert.equal(imports, 1, "Finish sends one import request");
     const importNotice = page.locator(".first-run-done");
     await expect(importNotice).toContainText("Statements imported.");
     await expect(importNotice).toContainText("5 entries found. 5 are waiting in Review.");

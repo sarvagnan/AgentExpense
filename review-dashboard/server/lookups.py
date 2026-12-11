@@ -7,6 +7,8 @@ from functools import cached_property
 from pathlib import Path
 from ledger_manifest import read_manifest, old_ledger_path, require_live
 
+TOKEN_RE = re.compile(r"[a-z0-9]{2,}")
+
 
 def read(path):
     """A store document, refused when it is a frozen format 3 root file."""
@@ -77,11 +79,11 @@ class LookupStore:
 
     @cached_property
     def VISIBLE(self):
-        return [
-            e
-            for e in self.ALL
-            if e["date"] <= self.cutoff and e["id"] not in self.excluded
-        ]
+        if self.cutoff == "9999-12-31" and not self.excluded:
+            return self.ALL
+        excluded = set(self.excluded)
+        cutoff = self.cutoff
+        return [e for e in self.ALL if e["date"] <= cutoff and e["id"] not in excluded]
 
     @cached_property
     def DECLARED(self):
@@ -89,8 +91,19 @@ class LookupStore:
 
     @cached_property
     def ACCOUNTS(self):
-        used = {p["account"] for e in self.ALL for p in e["postings"]}
-        visible = {p["account"] for e in self.VISIBLE for p in e["postings"]}
+        if self.cutoff == "9999-12-31" and not self.excluded:
+            return list(self.DECLARED)
+        used = set()
+        visible = set()
+        excluded = set(self.excluded)
+        cutoff = self.cutoff
+        for e in self.ALL:
+            is_vis = e["date"] <= cutoff and e["id"] not in excluded
+            for p in e["postings"]:
+                acc = p["account"]
+                used.add(acc)
+                if is_vis:
+                    visible.add(acc)
         for rule in read(self.ledger / "data/forecast.json"):
             visible.update(p["account"] for p in rule.get("postings", []))
         return [a for a in self.DECLARED if a in visible or a not in used]
@@ -154,7 +167,7 @@ class LookupStore:
         return out
 
     def tokens(self, text):
-        return {t for t in re.findall(r"[a-z0-9]+", text.lower()) if len(t) > 1}
+        return set(TOKEN_RE.findall(text.lower()))
 
     def haystack(self, e):
         references = e.get("references") or {}
@@ -169,14 +182,40 @@ class LookupStore:
         ]
         return self.tokens(" ".join(parts))
 
+    @cached_property
+    def _search_index(self):
+        index = {}
+        for idx, entry in enumerate(self.VISIBLE):
+            for tok in self.haystack(entry):
+                bucket = index.get(tok)
+                if bucket is None:
+                    index[tok] = [idx]
+                else:
+                    bucket.append(idx)
+        return index
+
     def search_entries(self, query, limit=8, *, candidates=None):
         wanted = self.tokens(query)
-        scored = [
-            (len(wanted & self.haystack(e)), e["date"], e)
-            for e in (self.VISIBLE if candidates is None else candidates)
-        ]
+        if candidates is None:
+            if not wanted:
+                return []
+            index = self._search_index
+            counts = {}
+            for tok in wanted:
+                for idx in index.get(tok, ()):
+                    counts[idx] = counts.get(idx, 0) + 1
+            visible = self.VISIBLE
+            hits = sorted(
+                counts.items(),
+                key=lambda pair: (pair[1], visible[pair[0]]["date"], -pair[0]),
+                reverse=True,
+            )
+            if limit is not None:
+                hits = hits[: min(int(limit), 20)]
+            return [self.compact(visible[idx]) for idx, _ in hits]
+        scored = [(len(wanted & self.haystack(e)), e["date"], e) for e in candidates]
         hits = sorted(
-            (s for s in scored if s[0] or candidates is not None),
+            scored,
             key=lambda s: (s[0], s[1]),
             reverse=True,
         )

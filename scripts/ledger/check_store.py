@@ -5,13 +5,49 @@ check (strict_check.py: what hledger's strict check finds, forecasts included).
 
 from collections import defaultdict
 from hashlib import file_digest
+import os
 from pathlib import Path
+import re
 import shlex
 from decimal import Decimal
 
-from store import ROOT, canonical, entries, load_parsed, read_json, serialize
+from store import (
+    ROOT,
+    canonical,
+    entries,
+    load_parsed,
+    ordered_manifest,
+    read_json,
+    serialize,
+)
 from audit import records, missing_entries
 from ledger_manifest import has_extension, read_manifest, module_settings, price_source
+
+_PRICE_SIMPLE_QUOTED = re.compile(
+    r'^\s*(P)\s+([^\s"]+)\s+(?:"([^"]+)"|([^\s"]+))\s+([^\s"]+)\s+(?:"([^"]+)"|([^\s"]+))\s*$'
+)
+
+
+def _split_price_line(line: str) -> list[str]:
+    if (
+        "'" not in line
+        and "\\" not in line
+        and "\x0b" not in line
+        and "\x0c" not in line
+        and line.isascii()
+    ):
+        if '"' not in line:
+            return line.split()
+        match = _PRICE_SIMPLE_QUOTED.match(line)
+        if match is not None:
+            return [
+                match.group(1),
+                match.group(2),
+                match.group(3) or match.group(4),
+                match.group(5),
+                match.group(6) or match.group(7),
+            ]
+    return shlex.split(line)
 
 
 def check_card_statements(documents: dict, root: Path = ROOT) -> dict:
@@ -22,10 +58,13 @@ def check_card_statements(documents: dict, root: Path = ROOT) -> dict:
     Opening equity and assertion-only entries are not unbilled activity.
     """
     actuals = entries(documents)
-    statements = [
-        s for s in documents[root / "data/card-statements.json"] if s["kind"] == "card"
-    ]
-    declared = set(documents[root / "data/accounts.json"]["accounts"])
+    statements_doc = documents[root / "data/card-statements.json"]
+    accounts = documents[root / "data/accounts.json"]["accounts"]
+    statements = [s for s in statements_doc if s["kind"] == "card"]
+    declared = set(accounts)
+    card_account_names = {
+        name for name, meta in accounts.items() if meta.get("kind") == "card"
+    }
     by_key = {}
     by_account = defaultdict(list)
     members = defaultdict(list)
@@ -35,17 +74,16 @@ def check_card_statements(documents: dict, root: Path = ROOT) -> dict:
         key = (account, end)
         if account not in declared:
             raise ValueError(f"{end}: undeclared statement account {account}")
-        if (
-            documents[root / "data/accounts.json"]["accounts"][account].get("kind")
-            != "card"
-        ):
+        if account not in card_account_names:
             raise ValueError(f"{end}: statement account must have kind card: {account}")
         if key in by_key:
             raise ValueError(f"{end}: duplicate statement for {account}")
         by_key[key] = statement
         by_account[account].append(statement)
     for entry in actuals:
-        row = entry["statement"] or {}
+        row = entry["statement"]
+        if row is None:
+            continue
         serial = row.get("serial")
         if serial is not None:
             if serial in serials:
@@ -58,10 +96,7 @@ def check_card_statements(documents: dict, root: Path = ROOT) -> dict:
         card_accounts = {
             p["account"]
             for p in entry["postings"]
-            if documents[root / "data/accounts.json"]["accounts"]
-            .get(p["account"], {})
-            .get("kind")
-            == "card"
+            if p["account"] in card_account_names
         }
         if not card_accounts:
             raise ValueError(f"{entry['id']}: statement.end without a card posting")
@@ -98,9 +133,7 @@ def check_card_statements(documents: dict, root: Path = ROOT) -> dict:
         if m["entry-id"]
     }
     for account, filed in sorted(by_account.items()):
-        currency = documents[root / "data/accounts.json"]["accounts"][account][
-            "currency"
-        ]
+        currency = accounts[account]["currency"]
         filed.sort(key=lambda statement: statement["end"])
         openings = [
             entry
@@ -181,6 +214,7 @@ def check_card_statements(documents: dict, root: Path = ROOT) -> dict:
                 latest_ends[statement["account"]], statement["end"]
             )
     for account, latest in sorted(latest_ends.items()):
+        currency = accounts[account]["currency"]
         for entry in actuals:
             if (
                 (entry["statement"] or {}).get("end")
@@ -205,9 +239,7 @@ def check_card_statements(documents: dict, root: Path = ROOT) -> dict:
                         account=account,
                         date=entry["date"],
                         description=entry["description"],
-                        currency=documents[root / "data/accounts.json"]["accounts"][
-                            account
-                        ]["currency"],
+                        currency=currency,
                         amount=str(
                             sum((Decimal(p["amount"]) for p in card), Decimal(0))
                         ),
@@ -230,26 +262,29 @@ def check_price_coverage(documents: dict, root: Path = ROOT) -> None:
     manifest = read_manifest(root)
     if module_settings(manifest)["investments"] is False:
         return
+    accounts = documents[root / "data/accounts.json"]["accounts"]
+    investment_accounts = {
+        name for name, meta in accounts.items() if meta.get("kind") == "investment"
+    }
     first_held = {}
-    for entry in entries(documents):
-        for posting in entry["postings"]:
-            if (
-                documents[root / "data/accounts.json"]["accounts"]
-                .get(posting["account"], {})
-                .get("kind")
-                == "investment"
-                and posting["cost"]
-                and posting["commodity"] != posting["cost"]["commodity"]
-                and Decimal(posting["amount"]) != 0
-            ):
-                first_held.setdefault(posting["commodity"], entry["date"])
+    if investment_accounts:
+        for path in sorted(p for p in documents if p.parent.name == "expenses"):
+            for entry in documents[path]:
+                for posting in entry["postings"]:
+                    if (
+                        posting["account"] in investment_accounts
+                        and posting["cost"]
+                        and posting["commodity"] != posting["cost"]["commodity"]
+                        and Decimal(posting["amount"]) != 0
+                    ):
+                        first_held.setdefault(posting["commodity"], entry["date"])
     prices = {}
     price_file = root / "data/prices/mutual-funds.prices"
     for line in (
         price_file.read_text(encoding="utf-8") if price_file.exists() else ""
     ).splitlines():
         if line and not line.startswith(";"):
-            parts = shlex.split(line)
+            parts = _split_price_line(line)
             if len(parts) < 5 or parts[0] != "P":
                 raise ValueError(f"Unrecognized price directive: {line!r}")
             prices.setdefault(parts[2], []).append(parts[1])
@@ -312,7 +347,9 @@ def _check(
     from step_timings import timed
 
     with timed("schema"):
-        documents, parsed = loaded if loaded is not None else load_parsed(root)
+        documents, parsed = (
+            loaded if loaded is not None else load_parsed(root, readonly=True)
+        )
     if has_extension(read_manifest(root), "fuel"):
         fuel = read_json(root / "data/fuel-log.json")
         if not isinstance(fuel, dict) or not isinstance(fuel.get("entries"), list):
@@ -322,15 +359,27 @@ def _check(
             "WARNING: ledger.json does not list the fuel extension; data/fuel-log.json is ignored"
         )
     manifest_path = root / "ledger.json"
-    if manifest_path.read_bytes() != serialize(
-        manifest_path, read_json(manifest_path)
+    manifest_raw = manifest_path.read_bytes()
+    manifest_verdict = (ordered_manifest, manifest_raw)
+    manifest_known = (
+        canonical_cache is not None
+        and canonical_cache.get(manifest_path) == manifest_verdict
+    )
+    if not manifest_known and manifest_raw != serialize(
+        manifest_path, read_json(manifest_path, raw=manifest_raw)
     ).encode("utf-8"):
         raise ValueError("ledger.json is not canonical; run make format")
+    if canonical_cache is not None:
+        canonical_cache[manifest_path] = manifest_verdict
     audit_records = records(root)
     print(f"Verified {len(audit_records)} audit lines")
-    for line, identity in missing_entries(
-        root, {e["id"] for e in entries(documents)}, lines=audit_records
-    ):
+    entry_ids = {
+        entry["id"]
+        for path, rows in documents.items()
+        if path.parent.name == "expenses"
+        for entry in rows
+    }
+    for line, identity in missing_entries(root, entry_ids, lines=audit_records):
         print(f"WARNING: audit {line} references missing entry {identity}")
     evidence = set()
     for row in audit_records:
@@ -340,6 +389,8 @@ def _check(
                 raise ValueError("Invalid weekly review evidence reference")
             check_review_file(root, file, canonical_cache)
             evidence.add(file["path"])
+    root_prefix = str(root) + os.sep
+    isfile = os.path.isfile
     for path, document in documents.items():
         raw = path.read_bytes()
         verdict = (type(parsed[path]), raw)
@@ -375,18 +426,24 @@ def _check(
                     ):
                         raise ValueError("Missing or unsafe Trash file")
             continue
+        is_statements = path.name == "card-statements.json"
         for entry in document:
-            sources = (
-                [entry["source"]]
-                if path.name == "card-statements.json"
-                else [
-                    *entry["evidence"],
-                    *(entry.get("bill") or {}).get("evidence", []),
-                ]
-            )
+            if is_statements:
+                sources = (entry["source"],)
+            else:
+                bill = entry.get("bill")
+                sources = (
+                    (*entry["evidence"], *bill["evidence"])
+                    if bill and bill.get("evidence")
+                    else entry["evidence"]
+                )
             for source in sources:
                 if source.startswith("Bills/"):
-                    if ".." in Path(source).parts or not (root / source).is_file():
+                    if source in evidence:
+                        continue
+                    if (".." in source and ".." in Path(source).parts) or not isfile(
+                        root_prefix + source
+                    ):
                         raise ValueError(
                             f"{entry['id']}: missing or invalid evidence path {source!r}"
                         )
@@ -408,7 +465,7 @@ def _check(
     with timed("strict_check"):
         (strict_checker or strict_check)(documents, root)
     print(
-        f"Verified {len(entries(documents))} actual entries, {len(documents[root / 'data/forecast.json'])} forecast rules, {len(evidence)} Bills paths and {len(documents) + 1} canonical files"
+        f"Verified {len(entry_ids)} actual entries, {len(documents[root / 'data/forecast.json'])} forecast rules, {len(evidence)} Bills paths and {len(documents) + 1} canonical files"
     )
 
 

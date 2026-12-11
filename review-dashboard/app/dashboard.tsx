@@ -3,7 +3,6 @@ import { showEntryChangedNotice } from "../scripts/edit-navigation.mjs";
 import { calendarDayAverage } from "../scripts/daily-average.mjs";
 import { lockModalPage, setPageNotice } from "./ui";
 import { api as liveApi } from "./live/api";
-import { SettingsDialog } from "./settings-dialog";
 import { refreshUpdateStatus } from "./live/update-notice";
 import { hasExtension, moduleSettings } from "../scripts/ledger-modules.mjs";
 import { ExtensionFacts } from "./extensions";
@@ -11,6 +10,9 @@ import { money as amountMoney, axisMoney } from "./formatting";
 import { today, calendarMonths, formatTimestamp } from "./date-time";
 import { reviewKeys } from "../scripts/account-metadata.mjs";
 import {
+  lazy,
+  memo,
+  Suspense,
   useCallback,
   useContext,
   useEffect,
@@ -23,21 +25,16 @@ import {
   Fragment,
 } from "react";
 import { createPortal } from "react-dom";
-import { dashboard as data, reloadData, review as reviewData, type DashboardData } from "./data";
-import Review from "./review/page";
-import { ReviewHistory } from "./review/weekly-history";
+import { dashboard as data, reloadData, type DashboardData } from "./data";
 import { useReview } from "./review/api";
-import Add from "./live/add";
-import { clearFirstRunDone } from "./first-run";
+import { clearFirstRunDone } from "./first-run-state";
 import { useAnswerGuard } from "./live/answers";
 import { useLiveFocus } from "./live/focus";
-import Drafts, { isCorrectionId } from "./live/drafts";
-import { LedgerCheckBanner } from "./live/ledger-check";
-import Trash, { DeleteEntry, RetentionNotice } from "./live/retention";
+import { LedgerCheckBanner } from "./live/ledger-check-banner";
+import { RetentionNotice } from "./live/retention-notice";
 setPageNotice(RetentionNotice);
 import { useDrafts } from "./live/use-drafts";
 import { LiveDraftsContext } from "./live/context";
-import ReceiptReading from "./live/receipt-reading";
 import {
   subscribeData,
   dataVersion,
@@ -52,14 +49,32 @@ const useDataVersion = (ready = true) => {
   const snapshot = ready ? dataVersion : initialDataVersion;
   return useSyncExternalStore(ready ? subscribeData : ignoreDataUpdates, snapshot, snapshot);
 };
-import AccountSummary from "./account-summary";
+const getDashboard = () => data;
+const useDashboard = () => useSyncExternalStore(subscribeData, getDashboard, getDashboard);
 import { displayAccountLabel, summarizeAccounts } from "./account-labels";
 import { paymentSide } from "./payment-side";
 import { commodityAmount } from "../scripts/formatting.mjs";
 import { niceScale, trendMonths } from "./chart-scale";
 import { useEntryTextTooltip } from "./entry-text-tooltip";
-import Forecast from "./forecast";
 import { sortTransactions, type SortKey, type SortDirection } from "./transaction-sort";
+
+const AccountSummary = lazy(() => import("./account-summary"));
+const Forecast = lazy(() => import("./forecast"));
+const Review = lazy(() => import("./review/page"));
+const ReviewHistory = lazy(() =>
+  import("./review/weekly-history").then((module) => ({ default: module.ReviewHistory })),
+);
+const Add = lazy(() => import("./live/add"));
+const Drafts = lazy(() => import("./live/drafts"));
+const Trash = lazy(() => import("./live/retention"));
+const DeleteEntry = lazy(() =>
+  import("./live/retention").then((module) => ({ default: module.DeleteEntry })),
+);
+const ReceiptReading = lazy(() => import("./live/receipt-reading"));
+const SettingsDialog = lazy(() =>
+  import("./settings-dialog").then((module) => ({ default: module.SettingsDialog })),
+);
+const isCorrectionId = (id: string) => /^[a-f0-9]{16}$/.test(id);
 import {
   EntryLink,
   entryUrl,
@@ -149,6 +164,15 @@ export const VIEWS: {
   },
 ];
 
+const MemoMonthStepper = memo(MonthStepper);
+const journalCollator = new Intl.Collator();
+const isValidExplorerSort = (value: string) =>
+  /^(date|description|category|paymentLabel|status|amount)-(asc|desc)$/.test(value);
+const isValidDayParam = (value: string) => /^\d{1,2}$/.test(value);
+const isValidJournalOrder = (value: string) => value === "newest" || value === "oldest";
+const isValidJournalSort = (value: string) =>
+  value === "ledger" || /^(description|type|amount)-(asc|desc)$/.test(value);
+
 const MONEY_IN = new Set(["Income", "Refund", "Reimbursement"]);
 /** Expenses show plain; money coming in shows "+"; transfers and reimbursable purchases move money without spending it. */
 export function signedAmount(
@@ -163,34 +187,63 @@ const amountClass = (transaction: Pick<Transaction, "kind">) =>
       ? "neutral-amount"
       : "";
 const defaultMonth = () => today().slice(0, 7);
-const monthKeys = () => calendarMonths(data.months.map((month) => month.month));
-const journalMonthKeys = () =>
-  calendarMonths([
-    ...monthKeys(),
-    ...data.transactions.filter((row) => row.kind === "Points").map((row) => row.month),
-  ]);
-// An opening-only foreign account affects balances, not spending charts.
-const spendingMonths = () =>
-  data.months
-    .filter((item) => item.currency)
-    .filter(
-      (item) =>
-        item.count > 0 ||
-        (!data.months.some((row) => row.month === item.month && row.count > 0) &&
-          item ===
-            (data.months.find(
-              (row) =>
-                row.month === item.month && row.currency === data.meta.ledger.defaultCurrency,
-            ) || data.months.find((row) => row.month === item.month))),
-    );
+
+type CachedMonthLookups = {
+  monthKeys: string[];
+  journalMonthKeys: string[];
+  spendingMonths: Month[];
+};
+const monthLookupCache = new WeakMap<DashboardData, CachedMonthLookups>();
+function getMonthLookups(snapshot: DashboardData = data): CachedMonthLookups {
+  let cached = monthLookupCache.get(snapshot);
+  if (cached) return cached;
+  const keys = calendarMonths(snapshot.months.map((month) => month.month));
+  const pointsMonths: string[] = [];
+  for (const row of snapshot.transactions) {
+    if (row.kind === "Points") pointsMonths.push(row.month);
+  }
+  const jKeys = pointsMonths.length ? calendarMonths([...keys, ...pointsMonths]) : keys;
+  const hasCount = new Set<string>();
+  const defaultMonthRow = new Map<string, Month>();
+  const firstMonthRow = new Map<string, Month>();
+  const defaultCurrency = snapshot.meta.ledger.defaultCurrency;
+  for (const row of snapshot.months) {
+    if (row.count > 0) hasCount.add(row.month);
+    if (!firstMonthRow.has(row.month)) firstMonthRow.set(row.month, row);
+    if (row.currency === defaultCurrency && !defaultMonthRow.has(row.month)) {
+      defaultMonthRow.set(row.month, row);
+    }
+  }
+  // An opening-only foreign account affects balances, not spending charts.
+  const spending = snapshot.months.filter(
+    (item) =>
+      item.currency &&
+      (item.count > 0 ||
+        (!hasCount.has(item.month) &&
+          item === (defaultMonthRow.get(item.month) || firstMonthRow.get(item.month)))),
+  );
+  cached = { monthKeys: keys, journalMonthKeys: jKeys, spendingMonths: spending };
+  monthLookupCache.set(snapshot, cached);
+  return cached;
+}
+const monthKeys = (snapshot: DashboardData = data) => getMonthLookups(snapshot).monthKeys;
+const journalMonthKeys = (snapshot: DashboardData = data) =>
+  getMonthLookups(snapshot).journalMonthKeys;
+const spendingMonths = (snapshot: DashboardData = data) => getMonthLookups(snapshot).spendingMonths;
 const describe = (item: { description: string }) => item.description;
-const fullEntryText = (item: Transaction) =>
-  `${item.description}. ${item.category}. ${item.displayType}. ${signedAmount(item)}. Payment account: ${paymentSide(item).full}. From ${routeSide(item, -1).full}. To ${routeSide(item, 1).full}. ${item.status === "Pending" ? "Unclassified" : "Cleared"}`;
+const formatEntryText = (
+  item: Transaction,
+  amount: string,
+  paymentFull: string,
+  fromFull: string,
+  toFull: string,
+) =>
+  `${item.description}. ${item.category}. ${item.displayType}. ${amount}. Payment account: ${paymentFull}. From ${fromFull}. To ${toFull}. ${item.status === "Pending" ? "Unclassified" : "Cleared"}`;
 const searchText = (item: Transaction) =>
   `${item.description} ${item.ledgerAccount} ${item.paymentAccount} ${item.paymentLabel} ${item.postings.map((p) => `${p.account} ${p.label} ${displayAccountLabel(p.account)}`).join(" ")} ${item.amount.toFixed(2)}`;
 /** What ⌘C copies for a selected entry: one tab-separated line. */
-const copyLine = (item: Transaction) =>
-  [dayLabel(item.date), item.description, signedAmount(item), item.ledgerAccount].join("\t");
+const formatCopyLine = (item: Transaction, amount: string) =>
+  [dayLabel(item.date), item.description, amount, item.ledgerAccount].join("\t");
 /** Opens another view through the app's own link handling, so the page doesn't reload. */
 export function navigate(path: string) {
   const link = document.createElement("a");
@@ -556,7 +609,7 @@ function EmptyMonth({
   );
 }
 
-function Sidebar({
+const Sidebar = memo(function Sidebar({
   active,
   ready,
   month,
@@ -577,6 +630,7 @@ function Sidebar({
   onHelp: () => void;
   onSettings: () => void;
 }) {
+  useDataVersion(ready);
   const [appearance, setAppearance] = useAppearance();
   const nextAppearance = appearance === "light" ? "dark" : "light";
   const appearanceLabel = `Switch to ${nextAppearance === "light" ? "Light" : "Dark"} appearance`;
@@ -667,7 +721,7 @@ function Sidebar({
       </div>
     </aside>
   );
-}
+});
 
 /** One piece of evidence: a file opens in a new tab and its path can be copied; a note is shown as written. */
 function SourceItem({ path, onCopied }: { path: string; onCopied: (ok: boolean) => void }) {
@@ -1002,21 +1056,25 @@ function EntryDetails({
           </section>
           {receiptDraft && live && (
             <section className="inspector-section">
-              <ReceiptReading
-                draft={receiptDraft}
-                onAction={async () => {
-                  await reloadData();
-                  await live.refresh();
-                }}
-              />
+              <Suspense fallback={null}>
+                <ReceiptReading
+                  draft={receiptDraft}
+                  onAction={async () => {
+                    await reloadData();
+                    await live.refresh();
+                  }}
+                />
+              </Suspense>
             </section>
           )}
           {correctionOnline && (
-            <ReviewHistory
-              key={transaction.id}
-              entry={transaction.storeId || transaction.id.split("-")[0]}
-              revision={live?.review?.revision}
-            />
+            <Suspense fallback={null}>
+              <ReviewHistory
+                key={transaction.id}
+                entry={transaction.storeId || transaction.id.split("-")[0]}
+                revision={live?.review?.revision}
+              />
+            </Suspense>
           )}
           {transaction.provenance && (
             <section className="inspector-section" aria-label="Added from the live page">
@@ -1096,10 +1154,12 @@ function EntryDetails({
             )}
           </section>
           {correctionOnline && (
-            <DeleteEntry
-              id={transaction.storeId || transaction.id.split("-")[0]}
-              onDeleted={onClose}
-            />
+            <Suspense fallback={null}>
+              <DeleteEntry
+                id={transaction.storeId || transaction.id.split("-")[0]}
+                onDeleted={onClose}
+              />
+            </Suspense>
           )}
         </div>
       </aside>
@@ -1109,7 +1169,7 @@ function EntryDetails({
 }
 
 /** One calendar, beside wide lists and disclosed above narrower lists. */
-function ExplorerDayFilter({
+const ExplorerDayFilter = memo(function ExplorerDayFilter({
   month,
   current,
   day,
@@ -1150,10 +1210,10 @@ function ExplorerDayFilter({
       <SpendingCalendar month={month} current={current} day={day} onDay={onDay} />
     </details>
   );
-}
+});
 
 /** Mon-first calendar of the month's spending; a day filters the entries below. */
-function SpendingCalendar({
+const SpendingCalendar = memo(function SpendingCalendar({
   month,
   current,
   day,
@@ -1236,9 +1296,9 @@ function SpendingCalendar({
       </div>
     </div>
   );
-}
+});
 
-function CategoryComparison({
+const CategoryComparison = memo(function CategoryComparison({
   current,
   previous,
 }: {
@@ -1292,10 +1352,10 @@ function CategoryComparison({
       })}
     </div>
   );
-}
+});
 
 /** Compare categories within each native currency; never rank amounts across currencies. */
-function MixedCategories({ currents }: { currents: Month[] }) {
+const MixedCategories = memo(function MixedCategories({ currents }: { currents: Month[] }) {
   const categories = [
     ...new Set(currents.flatMap((month) => month.categories.map((row) => row.category))),
   ].sort();
@@ -1356,26 +1416,27 @@ function MixedCategories({ currents }: { currents: Month[] }) {
       ))}
     </div>
   );
-}
+});
 
-export function Explorer({
+export const Explorer = memo(function Explorer({
   month,
   setMonth,
 }: {
   month: string;
   setMonth: (month: string, mode?: "push" | "replace") => void;
 }) {
-  const version = useDataVersion();
+  const snapshot = useDashboard();
   const [summaryExpanded, setSummaryExpanded] = useState(false);
   const [query, setQuery] = useQueryState("q", "");
-  const [sort, setSort] = useQueryState("sort", "date-desc", (value) =>
-    /^(date|description|category|paymentLabel|status|amount)-(asc|desc)$/.test(value),
-  );
+  const [sort, setSort] = useQueryState("sort", "date-desc", isValidExplorerSort);
   const [sortKey, sortDirection] = sort.split("-") as [SortKey, SortDirection];
   const [category, setCategory] = useQueryState("category", "");
-  const [dayParam, setDayParam] = useQueryState("day", "", (value) => /^\d{1,2}$/.test(value));
+  const [dayParam, setDayParam] = useQueryState("day", "", isValidDayParam);
   const day = dayParam ? Number(dayParam) : null;
-  const setDay = (value: number | null) => setDayParam(value ? String(value) : "");
+  const setDay = useCallback(
+    (value: number | null) => setDayParam(value ? String(value) : ""),
+    [setDayParam],
+  );
   const [selectedId, setSelectedId] = useQueryState("entry", "");
   const menu = useContextMenu();
   useScrollMemory(`explorer:${month}`, 'tbody tr[data-selected="true"]');
@@ -1387,53 +1448,90 @@ export function Explorer({
   });
   const [cursor, setCursor] = useState<string | null>(null);
   const textTooltip = useEntryTextTooltip();
-  const currents = spendingMonths().filter((item) => item.month === month);
+  const { allMonthKeys, hasAnyExpenses } = useMemo(
+    () => ({
+      allMonthKeys: monthKeys(snapshot),
+      hasAnyExpenses: snapshot.months.some((row) => row.count > 0),
+    }),
+    [snapshot],
+  );
+  const { currents, totals, count, pending, averagePeriod, averages } = useMemo(() => {
+    const cur = spendingMonths(snapshot).filter((item) => item.month === month);
+    const tots = Object.fromEntries(cur.map((item) => [item.currency, item.total]));
+    const cnt = cur.reduce((sum, item) => sum + item.count, 0);
+    const pend = cur.reduce((sum, item) => sum + item.pending, 0);
+    const avgPeriod = calendarDayAverage(month, []);
+    const avgs = Object.fromEntries(
+      cur.map((item) => [item.currency, calendarDayAverage(month, item.daily).average ?? 0]),
+    );
+    return {
+      currents: cur,
+      totals: tots,
+      count: cnt,
+      pending: pend,
+      averagePeriod: avgPeriod,
+      averages: avgs,
+    };
+  }, [snapshot, month]);
   const current = currents[0];
   const previous = current?.comparison;
-  const inProgress = month === data.meta.today.slice(0, 7);
+  const inProgress = month === snapshot.meta.today.slice(0, 7);
   const comparisonPeriod = inProgress
-    ? `by day ${Number(data.meta.today.slice(8, 10))}`
+    ? `by day ${Number(snapshot.meta.today.slice(8, 10))}`
     : "whole month";
-  const totals = Object.fromEntries(currents.map((item) => [item.currency, item.total]));
-  const count = currents.reduce((sum, item) => sum + item.count, 0);
-  const pending = currents.reduce((sum, item) => sum + item.pending, 0);
   const monthTransactions = useMemo(
     () =>
-      data.transactions.filter(
+      snapshot.transactions.filter(
         (item) =>
           item.month === month &&
           !item.postings.some((posting) => posting.account === "Equity:Opening Balances"),
       ),
-    [month, version],
+    [month, snapshot],
   );
-  const selected = monthTransactions.find((item) => item.id === selectedId) || null;
-  const categories = [...new Set(monthTransactions.map((item) => item.category))].sort();
+  const selected = useMemo(
+    () => (selectedId ? monthTransactions.find((item) => item.id === selectedId) || null : null),
+    [monthTransactions, selectedId],
+  );
+  const { categories, largestRows } = useMemo(() => {
+    const cats = [...new Set(monthTransactions.map((item) => item.category))].sort();
+    const expenses = monthTransactions.filter((item) => item.kind === "Expense");
+    const byCurrency = new Map<string, Transaction>();
+    for (const item of expenses) {
+      const best = byCurrency.get(item.currency);
+      if (!best || item.amount > best.amount) byCurrency.set(item.currency, item);
+    }
+    const largestByCurrency = currencyOrder([...byCurrency.keys()]).map((currency) =>
+      byCurrency.get(currency)!,
+    );
+    return { categories: cats, largestRows: largestByCurrency };
+  }, [monthTransactions]);
   const needle = query.trim().toLowerCase();
-  const filtered = sortTransactions(
-    monthTransactions.filter(
-      (item) =>
-        (!category || item.category === category) &&
-        (!day || Number(item.date.slice(8, 10)) === day) &&
-        (!needle || searchText(item).toLowerCase().includes(needle)),
-    ),
-    sortKey,
-    sortDirection,
-    sortKey === "paymentLabel" ? (item) => paymentSide(item).short : undefined,
-  );
-  const expenses = monthTransactions.filter((item) => item.kind === "Expense");
-  const largestRows = currencyOrder(expenses.map((item) => item.currency)).map(
-    (currency) =>
-      expenses.filter((item) => item.currency === currency).sort((a, b) => b.amount - a.amount)[0],
+  const filtered = useMemo(
+    () =>
+      sortTransactions(
+        monthTransactions.filter(
+          (item) =>
+            (!category || item.category === category) &&
+            (!day || Number(item.date.slice(8, 10)) === day) &&
+            (!needle || searchText(item).toLowerCase().includes(needle)),
+        ),
+        sortKey,
+        sortDirection,
+        sortKey === "paymentLabel" ? (item) => paymentSide(item).short : undefined,
+      ),
+    [monthTransactions, category, day, needle, sortKey, sortDirection],
   );
   const largest = largestRows[0];
-  const averagePeriod = calendarDayAverage(month, []);
-  const averages = Object.fromEntries(
-    currents.map((item) => [item.currency, calendarDayAverage(month, item.daily).average ?? 0]),
-  );
   const filtersActive = !!(category || day || needle);
-  const matchingExpenses = sumCurrencies(
-    filtered.filter((item) => item.kind !== "Points"),
-    (item: Transaction) => item.signedExpense,
+  const matchingExpenses = useMemo(
+    () =>
+      filtersActive
+        ? sumCurrencies(
+            filtered.filter((item) => item.kind !== "Points"),
+            (item: Transaction) => item.signedExpense,
+          )
+        : {},
+    [filtered, filtersActive],
   );
   const showAll = () => {
     setQuery("");
@@ -1443,12 +1541,15 @@ export function Explorer({
       document.getElementById("explorer-search")?.focus({ preventScroll: true }),
     );
   };
-  const changeMonth = (value: string) => {
-    setMonth(value);
-    setCategory("");
-    setDay(null);
-    setSelectedId("");
-  };
+  const changeMonth = useCallback(
+    (value: string) => {
+      setMonth(value);
+      setCategory("");
+      setDay(null);
+      setSelectedId("");
+    },
+    [setMonth, setCategory, setDay, setSelectedId],
+  );
   const select = useCallback(
     (item: Transaction) => {
       setSelectedId(item.id);
@@ -1476,7 +1577,7 @@ export function Explorer({
       `${key}-${key === sortKey ? (sortDirection === "asc" ? "desc" : "asc") : key === "amount" || key === "date" ? "desc" : "asc"}`,
     );
   }
-  if (!current || !data.months.some((row) => row.count > 0))
+  if (!current || !hasAnyExpenses)
     return <EmptyMonth title="Explorer" month={month} setMonth={changeMonth} />;
   const columns: {
     key: SortKey;
@@ -1516,7 +1617,7 @@ export function Explorer({
           title="Explorer"
           subtitle={`${monthLong(month)} · ${inProgress ? `recorded through ${dayShort(data.meta.today)}` : "complete month"}`}
         >
-          <MonthStepper months={monthKeys()} value={month} onChange={changeMonth} />
+          <MemoMonthStepper months={allMonthKeys} value={month} onChange={changeMonth} />
           <SearchField
             id="explorer-search"
             value={query}
@@ -1679,72 +1780,81 @@ export function Explorer({
                   </tr>
                 </thead>
                 <tbody onKeyDown={rows.onKeyDown}>
-                  {filtered.map((item) => (
-                    <tr
-                      key={item.id}
-                      className="interactive"
-                      data-selected={item.id === selectedId}
-                      onClick={(event) => {
-                        if (hasSelectedText(event)) return;
-                        select(item);
-                        rows.focusRow(item.id);
-                      }}
-                      onContextMenu={(event) => openMenu(event, item, event.currentTarget)}
-                    >
-                      <td className="date">{dayShort(item.date)}</td>
-                      <td className="col-description">
-                        <EntryLink
-                          entryId={item.id}
-                          className="row-open"
-                          {...rows.rowProps(item)}
-                          aria-label={fullEntryText(item)}
-                          title={item.description}
-                          aria-current={item.id === selectedId ? "true" : undefined}
-                          aria-controls="transaction-inspector"
-                          data-copy={copyLine(item)}
-                          onOpen={() => {
-                            select(item);
-                            rows.focusRow(item.id);
-                          }}
-                          onFocus={(event) => {
-                            setCursor(item.id);
-                            textTooltip.show(event, fullEntryText(item));
-                          }}
-                          onBlur={textTooltip.hide}
-                          onKeyDown={(event) => {
-                            if (menu.keyOpens(event))
-                              openMenu(event, item, event.currentTarget.closest("tr"));
-                          }}
-                        >
-                          <span className="row-title" title={item.description}>
-                            {rowTitle(item.description)}
-                          </span>
-                          <span className="phone-entry-meta">
-                            {item.category} · {paymentSide(item).short}
-                          </span>
-                          <span className="row-sub-line">
-                            {item.status === "Pending" && (
-                              <span className="status pending">
-                                <Icon name="pending" />
-                                Unclassified
-                              </span>
-                            )}
-                          </span>
-                        </EntryLink>
-                      </td>
-                      <td className="col-category" title={item.category}>
-                        {item.category}
-                      </td>
-                      <td
-                        className="col-payment"
-                        title={paymentSide(item).full}
-                        aria-label={paymentSide(item).full}
+                  {filtered.map((item) => {
+                    const payment = paymentSide(item);
+                    const amount = signedAmount(item);
+                    const from = routeSide(item, -1);
+                    const to = routeSide(item, 1);
+                    const entryText = formatEntryText(
+                      item,
+                      amount,
+                      payment.full,
+                      from.full,
+                      to.full,
+                    );
+                    return (
+                      <tr
+                        key={item.id}
+                        className="interactive"
+                        data-selected={item.id === selectedId}
+                        onClick={(event) => {
+                          if (hasSelectedText(event)) return;
+                          select(item);
+                          rows.focusRow(item.id);
+                        }}
+                        onContextMenu={(event) => openMenu(event, item, event.currentTarget)}
                       >
-                        <span className="payment-name">{paymentSide(item).short}</span>
-                      </td>
-                      <td className={`num ${amountClass(item)}`}>{signedAmount(item)}</td>
-                    </tr>
-                  ))}
+                        <td className="date">{dayShort(item.date)}</td>
+                        <td className="col-description">
+                          <EntryLink
+                            entryId={item.id}
+                            className="row-open"
+                            {...rows.rowProps(item)}
+                            aria-label={entryText}
+                            title={item.description}
+                            aria-current={item.id === selectedId ? "true" : undefined}
+                            aria-controls="transaction-inspector"
+                            data-copy={formatCopyLine(item, amount)}
+                            onOpen={() => {
+                              select(item);
+                              rows.focusRow(item.id);
+                            }}
+                            onFocus={(event) => {
+                              setCursor(item.id);
+                              textTooltip.show(event, entryText);
+                            }}
+                            onBlur={textTooltip.hide}
+                            onKeyDown={(event) => {
+                              if (menu.keyOpens(event))
+                                openMenu(event, item, event.currentTarget.closest("tr"));
+                            }}
+                          >
+                            <span className="row-title" title={item.description}>
+                              {rowTitle(item.description)}
+                            </span>
+                            <span className="phone-entry-meta">
+                              {item.category} · {payment.short}
+                            </span>
+                            <span className="row-sub-line">
+                              {item.status === "Pending" && (
+                                <span className="status pending">
+                                  <Icon name="pending" />
+                                  Unclassified
+                                </span>
+                              )}
+                            </span>
+                          </EntryLink>
+                        </td>
+                        <td className="col-category" title={item.category}>
+                          {item.category}
+                        </td>
+                        <td className="col-payment" title={payment.full} aria-label={payment.full}>
+                          <span className="payment-name">{payment.short}</span>
+                        </td>
+                        <td className={`num ${amountClass(item)}`}>{amount}</td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
               {filtered.length === 0 && (
@@ -1808,19 +1918,24 @@ export function Explorer({
       {menu.element}
     </div>
   );
-}
+});
 
-function SpendingTrend() {
+const SpendingTrend = memo(function SpendingTrend() {
+  const snapshot = useDashboard();
   // Only recorded months can end the range. Navigation also offers empty months.
-  const keys = trendMonths(
-    data.months.map((row) => row.month),
-    data.meta.today,
-  );
-  const currencies = currencyOrder(
-    data.months
-      .filter((row) => keys.includes(row.month) && row.count > 0)
-      .map((row) => row.currency),
-  );
+  const { keys, currencies } = useMemo(() => {
+    const trendKeys = trendMonths(
+      snapshot.months.map((row) => row.month),
+      snapshot.meta.today,
+    );
+    const keySet = new Set(trendKeys);
+    const trendCurrencies = currencyOrder(
+      snapshot.months
+        .filter((row) => keySet.has(row.month) && row.count > 0)
+        .map((row) => row.currency),
+    );
+    return { keys: trendKeys, currencies: trendCurrencies };
+  }, [snapshot]);
   if (!currencies.length) return null;
   return (
     <section className="panel spending-trend">
@@ -1845,7 +1960,7 @@ function SpendingTrend() {
       </p>
     </section>
   );
-}
+});
 
 /** One currency's twelve months, drawn at the width it is shown so its text stays on the type scale. */
 function TrendChart({
@@ -1955,26 +2070,33 @@ function TrendChart({
   );
 }
 
-export function Atlas(props: {
+export const Atlas = memo(function Atlas(props: {
   month: string;
   setMonth: (month: string, mode?: "push" | "replace") => void;
 }) {
-  const currencies = currencyOrder(spendingMonths().map((item) => item.currency));
-  if (!data.months.some((row) => row.month === props.month && row.currency))
+  const snapshot = useDashboard();
+  const currencies = useMemo(
+    () => currencyOrder(spendingMonths(snapshot).map((item) => item.currency)),
+    [snapshot],
+  );
+  if (!snapshot.months.some((row) => row.month === props.month && row.currency))
     return <EmptyMonth title="Atlas" {...props} />;
-  const sections = currencies.map((currency) => (
-    <CurrencyAtlas
-      mixed={currencies.length > 1}
-      key={currency}
-      {...props}
-      month={
-        data.months.some((item) => item.currency === currency && item.month === props.month)
-          ? props.month
-          : data.months.filter((item) => item.currency === currency).at(-1)!.month
-      }
-      currency={currency}
-    />
-  ));
+  const sections = currencies.map((currency) => {
+    let currencyMonth = props.month;
+    if (!snapshot.months.some((item) => item.currency === currency && item.month === props.month)) {
+      for (const item of snapshot.months)
+        if (item.currency === currency) currencyMonth = item.month;
+    }
+    return (
+      <CurrencyAtlas
+        mixed={currencies.length > 1}
+        key={currency}
+        {...props}
+        month={currencyMonth}
+        currency={currency}
+      />
+    );
+  });
   // Two currencies share one page title; each has its own section heading and month window.
   return (
     <section className="page atlas">
@@ -1982,11 +2104,11 @@ export function Atlas(props: {
       {sections}
     </section>
   );
-}
+});
 const ATLAS_SUBTITLE =
   "Daily spending across twelve months. Bars are scaled within each month. Choose a month to see its detail.";
 
-function CurrencyAtlas({
+const CurrencyAtlas = memo(function CurrencyAtlas({
   month,
   setMonth,
   currency,
@@ -1997,48 +2119,64 @@ function CurrencyAtlas({
   month: string;
   setMonth: (month: string, mode?: "push" | "replace") => void;
 }) {
+  const snapshot = useDashboard();
   const money = (value: number) => amountMoney(value, currency);
-  const currencyMonths = spendingMonths().filter((item) => item.currency === currency);
-  const keys = currencyMonths.map((item) => item.month);
+  const { currencyMonths, keys } = useMemo(() => {
+    const cm = spendingMonths(snapshot).filter((item) => item.currency === currency);
+    return { currencyMonths: cm, keys: cm.map((item) => item.month) };
+  }, [snapshot, currency]);
   const selectedIndex = keys.indexOf(month);
   const [windowEnd, setWindowEnd] = useState(() =>
     Math.max(Math.min(11, keys.length - 1), selectedIndex),
   );
   const windowStart = Math.max(0, windowEnd - 11);
-  const months = currencyMonths.slice(windowStart, windowEnd + 1);
+  const months = useMemo(
+    () => currencyMonths.slice(windowStart, windowEnd + 1),
+    [currencyMonths, windowStart, windowEnd],
+  );
   const current = currencyMonths[selectedIndex] || currencyMonths.at(-1)!;
   const days = daysInMonth(month);
-  const daily = Array.from(
-    { length: days },
-    (_, index) => current.daily.find((item) => item.day === index + 1)?.amount || 0,
-  );
-  const maxDay = Math.max(1, ...daily);
-  const minDay = Math.min(0, ...daily);
   const barStyle = (amount: number, low: number, high: number, minimum: number) => ({
     height: `${amount ? Math.max(minimum, (Math.abs(amount) / (high - low)) * 100) : 0}%`,
     bottom: `${((Math.min(0, amount) - low) / (high - low)) * 100}%`,
   });
-  const averagePeriod = calendarDayAverage(month, current.daily);
-  const average = averagePeriod.average;
-  const monthEntries = data.transactions.filter(
-    (item) => item.month === month && item.currency === currency,
-  );
-  const topDays = daily
-    .map((amount, index) => ({ day: index + 1, amount }))
-    .filter((item) => item.amount > 0)
-    .sort((a, b) => b.amount - a.amount)
-    .slice(0, 5)
-    .map((item) => {
-      const key = `${month}-${String(item.day).padStart(2, "0")}`;
-      const entries = monthEntries
-        .filter((entry) => entry.date === key && entry.kind === "Expense")
-        .sort((a, b) => b.amount - a.amount);
-      return { ...item, key, entries };
-    });
-  const recent = monthEntries
-    .filter((item) => item.kind !== "Transfer")
-    .sort((a, b) => b.date.localeCompare(a.date) || b.sequence - a.sequence)
-    .slice(0, 6);
+  const { daily, maxDay, minDay, averagePeriod, average, monthEntries, topDays, recent } =
+    useMemo(() => {
+      const dailyByDay = new Map(current.daily.map((item) => [item.day, item.amount]));
+      const dailyList = Array.from({ length: days }, (_, index) => dailyByDay.get(index + 1) || 0);
+      const maxD = Math.max(1, ...dailyList);
+      const minD = Math.min(0, ...dailyList);
+      const avgPeriod = calendarDayAverage(month, current.daily);
+      const entriesForMonth = snapshot.transactions.filter(
+        (item) => item.month === month && item.currency === currency,
+      );
+      const top = dailyList
+        .map((amount, index) => ({ day: index + 1, amount }))
+        .filter((item) => item.amount > 0)
+        .sort((a, b) => b.amount - a.amount)
+        .slice(0, 5)
+        .map((item) => {
+          const key = `${month}-${String(item.day).padStart(2, "0")}`;
+          const entries = entriesForMonth
+            .filter((entry) => entry.date === key && entry.kind === "Expense")
+            .sort((a, b) => b.amount - a.amount);
+          return { day: item.day, amount: item.amount, key, entries };
+        });
+      const rec = entriesForMonth
+        .filter((item) => item.kind !== "Transfer")
+        .sort((a, b) => (a.date === b.date ? b.sequence - a.sequence : b.date < a.date ? -1 : 1))
+        .slice(0, 6);
+      return {
+        daily: dailyList,
+        maxDay: maxD,
+        minDay: minD,
+        averagePeriod: avgPeriod,
+        average: avgPeriod.average,
+        monthEntries: entriesForMonth,
+        topDays: top,
+        recent: rec,
+      };
+    }, [snapshot, current, days, month, currency]);
   const monthId = useCallback((item: Month) => item.month, []);
   const pick = useCallback(
     (item: Month, mode: "push" | "replace" = "push") => setMonth(item.month, mode),
@@ -2117,6 +2255,7 @@ function CurrencyAtlas({
         onKeyDown={cards.onKeyDown}
       >
         {months.map((item) => {
+          const itemDaily = new Map(item.daily.map((entry) => [entry.day, entry.amount]));
           const localMax = Math.max(1, ...item.daily.map((entry) => entry.amount));
           const localMin = Math.min(0, ...item.daily.map((entry) => entry.amount));
           return (
@@ -2136,7 +2275,7 @@ function CurrencyAtlas({
               </span>
               <span className="mini-bars" aria-hidden="true">
                 {Array.from({ length: daysInMonth(item.month) }, (_, index) => {
-                  const amount = item.daily.find((entry) => entry.day === index + 1)?.amount || 0;
+                  const amount = itemDaily.get(index + 1) || 0;
                   return (
                     <i
                       key={index}
@@ -2265,9 +2404,9 @@ function CurrencyAtlas({
       </section>
     </Section>
   );
-}
+});
 
-function CurrencyJournalSummary({
+const CurrencyJournalSummary = memo(function CurrencyJournalSummary({
   month,
   rows,
   current,
@@ -2278,30 +2417,46 @@ function CurrencyJournalSummary({
   rows: Transaction[];
   current: Month;
 }) {
+  const snapshot = useDashboard();
   const money = (value: number) => amountMoney(value, current.currency);
-  const days = daysInMonth(month);
-  const cumulative: number[] = [];
-  for (let day = 1; day <= days; day += 1)
-    cumulative.push(
-      (cumulative.at(-1) || 0) + (current.daily.find((item) => item.day === day)?.amount || 0),
-    );
-  const lineMax = Math.max(1, ...cumulative);
-  const lineMin = Math.min(0, ...cumulative);
-  const recordedDays = data.meta.today.startsWith(month)
-    ? Number(data.meta.today.slice(8, 10))
-    : days;
-  const points = cumulative
-    .slice(0, recordedDays)
-    .map(
-      (value, index) =>
-        `${(index / (days - 1)) * 300},${96 - ((value - lineMin) / (lineMax - lineMin)) * 88}`,
-    )
-    .join(" ");
-  const maxCategory = Math.max(1, ...current.categories.map((item) => Math.abs(item.amount)));
-  const all = data.transactions.filter(
-    (item) => item.month === month && item.currency === current.currency,
-  );
-  const withSource = all.filter((item) => item.sources.length > 0).length;
+  const { days, cumulative, recordedDays, points, maxCategory, allLength, withSource } =
+    useMemo(() => {
+      const monthDays = daysInMonth(month);
+      const dailyMap = new Map(current.daily.map((item) => [item.day, item.amount]));
+      const cum: number[] = [];
+      for (let day = 1; day <= monthDays; day += 1)
+        cum.push((cum.at(-1) || 0) + (dailyMap.get(day) || 0));
+      const lineMax = Math.max(1, ...cum);
+      const lineMin = Math.min(0, ...cum);
+      const recDays = snapshot.meta.today.startsWith(month)
+        ? Number(snapshot.meta.today.slice(8, 10))
+        : monthDays;
+      const pts = cum
+        .slice(0, recDays)
+        .map(
+          (value, index) =>
+            `${(index / (monthDays - 1)) * 300},${96 - ((value - lineMin) / (lineMax - lineMin)) * 88}`,
+        )
+        .join(" ");
+      const maxCat = Math.max(1, ...current.categories.map((item) => Math.abs(item.amount)));
+      let countAll = 0;
+      let countWithSource = 0;
+      for (const item of snapshot.transactions) {
+        if (item.month === month && item.currency === current.currency) {
+          countAll++;
+          if (item.sources.length > 0) countWithSource++;
+        }
+      }
+      return {
+        days: monthDays,
+        cumulative: cum,
+        recordedDays: recDays,
+        points: pts,
+        maxCategory: maxCat,
+        allLength: countAll,
+        withSource: countWithSource,
+      };
+    }, [snapshot, month, current]);
   return (
     <aside className="journal-summary panel" aria-label="Month summary">
       <section>
@@ -2354,14 +2509,14 @@ function CurrencyJournalSummary({
         <p>Every entry keeps its postings and its source.</p>
         <dl className="facts">
           <dt>Entries</dt>
-          <dd className="num">{all.length}</dd>
+          <dd className="num">{allLength}</dd>
           <dt>Unclassified</dt>
           <dd className="num">{current.pending}</dd>
           <dt>With source evidence</dt>
           <dd className="num">
-            {withSource} of {all.length}
+            {withSource} of {allLength}
           </dd>
-          {rows.length !== all.length && (
+          {rows.length !== allLength && (
             <>
               <dt>Shown by search</dt>
               <dd className="num">{rows.length}</dd>
@@ -2371,10 +2526,20 @@ function CurrencyJournalSummary({
       </section>
     </aside>
   );
-}
+});
 
-function JournalSummary({ month, rows }: { month: string; rows: Transaction[] }) {
-  const currents = spendingMonths().filter((item) => item.month === month);
+const JournalSummary = memo(function JournalSummary({
+  month,
+  rows,
+}: {
+  month: string;
+  rows: Transaction[];
+}) {
+  const snapshot = useDashboard();
+  const currents = useMemo(
+    () => spendingMonths(snapshot).filter((item) => item.month === month),
+    [snapshot, month],
+  );
   return (
     <div>
       {currents.map((current) => (
@@ -2388,7 +2553,7 @@ function JournalSummary({ month, rows }: { month: string; rows: Transaction[] })
       ))}
     </div>
   );
-}
+});
 
 /** One side of an entry's movement: its accounts, summarized when an order has many item postings. */
 function routeSide(item: Transaction, sign: 1 | -1) {
@@ -2398,25 +2563,17 @@ function routeSide(item: Transaction, sign: 1 | -1) {
 }
 
 type JournalKey = "description" | "type" | "amount";
-export function Journal({
+export const Journal = memo(function Journal({
   month,
   setMonth,
 }: {
   month: string;
   setMonth: (month: string, mode?: "push" | "replace") => void;
 }) {
-  const version = useDataVersion();
+  const snapshot = useDashboard();
   const [query, setQuery] = useQueryState("q", "");
-  const [order, setOrder] = useQueryState(
-    "order",
-    "newest",
-    (value) => value === "newest" || value === "oldest",
-  );
-  const [sort, setSort] = useQueryState(
-    "sort",
-    "ledger",
-    (value) => value === "ledger" || /^(description|type|amount)-(asc|desc)$/.test(value),
-  );
+  const [order, setOrder] = useQueryState("order", "newest", isValidJournalOrder);
+  const [sort, setSort] = useQueryState("sort", "ledger", isValidJournalSort);
   const [sortKey, sortDirection] = (sort === "ledger" ? [null, "asc"] : sort.split("-")) as [
     JournalKey | null,
     "asc" | "desc",
@@ -2429,44 +2586,67 @@ export function Journal({
     route: 260,
     amount: 128,
   });
+  const allJournalMonthKeys = useMemo(() => journalMonthKeys(snapshot), [snapshot]);
+  const changeJournalMonth = useCallback(
+    (value: string) => {
+      setMonth(value);
+      setSelectedId("");
+    },
+    [setMonth, setSelectedId],
+  );
   const needle = query.trim().toLowerCase();
   // Days follow the chosen order; within a day, entries keep the ledger's sequence unless a column is sorted.
   const grouped = useMemo(() => {
-    const matches = data.transactions.filter(
-      (item) =>
-        item.month === month &&
-        (!needle ||
-          `${searchText(item)} ${item.source} ${item.sources.join(" ")}`
-            .toLowerCase()
-            .includes(needle)),
-    );
-    const days = [...new Set(matches.map((item) => item.date))].sort((a, b) =>
-      order === "newest" ? b.localeCompare(a) : a.localeCompare(b),
+    const byDate = new Map<string, Transaction[]>();
+    for (const item of snapshot.transactions) {
+      if (item.month !== month) continue;
+      if (
+        needle &&
+        !`${searchText(item)} ${item.source} ${item.sources.join(" ")}`
+          .toLowerCase()
+          .includes(needle)
+      )
+        continue;
+      let list = byDate.get(item.date);
+      if (!list) {
+        list = [];
+        byDate.set(item.date, list);
+      }
+      list.push(item);
+    }
+    const days = [...byDate.keys()].sort((a, b) =>
+      order === "newest" ? (a === b ? 0 : b < a ? -1 : 1) : a === b ? 0 : a < b ? -1 : 1,
     );
     const factor = sortDirection === "asc" ? 1 : -1;
-    return days.map(
-      (date) =>
-        [
-          date,
-          matches
-            .filter((item) => item.date === date)
-            .sort((a, b) =>
-              !sortKey
-                ? order === "newest"
-                  ? b.sequence - a.sequence
-                  : a.sequence - b.sequence
-                : factor *
-                  (sortKey === "amount"
-                    ? a.currency.localeCompare(b.currency) || a.amount - b.amount
-                    : String(sortKey === "type" ? a.displayType : a.description).localeCompare(
-                        String(sortKey === "type" ? b.displayType : b.description),
-                      )),
-            ),
-        ] as [string, Transaction[]],
-    );
-  }, [month, needle, order, sortKey, sortDirection, version]);
+    return days.map((date) => {
+      const entries = byDate
+        .get(date)!
+        .sort((a, b) =>
+          !sortKey
+            ? order === "newest"
+              ? b.sequence - a.sequence
+              : a.sequence - b.sequence
+            : factor *
+              (sortKey === "amount"
+                ? (a.currency === b.currency ? 0 : a.currency < b.currency ? -1 : 1) ||
+                  a.amount - b.amount
+                : journalCollator.compare(
+                    String(sortKey === "type" ? a.displayType : a.description),
+                    String(sortKey === "type" ? b.displayType : b.description),
+                  )),
+        );
+      const net = sumCurrencies(
+        entries.filter((item) => item.kind === "Expense" || item.kind === "Refund"),
+        (item: Transaction) => item.signedExpense,
+      );
+      return [date, entries, net] as [string, Transaction[], Record<string, number>];
+    });
+  }, [snapshot, month, needle, order, sortKey, sortDirection]);
   const rows = useMemo(() => grouped.flatMap(([, entries]) => entries), [grouped]);
-  const selected = rows.find((item) => item.id === selectedId) || null;
+  const selected = useMemo(
+    () => (selectedId ? rows.find((item) => item.id === selectedId) || null : null),
+    [rows, selectedId],
+  );
   const idOf = useCallback((item: Transaction) => item.id, []);
   const follow = useCallback(
     (item: Transaction) => {
@@ -2541,13 +2721,10 @@ export function Journal({
       {textTooltip.element}
       <section className="page journal">
         <PageHeader title="Journal" subtitle={`Every ledger entry in ${monthLong(month)}, by day`}>
-          <MonthStepper
-            months={journalMonthKeys()}
+          <MemoMonthStepper
+            months={allJournalMonthKeys}
             value={month}
-            onChange={(value) => {
-              setMonth(value);
-              setSelectedId("");
-            }}
+            onChange={changeJournalMonth}
           />
           <label className="compact-field">
             <span className="sr-only">Day order</span>
@@ -2587,93 +2764,96 @@ export function Journal({
                     {heading("amount", "Amount", "amount", true)}
                   </tr>
                 </thead>
-                {grouped.map(([date, entries]) => {
-                  const net = sumCurrencies(
-                    entries.filter((item) => item.kind === "Expense" || item.kind === "Refund"),
-                    (item: Transaction) => item.signedExpense,
-                  );
-                  return (
-                    <tbody key={date} onKeyDown={nav.onKeyDown}>
-                      <tr className="journal-day-row">
-                        <th colSpan={4} scope="rowgroup">
-                          <span className="journal-day-name">{dayLabel(date)}</span>
-                          <span className="journal-day-total">
-                            {plural(entries.length, "entry", "entries")} · Net expenses for the day{" "}
-                            <strong>{moneyTotal(net)}</strong>
-                          </span>
-                        </th>
-                      </tr>
-                      {entries.map((item) => {
-                        const from = routeSide(item, -1);
-                        const to = routeSide(item, 1);
-                        return (
-                          <tr
-                            key={item.id}
-                            className="interactive"
-                            data-selected={item.id === selectedId}
-                            onClick={(event) => {
-                              if (!hasSelectedText(event)) choose(item);
-                            }}
-                            onContextMenu={(event) => openMenu(event, item, event.currentTarget)}
-                          >
-                            <td>
-                              <EntryLink
-                                entryId={item.id}
-                                className="row-open"
-                                {...nav.rowProps(item)}
-                                aria-label={fullEntryText(item)}
-                                title={item.description}
-                                aria-current={item.id === selectedId ? "true" : undefined}
-                                aria-controls="transaction-inspector"
-                                data-copy={copyLine(item)}
-                                onFocus={(event) => {
-                                  setCursor(item.id);
-                                  textTooltip.show(event, fullEntryText(item));
-                                }}
-                                onBlur={textTooltip.hide}
-                                onOpen={() => choose(item)}
-                                onKeyDown={(event) => {
-                                  if (menu.keyOpens(event))
-                                    openMenu(event, item, event.currentTarget.closest("tr"));
-                                }}
-                              >
-                                <span className="row-title" title={item.description}>
-                                  {rowTitle(item.description)}
-                                </span>
-                                <span className="row-sub" title={item.category}>
-                                  {item.category}
-                                  {item.status === "Pending" && (
-                                    <>
-                                      {" · "}
-                                      <span className="status pending">
-                                        <Icon name="pending" />
-                                        Unclassified
-                                      </span>
-                                    </>
-                                  )}
-                                </span>
-                              </EntryLink>
-                            </td>
-                            <td className="journal-type" title={item.displayType}>
-                              {item.displayType}
-                            </td>
-                            <td className="journal-route" title={`${from.full} → ${to.full}`}>
-                              <span className="route-line">{from.short}</span>
-                              <span className="route-line">
-                                <span className="journal-arrow" aria-hidden="true">
-                                  →{" "}
-                                </span>
-                                <span className="sr-only">to </span>
-                                {to.short}
+                {grouped.map(([date, entries, net]) => (
+                  <tbody key={date} onKeyDown={nav.onKeyDown}>
+                    <tr className="journal-day-row">
+                      <th colSpan={4} scope="rowgroup">
+                        <span className="journal-day-name">{dayLabel(date)}</span>
+                        <span className="journal-day-total">
+                          {plural(entries.length, "entry", "entries")} · Net expenses for the day{" "}
+                          <strong>{moneyTotal(net)}</strong>
+                        </span>
+                      </th>
+                    </tr>
+                    {entries.map((item) => {
+                      const from = routeSide(item, -1);
+                      const to = routeSide(item, 1);
+                      const payment = paymentSide(item);
+                      const amount = signedAmount(item);
+                      const entryText = formatEntryText(
+                        item,
+                        amount,
+                        payment.full,
+                        from.full,
+                        to.full,
+                      );
+                      return (
+                        <tr
+                          key={item.id}
+                          className="interactive"
+                          data-selected={item.id === selectedId}
+                          onClick={(event) => {
+                            if (!hasSelectedText(event)) choose(item);
+                          }}
+                          onContextMenu={(event) => openMenu(event, item, event.currentTarget)}
+                        >
+                          <td>
+                            <EntryLink
+                              entryId={item.id}
+                              className="row-open"
+                              {...nav.rowProps(item)}
+                              aria-label={entryText}
+                              title={item.description}
+                              aria-current={item.id === selectedId ? "true" : undefined}
+                              aria-controls="transaction-inspector"
+                              data-copy={formatCopyLine(item, amount)}
+                              onFocus={(event) => {
+                                setCursor(item.id);
+                                textTooltip.show(event, entryText);
+                              }}
+                              onBlur={textTooltip.hide}
+                              onOpen={() => choose(item)}
+                              onKeyDown={(event) => {
+                                if (menu.keyOpens(event))
+                                  openMenu(event, item, event.currentTarget.closest("tr"));
+                              }}
+                            >
+                              <span className="row-title" title={item.description}>
+                                {rowTitle(item.description)}
                               </span>
-                            </td>
-                            <td className={`num ${amountClass(item)}`}>{signedAmount(item)}</td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  );
-                })}
+                              <span className="row-sub" title={item.category}>
+                                {item.category}
+                                {item.status === "Pending" && (
+                                  <>
+                                    {" · "}
+                                    <span className="status pending">
+                                      <Icon name="pending" />
+                                      Unclassified
+                                    </span>
+                                  </>
+                                )}
+                              </span>
+                            </EntryLink>
+                          </td>
+                          <td className="journal-type" title={item.displayType}>
+                            {item.displayType}
+                          </td>
+                          <td className="journal-route" title={`${from.full} → ${to.full}`}>
+                            <span className="route-line">{from.short}</span>
+                            <span className="route-line">
+                              <span className="journal-arrow" aria-hidden="true">
+                                →{" "}
+                              </span>
+                              <span className="sr-only">to </span>
+                              {to.short}
+                            </span>
+                          </td>
+                          <td className={`num ${amountClass(item)}`}>{amount}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                ))}
               </table>
               {rows.length === 0 && (
                 <div className="empty">
@@ -2706,7 +2886,7 @@ export function Journal({
       />
     </div>
   );
-}
+});
 
 /** The view an Edit entry page was opened from, from its back address; Queue otherwise. */
 export function editOrigin(
@@ -2757,8 +2937,25 @@ function loadingPage(view: View, message: string, title = TITLES[view]) {
   );
 }
 
+function LazyViewFallback({ view, message = "Loading view…" }: { view: View; message?: string }) {
+  useEffect(() => {
+    return () => {
+      requestAnimationFrame(() => {
+        if (
+          document.activeElement === document.body &&
+          !document.querySelector('[aria-modal="true"]')
+        )
+          document.querySelector<HTMLElement>(".content h1")?.focus({ preventScroll: true });
+      });
+    };
+  }, []);
+  return loadingPage(view, message);
+}
+
 export default function Dashboard({ view, loading }: { view: View; loading?: string }) {
   const ready = !loading;
+  const [addMounted, setAddMounted] = useState(view === "add");
+  if (view === "add" && !addMounted) setAddMounted(true);
   const [month, setMonth] = useQueryState(
     "month",
     defaultMonth(),
@@ -2888,7 +3085,12 @@ export default function Dashboard({ view, loading }: { view: View; loading?: str
       document.removeEventListener("copy", onCopy);
     };
   }, []);
-  const placeholder = loading ? (title?: string) => loadingPage(view, loading, title) : undefined;
+  const openHelp = useCallback(() => setShortcutsOpen(true), []);
+  const openSettings = useCallback(() => setSettingsOpen(true), []);
+  const placeholder = useMemo(
+    () => (loading ? (title?: string) => loadingPage(view, loading, title) : undefined),
+    [view, loading],
+  );
   return (
     <LiveDraftsContext.Provider value={live}>
       <main
@@ -2913,8 +3115,8 @@ export default function Dashboard({ view, loading }: { view: View; loading?: str
           attention={live.attention}
           unreviewed={unreviewed}
           important={important}
-          onHelp={() => setShortcutsOpen(true)}
-          onSettings={() => setSettingsOpen(true)}
+          onHelp={openHelp}
+          onSettings={openSettings}
           trashCount={live.trashCount}
         />
         <p
@@ -2933,17 +3135,39 @@ export default function Dashboard({ view, loading }: { view: View; loading?: str
               </span>
               AgentExpense
             </span>
-            <Identity ready={ready} onSettings={() => setSettingsOpen(true)} />
+            <Identity ready={ready} onSettings={openSettings} />
           </header>
-          {ready && <Add live={live} active={view === "add"} />}
+          {ready && addMounted && (
+            <Suspense fallback={view === "add" ? <LazyViewFallback view="add" /> : null}>
+              <Add live={live} active={view === "add"} />
+            </Suspense>
+          )}
           {view === "forecast" ? (
-            <Forecast online={live.online} loading={placeholder} />
+            <Suspense
+              fallback={
+                placeholder ? (
+                  placeholder(
+                    new URLSearchParams(location.search).get("section") === "rules"
+                      ? "Rules"
+                      : "Forecast",
+                  )
+                ) : (
+                  <LazyViewFallback view="forecast" />
+                )
+              }
+            >
+              <Forecast online={live.online} loading={placeholder} />
+            </Suspense>
           ) : placeholder ? (
             placeholder()
           ) : view === "add" ? null : view === "queue" ? (
-            <Drafts live={live} />
+            <Suspense fallback={<LazyViewFallback view="queue" />}>
+              <Drafts live={live} />
+            </Suspense>
           ) : view === "trash" ? (
-            <Trash />
+            <Suspense fallback={<LazyViewFallback view="trash" />}>
+              <Trash />
+            </Suspense>
           ) : (
             <div key={view}>
               {view === "explorer" ? (
@@ -2957,15 +3181,19 @@ export default function Dashboard({ view, loading }: { view: View; loading?: str
                   <EmptyMonth title="Journal" month={month} setMonth={setMonth} />
                 )
               ) : view === "accounts" ? (
-                <AccountSummary />
+                <Suspense fallback={<LazyViewFallback view="accounts" />}>
+                  <AccountSummary />
+                </Suspense>
               ) : (
-                <Review
-                  live={reviewLive}
-                  section={reviewSection}
-                  setSection={setReviewSection}
-                  agent={live.agent}
-                  foreground={live.drafts.some((d) => d.state === "queued")}
-                />
+                <Suspense fallback={<LazyViewFallback view="review" />}>
+                  <Review
+                    live={reviewLive}
+                    section={reviewSection}
+                    setSection={setReviewSection}
+                    agent={live.agent}
+                    foreground={live.drafts.some((d) => d.state === "queued")}
+                  />
+                </Suspense>
               )}
             </div>
           )}
@@ -3101,13 +3329,15 @@ export default function Dashboard({ view, loading }: { view: View; loading?: str
           </div>
         )}
         {ready && settingsOpen && (
-          <SettingsDialog
-            agent={live.agent}
-            onClose={() => {
-              setSettingsOpen(false);
-              setSettingsQuery("", "replace");
-            }}
-          />
+          <Suspense fallback={null}>
+            <SettingsDialog
+              agent={live.agent}
+              onClose={() => {
+                setSettingsOpen(false);
+                setSettingsQuery("", "replace");
+              }}
+            />
+          </Suspense>
         )}
         {shortcutsOpen && <HelpDialog onClose={() => setShortcutsOpen(false)} />}
       </main>

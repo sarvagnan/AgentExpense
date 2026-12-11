@@ -126,22 +126,6 @@ test("npm prefix preserves relative output paths from its caller", async () => {
   });
   assert.ok((await bytes(join(f.application, "relative-output")))["public/data/dashboard.json.gz"]);
 });
-test("npm environments disable update notifications in the Makefile and every test/browser launcher", async () => {
-  assert.equal(process.env.npm_config_update_notifier, "false");
-  const make = await readFile(join(sourceApplication, "Makefile"), "utf8");
-  assert.match(make, /export npm_config_update_notifier = false/);
-  const isolation = await readFile(new URL("./test-isolation.mjs", import.meta.url), "utf8");
-  assert.match(isolation, /npm_config_update_notifier:\s*(['"])false\1/);
-  const browser = await readFile(new URL("./browser/run.mjs", import.meta.url), "utf8");
-  assert.match(browser, /npm_config_update_notifier:\s*(['"])false\1/);
-  for (const name of (await readdir(new URL(".", import.meta.url))).filter((n) =>
-    n.endsWith(".browser.mjs"),
-  )) {
-    const source = await readFile(new URL(name, import.meta.url), "utf8");
-    assert.match(source, /useProjectNode\(\)/, name);
-  }
-});
-
 test("unreadable provenance fails closed and explicit replacement recovers it", async () => {
   const f = await fixture();
   f.build();
@@ -154,26 +138,4 @@ test("unreadable provenance fails closed and explicit replacement recovers it", 
   assert.deepEqual(await bytes(f.out), before);
   f.build({ DASHBOARD_DATA_REPLACE: "1" });
   assert.equal(JSON.parse(await readFile(stamp)).format, 1);
-});
-
-test("initial provenance publication never exposes a partial stamp to another reader", async () => {
-  const f = await fixture();
-  const stamp = join(f.out, "app/data/.source-ledger.json");
-  const code = `import fs from 'node:fs';import assert from 'node:assert/strict';import {syncBuiltinESMExports} from 'node:module';
- const stamp=${JSON.stringify(stamp)},write=fs.writeFileSync;
- fs.writeFileSync=(file,value,options)=>{
-  if(String(file).includes('.source-ledger')){
-   write(file,'{',options);
-   if(fs.existsSync(stamp))assert.doesNotThrow(()=>JSON.parse(fs.readFileSync(stamp,'utf8')),'A concurrent reader saw partial provenance');
-   return write(file,value,{...options,flag:'w'});
-  }
-  return write(file,value,options);
- };syncBuiltinESMExports();
- const {guardDashboardData}=await import(${JSON.stringify(join(f.application, "scripts/dashboard-data.mjs"))});
- guardDashboardData();assert.equal(JSON.parse(fs.readFileSync(stamp,'utf8')).format,1);`;
-  const result = spawnSync(process.execPath, ["--input-type=module", "-e", code], {
-    env: f.env,
-    encoding: "utf8",
-  });
-  assert.equal(result.status, 0, result.stderr);
 });

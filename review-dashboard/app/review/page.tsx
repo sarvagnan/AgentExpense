@@ -1,5 +1,4 @@
 import { dismissWrite, retryWrite, writeSnapshot, type DirectWrite } from "../live/direct-writes";
-import { request } from "../live/api";
 import { useActionGuard } from "../live/interaction";
 import { ActionFeedback, PendingLabel } from "../live/pending-actions";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -9,6 +8,7 @@ import { Dialog, Icon, PageHeader, dayLabel, evidenceHref, EvidenceName } from "
 import { commodityAmount } from "../../scripts/formatting.mjs";
 import { formatTimestamp } from "../date-time";
 import {
+  fetchReviewDetails,
   postReview,
   requestId,
   type Decision,
@@ -21,6 +21,7 @@ import {
   type Snapshot,
   type useReview,
 } from "./api";
+import "../styles/live.css";
 import "../styles/server-review.css";
 import { ReviewEvents } from "./weekly-history";
 import { WeeklyReview } from "./weekly";
@@ -371,7 +372,7 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
   };
   const exportWork = async () =>
     saveFile({
-      ...exportPayload(await request<Snapshot>("review/details?fresh=true").catch(() => data)),
+      ...exportPayload(await fetchReviewDetails(true).catch(() => data)),
       exportedAt: new Date().toISOString(),
       sourceLedger: "data/expenses/*.json",
       recovery: { request: outbox },

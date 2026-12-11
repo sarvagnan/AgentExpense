@@ -14,7 +14,11 @@ from ledger_manifest import activated
 
 sys.path.insert(0, str(APPLICATION / "scripts/ledger"))
 # The shared module uses a distinct name to avoid importing this API module again.
-from account_currency import can_skip_currency_change, currency_changes
+from account_currency import (
+    can_change_currency,
+    can_skip_currency_change,
+    currency_changes,
+)
 from store import commodities, commodity_directive, dump, read_json
 from setup_writes import change_context, documents_at, plan_setup
 from write_format2 import planner
@@ -231,44 +235,35 @@ def update_weekly_review(settings, enabled, day, operation_id, today):
 
 
 def account_details(settings, account, *, documents=None):
-    from store import load, entries
+    from decimal import Decimal
+    from store import entries, load_readonly
 
-    supplied = documents
-    documents = load(settings.ledger) if supplied is None else supplied
+    documents = load_readonly(settings.ledger) if documents is None else documents
     metadata = documents[settings.ledger / "data/accounts.json"]["accounts"].get(
         account
     )
     if not metadata or not metadata.get("currency"):
         raise ValueError("Choose a declared balance-sheet account")
-    reason = None
-    try:
-        # Use the write path's exact opening/forecast/statement rules, without writing.
-        currency_changes(
-            settings.ledger,
-            metadata["currency"],
-            account,
-            native=False,
-            documents=supplied,
+    editable, reason = can_change_currency(documents, settings.ledger, account)
+    opening = (
+        sum(
+            (
+                Decimal(p["amount"])
+                for entry in entries(documents)
+                for p in entry["postings"]
+                if p["account"] == account and p["commodity"] == metadata["currency"]
+            ),
+            Decimal(0),
         )
-    except ValueError as exc:
-        reason = str(exc)
-    from decimal import Decimal
-
-    opening = sum(
-        (
-            Decimal(p["amount"])
-            for entry in entries(documents)
-            for p in entry["postings"]
-            if p["account"] == account and p["commodity"] == metadata["currency"]
-        ),
-        Decimal(0),
+        if editable
+        else None
     )
     return dict(
         account=account,
         **metadata,
-        currencyEditable=reason is None,
+        currencyEditable=editable,
         reason=reason,
-        openingBalance=format(opening, "f") if reason is None else None,
+        openingBalance=format(opening, "f") if editable else None,
     )
 
 
@@ -437,9 +432,9 @@ def commit_settings(transaction, fd, changes, result, message, *, audit_row=None
         transaction.drafts,
     )
     root = settings.ledger
-    transaction.check_inputs()
     audit_time = audit_row["time"] if audit_row else stamp()
     if audit_row is None and planner():
+        transaction.check_inputs()
         from audit_changes import document_facts
 
         facts = document_facts(root, changes)
@@ -467,13 +462,14 @@ def commit_settings(transaction, fd, changes, result, message, *, audit_row=None
                     audit_row=plan["audit"][0],
                 )
             )
-    records.put(draft)
     journal = transaction.snapshot(
         [
             *changes,
             root / "expense_ledger.ledger",
             audit_path(root, {"time": audit_time}),
-        ]
+        ],
+        before_write=lambda: records.put(draft),
+        inline_paths=() if audit_row else changes,
     )
     try:
         for path, value in changes.items():

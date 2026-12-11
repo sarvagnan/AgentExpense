@@ -13,6 +13,7 @@ test("Data reads use keepalive and a retired document never decodes a late respo
     {
       "../scripts/ledger-modules.mjs": { hasExtension: () => false },
       "../scripts/account-metadata.mjs": { setCurrentAccounts() {} },
+      "../scripts/dashboard-wire.mjs": { unpackDashboard: (data) => data },
       "./formatting": { setMoneySettings() {} },
       "./date-time": { setDateLocale() {} },
       "./live/api": { waitForDataProgress: async () => undefined },
@@ -45,8 +46,20 @@ test("Data reads use keepalive and a retired document never decodes a late respo
   await assert.rejects(read, (error) => error.name === "AbortError");
   assert.equal(bytes, 0, "Departure fences the continuation immediately after fetch");
   assert.equal(calls[0].options.keepalive, true);
+  assert.equal(
+    calls[0].options.headers?.["X-Dashboard-Wire"],
+    "2",
+    "Dashboard fetches advertise wire v2 compatibility",
+  );
+  assert.deepEqual(Object.keys(calls[0].options.headers), ["X-Dashboard-Wire"]);
   h.events.dispatchEvent(new Event("pageshow"));
   assert.ok((await h.exports.fetchGzipJson("dashboard")).meta);
+  await h.exports.fetchGzipJson("fuel-log");
+  assert.equal(
+    calls[calls.length - 1].options.headers,
+    undefined,
+    "Non-dashboard data fetches do not send X-Dashboard-Wire",
+  );
   fail = true;
   await assert.rejects(h.exports.fetchGzipJson("dashboard"), /Real load failure/);
   h.close();

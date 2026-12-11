@@ -55,13 +55,13 @@ class WorkflowCheckTests(unittest.TestCase):
             ),
             (
                 "workflows/ci.yml",
-                "actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065",
+                "actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
                 "actions/setup-python",
                 "is not pinned to a commit SHA",
             ),
             (
                 "workflows/ci.yml",
-                "actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065",
+                "actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
                 "actions/setup-python@v5",
                 "is not pinned to a commit SHA",
             ),

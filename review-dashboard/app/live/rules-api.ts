@@ -1,8 +1,9 @@
 import { useWriteOwner } from "./pending-actions";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { fetchGzipJson, reloadData } from "../data";
+import { reloadData } from "../data";
 import { clientTime } from "../date-time";
-import { request } from "./api";
+import { fetchAddPatterns } from "./add-patterns";
+import { readSnapshot, request, type SnapshotRead } from "./api";
 import { draftsChanged } from "./use-drafts";
 export type RulePosting = {
   account: string;
@@ -43,6 +44,7 @@ export type Rule = {
   next_due?: string;
   last_payment?: { id: string; date: string; rule?: { id: string; occurrence: string } } | null;
   payments?: { id: string; date: string; rule?: { id: string; occurrence: string } }[];
+  paid_periods?: string[];
   rule_status?: string;
   review_state?: string;
   review?: { id: string; rule_verdict: string; reason: string } | null;
@@ -75,7 +77,10 @@ export type RuleData = {
   suggestions: { rule: Rule; reason: string; automatic?: boolean }[];
 };
 export const rulesApi = {
-  list: async (signal?: AbortSignal, read = () => request<RuleData>("rules", { signal })) => {
+  list: async (
+    signal?: AbortSignal,
+    read = () => request<RuleData>("rules?compact=1", { signal }),
+  ) => {
     let value = await read();
     let retries = 0;
     while (value.fresh === false) {
@@ -99,14 +104,18 @@ export const rulesApi = {
       { signal },
     ),
 };
+let cachedRulesSnapshot: SnapshotRead<RuleData> | undefined;
 export function useRules(online: boolean | null) {
   const [data, setData] = useState<RuleData>({ rules: [], suggestions: [] }),
     [error, setError] = useState(""),
     [ready, setReady] = useState(false);
   const receivedLive = useRef(false),
-    connection = useRef<{ started: number; controller: AbortController; value?: RuleData } | null>(
-      null,
-    );
+    connection = useRef<{
+      started: number;
+      controller: AbortController;
+      value?: RuleData;
+      snapshot?: SnapshotRead<RuleData>;
+    } | null>(null);
   const refresh = useCallback(async () => {
     const live = connection.current;
     if (!live) return;
@@ -115,10 +124,19 @@ export function useRules(online: boolean | null) {
     try {
       const value = await rulesApi.list(signal, async () => {
         sent = ++live.started;
-        const answer = await request<RuleData>("rules", { signal });
+        const reply = await readSnapshot<RuleData>(
+          "rules?compact=1",
+          live.snapshot ?? cachedRulesSnapshot,
+          signal,
+        );
+        const answer = reply.value;
         // The higher projection wins: a late reply never replaces a newer projection.
         if (!signal.aborted && (answer.projection ?? 0) >= (live.value?.projection ?? 0)) {
           live.value = answer;
+          if (reply.fresh !== false) {
+            live.snapshot = reply;
+            if (connection.current === live) cachedRulesSnapshot = reply;
+          }
           if (connection.current === live) {
             receivedLive.current = true;
             setData(answer);
@@ -139,7 +157,7 @@ export function useRules(online: boolean | null) {
   // The built snapshot belongs to this mount; connection changes refresh only live data.
   useEffect(() => {
     let alive = true;
-    void fetchGzipJson<{ rules?: Rule[] }>("add-patterns").then(
+    void fetchAddPatterns().then(
       (value) => {
         if (alive && !receivedLive.current)
           setData((old) => ({ ...old, rules: value.rules || [] }));

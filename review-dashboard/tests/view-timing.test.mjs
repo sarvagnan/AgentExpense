@@ -41,9 +41,11 @@ function dataModule() {
         ? { moduleSettings: () => ({}), hasExtension: () => false }
         : name.includes("account-metadata")
           ? { setCurrentAccounts() {} }
-          : name.includes("formatting")
-            ? { setMoneySettings() {} }
-            : { setDateLocale() {} },
+          : name.includes("dashboard-wire")
+            ? { unpackDashboard: (data) => data }
+            : name.includes("formatting")
+              ? { setMoneySettings() {} }
+              : { setDateLocale() {} },
   });
   const published = [];
   exports.subscribeData(() => published.push(exports.dashboard.meta.ledger.name));

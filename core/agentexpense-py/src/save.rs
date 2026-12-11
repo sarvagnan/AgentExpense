@@ -89,11 +89,24 @@ impl SaveDocuments {
         lines: &str,
         configured: bool,
     ) -> PyResult<Option<String>> {
-        let split = py.import("shlex")?.getattr("split")?;
+        let mut split: Option<Bound<'_, PyAny>> = None;
         let result = self.0.check_price_coverage(
             lines,
             configured,
-            |line| split.call1((line,))?.extract::<Vec<String>>(),
+            |line| {
+                if !line.bytes().any(|b| matches!(b, b'\'' | b'"' | b'\\')) {
+                    return Ok(line
+                        .split([' ', '\t', '\r', '\n'])
+                        .filter(|part| !part.is_empty())
+                        .map(str::to_owned)
+                        .collect());
+                }
+                let shlex = match &split {
+                    Some(func) => func,
+                    None => split.insert(py.import("shlex")?.getattr("split")?),
+                };
+                shlex.call1((line,))?.extract::<Vec<String>>()
+            },
             |text| repr(py, text),
         )?;
         Ok(result.err())

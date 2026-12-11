@@ -1,0 +1,77 @@
+"""Retention first-appearance history, stat-guarded refresh and incremental git batching."""
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from retention import AdditionTimes
+from store import dump
+from test_ledger import Fixture, entry
+
+
+class RetentionHistoryTests(Fixture):
+    def _jj(self, *args):
+        subprocess.run(
+            ["jj", "-R", str(self.root), *args],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
+    def test_stat_guard_and_incremental_refresh_match_full_scan(self):
+        subprocess.run(
+            ["jj", "git", "init", "--colocate", str(self.root)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        self._jj("commit", "-m", "Initial import")
+
+        history = AdditionTimes(self.root)
+        self.assertEqual(history.commit_count, 1)
+        self.assertEqual(history.initial, {"0000000000000001"})
+        self.assertEqual(history.times, {})
+
+        # Warm refresh must not spawn jj or git when repo state is unchanged.
+        with (
+            mock.patch("retention.subprocess.check_output") as spawned,
+            mock.patch("retention.subprocess.Popen") as popped,
+        ):
+            history.refresh()
+        spawned.assert_not_called()
+        popped.assert_not_called()
+
+        # Non-expense commit advances commit_count without re-reading expense blobs.
+        (self.root / "notes.txt").write_text("memo\n")
+        self._jj("commit", "-m", "Add note")
+        history.refresh()
+        self.assertEqual(history.commit_count, 2)
+        self.assertEqual(history.times, {})
+
+        # Expense commit records exact commit rank and UTC timestamp.
+        added = entry(identity="0000000000000002", day="2026-01-03")
+        dump(self.year, [entry(), added])
+        self._jj("commit", "-m", "Add second entry")
+        history.refresh()
+        self.assertEqual(history.commit_count, 3)
+        self.assertEqual(history.first_commits["0000000000000001"], 0)
+        self.assertEqual(history.first_commits["0000000000000002"], 2)
+        self.assertIn("0000000000000002", history.times)
+        self.assertIsNone(history.get("0000000000000001", []))
+        self.assertEqual(
+            history.get("0000000000000002", []), history.times["0000000000000002"]
+        )
+
+        # Fresh full scan matches incremental state identically.
+        fresh = AdditionTimes(self.root)
+        self.assertEqual(fresh.head, history.head)
+        self.assertEqual(fresh.commit_count, history.commit_count)
+        self.assertEqual(fresh.initial, history.initial)
+        self.assertEqual(fresh.times, history.times)
+        self.assertEqual(fresh.first_commits, history.first_commits)
+        self.assertEqual(json.loads(self.year.read_text())[1]["id"], added["id"])

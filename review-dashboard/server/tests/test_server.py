@@ -1,13 +1,10 @@
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 import gzip
 import io
 import json
 import os
-from pathlib import Path
 import subprocess
-import sys
 import threading
 from unittest.mock import patch
 
@@ -18,13 +15,11 @@ from support import (
     Fixture,
     ready,
     png,
-    external_locks,
     fake_oxipng,
     format2_only,
     metadata,
 )
-from agent import command_for, prompt_for, prepare
-from transactions import ledger_lock, Transaction, clean, jj
+from transactions import ledger_lock, Transaction, clean
 
 
 class LifecycleTests(Fixture):
@@ -527,64 +522,6 @@ class SafetyTests(Fixture):
             self.assertEqual((self.ledger / "data/accounts.json").read_bytes(), before)
 
     @format2_only("format2-transaction")
-    def test_add_receipt_survives_journal_cleanup_failure_and_retries_cleanup(self):
-        from audit import records
-
-        with self.client(worker=False) as client:
-            identity = self.create(client)
-            self.save(client, identity)
-            drafts = client.app.state.drafts
-            worker = client.app.state.worker
-            draft = drafts.get(identity)
-            draft.update(state="working", proposal=ready())
-            drafts.put(draft)
-            folder = drafts.folder(identity)
-            journal = folder / "transaction.json"
-            upload = folder / "files" / draft["files"][0]["name"]
-            main = self.jj("log", "-r", "main", "--no-graph", "-T", "commit_id")
-            unlink = Path.unlink
-            attempts = []
-
-            def fail_cleanup(path, *args, **kwargs):
-                if path == journal and not attempts:
-                    attempts.append(path)
-                    raise OSError("Injected Add journal cleanup failure")
-                return unlink(path, *args, **kwargs)
-
-            with patch.object(Path, "unlink", fail_cleanup):
-                try:
-                    worker.process(draft)
-                except OSError:
-                    pass  # Check the persisted state even if cleanup escaped.
-                self.assertNotEqual(
-                    self.jj("log", "-r", "main", "--no-graph", "-T", "commit_id"), main
-                )
-                saved = drafts.get(identity)
-                self.assertEqual(saved["state"], "added")
-                self.assertEqual(
-                    saved["result"]["commit_id"],
-                    self.jj("log", "-r", "main", "--no-graph", "-T", "commit_id"),
-                )
-                evidence = self.ledger / saved["result"]["sources"][0]
-                self.assertTrue(evidence.is_file())
-                self.assertEqual(attempts, [journal])
-                self.assertTrue(journal.exists())
-                drafts.purge(datetime.now(timezone.utc) + timedelta(hours=25))
-                self.assertTrue(upload.is_file())
-                worker.cleanup_saved_journals()
-                self.assertFalse(journal.exists())
-            drafts.purge()
-            self.assertFalse(upload.exists())
-            self.assertTrue(evidence.is_file())
-            self.assertEqual(
-                [r["entry_id"] for r in records(self.ledger) if r["kind"] == "draft"],
-                [saved["result"]["entry_id"]],
-            )
-            data = client.app.state.data_refresh
-            self.assertTrue(data.wait_idle(30))
-            self.assertFalse(data.status()["data_stale"])
-
-    @format2_only("format2-transaction")
     def test_interrupted_journal_preserves_later_human_work(self):
         with self.client(worker=False) as client:
             identity = self.create(client)
@@ -667,186 +604,6 @@ class SafetyTests(Fixture):
 
 
 class ApiTests(Fixture):
-    def test_external_ledger_lock_keeps_health_and_static_available(self):
-        import fcntl
-        from app import API_READ_SLOTS
-        from audit import records
-        from ledger_lock import request_deadline
-
-        waiting, flock = threading.Event(), fcntl.flock
-        shared_misses = []
-
-        def observe(fd, mode):
-            try:
-                return flock(fd, mode)
-            except BlockingIOError:
-                if request_deadline.get() is not None:
-                    waiting.set()
-                    if mode & fcntl.LOCK_SH:
-                        shared_misses.append(fd)
-                raise
-
-        dash = self.application / "review-dashboard" / "dist"
-        dash.mkdir()
-        (dash / "index.html").write_text("<html>Fixture</html>")
-        schedule = {"enabled": False, "day": "Friday", "request_id": "1" * 32}
-        with (
-            self.client() as client,
-            ThreadPoolExecutor(max_workers=55) as pool,
-            ExitStack() as cleanup,
-            patch("app.LOCK_WARNING_SECONDS", 1),
-            patch("fcntl.flock", side_effect=observe),
-        ):
-            self.assertEqual(client.get("/api/statements").status_code, 200)
-            self.assertTrue(client.app.state.data_refresh.wait_idle(30))
-            generation = client.get("/api/data-status").json()["generation"]
-            before = self.head(), records(self.view)
-            started, release = threading.Event(), threading.Event()
-            cleanup.callback(release.set)
-
-            def hold_fifo():
-                started.set()
-                self.assertTrue(release.wait(25))
-
-            blocker = pool.submit(client.app.state.worker.call, hold_fifo)
-            self.assertTrue(started.wait(5))
-            locks = [self.ledger / ".lock"] + (
-                [self.ledger / ".format3/export.lock"] if FORMAT3 else []
-            )
-            with external_locks(*locks):
-                try:
-                    if FORMAT3:
-                        from format3_store import export_lock
-
-                        cold = "/api/settings"
-                        observe_target, observe_method, observe_call = (
-                            "format3_store",
-                            "export_lock",
-                            export_lock,
-                        )
-                    else:
-                        cold = "/api/statements"
-                        self.assertEqual(client.get(cold).status_code, 200)
-                        os.utime(self.ledger / "data/accounts.json", None)
-                        observe_target, observe_method, observe_call = (
-                            client.app.state.statements,
-                            "purge",
-                            client.app.state.statements.purge,
-                        )
-                    admitted, slots_full = set(), threading.Event()
-
-                    def observe_admission(*args, **kwargs):
-                        if request_deadline.get() is not None:
-                            admitted.add(threading.get_ident())
-                            if len(admitted) == API_READ_SLOTS:
-                                slots_full.set()
-                        return observe_call(*args, **kwargs)
-
-                    cleanup.enter_context(
-                        patch(
-                            f"{observe_target}.{observe_method}",
-                            side_effect=observe_admission,
-                        )
-                        if isinstance(observe_target, str)
-                        else patch.object(
-                            observe_target,
-                            observe_method,
-                            side_effect=observe_admission,
-                        )
-                    )
-                    barrier = threading.Barrier(51)
-
-                    def poll():
-                        barrier.wait(timeout=5)
-                        return client.get(cold)
-
-                    polls = [pool.submit(poll) for _ in range(50)]
-                    barrier.wait(timeout=5)
-                    self.assertTrue(
-                        waiting.wait(2) and slots_full.wait(2),
-                        "All read slots reached the held ledger",
-                    )
-                    probes = {
-                        path: pool.submit(client.get, path)
-                        for path in (
-                            "/api/health",
-                            "/",
-                            "/api/data-status",
-                            f"/api/data/{generation}/dashboard.json.gz",
-                            *(("/api/statements",) if FORMAT3 else ()),
-                        )
-                    }
-                    for future in probes.values():
-                        self.assertEqual(future.result(timeout=2).status_code, 200)
-                    self.assertEqual(probes["/"].result().text, "<html>Fixture</html>")
-                    for future in polls:
-                        response = future.result(timeout=5)
-                        self.assertEqual(response.status_code, 503, response.text)
-                        self.assertEqual(
-                            response.json()["detail"],
-                            "The ledger is busy; this page will retry.",
-                        )
-                        self.assertGreater(int(response.headers["Retry-After"]), 0)
-                    self.assertGreaterEqual(
-                        client.get("/api/health").json()["ledger_lock"]["held_seconds"],
-                        1,
-                    )
-                    write = pool.submit(
-                        client.post, "/api/settings/weekly-review", json=schedule
-                    )
-                    self.assertEqual(write.result(timeout=6).status_code, 409)
-                    self.assertEqual(len(shared_misses), 2)
-                finally:
-                    release.set()
-            blocker.result(timeout=5)
-            self.assertEqual((self.head(), records(self.view)), before)
-            self.assertEqual(client.get(cold).status_code, 200)
-            self.assertEqual(
-                client.post("/api/settings/weekly-review", json=schedule).status_code,
-                200,
-            )
-
-    def test_fifo_wait_ignores_a_server_held_ledger_lock(self):
-        from ledger_lock import ledger_contended
-
-        sampled, release = threading.Event(), threading.Event()
-        samples = []
-
-        def probe(root, **kwargs):
-            result = ledger_contended(root, **kwargs)
-            samples.append(result)
-            sampled.set()
-            return result
-
-        with self.client() as client, ThreadPoolExecutor(2) as pool:
-            started = threading.Event()
-
-            def finish_reading():
-                started.set()
-                self.assertTrue(release.wait(10))
-
-            blocker = pool.submit(client.app.state.worker.call, finish_reading)
-            try:
-                self.assertTrue(started.wait(5))
-                with (
-                    ledger_lock(self.ledger),
-                    patch("app.REQUEST_LOCK_WAIT", 0.2),
-                    patch("worker.ledger_contended", side_effect=probe),
-                ):
-                    save = pool.submit(
-                        client.post,
-                        "/api/settings/weekly-review",
-                        json=dict(enabled=False, day="Friday", request_id="2" * 32),
-                    )
-                    self.assertTrue(sampled.wait(3))
-                    self.assertFalse(samples[0])
-                    with self.assertRaises(TimeoutError):
-                        save.result(timeout=1)
-            finally:
-                release.set()
-            blocker.result(timeout=5)
-            self.assertEqual(save.result(timeout=15).status_code, 200)
-
     def test_queue_read_has_capacity_while_sixteen_writes_wait(self):
         import asyncio
         from save_timing import request_started

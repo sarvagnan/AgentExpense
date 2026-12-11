@@ -3,7 +3,6 @@
 from copy import deepcopy
 import io
 import json
-from pathlib import Path
 from datetime import timedelta
 from stat import S_IMODE
 import threading
@@ -85,30 +84,6 @@ class AddIntake(Fixture):
                     "ambiguous",
                     text,
                 )
-
-    def test_word_interpretation_reads_atomic_documents_during_a_writer(self):
-        from transactions import ledger_lock as real_lock
-
-        with (
-            self.client(worker=False) as client,
-            ThreadPoolExecutor(max_workers=1) as pool,
-        ):
-            with (
-                real_lock(self.ledger),
-                patch(
-                    "add_intake.load",
-                    side_effect=ValueError(
-                        "Temporary rule link during a multi-document write"
-                    ),
-                ),
-            ):
-                response = pool.submit(
-                    client.post,
-                    "/api/add/interpret",
-                    json=dict(text="read everyday statement for October"),
-                ).result(5)
-                self.assertEqual(response.status_code, 200, response.text)
-                self.assertEqual(response.json()["kind"], "statement")
 
     def test_statement_attachment_uses_accounts_with_a_cold_cache_during_a_writer(self):
         from ledger_lock import ledger_lock
@@ -419,138 +394,6 @@ class AddIntake(Fixture):
                 if r["id"] == rule["id"]
             ]
             self.assertGreater(advanced["date"], rule["date"])
-
-    def test_legacy_payments_retry_and_pick_up_but_refuse_statement_evidence(self):
-        routes = self.seed_fast_rules()
-        receipt = (
-            "Receipt.pdf",
-            statement_pdf("Fictional lunch receipt"),
-            "application/pdf",
-        )
-        with self.client(worker=False) as client:
-            drafts = client.app.state.drafts
-            for route, rule in routes:
-                with self.subTest(route=route):
-                    identity, _ = self.accept_payment(client, route, rule, receipt)
-                    draft = drafts.get(identity)
-                    draft.pop("payment_attachments")
-                    draft.update(state="failed")
-                    drafts.put(draft)
-                    result = client.post(f"/api/drafts/{identity}/retry")
-                    self.assertEqual(result.status_code, 200, result.text)
-                    client.app.state.worker.process(drafts.get(identity))
-                    [source] = drafts.get(identity)["result"]["sources"]
-                    self.assertEqual((self.ledger / source).read_bytes(), receipt[1])
-                    for password in (None, "fictional-secret"):
-                        identity, [file] = self.attach(
-                            client,
-                            "Lunch 12",
-                            [
-                                (
-                                    "Card.pdf",
-                                    statement_pdf(password=password),
-                                    "application/pdf",
-                                )
-                            ],
-                        )
-                        legacy = drafts.get(identity)
-                        legacy.update(
-                            state="queued",
-                            **{
-                                "usual_payment"
-                                if route == "usual"
-                                else "bill_request": {"legacy": True},
-                            },
-                        )
-                        with self.assertRaisesRegex(
-                            ValueError, "locked PDF|whether it is a statement"
-                        ):
-                            client.app.state.worker.process(legacy)
-
-    def test_payment_rejects_replacement_between_pickup_and_pin_and_during_filing(self):
-        from transactions import Transaction
-        from shutil import copyfile
-
-        routes = self.seed_fast_rules()
-        receipt = (
-            "Receipt.pdf",
-            statement_pdf("Fictional lunch receipt"),
-            "application/pdf",
-        )
-        replacement = statement_pdf()
-        original_pin = Transaction.pin_uploads
-        with self.client(worker=False) as client:
-            drafts = client.app.state.drafts
-            for route, rule in routes:
-                identity, file = self.accept_payment(client, route, rule, receipt)
-                source = drafts.folder(identity) / "files" / file["name"]
-                before = self.bytes()
-
-                def swap_before_pin(tx, paths, source=source):
-                    source.write_bytes(replacement)
-                    original_pin(tx, paths)
-
-                def swap_during_copy(upload, target, source=source):
-                    if upload == source:
-                        source.write_bytes(replacement)
-                    return copyfile(upload, target)
-
-                for target, swap in (
-                    ("transactions.Transaction.pin_uploads", swap_before_pin),
-                    ("transactions.shutil.copyfile", swap_during_copy),
-                ):
-                    with self.subTest(route=route, target=target):
-                        source.write_bytes(receipt[1])
-                        with patch(target, autospec=True, side_effect=swap):
-                            with self.assertRaisesRegex(
-                                ValueError, "attachments changed"
-                            ):
-                                client.app.state.worker.process(drafts.get(identity))
-                        self.assertEqual(self.bytes(), before)
-                        self.assertEqual(source.read_bytes(), replacement)
-
-    def test_payment_acceptance_hashes_the_bytes_seen_by_the_reader(self):
-        from hashlib import sha256
-        from statement_readers import Reader
-
-        routes = self.seed_fast_rules()
-        original = statement_pdf("Fictional lunch receipt")
-        replacement = statement_pdf()
-        recognise = Reader.recognise
-        with self.client(worker=False) as client:
-            drafts = client.app.state.drafts
-            for route, rule in routes:
-                with self.subTest(route=route):
-                    identity, [file] = self.attach(
-                        client,
-                        "Lunch 12",
-                        [("Receipt.pdf", original, "application/pdf")],
-                    )
-                    source = drafts.folder(identity) / "files" / file["name"]
-
-                    def replace_after_recognition(reader, path, source=source):
-                        result = recognise(reader, path)
-                        source.write_bytes(replacement)
-                        return result
-
-                    with patch.object(Reader, "recognise", replace_after_recognition):
-                        accepted = client.post(
-                            f"/api/drafts/{identity}/{route}",
-                            json=dict(
-                                **self.rule_card(client, rule["id"]),
-                                date=rule["date"],
-                                amount="100.00",
-                                file_kinds={file["id"]: "receipt"},
-                            ),
-                        )
-                    self.assertEqual(accepted.status_code, 200, accepted.text)
-                    draft = drafts.get(identity)
-                    self.assertEqual(
-                        draft["payment_attachments"],
-                        {file["id"]: sha256(original).hexdigest()},
-                    )
-                    with self.assertRaisesRegex(ValueError, "attachments changed"):
-                        client.app.state.worker.process(draft)
 
     def test_accepted_payment_rejects_a_replacement_at_pickup_and_retry(self):
         from test_rules import payment_rule

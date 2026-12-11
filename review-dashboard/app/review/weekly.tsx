@@ -27,31 +27,53 @@ export function WeeklyReview({ agent, foreground }: { agent: AgentStatus; foregr
   const [pollError, setPollError] = useState("");
   const version = useRef(0),
     generation = useRef<AbortController | null>(null),
-    operation = useRef({ action: "", id: "" });
+    operation = useRef({ action: "", id: "" }),
+    latest = useRef<WeeklyStatus | null>(null),
+    scheduleRef = useRef<((ok?: boolean) => void) | null>(null);
   async function refresh(signal?: AbortSignal) {
     const ticket = ++version.current;
     try {
-      const status = await request<WeeklyStatus>("review/weekly", { signal });
+      const status = await request<WeeklyStatus>("review/weekly", { signal, conditional: true });
       if (ticket === version.current && !signal?.aborted) {
+        latest.current = status;
         setValue(status);
         setPollError("");
       }
+      return true;
     } catch (e) {
       if (ticket === version.current && !signal?.aborted) setPollError((e as Error).message);
+      return false;
     }
   }
   useEffect(() => {
     const controller = new AbortController();
     generation.current = controller;
-    let timer: ReturnType<typeof setTimeout>;
-    const poll = async () => {
-      if (!document.hidden) await refresh(controller.signal);
-      if (!controller.signal.aborted) timer = setTimeout(poll, 2000);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const nextDelay = (ok: boolean) =>
+      ok && latest.current && !latest.current.active ? 30000 : 2000;
+    const schedule = (ok = true) => {
+      clearTimeout(timer);
+      if (!controller.signal.aborted && !document.hidden)
+        timer = setTimeout(() => void poll(), nextDelay(ok));
     };
+    const poll = async () => {
+      clearTimeout(timer);
+      if (document.hidden || controller.signal.aborted) return;
+      const ok = await refresh(controller.signal);
+      schedule(ok);
+    };
+    const onVisibility = () => {
+      if (document.hidden) clearTimeout(timer);
+      else void poll();
+    };
+    scheduleRef.current = schedule;
     void poll();
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
+      scheduleRef.current = null;
       controller.abort();
       clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, []);
   async function act(action: string) {
@@ -66,7 +88,8 @@ export function WeeklyReview({ agent, foreground }: { agent: AgentStatus; foregr
         ...(action !== "start" ? { run_id: value?.active?.run_id } : {}),
       });
       operation.current = { action: "", id: "" };
-      await refresh(generation.current?.signal);
+      const ok = await refresh(generation.current?.signal);
+      scheduleRef.current?.(ok);
     } catch (e) {
       setError((e as Error).message);
     } finally {

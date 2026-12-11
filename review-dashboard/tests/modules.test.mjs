@@ -8,6 +8,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { moduleSettings } from "../scripts/ledger-manifest.mjs";
 import { hasExtension } from "../scripts/ledger-modules.mjs";
+import { packDashboard } from "../scripts/dashboard-wire.mjs";
 import { buildSentence, draftPieces, availablePatterns } from "../app/live/builder.ts";
 import { fuelLedgerEntry } from "../app/fuel-links.ts";
 import { personaData } from "./persona-data.mjs";
@@ -47,7 +48,11 @@ return read.call(this,file,...args); }; syncBuiltinESMExports();`,
     const output = join(copy.application, "output", name);
     for (const folder of ["app/data", "public/data"])
       await mkdir(join(output, folder), { recursive: true });
-    for (const file of ["app/data/fuel-log.json", "public/data/fuel-log.json.gz"])
+    for (const file of [
+      "app/data/fuel-log.json",
+      "public/data/fuel-log.json.gz",
+      "public/data/fuel-log.json.br",
+    ])
       await writeFile(join(output, file), "stale");
     const env = { ...copy.env, LEDGER_DIR: root, DASHBOARD_DATA_DIR: output };
     for (const script of [
@@ -64,7 +69,11 @@ return read.call(this,file,...args); }; syncBuiltinESMExports();`,
         { env, stdio: "pipe" },
       );
     }
-    for (const file of ["app/data/fuel-log.json", "public/data/fuel-log.json.gz"])
+    for (const file of [
+      "app/data/fuel-log.json",
+      "public/data/fuel-log.json.gz",
+      "public/data/fuel-log.json.br",
+    ])
       await assert.rejects(readFile(join(output, file)), { code: "ENOENT" });
     const data = JSON.parse(await readFile(join(output, "app/data/dashboard.json"), "utf8"));
     assert.equal(data.prices.length, 0);
@@ -264,21 +273,31 @@ test("Review and investment sections render only when enabled; unpriced units re
   assert.doesNotMatch(offHtml, /Account not found|Demo Index/);
 });
 
-test("runtime loader skips fuel requests when off and requests fuel when on", async () => {
+test("runtime loader fetches only dashboard eagerly and lazy-loads fuel per generation", async () => {
   const dataModule = await server.ssrLoadModule("/app/data.ts");
+  const { default: FuelLog } = await server.ssrLoadModule("/app/review/fuel-log.tsx");
   const original = globalThis.fetch;
   try {
     for (const enabled of [false, true]) {
       const data = structuredClone(asha.dashboard);
       data.meta.ledger.extensions = enabled ? { fuel: { ask: true } } : {};
       const requested = [];
+      let status = {
+        version: enabled ? 2 : 1,
+        epoch: "lazy-fuel-test",
+        generation: enabled ? "gen-fuel-on-1" : "gen-fuel-off",
+        data_stale: false,
+        updating: false,
+      };
       globalThis.fetch = async (url) => {
-        requested.push(url);
+        const href = String(url);
+        requested.push(href);
+        if (href.endsWith("api/data-status")) return Response.json(status);
         return new Response(
           JSON.stringify(
-            url.includes("pending-transactions")
+            href.includes("pending-transactions")
               ? asha.review
-              : url.includes("fuel-log")
+              : href.includes("fuel-log")
                 ? asha.fuel
                 : data,
           ),
@@ -286,11 +305,101 @@ test("runtime loader skips fuel requests when off and requests fuel when on", as
       };
       await dataModule.loadData();
       assert.equal(
-        requested.some((url) => url.includes("fuel-log")),
-        enabled,
+        requested.some((url) => url.includes("pending-transactions")),
+        false,
+        "loadData never fetches dead pending-transactions.json.gz",
       );
-      assert.equal(dataModule.fuel.entries.length, enabled ? asha.fuel.entries.length : 0);
+      assert.equal(
+        requested.some((url) => url.includes("fuel-log")),
+        false,
+        "loadData never eagerly fetches fuel-log.json.gz",
+      );
+      assert.equal(
+        requested.filter((url) => url.includes("dashboard.json.gz")).length,
+        1,
+        "loadData fetches dashboard.json.gz",
+      );
+      assert.equal(dataModule.fuel.entries.length, 0);
+      if (!enabled) {
+        const result = await dataModule.loadFuelLog();
+        assert.equal(result.entries.length, 0);
+        assert.equal(
+          requested.some((url) => url.includes("fuel-log")),
+          false,
+          "Non-fuel ledgers never fetch fuel-log.json.gz",
+        );
+        continue;
+      }
+
+      // Fuel-enabled ledger: before loadFuelLog, FuelLog shows a loading state rather than an empty table.
+      assert.equal(dataModule.isFuelLogLoaded(), false);
+      assert.match(
+        renderToStaticMarkup(createElement(FuelLog, { onClose: () => {} })),
+        /Loading fuel log/,
+      );
+
+      let notifications = 0;
+      const off = dataModule.subscribeData(() => notifications++);
+      try {
+        const loaded = await dataModule.loadFuelLog();
+        assert.equal(loaded.entries.length, asha.fuel.entries.length);
+        assert.equal(dataModule.fuel.entries.length, asha.fuel.entries.length);
+        assert.equal(dataModule.isFuelLogLoaded(), true);
+        assert.equal(notifications, 1);
+        assert.deepEqual(
+          requested.filter((url) => url.includes("fuel-log")),
+          ["/api/data/gen-fuel-on-1/fuel-log.json.gz"],
+        );
+        assert.match(
+          renderToStaticMarkup(createElement(FuelLog, { onClose: () => {} })),
+          /Date \/ Ledger/,
+        );
+
+        // Cached within the same generation: no extra fetch or notification.
+        const cached = await dataModule.loadFuelLog();
+        assert.equal(cached, loaded);
+        assert.equal(requested.filter((url) => url.includes("fuel-log")).length, 1);
+        assert.equal(notifications, 1);
+
+        // New generation invalidates the cached fuel log and fetches the new generation URL.
+        status = { ...status, version: 3, generation: "gen-fuel-on-2" };
+        await dataModule.loadData();
+        assert.equal(dataModule.isFuelLogLoaded(), false);
+        assert.equal(requested.filter((url) => url.includes("fuel-log")).length, 1);
+        await dataModule.loadFuelLog();
+        assert.deepEqual(
+          requested.filter((url) => url.includes("fuel-log")),
+          ["/api/data/gen-fuel-on-1/fuel-log.json.gz", "/api/data/gen-fuel-on-2/fuel-log.json.gz"],
+        );
+      } finally {
+        off();
+      }
+
+      // Direct setData with populated fuel serves SSR/unit tests without fetching.
+      requested.length = 0;
+      dataModule.setData({ dashboard: data, review: asha.review, fuel: asha.fuel });
+      assert.equal(dataModule.isFuelLogLoaded(), true);
+      assert.equal((await dataModule.loadFuelLog()).entries.length, asha.fuel.entries.length);
+      assert.equal(requested.length, 0);
     }
+
+    // Compact v2 dashboard wire payloads hydrate losslessly through loadData().
+    const packed = packDashboard(asha.dashboard);
+    assert.equal(packed.v, 2);
+    globalThis.fetch = async (url) => {
+      if (String(url).endsWith("api/data-status")) {
+        return Response.json({
+          version: 4,
+          epoch: "lazy-fuel-test",
+          generation: "gen-packed-v2",
+          data_stale: false,
+          updating: false,
+        });
+      }
+      return new Response(JSON.stringify(packed));
+    };
+    await dataModule.loadData();
+    assert.deepEqual(dataModule.dashboard, asha.dashboard);
   } finally {
     globalThis.fetch = original;
   }
