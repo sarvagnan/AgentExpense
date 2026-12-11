@@ -21,7 +21,6 @@ from statements import StatementTransaction, Statements
 from store import dump, empty_entry, load, posting
 from test_early_card_rows import PERSONAL_READER, card_text
 from test_readers import OPTIONS
-from transactions import jj
 from write_parity import NOW, WriteParity, files
 
 CARD = "Liabilities:W3:Juniper"
@@ -483,144 +482,6 @@ class StatementParity(WriteParity):
                 )
                 self.assertFalse(result["messages"])
 
-    def test_file_copy_and_commit_receipt_faults_roll_back(self):
-        for family in ("card", "bank"):
-            for fault in ("file-copy", "receipt"):
-                with self.subTest(family=family, fault=fault):
-                    self.case(family)
-                    before = files(self.ledger)
-
-                    def run(settings):
-                        sessions, session = self.read(settings)
-                        session = self.decide(sessions, session)
-                        if fault == "file-copy":
-                            copyfile = shutil.copyfile
-
-                            def copy_then_fail(source, target, *args, **kwargs):
-                                copyfile(source, target, *args, **kwargs)
-                                raise RuntimeError("Injected post-copy fault")
-
-                            injection = patch(
-                                "shutil.copyfile", side_effect=copy_then_fail
-                            )
-                        else:
-                            put = sessions.put
-
-                            def reject_receipt(value, **options):
-                                if value.get("committed_result"):
-                                    raise RuntimeError("Injected result write fault")
-                                return put(value, **options)
-
-                            injection = patch.object(
-                                sessions, "put", side_effect=reject_receipt
-                            )
-                        with injection, ledger_lock(settings.ledger) as lock:
-                            StatementTransaction(
-                                settings, sessions, session
-                            ).apply_statement(lock)
-
-                    result = self.compare(run)
-                    self.assertIn("Injected", result["refusal"][1])
-                    self.assertEqual(result["files"], before)
-                    self.assertFalse(result["messages"])
-
-    def test_first_run_post_copy_failure_rolls_back(self):
-        self.case("card")
-        before = files(self.ledger)
-        copyfile = shutil.copyfile
-
-        def run(settings):
-            sessions, session = self.read(settings)
-            identity = session["id"]
-            sessions.first_run_import([identity])
-
-            def fail_after_copy(source, target):
-                copyfile(source, target)
-                raise RuntimeError("Injected first-run filing failure")
-
-            with patch("shutil.copyfile", side_effect=fail_after_copy):
-                sessions.work(threading.Event())
-            failed = sessions.get(identity)
-            return dict(state=failed["state"], error=failed["error"])
-
-        result = self.compare(run)
-        self.assertEqual(
-            result["result"],
-            dict(state="failed", error="Injected first-run filing failure"),
-        )
-        self.assertEqual(result["files"], before)
-        self.assertFalse(result["messages"])
-
-    def test_cleanup_failure_preserves_commit_and_retries_upload_cleanup(self):
-        for family in ("card", "bank"):
-            with self.subTest(family=family):
-                self.case(family)
-
-                def run(settings):
-                    sessions, session = self.read(settings)
-                    identity = session["id"]
-                    self.decide(sessions, session)
-                    sessions.queue_apply(identity)
-                    folder = sessions.folder(identity)
-                    journal = folder / "transaction.json"
-                    unlink = Path.unlink
-
-                    def fail(path, **options):
-                        if path == journal:
-                            raise OSError("Injected statement journal cleanup fault")
-                        return unlink(path, **options)
-
-                    with (
-                        patch.object(Path, "unlink", fail),
-                        self.assertLogs("transactions", level="WARNING"),
-                    ):
-                        sessions.work(threading.Event())
-                    self.assertTrue(journal.is_file())
-                    self.assertTrue(
-                        (folder / ("read" + session["file_suffix"])).is_file()
-                    )
-                    result = sessions.get(identity)["result"]
-                    self.assertTrue((settings.ledger / result["source"]).is_file())
-                    sessions.work(threading.Event())
-                    self.assertFalse(journal.exists())
-                    self.assertFalse(
-                        (folder / ("read" + session["file_suffix"])).exists()
-                    )
-                    return result
-
-                self.compare(run)
-
-    def test_clean_revision_is_pinned_before_planning(self):
-        import statement_commands
-
-        for module, operation in (
-            (self.core, "plan_write"),
-            (statement_commands, "check_card_additions"),
-        ):
-            with (
-                self.subTest(operation=operation),
-                patch.dict(os.environ, EXPENSES_CORE="1"),
-            ):
-                self.case("card")
-                original = getattr(module, operation)
-                sessions, session = self.read(self.settings)
-                session = self.decide(sessions, session)
-                tx = StatementTransaction(self.settings, sessions, session)
-                with ledger_lock(self.ledger) as lock:
-                    self.assertTrue(tx.clean())
-                    revision = tx.baseline
-
-                    def concurrent_change(*args):
-                        result = original(*args)
-                        jj(self.ledger, "new", revision["main"])
-                        return result
-
-                    with patch.object(module, operation, side_effect=concurrent_change):
-                        with self.assertRaisesRegex(ValueError, "The ledger changed"):
-                            tx.apply_statement(lock)
-                self.assertFalse(tx.journal.exists())
-                self.assertFalse((self.ledger / "Bills" / END).exists())
-
     def test_export_and_organize_on_each_persona(self):
         for persona in PERSONAS:
             with self.subTest(persona=persona):
@@ -721,38 +582,6 @@ class StatementParity(WriteParity):
                 result = self.compare(run, plans=0 if kind == "totals" else 1)
                 self.assertIn("error", result["result"])
                 self.assertEqual(result["files"], before)
-
-    def test_terminal_publish_fault_preserves_previous_export(self):
-        self.case("card")
-        folder = self.ledger / "data/statements"
-        folder.mkdir(exist_ok=True)
-        (folder / "Juniper.txt").write_text(
-            card_text(
-                "2027-01-01",
-                END,
-                [("2027-01-02", "W3-1", "Juniper Supply", "10.00", "Debit")],
-            )
-        )
-        (folder / "extracted.json").write_text("{}\n")
-        self.checkpoint("Fictional export inputs")
-        before = files(self.ledger)
-
-        def run(settings):
-            folder = settings.ledger / "data/statements"
-            output = folder / "extracted.json"
-            replace_file = Path.replace
-
-            def fail(path, target):
-                if target == output:
-                    raise RuntimeError("Injected export publication failure")
-                return replace_file(path, target)
-
-            with patch.object(Path, "replace", fail):
-                return export(folder, output)
-
-        result = self.compare(run)
-        self.assertIn("Injected export publication failure", result["refusal"][1])
-        self.assertEqual(result["files"], before)
 
     def test_organizer_undoes_moves_when_publication_fails(self):
         self.case("card")

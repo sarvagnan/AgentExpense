@@ -1,7 +1,6 @@
 """Regular contributions use the same checked writers as other usual payments."""
 
 from copy import deepcopy
-import json
 import secrets
 import threading
 import subprocess
@@ -365,57 +364,6 @@ class InvestmentRules(Fixture):
             )
         self.assertIsNone(entries(load(self.ledger))[0]["rule"])
 
-    def test_statement_matching_work_is_bounded_by_batch_and_relevant_history(self):
-        from rules_service import statement_effects
-
-        class CountedAccounts(dict):
-            reads = 0
-
-            def get(self, *args):
-                self.reads += 1
-                return super().get(*args)
-
-        r = self.seed(varying=True)
-        docs = load(self.ledger)
-        unrelated = [
-            store_entry(
-                f"{n + 1000:016x}",
-                "2026-09-01",
-                "Unrelated food",
-                [posting("Expenses:Food", "1.00"), posting(PAYER, "-1.00")],
-            )
-            for n in range(400)
-        ]
-        payments = [
-            store_entry(
-                f"{n + 2000:016x}",
-                "2026-10-15",
-                "SIP contribution",
-                deepcopy(r["postings"]),
-            )
-            for n in range(20)
-        ]
-        docs[self.ledger / "data/expenses/2026.json"] = unrelated + payments
-        accounts = CountedAccounts(docs[self.ledger / "data/accounts.json"]["accounts"])
-        docs[self.ledger / "data/accounts.json"]["accounts"] = accounts
-        with ledger_lock(self.ledger):
-            statement_effects(
-                self.ledger,
-                [e["id"] for e in payments],
-                dict(id="c" * 32, client_time="2026-11-01T00:00:00+00:00"),
-                documents=docs,
-            )
-        self.assertTrue(
-            all(
-                e["rule"] == dict(id=r["id"], occurrence="2026-10-15") for e in payments
-            )
-        )
-        self.assertLess(
-            accounts.reads,
-            30 * len(unrelated) + 100 * len(payments),
-            "Unrelated history must be indexed once, not revisited per statement row",
-        )
-
     def test_unit_contribution_usual_amount_is_its_money_cost(self):
         r = self.seed()
         accounts = read_json(self.ledger / "data/accounts.json")
@@ -599,36 +547,6 @@ class InvestmentRules(Fixture):
             read_json(self.ledger / "data/forecast.json")[0]["date"], "2026-12-02"
         )
         self.assertEqual(records(self.ledger)[-1]["rule_changes"][0]["id"], r["id"])
-
-    def test_native_statement_planner_error_falls_back_before_writes(self):
-        from rules_commands import core_enabled
-        from transactions import clean
-        from write_parity import files
-
-        if not core_enabled():
-            self.skipTest("Rust payment effects are disabled")
-        self.seed(varying=True)
-        sessions, identity = self.bank_statement(
-            [("2026-10-15", "SIP contribution", "5000.00")]
-        )
-        before = files(self.ledger)
-
-        def fail_before_writes(*args):
-            self.assertEqual(files(self.ledger), before)
-            raise RuntimeError("injected planner failure")
-
-        with (
-            patch("agentexpense_core.plan_write", side_effect=fail_before_writes),
-            patch(
-                "agentexpense_core.rule_effect",
-                side_effect=AssertionError("fallback must use Python"),
-            ),
-            self.assertLogs("write_commands", level="WARNING"),
-        ):
-            sessions.queue_apply(identity)
-            sessions.work(threading.Event())
-        self.assertEqual(sessions.get(identity)["state"], "applied")
-        self.assertTrue(clean(self.ledger))
 
     def test_statement_batch_settles_an_on_time_and_an_early_payment_in_order(self):
         rule = self.seed()

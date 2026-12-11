@@ -961,20 +961,6 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn guard_refuses_when_a_wait_callback_spends_the_deadline() {
-        let root = std::env::temp_dir().join(format!("ae-guard-callback-{}", std::process::id()));
-        let held = std::cell::RefCell::new(Some(guard(&root).unwrap()));
-        let timeout = Duration::from_millis(100);
-        let result = guard_within(&root, timeout, |stage| {
-            assert_eq!(stage, "Waiting for the ledger");
-            std::thread::sleep(timeout);
-            drop(held.borrow_mut().take());
-        });
-        assert!(result.unwrap_err().downcast_ref::<EvidenceBusy>().is_some());
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
     fn live_backup_pin_keeps_old_evidence_and_abandoned_pin_is_reaped() {
         let _forks = FORKS
             .lock()

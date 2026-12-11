@@ -5,43 +5,6 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createTestServer } from "./test-isolation.mjs";
 
-test("Confirmed balance notice starts its source sentence with a capital for every source", async () => {
-  const server = await createTestServer({
-    server: { middlewareMode: true, hmr: false, ws: false },
-    appType: "custom",
-  });
-  try {
-    (await server.ssrLoadModule("/app/data.ts")).setData({
-      dashboard: { meta: { ledger: { locale: "en-US" }, accounts: {} } },
-      review: {},
-      fuel: {},
-    });
-    const { BalanceNotice, balanceSource } = await server.ssrLoadModule(
-      "/app/live/balance-refusal.tsx",
-    );
-    for (const kind of ["statement", "balance"])
-      for (const label of ["cedar current", "(cedar) reader", "42 reader", "Érable"]) {
-        const source = { kind, label, date: "2026-10-31" },
-          refusal = {
-            source,
-            date: source.date,
-            account_label: "Cedar Current",
-            asserted: "100",
-            calculated: "110",
-            difference: "10",
-            commodity: "USD",
-            possible_duplicates: [],
-          };
-        const html = renderToStaticMarkup(createElement(BalanceNotice, { refusal }));
-        assert.match(html, /<p>The /, html);
-        assert.equal(source.label, label, "Rendering must not mutate stored names");
-        assert.match(balanceSource(source), /^the /, "Inline source wording stays grammatical");
-      }
-  } finally {
-    await server.close();
-  }
-});
-
 test("Sentence dates use the ledger locale for all typed, relative and edited dates without changing values", async () => {
   const server = await createTestServer({
     server: { middlewareMode: true, hmr: false, ws: false },

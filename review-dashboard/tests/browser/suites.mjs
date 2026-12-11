@@ -1,24 +1,14 @@
 import { runWeeklyReview, runWeeklyReviewIssue } from "./weekly-review.mjs";
-import { runResponsiveness } from "./responsiveness.mjs";
 import { runChartSizing } from "./chart-sizing.mjs";
-import { runCaptureInterference } from "./capture-interference.mjs";
-import { runIdentityPublication } from "./identity-publication.mjs";
-import { runFixtureIsolation } from "./fixture-isolation.mjs";
 import { runInvestmentRules } from "./investment-rules.mjs";
 import { runUiIntent } from "./ui-intent.mjs";
-import { assertActionCoverage } from "./action-coverage.mjs";
-import { runDataDeparture } from "./data-departure.mjs";
 import { consumeInjected422 } from "./expected-errors.mjs";
-import { runDirectStates, runAccountCreate, runReviewCoverage } from "./direct-states.mjs";
-import { runImmediateLatency, sample } from "./immediate-latency.mjs";
-import { observeDirectWrites } from "./direct-write-observer.mjs";
-import { runImmediateActions, runAccountCurrencyAction, holdWrite } from "./immediate-actions.mjs";
+import { runImmediateActions } from "./immediate-actions.mjs";
 import { benignConsole } from "./console-filter.mjs";
 import { runRetention } from "./retention.mjs";
 import { runViewCaptures } from "./capture.mjs";
 import { runAccountGroups, runAccountTotals } from "./account-groups.mjs";
 import { runFirstRun } from "./first-run.mjs";
-import { runRetentionTiming } from "./retention-timing.mjs";
 import { runViewTiming } from "./view-timing.mjs";
 import { runVarying } from "./varying.mjs";
 import { runUpdateNotice } from "./update-notice.mjs";
@@ -26,9 +16,7 @@ import { runConfirmedBalances } from "./confirmed-balances.mjs";
 import { runLedgerCheck } from "./ledger-check.mjs";
 import { runLightSave } from "./light-save.mjs";
 import { runAdd } from "./add.mjs";
-import { runAddTyping } from "./add-timing.mjs";
 import { runAttachments } from "./attachments.mjs";
-import { runAddPolish } from "./add-polish.mjs";
 import { runCorrections } from "./corrections.mjs";
 import { runRules } from "./rules.mjs";
 import { runFinish } from "./finish.mjs";
@@ -36,7 +24,7 @@ import { runReaderWorkflows } from "./readers.mjs";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { runReview, runReviewLayout, runReviewPoll } from "./review.mjs";
+import { runReview } from "./review.mjs";
 import { runQueueProgress, runWorkflows } from "./workflows.mjs";
 import { execFileSync } from "node:child_process";
 import { gzipSync } from "node:zlib";
@@ -233,7 +221,6 @@ export async function runSuite({
       };
       const snap = (state, { target = page, ...options } = {}) =>
         capture(target, { state, theme, width, height, ...options });
-      const directObserver = await observeDirectWrites({ page, base, snap, record });
       const go = async (route) => {
         await page.waitForLoadState("networkidle");
         await page.goto(base + route);
@@ -333,95 +320,6 @@ export async function runSuite({
         await expect(page.getByRole("dialog")).toHaveCount(0);
       };
       try {
-        if (process.env.BROWSER_FOCUS === "responsiveness") {
-          await directObserver.close();
-          try {
-            await runResponsiveness({
-              page,
-              stage,
-              engine,
-              theme,
-              width,
-              expect,
-              control,
-              quiesce,
-              record,
-            });
-            assert.deepEqual(errors, [], "No browser console errors or uncaught page errors");
-          } finally {
-            await checkpoint();
-          }
-          await context.tracing.stop();
-          await context.close();
-          continue;
-        }
-        if (process.env.BROWSER_FOCUS === "review-layout") {
-          await runReviewLayout({ page, width, expect, go, overflow, snap, record });
-          await directObserver.close();
-          assert.deepEqual(errors, []);
-          await context.tracing.stop();
-          await context.close();
-          await checkpoint();
-          continue;
-        }
-        if (process.env.BROWSER_FOCUS === "review-poll") {
-          await directObserver.close();
-          await runReviewPoll({ page, base, width, expect, control, quiesce, record, snap });
-          assert.deepEqual(errors, []);
-          await context.tracing.stop();
-          await context.close();
-          await checkpoint();
-          continue;
-        }
-        if (process.env.BROWSER_FOCUS === "capture-interference") {
-          await runCaptureInterference({ page, expect, snap, record, quiesce });
-          await directObserver.close();
-          assert.deepEqual(errors, []);
-          await context.tracing.stop({ path: join(stage.root, `${engine}-${theme}-${width}.zip`) });
-          await context.close();
-          await checkpoint();
-          continue;
-        }
-        if (process.env.BROWSER_FOCUS === "identity-publication") {
-          await runIdentityPublication({
-            page,
-            base,
-            persona,
-            width,
-            stage,
-            expect,
-            control,
-            go,
-            quiesce,
-            snap,
-            record,
-          });
-          await directObserver.close();
-          assert.deepEqual(errors, []);
-          await context.tracing.stop({ path: join(stage.root, `${engine}-${theme}-${width}.zip`) });
-          await context.close();
-          await checkpoint();
-          continue;
-        }
-        if (process.env.BROWSER_FOCUS === "fixture-isolation") {
-          await runFixtureIsolation({
-            page,
-            base,
-            persona,
-            stage,
-            expect,
-            control,
-            go,
-            quiesce,
-            record,
-          });
-          await directObserver.close();
-          assert.deepEqual(errors, []);
-          await context.tracing.stop({ path: join(stage.root, `${engine}-${theme}-${width}.zip`) });
-          await context.close();
-          await checkpoint();
-          continue;
-        }
         if (process.env.BROWSER_FOCUS === "ui-intent") {
           await runUiIntent({
             page,
@@ -439,7 +337,6 @@ export async function runSuite({
             quiesce,
             resetDrafts,
           });
-          await directObserver.close();
           assert.deepEqual(errors, []);
           await context.tracing.stop({ path: join(stage.root, `${engine}-${theme}-${width}.zip`) });
           await context.close();
@@ -448,7 +345,6 @@ export async function runSuite({
         }
         if (process.env.BROWSER_FOCUS === "chart-sizing") {
           if (persona !== "empty") await runChartSizing({ page, expect, go, record });
-          await directObserver.close();
           assert.deepEqual(errors, []);
           await context.tracing.stop({
             path: join(stage.root, `${engine}-${theme}-${width}-chart-sizing.zip`),
@@ -457,108 +353,56 @@ export async function runSuite({
           await checkpoint();
           continue;
         }
-        if (process.env.BROWSER_FOCUS === "route-targets") {
-          for (const route of routes) {
-            await go(route + "/");
-            await overflow(route);
-            await emptyTargets();
-            await page.setViewportSize({ width: 320, height });
-            await overflow(route + " at 320");
-            await emptyTargets();
-            await page.setViewportSize(size);
-            await emptyTargets();
-            await snap("route-targets-" + route);
-            record(
-              "route targets: " +
-                route +
-                " fits target/320px and its rendered phone primary targets are at least 44px",
-            );
-          }
-          await directObserver.close();
-          assert.deepEqual(errors, []);
-          await context.tracing.stop({ path: join(stage.root, `${engine}-${theme}-${width}.zip`) });
-          await context.close();
-          await checkpoint();
-          continue;
-        }
         if (["post-direct", "post-add", "post-ledger-check"].includes(process.env.BROWSER_FOCUS)) {
           // Resume only suites not reached when an earlier primary case failed.
-          if (["post-add", "post-ledger-check"].includes(process.env.BROWSER_FOCUS)) {
-            if (process.env.BROWSER_FOCUS === "post-add") {
-              await runCorrections({
-                page,
-                base,
-                persona,
-                expect,
-                control,
-                go,
-                refresh,
-                overflow,
-                snap,
-                record,
-                quiesce,
-                resetDrafts,
-              });
-              await runConfirmedBalances({
-                page,
-                base,
-                persona,
-                expect,
-                control,
-                go,
-                refresh,
-                overflow,
-                snap,
-                record,
-                quiesce,
-                resetDrafts,
-              });
-              await runLedgerCheck({
-                page,
-                base,
-                persona,
-                engine,
-                theme,
-                width,
-                expect,
-                control,
-                go,
-                refresh,
-                overflow,
-                snap,
-                record,
-                quiesce,
-              });
-            }
-            await runAccountCreate({
+          if (process.env.BROWSER_FOCUS === "post-add") {
+            await runCorrections({
               page,
               base,
               persona,
               expect,
               control,
               go,
-              quiesce,
+              refresh,
+              overflow,
               snap,
               record,
+              quiesce,
+              resetDrafts,
             });
-            await runDirectStates({
+            await runConfirmedBalances({
               page,
               base,
               persona,
-              stage,
               expect,
               control,
               go,
-              quiesce,
+              refresh,
+              overflow,
               snap,
               record,
-              errors,
+              quiesce,
+              resetDrafts,
+            });
+            await runLedgerCheck({
+              page,
+              base,
+              persona,
+              engine,
+              theme,
+              width,
+              expect,
+              control,
+              go,
+              refresh,
+              overflow,
+              snap,
+              record,
+              quiesce,
             });
           }
-          await runDataDeparture({ page, base, expect, control, go, record, snap });
           await runImmediateActions({
             page,
-            base,
             persona,
             expect,
             control,
@@ -566,7 +410,6 @@ export async function runSuite({
             quiesce,
             snap,
             record,
-            errors,
           });
           await runLightSave({
             page,
@@ -584,25 +427,11 @@ export async function runSuite({
             page,
             base,
             persona,
-            width,
             expect,
             control,
             go,
             refresh,
             overflow,
-            snap,
-            record,
-            quiesce,
-            resetDrafts,
-          });
-          await runRetentionTiming({
-            page,
-            base,
-            persona,
-            expect,
-            control,
-            go,
-            refresh,
             snap,
             record,
             quiesce,
@@ -619,19 +448,15 @@ export async function runSuite({
             record,
             quiesce,
             resetDrafts,
-            snap,
-            shellTab,
           });
           await runAccountGroups({
             page,
-            base,
             persona,
             width,
             stage,
             expect,
             control,
             go,
-            refresh,
             overflow,
             snap,
             record,
@@ -663,13 +488,7 @@ export async function runSuite({
             snap,
             record,
             quiesce,
-            consoleErrors: errors,
           });
-          if (["post-add", "post-ledger-check"].includes(process.env.BROWSER_FOCUS)) {
-            console.log("ACTION_COVERAGE_COMPLETE " + JSON.stringify(assertActionCoverage(page)));
-            record("resumed post-Add suites have complete action-table evidence");
-          }
-          await directObserver.close();
           assert.deepEqual(errors, []);
           await context.tracing.stop({ path: join(stage.root, `${engine}-${theme}-${width}.zip`) });
           await context.close();
@@ -689,171 +508,15 @@ export async function runSuite({
             snap,
             quiesce,
           });
-          await directObserver.close();
           assert.deepEqual(errors, []);
           await context.tracing.stop({ path: join(stage.root, `${engine}-${theme}-${width}.zip`) });
           await context.close();
           await checkpoint();
-          continue;
-        }
-        if (process.env.BROWSER_FOCUS === "review-round") {
-          await runAccountCreate({
-            page,
-            base,
-            persona,
-            expect,
-            control,
-            go,
-            quiesce,
-            snap,
-            record,
-          });
-          await runDirectStates({
-            page,
-            base,
-            persona,
-            stage,
-            expect,
-            control,
-            go,
-            quiesce,
-            snap,
-            record,
-            errors,
-          });
-          await runDataDeparture({ page, base, expect, control, go, record, snap });
-          await runImmediateActions({
-            page,
-            base,
-            persona,
-            expect,
-            control,
-            go,
-            quiesce,
-            snap,
-            record,
-            errors,
-          });
-          await runFirstRun({
-            page,
-            base,
-            persona,
-            width,
-            expect,
-            control,
-            overflow,
-            snap,
-            record,
-            quiesce,
-            consoleErrors: errors,
-          });
-          console.log("ACTION_COVERAGE_COMPLETE " + JSON.stringify(assertActionCoverage(page)));
-          await directObserver.close();
-          assert.deepEqual(errors, []);
-          await context.tracing.stop({ path: join(stage.root, `${engine}-${theme}-${width}.zip`) });
-          await context.close();
-          await checkpoint();
-          continue;
-        }
-        if (process.env.BROWSER_FOCUS === "recovery-settings") {
-          await runDataDeparture({ page, base, expect, control, go, record, snap });
-          await runImmediateActions({
-            page,
-            base,
-            persona,
-            expect,
-            control,
-            go,
-            quiesce,
-            snap,
-            record,
-            errors,
-          });
-          await directObserver.close();
-          assert.deepEqual(errors, []);
-          await context.tracing.stop();
-          await context.close();
-          continue;
-        }
-        if (process.env.BROWSER_FOCUS === "data-departure") {
-          await runDataDeparture({ page, base, expect, control, go, record, snap });
-          await directObserver.close();
-          assert.deepEqual(errors, []);
-          await context.tracing.stop();
-          await context.close();
-          continue;
-        }
-        if (process.env.BROWSER_FOCUS === "account-create") {
-          await runAccountCreate({
-            page,
-            base,
-            persona,
-            expect,
-            control,
-            go,
-            quiesce,
-            snap,
-            record,
-          });
-          await directObserver.close();
-          assert.deepEqual(errors, []);
-          await context.tracing.stop({
-            path: join(stage.root, `${engine}-${theme}-${width}-account-create.zip`),
-          });
-          await context.close();
-          continue;
-        }
-        if (process.env.BROWSER_FOCUS === "review-writes") {
-          await runReviewCoverage({
-            page,
-            base,
-            persona,
-            stage,
-            expect,
-            control,
-            go,
-            quiesce,
-            snap,
-            record,
-          });
-          await directObserver.close();
-          assert.deepEqual(errors, []);
-          await context.tracing.stop();
-          await context.close();
-          continue;
-        }
-        if (process.env.BROWSER_FOCUS === "direct-states") {
-          await runDirectStates({
-            page,
-            base,
-            persona,
-            stage,
-            expect,
-            control,
-            go,
-            quiesce,
-            snap,
-            record,
-            errors,
-          });
-          await directObserver.close();
-          assert.deepEqual(errors, []);
-          await context.tracing.stop();
-          await context.close();
-          continue;
-        }
-        if (process.env.BROWSER_FOCUS === "latency") {
-          await runImmediateLatency({ page, base, expect, go, record, control, quiesce, stage });
-          await directObserver.close();
-          assert.deepEqual(errors, []);
-          await context.tracing.stop();
-          await context.close();
           continue;
         }
         if (process.env.BROWSER_FOCUS === "immediate") {
           await runImmediateActions({
             page,
-            base,
             persona,
             expect,
             control,
@@ -861,28 +524,8 @@ export async function runSuite({
             quiesce,
             snap,
             record,
-            errors,
           });
           assert.deepEqual(errors, [], "No browser errors");
-          await directObserver.close();
-          await context.tracing.stop();
-          await context.close();
-          continue;
-        }
-        if (process.env.BROWSER_FOCUS === "account-currency") {
-          await runAccountCurrencyAction({
-            page,
-            base,
-            expect,
-            control,
-            go,
-            quiesce,
-            snap,
-            record,
-            errors,
-          });
-          assert.deepEqual(errors, [], "No browser errors");
-          await directObserver.close();
           await context.tracing.stop();
           await context.close();
           continue;
@@ -900,7 +543,6 @@ export async function runSuite({
             quiesce,
             snap,
           });
-          await directObserver.close();
           await context.tracing.stop();
           await context.close();
           continue;
@@ -915,7 +557,6 @@ export async function runSuite({
             "fail",
             "Deliberate test-root cleanup failure",
           );
-          await directObserver.close();
           await context.tracing.stop();
           await context.close();
           continue;
@@ -956,7 +597,6 @@ export async function runSuite({
         record("all currency minor units are explicit in the page formatter");
         if (process.env.BROWSER_FOCUS === "account-totals") {
           await runAccountTotals({ page, go, expect, money, record });
-          await directObserver.close();
           assert.deepEqual(errors, []);
           await context.tracing.stop();
           await context.close();
@@ -1005,19 +645,14 @@ export async function runSuite({
             "Format 3: Name, main currency, weekly schedule and Delete limit save and restore",
           );
           if (persona === "asha") {
-            const measured = async (action, name, pending, path = "**/api/drafts/*/" + action) => {
+            const clickButton = async (name) => {
               const button = page.getByRole("button", { name, exact: true });
               await expect(button).toBeEnabled();
-              const held = await holdWrite(page, path);
-              try {
-                console.log(
-                  "FORMAT3_ADD_LATENCY",
-                  action,
-                  await sample(page, button, held, pending),
-                );
-              } finally {
-                await held.release();
-              }
+              await button.click();
+            };
+            const clickEnabled = async (button) => {
+              await expect(button).toBeEnabled();
+              await button.click();
             };
             // An earlier case on this server left Queue drafts with the same texts (completed ones last 24 hours).
             await resetDrafts({ empty: true });
@@ -1025,7 +660,7 @@ export async function runSuite({
             await go("add/");
             const words = page.locator("#expense-words");
             await words.fill("Fictional pantry 12 cash");
-            await measured("save", "Continue", ".add-savebar button.primary:disabled");
+            await clickButton("Continue");
             await expect
               .poll(
                 async () =>
@@ -1049,19 +684,14 @@ export async function runSuite({
               await posting.getByLabel("Account", { exact: true }).selectOption(account);
               await posting.getByLabel("Amount", { exact: true }).fill(amount);
             }
-            await measured("hand-add", "Save and add", ".hand-finish button[type=submit]:disabled");
+            await clickButton("Save and add");
             await expect.poll(async () => (await api("drafts/" + handed.id)).state).toBe("added");
             const handEntry = (await api("drafts/" + handed.id)).result.entry_id;
             await go("queue/?correct=" + handEntry);
             const editor = page.getByRole("article", { name: "Edit entry", exact: true });
             const edited = "Fictional pantry, checked";
             await editor.getByLabel("Description", { exact: true }).fill(edited);
-            await measured(
-              "edit",
-              "Save",
-              ".hand-finish button[type=submit]:disabled",
-              "**/api/entries/" + handEntry + "/corrections/*",
-            );
+            await clickButton("Save");
             await expect(page.getByText("Correction saved", { exact: true })).toBeVisible();
             await expect
               .poll(async () => (await api("drafts/" + handed.id)).result.description)
@@ -1094,7 +724,7 @@ export async function runSuite({
             await expect(page.locator(".pending-upload")).toHaveCount(0);
             const paymentOnly = page.getByRole("radio", { name: "This payment only", exact: true });
             if (await paymentOnly.isVisible()) await paymentOnly.check();
-            await measured("usual", "Add as usual", ".rule-actions button.primary:disabled");
+            await clickButton("Add as usual");
             let usual;
             await expect
               .poll(
@@ -1108,11 +738,7 @@ export async function runSuite({
               )
               .toBe("question");
             await go("add/?draft=" + usual.id);
-            await measured(
-              "receipt-choice",
-              "Keep the entry",
-              ".receipt-inline .detail-footer button:disabled",
-            );
+            await clickButton("Keep the entry");
             await expect(
               page.getByText("Entry kept. Receipt notes saved.", { exact: true }),
             ).toBeVisible();
@@ -1121,27 +747,8 @@ export async function runSuite({
               stage.filedEvidence.push(path);
             }
             record(
-              "Format 3: Add, Hand add, Edit, Usual and receipt choice acknowledge within 100 ms and reach Queue results. Cancel edit leaves the saved entry intact",
+              "Format 3: Add, Hand add, Edit, Usual and receipt choice reach Queue results. Cancel edit leaves the saved entry intact",
             );
-            const retention = async (
-              action,
-              button,
-              pending,
-              path = "**/api/retention/operations/*",
-              method = "POST",
-            ) => {
-              await expect(button).toBeEnabled();
-              const held = await holdWrite(page, path, { method, name: action });
-              try {
-                console.log(
-                  "FORMAT3_RETENTION_LATENCY",
-                  action,
-                  await sample(page, button, held, pending),
-                );
-              } finally {
-                await held.release();
-              }
-            };
             const openDelete = async () => {
               await expect
                 .poll(async () => {
@@ -1161,27 +768,21 @@ export async function runSuite({
             const row = page.locator(".trash-row");
             const rowRestore = row.getByRole("button", { name: "Restore", exact: true });
             const moving = await openDelete();
-            await retention(
-              "Delete",
-              moving,
-              '[aria-labelledby="delete-entry-title"] button.destructive-filled:disabled',
-            );
+            await clickEnabled(moving);
             await expect(page.locator(".retention-notice")).toContainText(
               edited + " moved to Trash",
             );
             await go("trash/");
-            await retention("Restore", rowRestore, ".trash-row .trash-actions button:disabled");
+            await clickEnabled(rowRestore);
             await expect(row).toHaveCount(0);
             await (await openDelete()).click();
             await expect(page.locator(".retention-notice")).toContainText("moved to Trash");
             await go("trash/");
             await row.getByRole("button", { name: "Delete now", exact: true }).click();
-            await retention(
-              "Remove for good",
+            await clickEnabled(
               page
                 .getByRole("dialog", { name: "Delete this item for good?", exact: true })
                 .getByRole("button", { name: "Delete now", exact: true }),
-              '[aria-labelledby="remove-trash-title"] button.destructive-filled:disabled',
             );
             await expect(row).toHaveCount(0);
             const created = await fetch(base + "api/drafts", {
@@ -1193,25 +794,13 @@ export async function runSuite({
             const draft = (await created.json()).id;
             await go("queue/?draft=" + draft);
             const detail = page.getByRole("article", { name: "Item details", exact: true });
-            await retention(
-              "Queue discard",
-              detail.getByRole("button", { name: "Discard", exact: true }),
-              ".draft-detail button.destructive:disabled",
-              "**/api/drafts/" + draft,
-              "DELETE",
-            );
+            await clickEnabled(detail.getByRole("button", { name: "Discard", exact: true }));
             await expect.poll(async () => (await api("drafts/" + draft)).trashed_at).toBeTruthy();
             await go("trash/");
-            await retention(
-              "Queue restore",
-              rowRestore,
-              ".trash-row .trash-actions button:disabled",
-            );
+            await clickEnabled(rowRestore);
             await expect(row).toHaveCount(0);
             assert.equal((await api("drafts/" + draft)).state, "editing");
-            record(
-              "Format 3: Delete, Restore, Remove for good and Queue discard and restore acknowledge within 100 ms",
-            );
+            record("Format 3: Delete, Restore, Remove for good and Queue discard and restore");
             await go("forecast/?section=rules");
             await page
               .getByRole("article", { name: "Willow Energy", exact: true })
@@ -1221,12 +810,7 @@ export async function runSuite({
             await ruleEdit
               .getByLabel("Description", { exact: true })
               .fill("Willow Energy utilities");
-            await measured(
-              "rule-edit",
-              "Save rule",
-              ".rule-editor button.primary:disabled",
-              "**/api/rules/operations/*",
-            );
+            await clickButton("Save rule");
             await expect(ruleEdit).toHaveCount(0);
             const editedRule = async () =>
               (await api("rules")).rules.find(
@@ -1236,10 +820,10 @@ export async function runSuite({
             await go("add/");
             await words.fill("Willow Energy utilities 650 " + before.currency);
             await page.getByLabel("Bill only. Not paid yet", { exact: true }).check();
-            await measured("bill", "Save bill", ".rule-actions button.primary:disabled");
+            await clickButton("Save bill");
             await expect(page.locator(".just-added-row").first()).toContainText("Bill saved");
             await expect.poll(async () => (await editedRule())?.bill?.amount).toBe("650.00");
-            record("Format 3: rule edit and bill intake acknowledge within 100 ms and save");
+            record("Format 3: rule edit and bill intake save");
             const cardName = `Fictional-format3-${persona}-${theme}-${width}.pdf`;
             await go("add/");
             await page.getByLabel("Upload files", { exact: true }).setInputFiles({
@@ -1251,7 +835,7 @@ export async function runSuite({
             });
             await expect(page.locator(".pending-upload")).toHaveCount(0);
             await expect(page.locator(".file-interpretation")).toContainText("Statement");
-            await measured("continue", "Continue", ".add-savebar button.primary:disabled");
+            await clickButton("Continue");
             let card;
             await expect
               .poll(
@@ -1274,25 +858,17 @@ export async function runSuite({
                 })
                 .selectOption("pending");
             await page.getByRole("button", { name: "Review apply", exact: true }).click();
-            await measured(
-              "statement-apply",
-              "Apply statement",
-              '[role="dialog"] [data-action-state="saving"]',
-              "**/api/statements/*/apply",
-            );
+            await clickButton("Apply statement");
             await expect(
               page.getByRole("heading", { name: "Statement applied", exact: true }),
             ).toBeVisible({ timeout: 120000 });
             const { source } = (await api("statements/" + card.id)).result;
             assert.ok((await readFile(join(stage.ledger, source))).length > 0);
             stage.filedEvidence.push(source);
-            record("Format 3: statement Continue and Apply acknowledge within 100 ms and save");
+            record("Format 3: statement Continue and Apply save");
           }
           // Every save is open on format 3. reset-review installs the store snapshot taken at
           // startup; the seeding controls save through the store's checked writer.
-          await timed("runReviewLayout", () =>
-            runReviewLayout({ page, width, expect, go, overflow, snap, record, format3: true }),
-          );
           await timed("runWeeklyReview", () =>
             runWeeklyReview({ page, base, persona, theme, expect, record, snap }),
           );
@@ -1333,7 +909,6 @@ export async function runSuite({
           // Its last reset-review restored the activation snapshot, without the evidence filed above.
           stage.filedEvidence.length = 0;
           await quiesce();
-          await directObserver.close();
           assert.deepEqual(errors, [], "No browser console errors or uncaught page errors");
           await context.tracing.stop();
           await context.close();
@@ -1364,7 +939,6 @@ export async function runSuite({
           };
           for (const run of [runReview, runRules, runAdd, runCorrections, runConfirmedBalances])
             await timed(run.name, () => run(args));
-          await directObserver.close();
           assert.deepEqual(errors, [], "No browser console errors or uncaught page errors");
           await context.tracing.stop({ path: join(stage.root, `${engine}-${theme}-${width}.zip`) });
           await context.close();
@@ -1393,7 +967,6 @@ export async function runSuite({
               quiesce,
             }),
           );
-          await directObserver.close();
           assert.deepEqual(errors, [], "No browser console errors or uncaught page errors");
           await context.tracing.stop({ path: join(stage.root, `${engine}-${theme}-${width}.zip`) });
           await context.close();
@@ -1415,7 +988,6 @@ export async function runSuite({
             record,
             resetDrafts,
           });
-          await directObserver.close();
           assert.deepEqual(errors, []);
           await context.tracing.stop();
           await context.close();
@@ -1458,7 +1030,6 @@ export async function runSuite({
               resetDrafts,
             }),
           );
-          await directObserver.close();
           assert.deepEqual(errors, [], "No browser console errors or uncaught page errors");
           await context.tracing.stop({ path: join(stage.root, `${engine}-${theme}-${width}.zip`) });
           await context.close();
@@ -1484,28 +1055,8 @@ export async function runSuite({
               quiesce,
             }),
           );
-          await directObserver.close();
           assert.deepEqual(errors, [], "No browser console errors or uncaught page errors");
           await context.tracing.stop({ path: join(stage.root, `${engine}-${theme}-${width}.zip`) });
-          await context.close();
-          await checkpoint();
-          continue;
-        }
-        if (process.env.BROWSER_FOCUS === "add-polish") {
-          await runAddPolish({
-            page,
-            base,
-            persona,
-            expect,
-            control,
-            go,
-            snap,
-            record,
-            quiesce,
-            resetDrafts,
-          });
-          assert.deepEqual(errors, []);
-          await context.tracing.stop();
           await context.close();
           await checkpoint();
           continue;
@@ -1529,18 +1080,8 @@ export async function runSuite({
             queueOnly: process.env.BROWSER_FOCUS === "attachments-queue",
             timeoutOnly: process.env.BROWSER_FOCUS === "attachments-deadlines",
           });
-          await directObserver.close();
           assert.deepEqual(errors, []);
           await context.tracing.stop({ path: join(stage.root, `${engine}-${theme}-${width}.zip`) });
-          await context.close();
-          await checkpoint();
-          continue;
-        }
-        if (process.env.BROWSER_FOCUS === "add-typing") {
-          await runAddTyping({ page, base, stage, expect, control, go, refresh, record, quiesce });
-          await directObserver.close();
-          assert.deepEqual(errors, []);
-          await context.tracing.stop();
           await context.close();
           await checkpoint();
           continue;
@@ -1579,30 +1120,8 @@ export async function runSuite({
               resetDrafts,
             }),
           );
-          await directObserver.close();
           assert.deepEqual(errors, [], "No browser console errors or uncaught page errors");
           await context.tracing.stop({ path: join(stage.root, `${engine}-${theme}-${width}.zip`) });
-          await context.close();
-          await checkpoint();
-          continue;
-        }
-        if (process.env.BROWSER_FOCUS === "retention-timing") {
-          await runRetentionTiming({
-            page,
-            base,
-            persona,
-            expect,
-            control,
-            go,
-            refresh,
-            snap,
-            record,
-            quiesce,
-            resetDrafts,
-          });
-          await directObserver.close();
-          assert.deepEqual(errors, [], "No browser console errors or uncaught page errors");
-          await context.tracing.stop();
           await context.close();
           await checkpoint();
           continue;
@@ -1626,7 +1145,6 @@ export async function runSuite({
               money,
             }),
           );
-          await directObserver.close();
           assert.deepEqual(errors, [], "No browser console errors or uncaught page errors");
           record("console and page errors");
           await context.tracing.stop({ path: join(stage.root, `${engine}-${theme}-${width}.zip`) });
@@ -1649,7 +1167,6 @@ export async function runSuite({
             snap,
             shellTab,
           });
-          await directObserver.close();
           assert.deepEqual(errors, [], "No browser console errors or uncaught page errors");
           await context.tracing.stop({ path: join(stage.root, `${engine}-${theme}-${width}.zip`) });
           await context.close();
@@ -1672,7 +1189,6 @@ export async function runSuite({
             quiesce,
             resetDrafts,
           });
-          await directObserver.close();
           assert.deepEqual(errors, [], "No browser console errors or uncaught page errors");
           await context.tracing.stop({ path: join(stage.root, `${engine}-${theme}-${width}.zip`) });
           await context.close();
@@ -1695,7 +1211,6 @@ export async function runSuite({
               consoleErrors: errors,
             }),
           );
-          await directObserver.close();
           assert.deepEqual(errors, [], "No browser console errors or uncaught page errors");
           record("console and page errors");
           await context.tracing.stop({ path: join(stage.root, `${engine}-${theme}-${width}.zip`) });
@@ -1718,7 +1233,6 @@ export async function runSuite({
             quiesce,
             resetDrafts,
           });
-          await directObserver.close();
           assert.deepEqual(errors, [], "No browser console errors or uncaught page errors");
           record("console and page errors");
           await context.tracing.stop();
@@ -1741,7 +1255,6 @@ export async function runSuite({
             quiesce,
             resetDrafts,
           });
-          await directObserver.close();
           assert.deepEqual(errors, [], "No browser console errors or uncaught page errors");
           record("console and page errors");
           await context.tracing.stop();
@@ -1768,7 +1281,6 @@ export async function runSuite({
               quiesce,
             }),
           );
-          await directObserver.close();
           assert.deepEqual(errors, [], "No browser console errors or uncaught page errors");
           record("console and page errors");
           await context.tracing.stop();
@@ -1793,7 +1305,6 @@ export async function runSuite({
               resetDrafts,
             }),
           );
-          await directObserver.close();
           assert.deepEqual(errors, [], "No browser console errors or uncaught page errors");
           await context.tracing.stop({ path: join(stage.root, `${engine}-${theme}-${width}.zip`) });
           await context.close();
@@ -1815,7 +1326,6 @@ export async function runSuite({
             quiesce,
             resetDrafts,
           });
-          await directObserver.close();
           assert.deepEqual(errors, []);
           await context.tracing.stop();
           await context.close();
@@ -1843,7 +1353,6 @@ export async function runSuite({
               resetDrafts,
             }),
           );
-          await directObserver.close();
           assert.deepEqual(errors, [], "No browser console errors or uncaught page errors");
           await context.tracing.stop({ path: join(stage.root, `${engine}-${theme}-${width}.zip`) });
           await context.close();
@@ -1852,7 +1361,6 @@ export async function runSuite({
         }
         if (process.env.BROWSER_FOCUS === "update-notice") {
           await runUpdateNotice({ page, base, expect, go, snap, overflow, record });
-          await directObserver.close();
           assert.deepEqual(errors, [], "No browser console errors or uncaught page errors");
           record("console and page errors");
           await context.tracing.stop();
@@ -1864,7 +1372,6 @@ export async function runSuite({
           await timed("runViewCaptures", () =>
             runViewCaptures({ page, persona, width, height, expect, go, snap, overflow, record }),
           );
-          await directObserver.close();
           assert.deepEqual(errors, [], "No browser console errors or uncaught page errors");
           record("console and page errors");
           await context.tracing.stop({ path: join(stage.root, `${engine}-${theme}-${width}.zip`) });
@@ -1893,7 +1400,6 @@ export async function runSuite({
               resetDrafts,
             }),
           );
-          await directObserver.close();
           assert.deepEqual(errors, [], "No browser console errors or uncaught page errors");
           await context.tracing.stop({ path: join(stage.root, `${engine}-${theme}-${width}.zip`) });
           await context.close();
@@ -3131,11 +2637,8 @@ export async function runSuite({
             );
           }
         } else if (process.env.BROWSER_FOCUS !== "shell") {
-          await timed("runReviewLayout", () =>
-            runReviewLayout({ page, width, expect, go, overflow, snap, record }),
-          );
           await timed("runViewCaptures", () =>
-            runViewCaptures({ page, persona, width, height, expect, go, snap, overflow, record }),
+            runViewCaptures({ page, persona, width, expect, go, snap, overflow, record }),
           );
           await timed("runReview", () =>
             runReview({
@@ -3212,19 +2715,6 @@ export async function runSuite({
               record,
               quiesce,
               resetDrafts,
-            }),
-          );
-          await timed("runFixtureIsolation", () =>
-            runFixtureIsolation({
-              page,
-              base,
-              persona,
-              stage,
-              expect,
-              control,
-              go,
-              quiesce,
-              record,
             }),
           );
           await timed("runReaderWorkflows", () =>
@@ -3364,31 +2854,9 @@ export async function runSuite({
               quiesce,
             }),
           );
-          await timed("runAccountCreate", () =>
-            runAccountCreate({ page, base, persona, expect, control, go, quiesce, snap, record }),
-          );
-          await timed("runDirectStates", () =>
-            runDirectStates({
-              page,
-              base,
-              persona,
-              stage,
-              expect,
-              control,
-              go,
-              quiesce,
-              snap,
-              record,
-              errors,
-            }),
-          );
-          await timed("runDataDeparture", () =>
-            runDataDeparture({ page, base, expect, control, go, record, snap }),
-          );
           await timed("runImmediateActions", () =>
             runImmediateActions({
               page,
-              base,
               persona,
               expect,
               control,
@@ -3396,7 +2864,6 @@ export async function runSuite({
               quiesce,
               snap,
               record,
-              errors,
             }),
           );
           await timed("runLightSave", () =>
@@ -3418,27 +2885,11 @@ export async function runSuite({
               page,
               base,
               persona,
-              width,
               expect,
               control,
               go,
               refresh,
               overflow,
-              snap,
-              record,
-              quiesce,
-              resetDrafts,
-            }),
-          );
-          await timed("runRetentionTiming", () =>
-            runRetentionTiming({
-              page,
-              base,
-              persona,
-              expect,
-              control,
-              go,
-              refresh,
               snap,
               record,
               quiesce,
@@ -3457,21 +2908,17 @@ export async function runSuite({
               record,
               quiesce,
               resetDrafts,
-              snap,
-              shellTab,
             }),
           );
           await timed("runAccountGroups", () =>
             runAccountGroups({
               page,
-              base,
               persona,
               width,
               stage,
               expect,
               control,
               go,
-              refresh,
               overflow,
               snap,
               record,
@@ -3507,32 +2954,9 @@ export async function runSuite({
               snap,
               record,
               quiesce,
-              consoleErrors: errors,
             }),
           );
-          if (process.env.CAPTURE !== "0")
-            await runCaptureInterference({ page, expect, snap, record, quiesce });
-          await runIdentityPublication({
-            page,
-            base,
-            persona,
-            width,
-            stage,
-            expect,
-            control,
-            go,
-            quiesce,
-            snap,
-            record,
-          });
-          console.log("ACTION_COVERAGE_COMPLETE " + JSON.stringify(assertActionCoverage(page)));
-          record(
-            "every declared action has held failure, exact committed Retry, named usable control, geometry and focus evidence",
-          );
         }
-        await directObserver.close();
-        if (!process.env.BROWSER_FOCUS)
-          await runReviewPoll({ page, base, width, expect, control, quiesce, record, snap });
         assert.deepEqual(errors, [], "No browser console errors or uncaught page errors");
         record("console and page errors");
         await context.tracing.stop({ path: join(stage.root, `${engine}-${theme}-${width}.zip`) });

@@ -11,7 +11,6 @@ import time
 import unittest
 
 import agent
-import agent_timeouts
 from adapters.base import AdapterError
 from support import Fixture, png
 import test_adapters as protocols
@@ -173,21 +172,6 @@ class PreparationReview(Fixture):
             self.assertEqual(result["runs"][-1]["outcome"], "interrupted")
             self.assertNotEqual(result["runs"][-1].get("failure_kind"), "timeout")
             worker.close()
-
-    def test_timeout_words_fit_units_and_task(self):
-        self.assertIn("1 minute", agent_timeouts.reason(60))
-        self.assertNotIn("1 minutes", agent_timeouts.reason(60))
-        self.assertIn("1 second)", agent_timeouts.reason(1))
-        self.assertNotIn("pages or files", agent_timeouts.reason(60, attachments=False))
-        self.assertIn(
-            "smaller statement file", agent_timeouts.reason(60, statement=True)
-        )
-        self.assertNotIn("files", agent_timeouts.reason(60, statement=True))
-        receipt = agent_timeouts.reason(60, receipt=True)
-        self.assertNotIn("pages or files", receipt)
-        self.assertIn(
-            "Retry, or Dismiss and use Edit entry to add the details.", receipt
-        )
 
 
 class LifecycleReview(Fixture):

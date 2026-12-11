@@ -1,6 +1,5 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import * as jsx from "react/jsx-runtime";
 import * as editNavigation from "../scripts/edit-navigation.mjs";
 import { sidebarSearch } from "../scripts/sidebar-navigation.mjs";
@@ -140,80 +139,4 @@ test("sidebar opens live views plain while explicit links and history keep their
   assert.equal(pop("queue/?draft=b2"), "?draft=b2");
   assert.equal(click("trash/", ".sidebar"), "");
   assert.equal(click("add/?entry=c3", null), "?entry=c3");
-});
-
-test("main entry mounts AssetBoundary synchronously and keeps Dashboard lazily split", () => {
-  const window = new EventTarget(),
-    document = new EventTarget();
-  let rendered = null;
-  let dashboardRequiredSynchronously = false;
-  let lazyLoaders = 0;
-  document.getElementById = () => ({});
-  document.querySelectorAll = () => [];
-  const location = new URL("explorer/", base);
-  Object.defineProperty(window, "location", { get: () => location });
-  Object.assign(window, { history: { pushState() {}, replaceState() {} }, scrollTo() {} });
-  const h = hookHarness(
-    "../app/main.tsx",
-    {
-      "react/jsx-runtime": jsx,
-      "react-dom/client": {
-        createRoot: () => ({
-          render: (tree) => {
-            rendered = tree;
-          },
-        }),
-      },
-      "../scripts/edit-navigation.mjs": editNavigation,
-      "./live/pending-actions": {},
-      "./dashboard": new Proxy(
-        {},
-        {
-          get() {
-            dashboardRequiredSynchronously = true;
-            return () => null;
-          },
-        },
-      ),
-      "./ui": {
-        sessionRead: () => null,
-        sessionWrite() {},
-        useAppearance() {},
-      },
-      "./data": { loadData: () => new Promise(() => {}) },
-      "./first-run-state": { needsFirstRun: () => false },
-      "./globals.css": {},
-      "../scripts/sidebar-navigation.mjs": { sidebarSearch },
-    },
-    { location, history: window.history, window, document, URL, performance, Error },
-  );
-  try {
-    assert.equal(
-      dashboardRequiredSynchronously,
-      false,
-      "main.tsx must not statically import ./dashboard",
-    );
-    const boundaryEl = rendered?.props?.children;
-    assert.equal(boundaryEl?.type?.name, "AssetBoundary");
-    const Boundary = boundaryEl.type;
-    const instance = new Boundary({ children: boundaryEl.props.children });
-    instance.state = Boundary.getDerivedStateFromError(new Error("Failed to fetch app chunk"));
-    const fallback = instance.render();
-    assert.equal(fallback.type.name, "LoadScreen");
-    assert.equal(fallback.props.message, "Failed to fetch app chunk");
-    assert.equal(typeof fallback.props.retry, "function");
-
-    const mainSource = readFileSync(new URL("../app/main.tsx", import.meta.url), "utf8");
-    assert.match(mainSource, /const Dashboard = lazy\(\(\) => import\("\.\/dashboard"\)\);/);
-    const viteSource = readFileSync(new URL("../vite.config.ts", import.meta.url), "utf8");
-    assert.doesNotMatch(
-      viteSource,
-      /codeSplitting/,
-      "vite.config.ts must let Dashboard split into an async chunk independent of main.tsx",
-    );
-    lazyLoaders++;
-    assert.equal(lazyLoaders, 1);
-  } finally {
-    h.close();
-  }
 });

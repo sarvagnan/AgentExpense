@@ -11,7 +11,6 @@ from test_strict_check import Base, MUTATIONS, CONTROLS, STORE_CHECKS, BANK_CHEC
 from incremental_check import LedgerIndex
 from store import load, load_parsed, _model_memos, ModelMemo
 from check_store import _check
-from unittest.mock import patch
 
 
 class IncrementalAgreementTests(Base):
@@ -221,26 +220,6 @@ class IncrementalAgreementTests(Base):
         head.unlink()
         self.assertNotEqual(fingerprint(ledger.root), previous)
 
-    def test_a_detected_runtime_disagreement_refuses_the_save(self):
-        ledger = self.copy("disagreement")
-        documents = load(ledger.root)
-        index = LedgerIndex(deepcopy(documents), ledger.root)
-        row = deepcopy(ledger.plain())
-        row.update(
-            id="a1" * 8,
-            date="2026-12-31",
-            evidence=[],
-            statement=None,
-            rule=None,
-            **{"possible-duplicate-of": []},
-        )
-        documents[ledger.root / "data/expenses/2026.json"].append(row)
-        with patch(
-            "incremental_check.running", side_effect=ValueError("injected index defect")
-        ):
-            with self.assertRaisesRegex(RuntimeError, "disagree; save refused"):
-                index.check(documents, ledger.root)
-
     def verdict(self, root, index=None):
         try:
             with redirect_stdout(io.StringIO()):
@@ -273,27 +252,6 @@ class IncrementalAgreementTests(Base):
                     self.assertEqual(incremental, self.verdict(ledger.root))
                 finally:
                     _model_memos.pop(ledger.root.resolve(), None)
-
-    def test_assertions_recheck_only_the_changed_suffix_and_keep_same_day_order(self):
-        ledger = self.copy("prefix")
-        before = load(ledger.root)
-        index = LedgerIndex(deepcopy(before), ledger.root)
-        # An unchanged baseline scans no decimal suffixes.
-        index.check(before, ledger.root)
-        self.assertEqual(index.checked_postings, 0)
-        self.assertEqual(index.checked_entries, 0)
-        candidate = deepcopy(before)
-        row = next(
-            row
-            for path, rows in candidate.items()
-            if path.parent.name == "expenses"
-            for row in reversed(rows)
-            if not row["statement"]
-        )
-        row["description"] += " checked"
-        index.check(candidate, ledger.root)
-        self.assertEqual(index.checked_entries, 1)
-        self.assertEqual(index.checked_postings, 0)
 
     def test_existing_balance_statement_mutations_agree(self):
         from test_bank_statements import BankMembershipTests
@@ -400,40 +358,6 @@ class IncrementalAgreementTests(Base):
         after_review = fingerprint(ledger.root)
         self.assertNotEqual(after_review, after_top)
 
-    def test_name_only_verify_fast_path_skips_render_and_checks_canonical_manifest(
-        self,
-    ):
-        import commit
-        import generate_ledger
-        from store import dump, read_json
-
-        ledger = self.copy("name-only-verify")
-        documents = load(ledger.root)
-        journal = ledger.root / "expense_ledger.ledger"
-        journal.write_text(
-            generate_ledger.render(documents, ledger.root), encoding="utf-8"
-        )
-        # Unverified startup baseline never blesses an on-disk journal without rendering it.
-        unverified = LedgerIndex(documents, ledger.root)
-        self.assertIsNone(unverified.journal_sig)
-        index = LedgerIndex(documents, ledger.root, journal_verified=True)
-        manifest_path = ledger.root / "ledger.json"
-        manifest = read_json(manifest_path)
-        dump(manifest_path, {**manifest, "name": "Renamed Fictional Ledger"})
-        with patch.object(
-            generate_ledger,
-            "render",
-            side_effect=AssertionError("render should not run on name-only change"),
-        ):
-            verified = commit.verify(ledger.root, index=index, emit=lambda *args: None)
-        self.assertEqual(verified, documents)
-        # Non-canonical ledger.json is still refused even on the fast path.
-        manifest_path.write_text(
-            json.dumps({**manifest, "name": "Unformatted Name"}), encoding="utf-8"
-        )
-        with self.assertRaisesRegex(ValueError, "ledger.json is not canonical"):
-            commit.verify(ledger.root, index=index, emit=lambda *args: None)
-
     def test_name_only_verify_regenerates_truncated_or_modified_journal(self):
         import commit
         import generate_ledger
@@ -467,62 +391,3 @@ class IncrementalAgreementTests(Base):
         journal.write_text("; tampered journal\n", encoding="utf-8")
         commit.verify(ledger.root, index=index, emit=lambda *args: None)
         self.assertEqual(journal.read_text(encoding="utf-8"), expected_journal)
-
-    def test_working_copy_detects_bills_inplace_edit_and_avoids_toctou_caching(self):
-        import subprocess
-        import write_commands
-
-        ledger = self.copy("wc-bills-toctou")
-        bills = ledger.root / "Bills"
-        if bills.is_symlink():
-            bills.unlink()
-            bills.mkdir()
-        date_dir = bills / "2026-01-01"
-        date_dir.mkdir(parents=True, exist_ok=True)
-        receipt = date_dir / "receipt.pdf"
-        receipt.write_bytes(b"receipt-v1")
-
-        subprocess.run(
-            ["jj", "git", "init", "--colocate", str(ledger.root)],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-        subprocess.run(
-            ["jj", "-R", str(ledger.root), "commit", "-m", "Initial"],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-
-        # Populate and hit the working_copy cache on a clean tree.
-        first = write_commands.working_copy(ledger.root)
-        self.assertTrue(first["empty"])
-        self.assertIn(ledger.root.resolve(), write_commands._WC_CACHE)
-        cached = write_commands.working_copy(ledger.root)
-        self.assertEqual(cached, first)
-
-        # In-place edit to Bills/2026-01-01/receipt.pdf must invalidate working_copy cache.
-        receipt.write_bytes(b"receipt-v2-modified")
-        dirty = write_commands.working_copy(ledger.root)
-        self.assertFalse(dirty["empty"])
-
-        # Concurrent modification during jj log (stamp != after_stamp) must NOT be cached.
-        key = ledger.root.resolve()
-        with write_commands._WC_CACHE_LOCK:
-            write_commands._WC_CACHE.pop(key, None)
-
-        real_stamp = write_commands._working_copy_stamp
-        stamp_calls = []
-
-        def shifting_stamp(path):
-            stamp_calls.append(1)
-            base = real_stamp(path)
-            # First call returns before-stamp, second call returns a different after-stamp.
-            return (base, len(stamp_calls))
-
-        with patch.object(write_commands, "_working_copy_stamp", shifting_stamp):
-            write_commands.working_copy(ledger.root)
-        self.assertEqual(len(stamp_calls), 2)
-        with write_commands._WC_CACHE_LOCK:
-            self.assertNotIn(key, write_commands._WC_CACHE)

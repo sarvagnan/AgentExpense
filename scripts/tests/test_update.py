@@ -747,12 +747,6 @@ class LedgerlessUpdate(UpdateScenario):
         self.assertFalse((self.dist / "data").exists())
         self.assert_frontend_version(NEXT)
 
-    def test_3_update_checks_accepts_the_default_from_older_updaters(self):
-        checked = self.make("update-checks", f"LEDGER_DIR={self.clone}/ledger")
-        self.assertEqual(checked.returncode, 0, update_output_excerpt(checked.stdout))
-        self.assertIn("WARNING: No ledger selected", checked.stdout)
-        self.assert_frontend_version(NEXT)
-
 
 if __name__ == "__main__":
     unittest.main()

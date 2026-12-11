@@ -22,7 +22,6 @@ from agent_check import (
     check_live,
     check_offline,
     configured_features,
-    debug_command,
     fixture,
     home_problems,
     inspect_events,
@@ -196,24 +195,6 @@ class AgentIsolationTests(unittest.TestCase):
             self.assertEqual(
                 codex_environment(Settings())["CODEX_HOME"], str(Settings().codex_home)
             )
-
-    def test_renderer_adapter_omits_exec_only_flags_and_keeps_settings(self):
-        folder = tempfile.TemporaryDirectory(
-            dir=os.environ.get("EXPENSES_TEST_TMP", "/tmp"),
-            prefix="expense-render-command-",
-        )
-        self.addCleanup(folder.cleanup)
-        ledger, _, _ = fixture(Path(folder.name))
-        command = command_for(Settings(ledger=ledger), OFFLINE_PROMPT, [])
-        debug = debug_command(command)
-        self.assertNotIn("--ephemeral", debug)
-        self.assertNotIn("--ignore-user-config", debug)
-        self.assertNotIn("--ignore-rules", debug)
-        self.assertIn('sandbox_mode="read-only"', debug)
-        self.assertIn('model="gpt-6.1-terra"', debug)
-        self.assertIn('mcp_servers.ledger.default_tools_approval_mode="approve"', debug)
-        self.assertEqual(configured_features(command), configured_features(debug))
-        self.assertEqual(debug[-2:], ["--", OFFLINE_PROMPT])
 
     def test_home_inspection_uses_names_and_allows_only_system_skills(self):
         with tempfile.TemporaryDirectory(

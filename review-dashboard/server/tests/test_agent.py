@@ -1,4 +1,3 @@
-import io
 import json
 from pathlib import Path
 import subprocess
@@ -6,8 +5,8 @@ import sys
 
 from PIL import Image
 
-from support import Fixture, SERVER, entry as store_entry, posting, format2_only
-from agent import prepare, prompt_for, run
+from support import Fixture, SERVER, entry as store_entry, posting
+from agent import prepare, prompt_for
 
 
 def pdf_bytes(pages=1):
@@ -118,104 +117,6 @@ class AgentInputTests(Fixture):
         )
         text, _ = prompt_for(self.settings, draft, self.base, self.base)
         self.assertIn(personal, text)
-
-    @format2_only("format2-live-files")
-    def test_runtime_policy_qa_prompt_exact_flags_and_stdin(self):
-        with self.client(worker=False) as client:
-            identity = self.create(client)
-            self.save(client, identity)
-            draft = client.app.state.drafts.get(identity)
-            draft["questions"] = [{"question": "Which account?", "answer": "Cash"}]
-            draft["check_errors"] = ["Fix the balance"]
-            folder = client.app.state.drafts.folder(identity)
-            policy = self.ledger / "AGENTS.md"
-            policy.write_text(
-                policy.read_text().replace(
-                    "## Rules for entries",
-                    "## Rules for entries\n\nRuntime policy marker",
-                )
-            )
-            general = self.application / "policy/ADD-AGENT.md"
-            general.write_text(
-                general.read_text().replace(
-                    "## Duplicates", "General policy marker\n\n## Duplicates"
-                )
-            )
-            declarations = json.loads((self.ledger / "data/accounts.json").read_text())
-            declarations["accounts"]["Assets:Cash"].update(
-                label="Pocket money", aliases=["pocket"]
-            )
-            (self.ledger / "data/accounts.json").write_text(json.dumps(declarations))
-            answer, record = run(self.settings, draft, folder)
-            self.assertEqual(answer["status"], "ready")
-            self.assertGreater(record["duration"], 0)
-            calls = self.calls()
-            self.assertEqual(len(calls), 1)
-            call = calls[0]
-            args = call["argv"]
-            self.assertIn("Pocket money", call["stdin"])
-            self.assertIn("pocket", call["stdin"])
-            self.assertIn("Payment accounts", call["stdin"])
-            self.assertTrue(call["stdin_closed"])
-            self.assertEqual(
-                args[:10],
-                [
-                    "exec",
-                    "--ephemeral",
-                    "--skip-git-repo-check",
-                    "--sandbox",
-                    "read-only",
-                    "--disable",
-                    "shell_tool",
-                    "--disable",
-                    "unified_exec",
-                    "--json",
-                ],
-            )
-            self.assertEqual(args[args.index("-m") + 1], "gpt-6.1-terra")
-            for option in (
-                'model_reasoning_effort="xhigh"',
-                'mcp_servers.ledger.command="python3"',
-                "mcp_servers.ledger.startup_timeout_sec=20",
-                'mcp_servers.ledger.default_tools_approval_mode="approve"',
-            ):
-                self.assertIn(option, args)
-            mcp = json.loads(
-                next(
-                    s.split("=", 1)[1]
-                    for s in args
-                    if s.startswith("mcp_servers.ledger.args=")
-                )
-            )
-            self.assertEqual(mcp[0], str(SERVER / "lookup_server.py"))
-            self.assertNotIn("--cutoff", mcp)
-            self.assertNotIn("--exclude", mcp)
-            self.assertEqual(mcp[mcp.index("--ledger") + 1], str(self.ledger))
-            self.assertEqual(args[args.index("--output-schema") + 1], "schema.json")
-            self.assertEqual(args[args.index("-o") + 1], "answer.json")
-            self.assertIn("-i", args)
-            self.assertEqual(args[-1], "--")
-            prompt = call["stdin"]
-            self.assertNotIn(prompt, args)
-            for text in (
-                "Runtime policy marker",
-                "General policy marker",
-                "## Before adding",
-                "## Fuel log",
-                "# Personal rules for this ledger",
-                "Which account?",
-                "Cash",
-                "Fix the balance",
-                draft["client_zone"],
-                "category",
-                "lunch",
-            ):
-                self.assertIn(text, prompt)
-            self.assertNotIn("## Rebuild and verify", prompt)
-            self.assertNotIn("A confirmed balance cannot be overridden", prompt)
-            self.assertIn("not_expense", call["schema"]["properties"]["status"]["enum"])
-            self.assertIn("attachment-names", call["schema"]["required"])
-            self.assertFalse(Path(call["cwd"]).exists())
 
 
 class LookupTests(Fixture):

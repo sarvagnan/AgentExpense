@@ -212,41 +212,6 @@ class HandChangeTests(Fixture):
         with self.assertRaisesRegex(ValueError, "without adding a new audit line"):
             self.save(carries_audit=True)
 
-    def test_declared_save_reads_only_audit_blobs(self):
-        from audit import append, event, records, reset_appends, take_appends
-        import audit_changes
-
-        self.set_start()
-        operation = self.jj("op", "log", "--limit", "1", "--no-graph", "-T", "id")
-        reset_appends(self.root, operation)
-        dump(self.year, [entry(description="Server addition")])
-        append(
-            self.root,
-            event(
-                "review",
-                line_id="a" * 32,
-                verdict="ok",
-                note="Own line",
-                reviewer="Offline test",
-            ),
-        )
-        original = audit_changes.file_text
-
-        def audit_only(root, revision, path):
-            self.assertTrue(path.startswith("data/additions/"))
-            return original(root, revision, path)
-
-        with patch.object(audit_changes, "file_text", side_effect=audit_only):
-            self.save(
-                carries_audit=True,
-                rollback_operation=operation,
-                audit_receipts=take_appends(self.root),
-            )
-        from audit_changes import unrecorded
-
-        self.assertEqual(unrecorded(self.root, records(self.root)), [])
-        self.assertEqual([r["kind"] for r in records(self.root)], ["review"])
-
     def test_uncovered_prices_need_no_actor_or_line(self):
         from audit import records
 

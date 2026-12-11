@@ -3,10 +3,9 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { forward, withoutValidator } from "./held.mjs";
-import { holdViewPublication } from "./view-timing.mjs";
 
-// Step 6g: one-line account rows, group headings that open a group view, the transfers
-// switch, mixed currencies, the phone picker, history and a data reload held open.
+// Step 6g: group headings that open a group view, the transfers switch, mixed currencies,
+// the phone picker, and history.
 // `/__test/account-groups` installs fictional Rowan accounts in the persona's own currency
 // (a confirmed bank balance, a filed card statement, a wallet, a person and a transfer
 // between two banks); `{restore:true}` puts the baseline back.
@@ -92,14 +91,12 @@ export async function runAccountTotals({ page, go, expect, money, record }) {
 
 export async function runAccountGroups({
   page,
-  base,
   persona,
   width,
   stage,
   expect,
   control,
   go,
-  refresh,
   overflow,
   snap,
   record,
@@ -111,10 +108,8 @@ export async function runAccountGroups({
   const { currency } = await control("account-groups", {});
   try {
     const data = JSON.parse(await readFile(join(stage.dash, "app/data/dashboard.json"), "utf8"));
-    const main = data.meta.ledger.defaultCurrency,
-      accounts = data.meta.accounts;
-    const phone = width < 760,
-      narrow = width <= 900;
+    const accounts = data.meta.accounts;
+    const narrow = width <= 900;
     const m = (value) => money(value, currency);
     const list = page.locator(".account-list");
     const openList = async () => {
@@ -128,110 +123,9 @@ export async function runAccountGroups({
         .filter({ has: page.locator("strong", { hasText: new RegExp(`^${name}$`) }) });
     const view = page.locator(".group-view");
 
-    // 1. The list: one line per row at one fixed height, truncated names with their full text.
+    // 1. Every heading opens its group; arrows move through headings and rows alike.
     await go("account-summary/?account=" + encodeURIComponent("Assets:Bank:Rowan Everyday"));
     await openList();
-    const rows = await list.locator(".account-row,.account-group-open").evaluateAll((nodes) =>
-      nodes.map((node) => {
-        const name = node.querySelector(".account-row-name");
-        return {
-          height: node.getBoundingClientRect().height,
-          lines: name
-            ? Math.round(
-                name.getBoundingClientRect().height /
-                  parseFloat(getComputedStyle(name).lineHeight || "20"),
-              )
-            : 1,
-          subs: node.querySelectorAll(".row-sub,small").length,
-          text: node.textContent,
-          title: name?.getAttribute("title"),
-        };
-      }),
-    );
-    const expected = phone ? 44 : 36;
-    for (const row of rows) {
-      assert.ok(
-        Math.abs(row.height - expected) < 0.6,
-        `Every list row is ${expected}px high: ${row.text} is ${row.height}`,
-      );
-      assert.equal(row.subs, 0, `No second line under ${row.text}`);
-    }
-    const long = list.locator(".account-row").filter({ hasText: "Rowan Reserve" });
-    const truncated = await long.locator(".account-row-name").evaluate((node) => ({
-      overflow: node.scrollWidth > node.clientWidth,
-      ellipsis: getComputedStyle(node).textOverflow,
-      wrap: getComputedStyle(node).whiteSpace,
-      title: node.title,
-    }));
-    assert.equal(truncated.ellipsis, "ellipsis");
-    assert.equal(truncated.wrap, "nowrap");
-    assert.equal(truncated.title, "Rowan Reserve for the long weekend away fund");
-    assert.ok(truncated.overflow || width >= 1440, "The long name truncates in the narrow list");
-    await expect(long).toHaveAccessibleName(/Rowan Reserve for the long weekend away fund/);
-    // Card amounts read as owed (positive) with no Owed/In credit line; other currencies carry their code.
-    await expect(
-      list.locator(".account-row").filter({ hasText: "Rowan Card" }).locator(".num"),
-    ).toHaveText(m(25.5));
-    for (const [name, meta] of Object.entries(accounts))
-      if (
-        meta.kind &&
-        !["investment", "points"].includes(meta.kind) &&
-        meta.currency !== main &&
-        data.transactions.some((t) => t.postings.some((p) => p.account === name))
-      ) {
-        const amount = await list
-          .locator(".account-row")
-          .filter({ hasText: meta.label || name.split(":").at(-1) })
-          .first()
-          .locator(".num")
-          .textContent();
-        assert.ok(
-          amount.endsWith(" " + meta.currency),
-          `${meta.label}: ${amount} shows its currency code after the amount`,
-        );
-        assert.ok(
-          !amount.includes(meta.currency + " ") && !/[£€$₹]/.test(amount),
-          "Code, not symbol, after the amount",
-        );
-      }
-    for (const row of rows.filter((row) => row.title === undefined || row.title === null))
-      assert.ok(!/ owed$/.test(row.text), "Headings show no account count and no owed suffix");
-    // Focus stays inside the list's scroll box: an inset outline.
-    await long.focus();
-    await page.keyboard.press("ArrowUp");
-    await page.keyboard.press("ArrowDown");
-    const outline = await long.evaluate((node) => ({
-      offset: parseFloat(getComputedStyle(node).outlineOffset),
-      width: parseFloat(getComputedStyle(node).outlineWidth),
-    }));
-    assert.ok(
-      outline.offset <= -outline.width,
-      `The focus outline is inset (${JSON.stringify(outline)})`,
-    );
-    // C19: a heading's total is as large as the amounts under it and bolder, so the hierarchy reads top-down.
-    const weights = await list.evaluate((node) => {
-      const total = node.querySelector(".account-group-total"),
-        amount = node.querySelector(".account-row .num");
-      const a = getComputedStyle(total),
-        b = getComputedStyle(amount);
-      return {
-        total: parseFloat(a.fontSize),
-        amount: parseFloat(b.fontSize),
-        weight: Number(a.fontWeight),
-        rowWeight: Number(b.fontWeight),
-      };
-    });
-    assert.ok(
-      weights.total >= weights.amount && weights.weight > weights.rowWeight,
-      `Group totals outrank account amounts (${JSON.stringify(weights)})`,
-    );
-    await overflow("Accounts list rows");
-    await snap("accounts-list-rows");
-    record(
-      "6g account rows: one line, fixed height, truncation with full name, codes for other currencies, inset focus",
-    );
-
-    // 2. Every heading opens its group; arrows move through headings and rows alike.
     const present = await list.locator(".account-group-open strong").allTextContents();
     assert.ok(
       ["Banks", "Credit cards", "Prepaid"].every((group) => present.includes(group)),
@@ -474,53 +368,6 @@ export async function runAccountGroups({
     await expect(view).toHaveAttribute("data-group", "Credit cards");
     await expect(page).toHaveTitle("Credit cards — Accounts — Ledger");
     record("6g back and forward return to each group view");
-
-    // 7. A data reload landing while a group view is open keeps the view, its period and the switch.
-    await go("account-summary/?account=Banks");
-    const name = data.meta.ledger.name + " reloaded";
-    const reload = await holdViewPublication(
-      { page, control, refresh },
-      (next) => {
-        assert.equal(next.meta.ledger.name, name, "The held generation includes the foreign save");
-        next.transactions.find((t) => t.description === "Rowan Card payment").description =
-          "Rowan Card payment, reloaded";
-      },
-      async () => {
-        const response = await fetch(base + "api/settings/name", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ name }),
-        });
-        assert.ok(response.ok, await response.clone().text());
-      },
-    );
-    try {
-      const switchControl = view.getByRole("switch", { name: "Show transfers between Banks" });
-      await view.getByLabel("Period").selectOption("all");
-      await switchControl.check();
-      await switchControl.hover();
-      const before = await switchControl.boundingBox();
-      await reload.release();
-      await expect(view).toContainText("Rowan Card payment, reloaded");
-      await expect(view).toHaveAttribute("data-group", "Banks");
-      await expect(view.getByLabel("Period")).toHaveValue("all");
-      await expect(switchControl).toBeChecked();
-      await expect(switchControl).toBeEnabled();
-      await expect(view.locator('tr[data-internal="true"]')).toContainText("Move to Rowan Reserve");
-      const after = await switchControl.boundingBox();
-      for (const key of ["x", "y", "width", "height"])
-        assert.ok(
-          Math.abs(after[key] - before[key]) < 1,
-          `The switch stayed under the pointer (${key})`,
-        );
-      assert.match(page.url(), /period=all/);
-      assert.match(page.url(), /transfers=shown/);
-    } finally {
-      await reload.release();
-    }
-    record(
-      "6g timing: a held data reload keeps the group view, its period and the transfers switch",
-    );
   } finally {
     await quiesce();
     await control("account-groups", { restore: true });

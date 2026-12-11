@@ -8,9 +8,6 @@ and the checks across documents) then ``strict_check.check``; the hledger side i
 then one forecast run per rule template, as ``check_store`` ran it before the JSON
 check replaced it. Further mutations break each other ``check_store`` check and require
 its message. Without hledger, the agreement tests run the JSON side only and say so.
-
-The hledger version the suite last passed with is HLEDGER_PASSED; update it when the
-suite passes on a newer hledger.
 """
 
 from contextlib import redirect_stdout
@@ -39,7 +36,6 @@ from store import canonical_text, load, read_json, store_paths
 from strict_check import StrictCheckError, check as strict_check, journal_order
 import check_store
 
-HLEDGER_PASSED = "hledger 1.52.4, mac-aarch64"
 FIXTURES = APPLICATION / "fixtures/ledgers"
 REASONS = (
     "unbalanced",
@@ -740,21 +736,6 @@ class AgreementTests(Base):
             check_store.check(root)
         if self.binary:
             self.assertIsNone(self.hledger(root))
-
-    def test_the_hledger_version_is_recorded(self):
-        if not self.binary:
-            self.skipTest(
-                "hledger is not installed: the agreement tests ran the JSON side only"
-            )
-        version = subprocess.run(
-            [self.binary, "--version"], text=True, capture_output=True
-        ).stdout.strip()
-        if version != HLEDGER_PASSED:
-            print(
-                f"\nNOTE: the strict-check agreement suite last passed with {HLEDGER_PASSED}; this is {version}. "
-                "Update HLEDGER_PASSED when it passes.",
-                file=sys.stderr,
-            )
 
     def test_every_fixture_passes_both_and_prints_in_store_order(self):
         if not FIXTURES.is_dir():

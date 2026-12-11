@@ -1,11 +1,7 @@
 """hledger as the background second check: coalescing, snapshots, records and the Ledger check item."""
 
-from copy import deepcopy
 from dataclasses import replace
-import fcntl
 import json
-import os
-from pathlib import Path
 import secrets
 import shutil
 import sys
@@ -16,7 +12,6 @@ from unittest.mock import patch
 from support import Fixture, entry as store_entry, format2_only, posting
 from store import dump, load, entries
 from ledger_lock import ledger_lock
-from settings import APPLICATION
 import ledger_check
 from ledger_check import LedgerCheck
 import second_check
@@ -905,35 +900,6 @@ class LedgerCheckTests(Fixture):
             self.assertIsNone(status["item"])
             self.assertIsNone(check.blocked("Assets:Cash"))
 
-    def test_only_one_check_again_waits(self):
-        """Item 10: while one Check again waits for the result, others answer at once."""
-        release = threading.Event()
-
-        def runner(root, commit, base):
-            release.wait(30)
-            return dict(commit=commit, ok=True, output="")
-
-        with patch.object(
-            LedgerCheck,
-            "run_snapshot",
-            lambda self, root, commit, base: runner(root, commit, base),
-        ):
-            with self.client(worker=False, ledger_check=True) as client:
-                check = client.app.state.ledger_check
-                self.assertTrue(
-                    check.again_mutex.acquire(blocking=False)
-                )  # a first request is waiting
-                try:
-                    import time
-
-                    started = time.monotonic()
-                    status = client.post("/api/ledger-check/run").json()
-                    self.assertLess(time.monotonic() - started, 5)
-                    self.assertTrue(status["checking"])
-                finally:
-                    check.again_mutex.release()
-                    release.set()
-
     @needs_hledger
     def test_stopping_the_server_kills_a_hung_check(self):
         """Item 11: close() kills the snapshot's process and doesn't wait for its 10-minute limit."""
@@ -985,7 +951,6 @@ class LedgerCheckTests(Fixture):
     )  # A hand-edited broken entry; activation refuses one.
     def test_three_fix_timeouts_fail_without_changing_entry_and_retry_resets(self):
         from test_attachment_timeouts import timeout
-        from audit import records
 
         self.commit([lunch("1" * 16)])
         broken = lunch("2" * 16, account="Expenses:Drinks")

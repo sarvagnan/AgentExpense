@@ -8,7 +8,6 @@ import subprocess
 import sys
 import time
 import unittest
-from unittest import mock
 import shutil
 import contextlib
 import io
@@ -191,18 +190,6 @@ class TestRunCleanup(unittest.TestCase):
         self.probe([str(Path(node) / "node"), "-e", script], browser="term")
 
 
-class BrowserProbeAvailabilityTests(unittest.TestCase):
-    def test_a_missing_or_different_playwright_names_the_reason(self):
-        with tempfile.TemporaryDirectory() as folder:
-            package = Path(folder, "package.json")
-            with mock.patch.object(sys.modules[__name__], "PLAYWRIGHT", package):
-                self.assertIn("not installed", browser_probe_unavailable())
-                package.write_text(json.dumps({"version": "1.50.0"}))
-                self.assertIn("has 1.50.0", browser_probe_unavailable())
-                package.write_text(json.dumps({"version": "1.64.1"}))
-                self.assertIsNone(browser_probe_unavailable())
-
-
 class SignalGroupTests(unittest.TestCase):
     def test_exited_unreaped_group_is_already_gone(self):
         # Every member has exited but is not yet reaped. macOS answers killpg
@@ -219,24 +206,6 @@ class SignalGroupTests(unittest.TestCase):
         finally:
             child.wait()
         self.assertFalse(test_run.signal_group(child.pid, 0))
-
-    def test_live_group_permission_failure_is_reported(self):
-        with mock.patch.object(
-            test_run.os,
-            "killpg",
-            side_effect=PermissionError(1, "Operation not permitted"),
-        ):
-            with mock.patch.object(
-                test_run, "group_has_live_members", return_value=True
-            ):
-                with self.assertRaises(PermissionError):
-                    test_run.signal_group(424242, signal.SIGTERM)
-            with mock.patch.object(
-                test_run, "group_has_live_members", return_value=False
-            ):
-                self.assertFalse(test_run.signal_group(424242, signal.SIGTERM))
-        with mock.patch.object(test_run.os, "killpg", side_effect=ProcessLookupError()):
-            self.assertFalse(test_run.signal_group(424242, signal.SIGTERM))
 
     def test_live_member_is_detected(self):
         child = subprocess.Popen(

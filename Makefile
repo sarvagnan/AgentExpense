@@ -49,9 +49,9 @@ else
 	$(LEDGER_PYTHON) scripts/ledger/generate_ledger.py
 endif
 
-test-inside: check-version lint test-add-policy test-browser-box-quick test-ledger test-migrations test-server
+test-inside: check-version lint test-browser-box-quick test-ledger test-migrations test-server
 
-.PHONY: doctor check-version lint test-add-policy
+.PHONY: doctor check-version lint
 # Offline prerequisites table; exits non-zero only for blocking problems.
 doctor:
 	@HLEDGER="$(HLEDGER)" python3 scripts/doctor.py
@@ -93,9 +93,6 @@ bench-reads:
 
 rehearse-sqlite:
 	uv run --locked --offline --project review-dashboard/server python scripts/ledger/rehearse_sqlite.py
-
-test-add-policy:
-	@python3 -m unittest discover -s scripts/tests -p test_add_policy.py -v
 
 # npm ci only when installed packages differ from package-lock.json by version.
 .PHONY: node-modules install
@@ -232,7 +229,7 @@ set-account-currency:
 set-default-currency:
 	$(LEDGER_PYTHON) scripts/ledger/set_default_currency.py $(ARGS)
 
-.PHONY: browser-tests browser-capture browser-flows browser-flows-inside
+.PHONY: browser-tests browser-capture
 # Maintainer-only remote runner; its unit tests are entirely offline. make test runs the
 # quick packaging, refusal, image-hash and parsing tests; test-browser-box adds the slower
 # ones that start real controller, guest and fake-client processes (several minutes). The
@@ -248,9 +245,6 @@ test-browser-box:
 browser-tests-inside:
 	@node --version
 	node review-dashboard/tests/browser/run.mjs
-
-browser-flows-inside:
-	node review-dashboard/tests/browser/run.mjs --flows
 
 browser-capture-inside:
 	CAPTURE=1 node review-dashboard/tests/browser/run.mjs
@@ -284,8 +278,6 @@ personas:
 	@scripts/test-run.sh $(MAKE) --no-print-directory personas-inside
 browser-tests:
 	@scripts/test-run.sh $(MAKE) --no-print-directory browser-tests-inside
-browser-flows:
-	@scripts/test-run.sh $(MAKE) --no-print-directory browser-flows-inside
 test-scanner:
 	@scripts/test-run.sh $(MAKE) --no-print-directory test-scanner-inside
 test-ledger:

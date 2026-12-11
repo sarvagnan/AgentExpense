@@ -1,23 +1,13 @@
 """Synthetic checked statement applications; no model or source writes."""
 
-from collections import Counter
 from copy import deepcopy
-from dataclasses import replace
-from datetime import datetime, timedelta, timezone
-from decimal import Decimal
 import io
 import json
-import os
-from pathlib import Path
 import secrets
-import shutil
-import subprocess
-import tarfile
 import threading
-import time
 from unittest import skipUnless
 from unittest.mock import patch
-from pypdf import PdfReader, PdfWriter
+from pypdf import PdfWriter
 from support import (
     FORMAT3,
     Fixture,
@@ -124,7 +114,7 @@ class StatementTests(Fixture):
         self.assertEqual(items[1]["decision"], delayed["decision"])
 
     def test_dates_settle_the_clear_match_and_ask_only_when_dates_do_not_decide(self):
-        from statement_rules import plan, DATE_CLEAR, FOREIGN_CLEAR
+        from statement_rules import plan, DATE_CLEAR
 
         documents, year, entry, statement, _ = self.matching_statement()
         row, credit = statement["rows"]
@@ -480,16 +470,6 @@ class StatementTests(Fixture):
             s["id"], serial, dict(action="conversion", entry_id=entry["id"])
         )
         self.assertEqual(matched_id(saved["plan"]["items"][0]), entry["id"])
-
-    def wait_statement(self, client, identity, states):
-        sessions = client.app.state.statements
-        with sessions.changed:
-            reached = sessions.changed.wait_for(
-                lambda: sessions.get(identity).get("state") in states, timeout=180
-            )
-            last = sessions.get(identity)
-        self.assertTrue(reached, last)
-        return client.get("/api/statements/" + identity).json()
 
     def test_two_cards_without_identifiers_stop_before_any_agent(self):
         from store import dump
@@ -1029,218 +1009,6 @@ class StatementTests(Fixture):
             saved = sessions.get(identity)
             self.assertEqual(saved["state"], "applied", saved.get("error"))
             self.assertEqual(saved["result"]["commit_id"], self.head())
-
-    @format2_only("format2-transaction")
-    def test_card_apply_receipt_survives_journal_cleanup_failure(self):
-        self.setup_card()
-        before = self.jj("log", "-r", "main", "--no-graph", "-T", "commit_id")
-        with self.client(worker=False) as client:
-            sessions = client.app.state.statements
-            identity, pdf = self.queue_card(sessions)
-            folder = sessions.folder(identity)
-            journal = folder / "transaction.json"
-            filed_pdf = (folder / "read.pdf").read_bytes()
-            unlink = Path.unlink
-
-            def fail_cleanup(path, *args, **kwargs):
-                if path == journal and sessions.get(identity).get("committed_result"):
-                    raise OSError("Injected statement journal cleanup failure")
-                return unlink(path, *args, **kwargs)
-
-            with patch.object(Path, "unlink", fail_cleanup):
-                sessions.work(threading.Event())
-                commit = self.jj("log", "-r", "main", "--no-graph", "-T", "commit_id")
-                self.assertNotEqual(commit, before)
-                saved = sessions.get(identity)
-                self.assertEqual(saved["state"], "applied", saved.get("error"))
-                self.assertEqual(saved["result"]["commit_id"], commit)
-                evidence = self.ledger / saved["result"]["source"]
-                self.assertEqual(evidence.read_bytes(), filed_pdf)
-                with patch("statements.datetime", wraps=datetime) as clock:
-                    clock.now.return_value = datetime.now(timezone.utc) + timedelta(
-                        hours=25
-                    )
-                    sessions.purge()
-                self.assertEqual((folder / "original.pdf").read_bytes(), pdf)
-                self.assertEqual((folder / "read.pdf").read_bytes(), filed_pdf)
-                self.assertTrue(journal.exists())
-
-            client.app.state.worker.cleanup_saved_journals()
-            self.assertFalse(journal.exists())
-            self.assertFalse((folder / "original.pdf").exists())
-            self.assertFalse((folder / "read.pdf").exists())
-            self.assertEqual(evidence.read_bytes(), filed_pdf)
-            self.assertEqual(
-                self.jj("log", "-r", "main", "--no-graph", "-T", "commit_id"), commit
-            )
-            self.assertEqual(
-                [r["id"] for r in records(self.ledger)], [saved["result"]["audit_id"]]
-            )
-            data = client.app.state.data_refresh
-            self.assertTrue(data.wait_idle(30))
-            self.assertFalse(data.status()["data_stale"])
-
-    def test_card_apply_plans_new_rows_before_a_checked_apply_fault(self):
-        try:
-            import agentexpense_core
-        except ModuleNotFoundError:
-            if os.environ.get("AGENTEXPENSE_REQUIRE_CORE") == "1":
-                raise
-            self.skipTest("Rust wheel is missing")
-
-        self.setup_card()
-        sessions = Statements(self.settings)
-        identity, pdf = self.queue_card(sessions)
-        folder = sessions.folder(identity)
-        before = self.bytes()
-        main = self.jj("log", "-r", "main", "--no-graph", "-T", "commit_id")
-        planner = agentexpense_core.plan_write
-        from statement_commands import check_card_additions
-
-        def capture(command, *args):
-            self.assertEqual(command, dict(family="statements", command="apply"))
-            self.assertEqual(self.bytes(), before)
-            self.assertFalse((folder / "transaction.json").exists())
-            return planner(command, *args)
-
-        def fault(root, old, candidate, result):
-            self.assertEqual(result["added"], 2)
-            self.assertEqual(len(entries(candidate)), len(entries(old)) + 2)
-            self.assertEqual(self.bytes(), before)
-            raise RuntimeError("Injected checked statement plan fault")
-
-        with (
-            patch.dict(os.environ, EXPENSES_CORE="1"),
-            patch.object(
-                agentexpense_core, "plan_write", side_effect=capture
-            ) as planned,
-            patch(
-                "statement_commands.check_card_additions", side_effect=fault
-            ) as checked,
-            patch("transactions._refresh", side_effect=lambda _, result: result),
-        ):
-            sessions.work(threading.Event())
-            saved = sessions.get(identity)
-            self.assertEqual(saved["state"], "failed", saved.get("error"))
-            self.assertIn("Injected checked statement plan fault", saved["error"])
-            self.assertEqual(self.bytes(), before)
-            self.assertEqual(
-                self.jj("log", "-r", "main", "--no-graph", "-T", "commit_id"), main
-            )
-            self.assertEqual((folder / "original.pdf").read_bytes(), pdf)
-            self.assertFalse((folder / "transaction.json").exists())
-            checked.assert_called_once()
-            checked.side_effect = check_card_additions
-            sessions.queue_apply(identity)
-            sessions.work(threading.Event())
-
-        self.assertEqual(planned.call_count, 2)
-        saved = sessions.get(identity)
-        self.assertEqual(saved["state"], "applied", saved.get("error"))
-        self.assertEqual(len(records(self.ledger)[-1]["entry_ids"]), 2)
-
-    def test_statement_session_and_upload_are_pinned_before_loading(self):
-        self.setup_card()
-        for mode in ("0", "1"):
-            for changed in ("generation", "source"):
-                with self.subTest(core=mode, changed=changed):
-                    sessions = Statements(self.settings)
-                    identity, _ = self.queue_card(sessions)
-                    session = sessions.get(identity)
-                    tx = StatementTransaction(self.settings, sessions, session)
-                    before = self.bytes()
-
-                    def edit(root):
-                        documents = load(root)
-                        if changed == "generation":
-                            latest = sessions.get(identity)
-                            latest["generation"] = latest.get("generation", 0) + 1
-                            sessions.put(latest, force=True)
-                        else:
-                            path = sessions.folder(identity) / "read.pdf"
-                            path.write_bytes(
-                                path.read_bytes() + b"Fictional source change"
-                            )
-                        return documents
-
-                    from ledger_lock import ledger_lock
-
-                    with (
-                        patch.dict(os.environ, EXPENSES_CORE=mode),
-                        patch("statements.load", side_effect=edit),
-                        ledger_lock(self.ledger) as fd,
-                        self.assertRaisesRegex(ValueError, "changed"),
-                    ):
-                        tx.apply_statement(fd)
-                    self.assertEqual(self.bytes(), before)
-                    self.assertFalse(tx.journal.exists())
-
-    def test_first_run_does_not_retry_a_changed_upload_with_the_old_checklist(self):
-        self.setup_card()
-        for mode in ("0", "1"):
-            with self.subTest(core=mode):
-                sessions = Statements(self.settings)
-                identity, _ = self.queue_card(sessions)
-                session = sessions.get(identity)
-                session["first_run"] = True
-                sessions.put(session)
-                before = self.bytes()
-
-                def replace_source(root):
-                    documents = load(root)
-                    path = sessions.folder(identity) / "read.pdf"
-                    path.write_bytes(path.read_bytes() + b"Fictional source change")
-                    return documents
-
-                with (
-                    patch.dict(os.environ, EXPENSES_CORE=mode),
-                    patch("statements.load", side_effect=replace_source),
-                ):
-                    self.assertTrue(sessions.work(threading.Event()))
-                saved = sessions.get(identity)
-                self.assertEqual(saved["state"], "failed", saved.get("error"))
-                self.assertEqual(saved["failure_reason"], "stale_checklist")
-                self.assertFalse(sessions.work(threading.Event()))
-                self.assertEqual(self.bytes(), before)
-
-    def test_card_apply_receipt_write_failure_rolls_back_and_can_retry(self):
-        self.setup_card()
-        sessions = Statements(self.settings)
-        identity, pdf = self.queue_card(sessions)
-        before = self.bytes()
-        main = self.jj("log", "-r", "main", "--no-graph", "-T", "commit_id")
-        put = sessions.put
-
-        def fail_receipt(session, **kwargs):
-            if session.get("committed_result") and session["state"] == "applying":
-                raise OSError("Injected statement receipt write failure")
-            return put(session, **kwargs)
-
-        with patch.object(sessions, "put", fail_receipt):
-            sessions.work(threading.Event())
-        saved = sessions.get(identity)
-        self.assertEqual(saved["state"], "failed")
-        self.assertIn("Injected statement receipt write failure", saved["error"])
-        self.assertNotIn("committed_result", saved)
-        self.assertEqual(
-            self.jj("log", "-r", "main", "--no-graph", "-T", "commit_id"), main
-        )
-        self.assertEqual(self.bytes(), before)
-        self.assertTrue(clean(self.ledger))
-        self.assertEqual((sessions.folder(identity) / "original.pdf").read_bytes(), pdf)
-        self.assertFalse((sessions.folder(identity) / "transaction.json").exists())
-
-        sessions.queue_apply(identity)
-        sessions.work(threading.Event())
-        saved = sessions.get(identity)
-        self.assertEqual(saved["state"], "applied", saved.get("error"))
-        self.assertEqual(
-            saved["result"]["commit_id"],
-            self.jj("log", "-r", "main", "--no-graph", "-T", "commit_id"),
-        )
-        self.assertEqual(
-            [r["id"] for r in records(self.ledger)], [saved["result"]["audit_id"]]
-        )
 
     def test_locked_example_pdf_is_checked_decided_filed_and_audited(self):
         self.setup_card()

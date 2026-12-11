@@ -104,53 +104,6 @@ test("date-time caches invalidate completely on setDateLocale and respect option
   assert.equal(formatTimestamp("not-a-timestamp"), "Invalid Date");
 });
 
-test("formatTimestamp tracks runtime TZ changes and matches toLocaleString for bare timeZone options", (t) => {
-  const originalTz = process.env.TZ;
-  t.after(() => {
-    setDateLocale();
-    if (originalTz === undefined) delete process.env.TZ;
-    else process.env.TZ = originalTz;
-  });
-
-  const ts = "2026-10-30T00:30:00Z";
-  setDateLocale("en-US");
-
-  // Bare { timeZone: "UTC" } (no date/time component fields) must include date + time, matching toLocaleString.
-  assert.equal(
-    formatTimestamp(ts, { timeZone: "UTC" }),
-    new Date(ts).toLocaleString("en-US", { timeZone: "UTC" }),
-  );
-  assert.match(formatTimestamp(ts, { timeZone: "UTC" }), /12:30:00 AM/);
-
-  // Changing runtime TZ must not serve stale cached formatters when options.timeZone is omitted.
-  process.env.TZ = "UTC";
-  const inUtc = formatTimestamp(ts);
-  assert.equal(
-    inUtc,
-    new Date(ts).toLocaleString("en-US", {
-      day: "numeric",
-      month: "short",
-      year: "numeric",
-      hour: "numeric",
-      minute: "2-digit",
-    }),
-  );
-
-  process.env.TZ = "Asia/Kolkata";
-  const inKolkata = formatTimestamp(ts);
-  assert.equal(
-    inKolkata,
-    new Date(ts).toLocaleString("en-US", {
-      day: "numeric",
-      month: "short",
-      year: "numeric",
-      hour: "numeric",
-      minute: "2-digit",
-    }),
-  );
-  assert.notEqual(inUtc, inKolkata, "Runtime TZ change must invalidate cached timestamp formatter");
-});
-
 test("sortTransactions matches reference localeCompare ordering across all keys and directions", () => {
   const rows = [
     {

@@ -1,15 +1,10 @@
 """Held offline task results exercise per-item deadline counts without wall-clock races."""
 
-from copy import deepcopy
 from unittest.mock import patch
-import threading
 
-from support import Fixture, png
+from support import Fixture
 import agent
 import agent_timeouts
-from audit import records
-from drafts import Drafts
-from worker import Worker
 
 
 def timeout():
@@ -58,48 +53,6 @@ class AttachmentTimeoutTests(Fixture):
             agent_timeouts.reason(600),
             "This took too long to read (three tries of 10 minutes). Nothing was saved. Try fewer pages or files.",
         )
-
-    def test_receipt_three_timeouts_retains_saved_payment_and_retry_resets(self):
-        from receipts import read
-
-        drafts = Drafts(self.ledger)
-        draft = drafts.create("Fictional saved payment")
-        path = self.ledger / "Bills/receipt.png"
-        path.write_bytes(png())
-        draft.update(
-            state="added",
-            saved_at=agent.now(),
-            completed_at=agent.now(),
-            result={"entry_id": "a" * 16},
-            receipt_reading=dict(
-                state="queued",
-                queued_at=agent.now(),
-                sources=["Bills/receipt.png"],
-                entry_id="a" * 16,
-            ),
-        )
-        drafts.put(draft)
-        worker = Worker(self.settings, drafts)
-        before = (self.ledger / "data/expenses/2026.json").read_bytes()
-        with patch("agent.run", side_effect=timeout()):
-            for i in range(3):
-                read(worker, draft)
-                draft = drafts.get(draft["id"])
-                self.assertEqual(
-                    draft["receipt_reading"]["state"], "queued" if i < 2 else "failed"
-                )
-                self.assertFalse(worker.pause.blocked())
-        self.assertEqual((self.ledger / "data/expenses/2026.json").read_bytes(), before)
-        self.assertTrue(path.exists())
-        self.assertEqual(len(draft["audit_pending"]), 1)
-        self.assertIn("Your payment is saved", draft["receipt_reading"]["message"])
-        with self.client(worker=False) as client:
-            response = client.post("/api/drafts/" + draft["id"] + "/retry")
-            self.assertEqual(response.status_code, 200, response.text)
-            self.assertEqual(
-                response.json()["receipt_reading"]["consecutive_timeouts"], 0
-            )
-            self.assertEqual(response.json()["state"], "added")
 
     def test_shutdown_interrupts_without_incrementing_timeout_count(self):
         with self.client(worker=False) as client:

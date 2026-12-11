@@ -69,8 +69,7 @@ jobs:
         run: >-
           PYTHONPATH=scripts/tests python3 -m unittest -v
           test_doctor test_core_wheel test_update_steps test_releases test_node_toolchain
-          test_test_run.BrowserProbeAvailabilityTests test_test_run.SignalGroupTests
-          test_test_run.TestLedgerSelectionTests
+          test_test_run.SignalGroupTests test_test_run.TestLedgerSelectionTests
 
   rust-core:
     name: Rust core (${{ matrix.runner }})

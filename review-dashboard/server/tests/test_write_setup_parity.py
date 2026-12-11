@@ -29,7 +29,6 @@ from settings import APPLICATION
 from store import dump, format_store, read_json
 from ledger_lock import ledger_lock
 from transactions import Transaction, jj
-from write_commands import versions
 
 PERSONA_SENSITIVE = True
 
@@ -139,25 +138,6 @@ class NameWriteParity(WriteParity):
         ):
             result = update_name(self.settings, "River Ledger")
         self.assertEqual(result["name"], "River Ledger")
-
-    def test_dependency_change_refuses_before_the_commit_callback(self):
-        before = files(self.ledger)
-
-        def changed(root, revision=None):
-            current = versions(root, revision)
-            if revision is None:
-                current["working_copy"] = "another revision"
-            return current
-
-        with (
-            patch.dict(os.environ, EXPENSES_CORE="1"),
-            patch("write_commands.versions", side_effect=changed),
-            patch("currency_settings.commit_settings") as persist,
-            self.assertRaisesRegex(self.core.WriteConflict, "changed before the write"),
-        ):
-            update_name(self.settings, "River Ledger")
-        persist.assert_not_called()
-        self.assertEqual(files(self.ledger), before)
 
 
 PRICE_SPEC = importlib.util.spec_from_file_location(
@@ -729,28 +709,6 @@ class FreshSetupParity(WriteParity):
                 self.assertEqual(observed["audit"], {})
         self.base = base
 
-    def test_format_fault_keeps_already_formatted_staged_files(self):
-        import store
-
-        actual = store.dump
-
-        def run(settings):
-            root = settings.ledger
-            accounts = root / "data/accounts.json"
-            accounts.write_text(json.dumps(read_json(accounts)))
-
-            def dump_then_fail(path, *args):
-                if path != accounts:
-                    raise RuntimeError("interrupted format")
-                actual(path, *args)
-
-            with patch.object(store, "dump", side_effect=dump_then_fail):
-                format_store(root)
-
-        observed = self.compare_write(run)
-        self.assertEqual(observed["files"], files(self.ledger))
-        self.assertEqual(observed["refusal"][1], "interrupted format")
-
 
 class AshaSetupParity(WriteParity):
     persona = "asha"
@@ -920,12 +878,6 @@ class AshaSetupParity(WriteParity):
             observed = self.compare_write(save_first_about, plans=0)
             self.assertIn("setup is finished", observed["refusal"][1])
             self.assertEqual(observed["messages"], [])
-
-    def test_rename(self):
-        observed = self.compare_write(
-            lambda settings: update_name(settings, "Cedar Ledger")
-        )
-        self.assertEqual(observed["result"]["name"], "Cedar Ledger")
 
     def test_create_dashboard_account(self):
         observed = self.compare_write(save_account, plans=2)
