@@ -543,3 +543,40 @@ class AuditTests(unittest.TestCase):
                 commit=fail,
             )
         self.assertEqual(path.read_bytes(), committed)
+
+    def test_fast_validator_and_read_cache_semantics(self):
+        from audit import UnknownAuditField, _fast_validate_record
+
+        one = draft()
+        self.add(one)
+        first = records(self.root)
+        second = records(self.root)
+        self.assertEqual(first, second)
+        self.assertEqual(first, [one])
+        # Mutating returned list or record dict must not corrupt the cache.
+        first[0]["text"] = "mutated"
+        first.append({"bogus": True})
+        self.assertEqual(records(self.root), [one])
+        # Appending invalidates the cache immediately.
+        two = event(
+            "review",
+            line_id=one["id"],
+            verdict="ok",
+            note="Checked",
+            reviewer="Offline reviewer",
+        )
+        self.add(two)
+        self.assertEqual(records(self.root), [one, two])
+        # Direct fast-validator soundness checks: booleans are not ints, unknown fields fail.
+        self.assertTrue(_fast_validate_record(one))
+        self.assertTrue(_fast_validate_record(two))
+        self.assertFalse(_fast_validate_record({**one, "version": True}))
+        self.assertFalse(_fast_validate_record({**one, "extra": 1}))
+        self.assertFalse(
+            _fast_validate_record({**one, "client_time": "2026-01-01T00:00:00+00:00"})
+        )
+        # Unknown top-level field still surfaces UnknownAuditField via Draft202012Validator.
+        path = audit_path(self.root, one)
+        path.write_text(json.dumps({**one, "unknown_field": 1}) + "\n")
+        with self.assertRaises(UnknownAuditField):
+            records(self.root)

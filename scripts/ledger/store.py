@@ -12,10 +12,11 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-from collections import Counter
+from collections import Counter, OrderedDict
 from decimal import Decimal
 from functools import lru_cache
 import json
+import os
 from pathlib import Path
 import re
 import secrets
@@ -53,6 +54,22 @@ KINDS = {
 # include the composed model and exact JSON (1, 1.0 and true are distinct).
 # Full CLI checks do not enable it. Cross-document checks below always run.
 _model_memos = {}
+
+# Thread-safe bounded LRU cache for read-only validated store documents.
+# Callers of ``load_readonly`` must never mutate the returned documents;
+# ``load`` and ``load_parsed`` always return fresh mutable dicts for writers.
+_READONLY_LOCK = threading.RLock()
+_READONLY_CACHE: OrderedDict[tuple[Path, Path], tuple[tuple, dict[Path, Any]]] = (
+    OrderedDict()
+)
+_READONLY_MAX = 8
+
+
+def _invalidate_readonly(resolved_root: Path) -> None:
+    with _READONLY_LOCK:
+        stale = [key for key in _READONLY_CACHE if key[1] == resolved_root]
+        for key in stale:
+            del _READONLY_CACHE[key]
 
 
 class ModelMemo:
@@ -369,6 +386,8 @@ def dump(path: Path, value: Any, root: Path | None = None) -> None:
         return  # already validated, canonical and byte-identical; no write
     text = serialize(path, value, root)
     write_text(path, text)
+    if kind_of(path):
+        _invalidate_readonly((root or ledger_of(path)).resolve())
     if memo is not None:
         # serialize validated this whole document and produced its canonical
         # bytes. Reuse that exact verdict; external byte changes still miss it.
@@ -729,6 +748,58 @@ def validate(
 
 def load(root: Path = ROOT) -> dict[Path, Any]:
     return load_parsed(root)[0]
+
+
+def _readonly_signature(root: Path, paths: list[Path]) -> tuple:
+    all_paths = [*paths, *settings_paths(root)]
+    return tuple(
+        (
+            path,
+            s.st_dev,
+            s.st_ino,
+            s.st_size,
+            s.st_mtime_ns,
+            s.st_ctime_ns,
+            s.st_mode,
+        )
+        for path in all_paths
+        for s in [os.lstat(path)]
+    )
+
+
+def load_readonly(root: Path = ROOT) -> dict[Path, Any]:
+    """Return cached, validated read-only store documents keyed by file stats.
+
+    Callers MUST NOT mutate the returned documents or nested entries/postings.
+    Use ``load`` for any code path that modifies documents.
+    """
+    root = Path(root)
+    require_live(root / "data/accounts.json")
+    try:
+        paths = store_paths(root)
+        sig = _readonly_signature(root, paths)
+    except OSError:
+        sig = None
+    key = (root, root.resolve())
+    if sig is not None:
+        with _READONLY_LOCK:
+            hit = _READONLY_CACHE.get(key)
+            if hit is not None and hit[0] == sig:
+                _READONLY_CACHE.move_to_end(key)
+                return hit[1]
+    documents, _ = load_parsed(root)
+    if sig is not None:
+        try:
+            after_sig = _readonly_signature(root, store_paths(root))
+        except OSError:
+            after_sig = None
+        if after_sig == sig:
+            with _READONLY_LOCK:
+                _READONLY_CACHE[key] = (sig, documents)
+                _READONLY_CACHE.move_to_end(key)
+                while len(_READONLY_CACHE) > _READONLY_MAX:
+                    _READONLY_CACHE.popitem(last=False)
+    return documents
 
 
 def file_signature(paths):

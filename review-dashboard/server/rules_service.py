@@ -13,6 +13,7 @@ from currency_settings import SettingsRecords
 from store import (
     check_document,
     load,
+    load_readonly,
     ledger_models,
     entries,
     dump,
@@ -37,7 +38,6 @@ from recurring import (
     same_payment,
     stale_rules,
     simple_payment,
-    payment_history,
     recompute_estimate,
     varying_details,
     amount_check,
@@ -1099,7 +1099,7 @@ def snapshot_inputs(settings):
 
         _, documents, lines, *_ = committed_inputs(root, audit=True)
         return documents, lines
-    return load(root), records(root)
+    return load_readonly(root), records(root)
 
 
 def snapshot(settings, clock=None, *, inputs=None):
@@ -1122,18 +1122,62 @@ def _snapshot(root, day, documents, lines):
         documents.get(root / "data/recurring-settings.json", {}),
         day,
     )
+    by_rule_id = {}
+    by_identity = {}
+    by_main_accounts = {}
+    for idx, entry in enumerate(actual):
+        pair = (idx, entry)
+        link = entry["rule"]
+        if link:
+            by_rule_id.setdefault(link["id"], []).append(pair)
+        ident = identity(entry, accounts)
+        if ident is not None:
+            by_identity.setdefault(ident, []).append(pair)
+            by_main_accounts.setdefault(ident[0], []).append(pair)
     public = []
     for rule in rules:
-        paid = (
-            payment_history(rule, actual, accounts)
-            if rule["amount"] == "varies"
-            else [
-                e
-                for e in actual
-                if (e["rule"] or {}).get("id") == rule["id"]
-                or same_payment(e, rule, accounts)
+        rule_id = rule["id"]
+        rule_ident = identity(rule, accounts)
+        if rule_ident is not None:
+            same_candidates = by_identity.get(rule_ident, ())
+        else:
+            rule_main = main_postings(rule, accounts)
+            same_candidates = (
+                by_main_accounts.get(
+                    tuple(sorted({p["account"] for p in rule_main})), ()
+                )
+                if rule_main
+                else ()
+            )
+        if rule["amount"] == "varies":
+            currency = main_postings(rule, accounts)[0]["commodity"]
+            matched = [
+                (idx, entry)
+                for idx, entry in by_rule_id.get(rule_id, ())
+                if simple_payment(entry, accounts)
+                and main_postings(entry, accounts)[0]["commodity"] == currency
             ]
-        )
+            for idx, entry in same_candidates:
+                if (
+                    not entry["rule"]
+                    and entry["status"] == "confirmed"
+                    and simple_payment(entry, accounts)
+                    and main_postings(entry, accounts)[0]["commodity"] == currency
+                    and payee_match(entry, rule)
+                ):
+                    matched.append((idx, entry))
+            matched.sort(key=lambda pair: (pair[1]["date"], pair[0]), reverse=True)
+            paid = [entry for _, entry in matched]
+        else:
+            linked = by_rule_id.get(rule_id, ())
+            if not linked:
+                paid = [entry for _, entry in same_candidates]
+            elif not same_candidates:
+                paid = [entry for _, entry in linked]
+            else:
+                merged = dict(linked)
+                merged.update(same_candidates)
+                paid = [merged[idx] for idx in sorted(merged)]
         last = max(paid, key=lambda e: e["date"]) if paid else None
         life = rule["lifecycle"]
         status = (
@@ -1142,7 +1186,7 @@ def _snapshot(root, day, documents, lines):
             else "bill-received"
             if rule["bill"]
             else "stale"
-            if rule["id"] in stale
+            if rule_id in stale
             else "overdue"
             if rule["date"] < day
             else "due"
@@ -1164,9 +1208,13 @@ def _snapshot(root, day, documents, lines):
                     for e in paid
                 ],
                 rule_status=status,
-                review=proposals.get(rule["id"]),
-                review_state=review_states.get(rule["id"], "waiting"),
-                **varying_details(rule, actual, accounts),
+                review=proposals.get(rule_id),
+                review_state=review_states.get(rule_id, "waiting"),
+                **(
+                    varying_details(rule, actual, accounts, paid=paid)
+                    if rule["amount"] == "varies"
+                    else {}
+                ),
             )
         )
     return dict(
@@ -1245,13 +1293,18 @@ def match(text, day=None, currency=None, *, inputs, index=None):
     )
 
 
-def from_entry(settings, identity, *, documents=None):
+def from_entry(settings, identity, *, documents=None, by_id=None, used=None):
     if documents is None:
-        documents = load(settings.ledger)
-    entry = next((e for e in entries(documents) if e["id"] == identity), None)
+        documents = load_readonly(settings.ledger)
+    entry = (
+        by_id.get(identity)
+        if by_id is not None
+        else next((e for e in entries(documents) if e["id"] == identity), None)
+    )
     if not entry:
         raise ValueError("Unknown entry")
-    used = {e["id"] for v in documents.values() if isinstance(v, list) for e in v}
+    if used is None:
+        used = {e["id"] for v in documents.values() if isinstance(v, list) for e in v}
     rule = new_rule(
         **{
             k: deepcopy(entry[k])

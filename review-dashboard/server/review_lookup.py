@@ -11,7 +11,9 @@ import os
 from pathlib import Path
 import re
 import secrets
+import select
 import stat
+import subprocess
 import time
 
 from settings import APPLICATION, UPLOAD_FILE_BYTES  # Install shared script paths.
@@ -19,8 +21,16 @@ import sys
 
 sys.path.insert(0, str(APPLICATION / "scripts/ledger"))
 from audit import records, reject_invisible
-from audit_changes import IDENTITY, bounded_read, read_jj, require_repository
-from store import entries, load
+from audit_changes import (
+    HistoryUnavailable,
+    IDENTITY,
+    bounded_read,
+    read_deadline,
+    read_jj,
+    require_repository,
+)
+from read_cache import main_commit
+from store import entries, load_readonly
 import format3_review as archive
 from core_reads import PinnedCore, SqliteReads, prepare_review_shadow, sqlite_backend
 
@@ -88,6 +98,97 @@ def git(root, *args, limit=HISTORY_BYTES):
     )
 
 
+def _git_cat_blobs_chunk(root, command, chunk_oids, remaining_budget):
+    deadline = min(time.monotonic() + 12, read_deadline.get())
+    query = "".join(oid + "\n" for oid in chunk_oids).encode()
+    blobs = []
+    with subprocess.Popen(
+        command,
+        cwd=root,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    ) as process:
+        try:
+            assert process.stdin is not None and process.stdout is not None
+            process.stdin.write(query)
+            process.stdin.close()
+            fd = process.stdout.fileno()
+            buf = bytearray()
+
+            def fill(need):
+                while len(buf) < need:
+                    remaining = max(0, deadline - time.monotonic())
+                    if not select.select([fd], [], [], remaining)[0]:
+                        raise HistoryUnavailable("history_limit")
+                    block = os.read(fd, max(65536, need - len(buf)))
+                    if not block:
+                        raise HistoryUnavailable("history_unavailable")
+                    buf.extend(block)
+
+            def read_line():
+                while True:
+                    nl = buf.find(b"\n")
+                    if nl != -1:
+                        line = bytes(buf[:nl])
+                        del buf[: nl + 1]
+                        return line
+                    if len(buf) > 4096:
+                        raise HistoryUnavailable("history_unavailable")
+                    remaining = max(0, deadline - time.monotonic())
+                    if not select.select([fd], [], [], remaining)[0]:
+                        raise HistoryUnavailable("history_limit")
+                    block = os.read(fd, 65536)
+                    if not block:
+                        raise HistoryUnavailable("history_unavailable")
+                    buf.extend(block)
+
+            for _ in chunk_oids:
+                header = read_line().split()
+                if len(header) != 3 or header[1] != b"blob":
+                    raise HistoryUnavailable("history_unavailable")
+                size = int(header[2])
+                if size < 0 or size > remaining_budget:
+                    raise HistoryUnavailable("history_limit")
+                fill(size + 1)
+                data = bytes(buf[:size])
+                if buf[size : size + 1] != b"\n":
+                    raise HistoryUnavailable("history_unavailable")
+                del buf[: size + 1]
+                remaining_budget -= size
+                blobs.append(data)
+            if process.wait(timeout=max(0, deadline - time.monotonic())) != 0:
+                raise HistoryUnavailable("history_unavailable")
+        except subprocess.TimeoutExpired:
+            raise HistoryUnavailable("history_limit") from None
+        finally:
+            if process.poll() is None:
+                process.kill()
+    return blobs, remaining_budget
+
+
+def git_cat_blobs(root, oids, *, budget=128 * 1024 * 1024):
+    """Read multiple git blob OIDs via `git cat-file --batch`."""
+    if not oids:
+        return []
+    require_repository(root)
+    command = [
+        "git",
+        "--git-dir=" + str(root / ".git"),
+        "--literal-pathspecs",
+        "cat-file",
+        "--batch",
+    ]
+    blobs = []
+    remaining_budget = budget
+    for start in range(0, len(oids), 500):
+        chunk, remaining_budget = _git_cat_blobs_chunk(
+            root, command, oids[start : start + 500], remaining_budget
+        )
+        blobs.extend(chunk)
+    return blobs
+
+
 def committed_snapshot(root, work, revision, *, audit_only=False):
     target = work / "snapshot"
     if archive.activated(root):
@@ -106,21 +207,29 @@ def committed_snapshot(root, work, revision, *, audit_only=False):
         if (root / "AGENTS.md").is_file() and not (target / "AGENTS.md").exists():
             copyfile(root / "AGENTS.md", target / "AGENTS.md")
         return target
-    info = read_jj(
-        root,
-        "log",
-        "-r",
-        revision + " & ::main",
-        "--no-graph",
-        "-T",
-        "commit_id",
-        limit=256,
-    )
-    if info != revision:
-        raise ValueError("revision_unavailable")
+    is_main = False
+    if re.fullmatch(COMMIT, revision):
+        try:
+            is_main = main_commit(root) == revision
+        except (ValueError, HistoryUnavailable):
+            is_main = False
+    if not is_main:
+        info = read_jj(
+            root,
+            "log",
+            "-r",
+            revision + " & ::main",
+            "--no-graph",
+            "-T",
+            "commit_id",
+            limit=256,
+        )
+        if info != revision:
+            raise ValueError("revision_unavailable")
     target.mkdir()
     budget = 128 * 1024 * 1024
     paths = ("--", "data/additions", "ledger.json") if audit_only else ()
+    selected = []
     for row in git(root, "ls-tree", "-rz", revision, *paths).split(b"\0"):
         metadata, _, name = row.partition(b"\t")
         if not metadata.startswith((b"100644 blob ", b"100755 blob ")):
@@ -135,8 +244,9 @@ def committed_snapshot(root, work, revision, *, audit_only=False):
             path,
         ):
             continue
-        data = git(root, "cat-file", "blob", metadata.split()[2].decode(), limit=budget)
-        budget -= len(data)
+        selected.append((path, metadata.split()[2].decode()))
+    blobs = git_cat_blobs(root, [oid for _, oid in selected], budget=budget)
+    for (path, _), data in zip(selected, blobs, strict=True):
         destination = target / path
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_bytes(data)
@@ -189,7 +299,7 @@ def issue_grant(
     entry_ids = set().union(*linked.values())
     cited, alternate, statement_entries = {}, [], {}
     if entry_ids:
-        documents = load(snapshot) if documents is None else documents
+        documents = load_readonly(snapshot) if documents is None else documents
         statements = documents[snapshot / "data/card-statements.json"]
         for entry in entries(documents):
             identity = entry["id"]
@@ -431,15 +541,23 @@ class ReviewLookup:
         return SqliteReads(self.ledger)
 
     @cached_property
+    def audit_rows(self):
+        return records(self.ledger)
+
+    @cached_property
     def lines(self):
         if not self.grant.lines:
             return {}
-        index = {row["id"]: row for row in records(self.ledger)}
+        index = {row["id"]: row for row in self.audit_rows}
         return {identity: index[identity] for identity in self.grant.lines}
 
     @cached_property
     def documents(self):
-        return load(self.ledger)
+        return load_readonly(self.ledger)
+
+    @cached_property
+    def entries_by_id(self):
+        return {e["id"]: e for e in entries(self.documents)}
 
     @cached_property
     def source_entries(self):
@@ -499,7 +617,7 @@ class ReviewLookup:
         ranked = store.search_entries(
             " ".join(filter(None, [payee, account])), limit=None, candidates=candidates
         )
-        rows = records(self.ledger)
+        rows = self.audit_rows
         by_entry, outcomes, matches, evidence = entry_issues(rows), {}, [], {}
         for row in rows:
             if "review_issue_id" in row:
@@ -602,7 +720,7 @@ class ReviewLookup:
                 )
                 statements = []
             state = snapshot(
-                self.ledger, documents=self.documents, lines=records(self.ledger)
+                self.ledger, documents=self.documents, lines=self.audit_rows
             )
             for pair in state["items"]:
                 if pair["kind"] == "duplicate" and any(
@@ -830,7 +948,7 @@ class ReviewLookup:
         changes = self.entry_changes(entry_id)
         if changes is None:
             return {"status": "outside_grant"}
-        item = next((e for e in entries(self.documents) if e["id"] == entry_id), None)
+        item = self.entries_by_id.get(entry_id)
         accounts = self.documents[self.ledger / "data/accounts.json"]["accounts"]
         memberships = (
             [
@@ -860,7 +978,12 @@ class ReviewLookup:
         )
 
     def rule(self, rule_id, cursor=None):
-        from recurring import payment_history, same_payment, varying_details
+        from recurring import (
+            payment_history,
+            read_only_pass,
+            same_payment,
+            varying_details,
+        )
         from rules_service import digest, ignored_entries
 
         if rule_id not in self.grant.rules and not any(
@@ -878,7 +1001,7 @@ class ReviewLookup:
             None,
         )
         accounts = self.documents[self.ledger / "data/accounts.json"]["accounts"]
-        lines = records(self.ledger)
+        lines = self.audit_rows
         ignored = ignored_entries(lines)
         actual = [e for e in entries(self.documents) if e["id"] not in ignored]
         history = [
@@ -887,18 +1010,20 @@ class ReviewLookup:
             if rule_id == line.get("rule_id")
             or any(x["id"] == rule_id for x in line.get("rule_changes", []))
         ]
-        paid = (
-            []
-            if rule is None
-            else payment_history(rule, actual, accounts)
-            if rule["amount"] == "varies"
-            else [
-                e
-                for e in actual
-                if (e.get("rule") or {}).get("id") == rule_id
-                or same_payment(e, rule, accounts)
-            ]
-        )
+        with read_only_pass():
+            paid = (
+                []
+                if rule is None
+                else payment_history(rule, actual, accounts)
+                if rule["amount"] == "varies"
+                else [
+                    e
+                    for e in actual
+                    if (e.get("rule") or {}).get("id") == rule_id
+                    or same_payment(e, rule, accounts)
+                ]
+            )
+            details = varying_details(rule, actual, accounts, paid=paid) if rule else {}
         return self.page(
             "rule",
             [rule_id],
@@ -913,7 +1038,7 @@ class ReviewLookup:
                     dict(
                         version=digest(rule),
                         payments=paid,
-                        **varying_details(rule, actual, accounts),
+                        **details,
                     )
                     if rule
                     else {}

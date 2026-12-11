@@ -16,6 +16,7 @@ from audit_changes import identity
 from daily_refresh import local_today
 from ledger_lock import ledger_lock
 from ledger_manifest import module_settings, read_manifest
+from read_cache import main_commit
 from review_lookup import committed_snapshot
 from ledger_writer import revision as committed_revision
 from review_write import audit_key, plan_review, save_format3
@@ -101,8 +102,9 @@ class WeeklyReview:
 
     def published(self):
         from format3_store import revision as sqlite_revision
+        from review_decisions import _remember_published
 
-        revision = sqlite_revision(self.root) or identity(self.root, "main")["commit"]
+        revision = sqlite_revision(self.root) or main_commit(self.root)
         cached = self.cached
         if cached and cached[0] == revision:
             return cached
@@ -113,6 +115,7 @@ class WeeklyReview:
                 self.root, Path(folder), revision, audit_only=True
             )
             modules, rows = read_manifest(snapshot)["modules"], audit.records(snapshot)
+        _remember_published(self.root, revision, rows)
         published = revision, modules, rows
         self.cached = published
         return published

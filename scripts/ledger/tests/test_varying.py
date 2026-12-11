@@ -85,6 +85,11 @@ class VaryingTests(unittest.TestCase):
         self.assertEqual(len(payment_history(r, [*rows, wrong], ACCOUNTS)), 3)
         stats = varying_details(r, rows, ACCOUNTS)["varying"]
         self.assertEqual((stats["min"], stats["max"]), ("40.00", "180.00"))
+        paid = payment_history(r, rows, ACCOUNTS)
+        self.assertEqual(
+            varying_details(r, [], ACCOUNTS, paid=paid),
+            varying_details(r, rows, ACCOUNTS),
+        )
 
     def test_last_six_strict_amount_boundaries_and_fixed_noop(self):
         r = rule()

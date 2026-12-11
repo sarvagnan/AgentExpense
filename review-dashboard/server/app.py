@@ -1,5 +1,6 @@
 """Live expense backend. Run from this directory with uv run app.py."""
 
+from collections import OrderedDict
 from compression import zstd
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, asynccontextmanager, contextmanager, nullcontext
@@ -737,19 +738,43 @@ def create_app(
     ledger_check.on_finished = lambda: worker.wake.set()
     from save_service import SaveService
     from data_refresh import DataRefresh
-    from core_reads import SqliteReads, core_status, read_live, sqlite_backend
+    from core_reads import (
+        SqliteReads,
+        core_loader,
+        core_status,
+        read_live,
+        sqlite_backend,
+    )
     from read_cache import (
         ReadCache,
         audit_signature,
         committed_inputs,
         ledger_signature,
         live_then_committed,
+        main_commit,
         TYPING_PATHS,
         typing_signature,
         typing_stamp,
     )
     from audit import records
-    from store import load, read_json, settings_paths, store_paths
+    from store import (
+        check_document,
+        entries,
+        file_signature,
+        load_readonly,
+        read_json,
+        store_signature,
+    )
+
+    def trash_signature(root):
+        trash_path = root / "data/trash.json"
+        paths = [root / "ledger.json", *([trash_path] if trash_path.exists() else [])]
+        return file_signature(paths)
+
+    def statement_metadata_signature(root):
+        return file_signature(
+            [root / "data/accounts.json", root / "data/card-statements.json"]
+        )
 
     saves, data_refresh = SaveService(settings), DataRefresh(settings)
     progress = SaveProgress(drafts, statements, data_refresh.status)
@@ -760,10 +785,13 @@ def create_app(
         settings.ledger,
         signature=lambda root: (ledger_signature(root), retention.history.head),
     )
+    review_details_cache = OrderedDict()
+    review_details_lock = Lock()
     receipt_audit_cache = ReadCache(settings.ledger, signature=audit_signature)
     queue_review_cache = ReadCache(settings.ledger)
     retention_cache = ReadCache(settings.ledger)
     rule_match_cache = ReadCache(settings.ledger, signature=typing_signature)
+    from_entry_cache = ReadCache(settings.ledger)
     empty_typing = (
         ([], {}, {"defaultCurrency": None}),
         None,
@@ -773,8 +801,10 @@ def create_app(
     core_cache = ReadCache(settings.ledger)
     sqlite_reads = SqliteReads(settings.ledger)
     setup_cache = ReadCache(settings.ledger)
-    statement_metadata_cache = ReadCache(settings.ledger)
-    trash_cache = ReadCache(settings.ledger)
+    statement_metadata_cache = ReadCache(
+        settings.ledger, signature=statement_metadata_signature
+    )
+    trash_cache = ReadCache(settings.ledger, signature=trash_signature)
     edit_status_cache = ReadCache(settings.ledger)
     last_answers = {}
     answers_lock = Lock()
@@ -1454,7 +1484,6 @@ def create_app(
 
     def build_rules(at):
         from rules_service import compact_snapshot, snapshot
-        from store import file_signature, ledger_models, validate
 
         root = settings.ledger
 
@@ -1463,29 +1492,20 @@ def create_app(
                 revision, documents, audit, *_ = committed_inputs(root, audit=True)
                 return revision, (revision, documents, audit)
             with ledger_read(root):
-                files = file_signature(store_paths(root) + [root / "ledger.json"])
-                metadata = file_signature(settings_paths(root))
+                store_stamp = store_signature(root)
                 audit = audit_signature(root)
-                raw = {path: path.read_bytes() for path, *_ in files}
-                lines = [(path, path.read_bytes()) for path, *_ in audit]
+                documents = load_readonly(root)
+                manifest = read_manifest(root)
+                lines = records(root)
                 stamp = typing_stamp(root, typing_signature(root))
-            models = ledger_models(root)
-            if metadata != file_signature(settings_paths(root)):
-                raise BlockingIOError("Rules settings changed during capture")
-            return ((models, files), audit), (stamp, raw, lines, models)
+            return (store_stamp, audit), (stamp, documents, manifest, lines)
 
         def project(pinned):
             if active_sqlite:
                 stamp, documents, lines = pinned
                 manifest = documents[root / "ledger.json"]
             else:
-                stamp, raw, lines, models = pinned
-                manifest = read_manifest(root, raw=raw.pop(root / "ledger.json"))
-                documents = {
-                    path: read_json(path, raw=body) for path, body in raw.items()
-                }
-                validate(documents, root, manifest=manifest, models=models)
-                lines = records(root, captured=lines)
+                stamp, documents, manifest, lines = pinned
             payload = dict(
                 snapshot(settings, clock=lambda: at, inputs=(documents, lines)),
                 stamp=stamp,
@@ -1592,6 +1612,17 @@ def create_app(
                 allocated = new_id(set())
             return allocated
 
+        def build_index():
+            docs = load_readonly(settings.ledger)
+            by_id = {e["id"]: e for e in entries(docs)}
+            used = {
+                item["id"]
+                for value in docs.values()
+                if isinstance(value, list)
+                for item in value
+            }
+            return docs, by_id, used
+
         try:
             if active_sqlite:
                 with committed_reader() as reader:
@@ -1604,13 +1635,18 @@ def create_app(
                     ),
                     lambda: from_entry(settings, identity),
                 )
-            else:
+            elif core_loader():
                 result = read_live(
                     core_cache,
                     lambda view: view.rule_from_entry_json(
                         identity, allocate(view), today()
                     ),
                     lambda: from_entry(settings, identity),
+                )
+            else:
+                docs, by_id, used = from_entry_cache.get(build_index)
+                result = from_entry(
+                    settings, identity, documents=docs, by_id=by_id, used=used
                 )
             return (
                 Response(result, media_type="application/json")
@@ -2153,9 +2189,33 @@ def create_app(
 
         root = settings.ledger
         if extra_ids:
+            key, stamp, (result, start, end) = review_cache.snapshot(
+                lambda inputs=None: timed_snapshot(
+                    root,
+                    at,
+                    base=settings.base_path,
+                    **(inputs or dict(documents=load_readonly(root))),
+                ),
+                key=(at.astimezone().date(), settings.base_path),
+                usable=usable,
+            )
+            if all(identity in result["entries"] for identity in extra_ids):
+                revision = sha256(
+                    repr((key, stamp, start, end, None)).encode()
+                ).hexdigest()
+                return conditional_json(request, result, revision=revision)
+            detail_key = (key, stamp, start, end, extra_ids)
+            with review_details_lock:
+                cached_detail = review_details_cache.get(detail_key)
+                if cached_detail is not None:
+                    review_details_cache.move_to_end(detail_key)
+            if cached_detail is not None:
+                scoped, detail_rev = cached_detail
+                return conditional_json(request, scoped, revision=detail_rev)
             with ledger_read(root):
-                documents, lines = load(root), records(root)
-            scoped, _, _ = timed_snapshot(
+                stamp2 = review_cache.signature(root)
+                documents, lines = load_readonly(root), records(root)
+            scoped, start2, end2 = timed_snapshot(
                 root,
                 at,
                 base=settings.base_path,
@@ -2163,7 +2223,18 @@ def create_app(
                 lines=lines,
                 extra_ids=extra_ids,
             )
-            return conditional_json(request, scoped)
+            detail_rev = sha256(
+                repr((key, stamp2, start2, end2, extra_ids)).encode()
+            ).hexdigest()
+            with review_details_lock:
+                review_details_cache[(key, stamp2, start2, end2, extra_ids)] = (
+                    scoped,
+                    detail_rev,
+                )
+                review_details_cache.move_to_end((key, stamp2, start2, end2, extra_ids))
+                while len(review_details_cache) > 32:
+                    review_details_cache.popitem(last=False)
+            return conditional_json(request, scoped, revision=detail_rev)
         with capture_snapshot(
             request, allow_stale=not request.query_params.get("fresh")
         ) as (lease, previous):
@@ -2173,13 +2244,16 @@ def create_app(
             def pin():
                 assert lease is not None
                 stamp = review_cache.signature(root)
-                inputs = dict(documents=load(root), lines=records(root))
+                inputs = dict(documents=load_readonly(root), lines=records(root))
                 lease.close()
                 return stamp, inputs
 
             key, stamp, (result, start, end) = review_cache.snapshot(
                 lambda inputs=None: timed_snapshot(
-                    root, at, base=settings.base_path, **(inputs or {})
+                    root,
+                    at,
+                    base=settings.base_path,
+                    **(inputs or dict(documents=load_readonly(root))),
                 ),
                 key=(at.astimezone().date(), settings.base_path),
                 usable=usable,
@@ -2230,13 +2304,12 @@ def create_app(
 
     @app.get("/api/review/sources/{identity}")
     def review_source(identity: str):
-        from audit_changes import identity as revision
         from review_decisions import published
 
         if active_sqlite:
             rows = committed_audit()
         else:
-            key = revision(settings.ledger, "main")["commit"]
+            key = main_commit(settings.ledger)
             rows = published(settings.ledger, key)
         if row := next((r for r in rows if r["id"] == identity), None):
             return row
@@ -2312,7 +2385,6 @@ def create_app(
     def entry_review_history(
         entry_id: str, offset: int = Query(0, ge=0), limit: int = Query(20, ge=1, le=50)
     ):
-        from audit_changes import identity
         from review_decisions import entry_issues, issue_history, published
 
         root = settings.ledger
@@ -2321,7 +2393,7 @@ def create_app(
 
             key = revision(root)
         else:
-            key = identity(root, "main")["commit"]
+            key = main_commit(root)
         rows = published(root, key)
         return issue_history(
             rows,
@@ -2415,11 +2487,10 @@ def create_app(
                 lambda: queue_review_cache.committed(build, audit=True, cutover=True),
             )
         elif include_review:
-            from audit_changes import identity
             from review_decisions import published, queue as review_queue_snapshot
 
             root = settings.ledger
-            revision = identity(root, "main")["commit"]
+            revision = main_commit(root)
             committed = review_queue_snapshot(settings, revision)
             rows = published(root, revision)
             draft_rows, weekly_state = drafts.all(), worker.weekly.state()
@@ -2430,7 +2501,7 @@ def create_app(
                     if previous is None
                     else previous
                 )
-            stale = previous is not None or revision != identity(root, "main")["commit"]
+            stale = previous is not None or revision != main_commit(root)
             if ticket is not None and not stale:
                 remember_snapshot(request, ticket, receipts)
         else:
@@ -3158,7 +3229,6 @@ def create_app(
 
     @app.get("/api/drafts/{identity}/edit-status")
     def edit_status(identity: str):
-        from store import load, entries
         from replacements import entry_hash
 
         info = get(identity).get("correction")
@@ -3170,7 +3240,7 @@ def create_app(
             documents = (
                 committed_inputs(settings.ledger)[1]
                 if active_sqlite
-                else load(settings.ledger)
+                else load_readonly(settings.ledger)
             )
             return next((e for e in entries(documents) if e["id"] == entry_id), None)
 
@@ -3444,6 +3514,17 @@ def create_app(
         from retention_service import limits
 
         root = settings.ledger
+
+        def load_trash():
+            trash_path = root / "data/trash.json"
+            values = limits(read_manifest(root))
+            if not trash_path.exists():
+                return {trash_path: []}, values
+            items = read_json(trash_path)
+            if isinstance(items, list) and not items:
+                return {trash_path: []}, values
+            return load_readonly(root), values
+
         with capture_snapshot(request) as (lease, previous):
             if previous is not None:
                 return snapshot_response(request, previous[1], stale=True)
@@ -3451,7 +3532,7 @@ def create_app(
                 committed_trash()
                 if active_sqlite
                 else trash_cache.get(
-                    lambda: (load(root), limits(read_manifest(root))),
+                    load_trash,
                     locked=lease is not None,
                 )
             )
@@ -3706,7 +3787,24 @@ def create_app(
 
         def ledger_metadata(documents=None):
             root = settings.ledger
-            documents = load(root) if documents is None else documents
+            if documents is None:
+                from store_models import Accounts, Statements as StatementsModel
+
+                accounts_path = root / "data/accounts.json"
+                statements_path = root / "data/card-statements.json"
+                accounts_doc = read_json(accounts_path)
+                statements_doc = read_json(statements_path)
+                check_document(accounts_path, accounts_doc, root, model=Accounts)
+                check_document(
+                    statements_path, statements_doc, root, model=StatementsModel
+                )
+                return dict(
+                    filed=[
+                        {k: v for k, v in s.items() if k != "members"}
+                        for s in statements_doc
+                    ],
+                    accounts=list(accounts_doc["accounts"]),
+                )
             return dict(
                 filed=[
                     {k: v for k, v in s.items() if k != "members"}
@@ -3763,12 +3861,11 @@ def create_app(
 
     @app.get("/api/statements/filed/{end}")
     def filed_statement(end: str, account: str | None = None):
-        from store import load
         from reconcile_statement import filed_details
 
         with committed_reader() as reader:
             root = reader.ledger
-            documents = load(root)
+            documents = load_readonly(root)
             matches = [
                 s
                 for s in documents[root / "data/card-statements.json"]

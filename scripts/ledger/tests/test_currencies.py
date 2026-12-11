@@ -213,3 +213,24 @@ class CurrencyTests(Fixture):
         )
         report = check_card_statements(load(self.root), self.root)
         self.assertEqual(report["statements"][0]["totalDue"], "10.00")
+
+    def test_can_change_currency_matches_write_path_without_mutating(self):
+        from copy import deepcopy
+        from account_currency import can_change_currency
+
+        docs = load(self.root)
+        before = deepcopy(docs)
+        # Unused account is editable (even when ledger.json is absent from docs).
+        self.assertEqual(
+            can_change_currency(docs, self.root, "Assets:Bank:Savings Account"),
+            (True, None),
+        )
+        # Active card with a regular transaction is refused with exact reason.
+        editable, reason = can_change_currency(docs, self.root, CARD)
+        self.assertFalse(editable)
+        self.assertIn("fixed by transaction", reason)
+        # Undeclared account is refused.
+        editable2, reason2 = can_change_currency(docs, self.root, "Assets:Missing")
+        self.assertFalse(editable2)
+        self.assertIn("declared balance-sheet account", reason2)
+        self.assertEqual(docs, before)
