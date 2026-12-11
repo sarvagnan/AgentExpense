@@ -25,6 +25,40 @@ def jj(root, *args):
     return result
 
 
+def _is_name_only_change(root, baseline_index, manifest):
+    """True when only ledger.json['name'] changed relative to a validated LedgerIndex."""
+    from incremental_check import _optional_file_sig
+    from store import file_signature, settings_paths, store_paths
+
+    if (
+        baseline_index is None
+        or baseline_index.manifest is None
+        or baseline_index.store_files_sig is None
+    ):
+        return False
+    if manifest.get("name") == baseline_index.manifest.get("name"):
+        return False
+    if {k: v for k, v in manifest.items() if k != "name"} != {
+        k: v for k, v in baseline_index.manifest.items() if k != "name"
+    }:
+        return False
+    if not (root / "expense_ledger.ledger").is_file():
+        return False
+    try:
+        if file_signature(store_paths(root)) != baseline_index.store_files_sig:
+            return False
+    except OSError:
+        return False
+    extra_sig = _optional_file_sig(
+        [
+            root / "data/prices/mutual-funds.prices",
+            root / "data/fuel-log.json",
+            *(p for p in settings_paths(root) if p.name != "ledger.json"),
+        ]
+    )
+    return extra_sig == baseline_index.extra_files_sig
+
+
 def verify(
     root,
     *,
@@ -36,26 +70,80 @@ def verify(
 ):
     """One implementation for CLI and long-lived server; no make/uv/Python starts."""
     from save_checks import SaveChecks
-    from store import load_parsed
+    from store import load_parsed, ordered_manifest, read_json, serialize
     from generate_ledger import render
+    from ledger_manifest import read_manifest
     from second_check import verify as second_check, find_hledger
 
+    root = Path(root)
+    baseline_index = index if index is not None else getattr(save_checks, "index", None)
     with timed("verify"):
+        name_only = False
         with timed("store_check"):
             with timed("schema"):
-                documents, parsed = load_parsed(root)
-            (save_checks or SaveChecks(index)).run(
-                root, (documents, parsed), canonical_cache, emit
-            )
+                manifest = read_manifest(root)
+                name_only = _is_name_only_change(root, baseline_index, manifest)
+                if not name_only:
+                    documents, parsed = load_parsed(root, readonly=True)
+            if name_only and baseline_index is not None:
+                from audit import missing_entries, records
+                from check_store import check_review_file
+
+                manifest_path = root / "ledger.json"
+                manifest_raw = manifest_path.read_bytes()
+                manifest_verdict = (ordered_manifest, manifest_raw)
+                manifest_known = (
+                    canonical_cache is not None
+                    and canonical_cache.get(manifest_path) == manifest_verdict
+                )
+                if not manifest_known and manifest_raw != serialize(
+                    manifest_path, read_json(manifest_path, raw=manifest_raw)
+                ).encode("utf-8"):
+                    raise ValueError("ledger.json is not canonical; run make format")
+                if canonical_cache is not None:
+                    canonical_cache[manifest_path] = manifest_verdict
+                audit_records = records(root)
+                emit(f"Verified {len(audit_records)} audit lines")
+                documents = baseline_index.documents
+                entry_ids = {
+                    entry["id"]
+                    for path, rows in documents.items()
+                    if path.parent.name == "expenses"
+                    for entry in rows
+                }
+                for line, identity in missing_entries(
+                    root, entry_ids, lines=audit_records
+                ):
+                    emit(f"WARNING: audit {line} references missing entry {identity}")
+                seen_review = set()
+                for row in audit_records:
+                    for file in row.get("message_evidence", []):
+                        folder = f"Bills/Reviews/{row['review_issue_id']}/{row['id']}/"
+                        if (
+                            not file["path"].startswith(folder)
+                            or file["path"] in seen_review
+                        ):
+                            raise ValueError("Invalid weekly review evidence reference")
+                        check_review_file(root, file, canonical_cache)
+                        seen_review.add(file["path"])
+                with timed("strict_check"):
+                    pass
+                if save_checks is not None:
+                    save_checks.validated = baseline_index.native
+            else:
+                (save_checks or SaveChecks(index)).run(
+                    root, (documents, parsed), canonical_cache, emit
+                )
         with timed("journal"):
-            path = root / "expense_ledger.ledger"
-            temporary = path.with_suffix(".ledger.tmp")
-            try:
-                data = render(documents, root)
-                temporary.write_text(data, encoding="utf-8")
-                temporary.replace(path)
-            finally:
-                temporary.unlink(missing_ok=True)
+            if not name_only:
+                path = root / "expense_ledger.ledger"
+                temporary = path.with_suffix(".ledger.tmp")
+                try:
+                    data = render(documents, root)
+                    temporary.write_text(data, encoding="utf-8")
+                    temporary.replace(path)
+                finally:
+                    temporary.unlink(missing_ok=True)
         mode = hledger_mode or os.environ.get("EXPENSES_HLEDGER_CHECK") or "background"
         if mode != "background":
             with timed("hledger"):
@@ -135,7 +223,6 @@ def commit(
     from audit import append, audit_path as log_path, reset_appends, validate_appends
     from audit_changes import (
         require_repository,
-        identity,
         paths,
         touches,
         covered,
@@ -294,16 +381,10 @@ def commit(
             tree_check = perf_counter()
             from audit_changes import read_jj
 
-            if audit_only:
-                # A clean one-parent baseline has its parent's tree. The
-                # current revision's diff therefore also describes all drift
-                # from that baseline, after checking its parent and change ID.
-                current = json.loads(
-                    jj(root, "log", "-r", "@", "--no-graph", "-T", COMMITTED)
-                )
-            else:
-                jj(root, "status")
-                current = identity(root, "@")
+            # Snapshot the working copy and read commit identity + paths in one jj call.
+            current = json.loads(
+                jj(root, "log", "-r", "@", "--no-graph", "-T", COMMITTED)
+            )
             if any(current[key] != snapshot[key] for key in ("change_id", "parents")):
                 raise ValueError(
                     "Working revision changed during verification; nothing was committed; files were kept"
@@ -313,18 +394,20 @@ def commit(
             }
             for receipt in receipts_for_commit:
                 expected_audit[receipt.path] += receipt.data
+            current_paths = _normal_paths(current["paths"])
             if audit_only:
                 if not snapshot["empty"] or len(snapshot["parents"]) != 1:
                     raise ValueError(
                         "Audit-only saves require a clean single-parent baseline"
                     )
-                current_paths = _normal_paths(current["paths"])
                 changed = [
                     row[key]
                     for row in current_paths
                     for key in ("path", "source")
                     if key in row
                 ]
+            elif current["commit"] == snapshot["commit"]:
+                changed = []
             else:
                 changed = read_jj(
                     root,
@@ -335,7 +418,6 @@ def commit(
                     current["commit"],
                     "--name-only",
                 ).splitlines()
-                current_paths = paths(root, current["commit"])
             allowed = {str(path.relative_to(root)) for path in expected_audit} | {
                 file["path"] for file in review_files
             }

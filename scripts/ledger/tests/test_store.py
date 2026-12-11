@@ -117,3 +117,41 @@ class ReadonlyCacheTests(Fixture):
         refreshed = load_readonly(self.root)
         self.assertIsNot(refreshed, first)
         self.assertEqual(len(refreshed[self.year]), 2)
+
+    def test_load_readonly_and_load_parsed_respect_monkeypatched_validate(self):
+        import store
+
+        store.load_readonly(self.root)
+        calls = []
+        original_validate = store.validate
+
+        def counting_validate(*args, **kwargs):
+            calls.append(1)
+            return original_validate(*args, **kwargs)
+
+        with patch.object(store, "validate", counting_validate):
+            store.load_readonly(self.root)
+            store.load_parsed(self.root)
+        self.assertEqual(len(calls), 2)
+
+    def test_model_memo_file_cache_and_serialize_expenses_round_trip(self):
+        import store
+
+        memo = store.ModelMemo()
+        store._model_memos[self.root.resolve()] = memo
+        try:
+            docs_a, _ = store.load_parsed(self.root, readonly=True)
+            docs_b, _ = store.load_parsed(self.root, readonly=True)
+            self.assertIs(docs_a[self.year], docs_b[self.year])
+            mutable, _ = store.load_parsed(self.root)
+            self.assertIsNot(mutable[self.year], docs_a[self.year])
+            mutable[self.year].append(entry(identity="0000000000000002"))
+            dump(self.year, mutable[self.year])
+            self.assertEqual(
+                self.year.read_text(encoding="utf-8"),
+                canonical_text(mutable[self.year]),
+            )
+            docs_c, _ = store.load_parsed(self.root, readonly=True)
+            self.assertEqual(len(docs_c[self.year]), 2)
+        finally:
+            store._model_memos.pop(self.root.resolve(), None)

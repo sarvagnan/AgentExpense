@@ -432,9 +432,9 @@ def commit_settings(transaction, fd, changes, result, message, *, audit_row=None
         transaction.drafts,
     )
     root = settings.ledger
-    transaction.check_inputs()
     audit_time = audit_row["time"] if audit_row else stamp()
     if audit_row is None and planner():
+        transaction.check_inputs()
         from audit_changes import document_facts
 
         facts = document_facts(root, changes)
@@ -462,13 +462,14 @@ def commit_settings(transaction, fd, changes, result, message, *, audit_row=None
                     audit_row=plan["audit"][0],
                 )
             )
-    records.put(draft)
     journal = transaction.snapshot(
         [
             *changes,
             root / "expense_ledger.ledger",
             audit_path(root, {"time": audit_time}),
-        ]
+        ],
+        before_write=lambda: records.put(draft),
+        inline_paths=() if audit_row else changes,
     )
     try:
         for path, value in changes.items():

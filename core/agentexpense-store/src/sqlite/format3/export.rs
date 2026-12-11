@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use rusqlite::{Connection, OpenFlags, backup::Backup, types::ValueRef};
-use serde_json::{Map, Value, json};
 
 use super::{Compatibility, Result, SCHEMA_VERSION, evidence, invalid, projection, state};
 
@@ -14,8 +13,21 @@ fn quote(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
-fn tables(db: &Connection) -> Result<Value> {
-    let mut result = Map::new();
+fn push_hex(out: &mut Vec<u8>, bytes: &[u8]) {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    out.reserve(bytes.len() * 2);
+    for &byte in bytes {
+        out.push(HEX[(byte >> 4) as usize]);
+        out.push(HEX[(byte & 0x0f) as usize]);
+    }
+}
+
+fn tables(db: &Connection) -> Result<Vec<u8>> {
+    let mut out = Vec::with_capacity(64 * 1024);
+    write!(
+        out,
+        "{{\"format\":3,\"schema_version\":{SCHEMA_VERSION},\"tables\":{{"
+    )?;
     let names = db
         .prepare(
             "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*'
@@ -23,7 +35,12 @@ fn tables(db: &Connection) -> Result<Value> {
         )?
         .query_map([], |r| r.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    for name in names {
+    for (table_index, name) in names.into_iter().enumerate() {
+        if table_index > 0 {
+            out.push(b',');
+        }
+        serde_json::to_writer(&mut out, &name)?;
+        out.extend_from_slice(b":[");
         let table = quote(&name);
         let pk = db
             .prepare(&format!(
@@ -37,40 +54,66 @@ fn tables(db: &Connection) -> Result<Value> {
             .collect::<Vec<_>>()
             .join(",");
         let mut query = db.prepare(&format!("SELECT * FROM {table} ORDER BY {order}"))?;
-        let columns = query
+        let columns: Vec<(Vec<u8>, bool)> = query
             .column_names()
             .iter()
-            .map(|c| c.to_string())
-            .collect::<Vec<_>>();
+            .enumerate()
+            .map(|(index, column)| {
+                let mut prefix = Vec::with_capacity(column.len() + 4);
+                if index > 0 {
+                    prefix.push(b',');
+                }
+                serde_json::to_writer(&mut prefix, column)?;
+                prefix.push(b':');
+                let is_json = matches!(*column, "body" | "before" | "after" | "result");
+                Ok((prefix, is_json))
+            })
+            .collect::<Result<_>>()?;
         let mut rows = query.query([])?;
-        let mut array = Vec::new();
+        let mut first_row = true;
         while let Some(row) = rows.next()? {
-            let mut body = Map::new();
-            for (index, column) in columns.iter().enumerate() {
-                let value = match row.get_ref(index)? {
-                    ValueRef::Null => Value::Null,
-                    ValueRef::Integer(n) => json!(n),
-                    ValueRef::Real(n) => json!(n),
-                    ValueRef::Text(s)
-                        if matches!(column.as_str(), "body" | "before" | "after" | "result") =>
-                    {
-                        serde_json::from_slice(s)?
-                    }
-                    ValueRef::Text(s) => json!(std::str::from_utf8(s)?),
-                    ValueRef::Blob(bytes) => {
-                        json!({"hex":bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()})
-                    }
-                };
-                body.insert(column.clone(), value);
+            if !first_row {
+                out.push(b',');
             }
-            array.push(Value::Object(body));
+            first_row = false;
+            out.push(b'{');
+            for (index, (prefix, is_json)) in columns.iter().enumerate() {
+                out.extend_from_slice(prefix);
+                match row.get_ref(index)? {
+                    ValueRef::Null => out.extend_from_slice(b"null"),
+                    ValueRef::Integer(n) => serde_json::to_writer(&mut out, &n)?,
+                    ValueRef::Real(n) => {
+                        if n.is_finite() {
+                            serde_json::to_writer(&mut out, &n)?;
+                        } else {
+                            out.extend_from_slice(b"null");
+                        }
+                    }
+                    ValueRef::Text(s) if *is_json => {
+                        agentexpense_core::validate_json_slice(s)?;
+                        out.extend_from_slice(s);
+                    }
+                    ValueRef::Text(s) => {
+                        serde_json::to_writer(&mut out, std::str::from_utf8(s)?)?;
+                    }
+                    ValueRef::Blob(bytes) => {
+                        out.extend_from_slice(b"{\"hex\":\"");
+                        push_hex(&mut out, bytes);
+                        out.extend_from_slice(b"\"}");
+                    }
+                }
+            }
+            out.push(b'}');
         }
-        result.insert(name, Value::Array(array));
+        out.push(b']');
     }
-    Ok(json!({"format":3,"schema_version":SCHEMA_VERSION,"tables":result}))
+    out.extend_from_slice(b"}}");
+    Ok(out)
 }
 
-fn write(root: &Path, path: &str, data: &[u8]) -> Result<()> {
+const NO_EVIDENCE_MARKER: &str = ".no-evidence";
+
+fn write(root: &Path, path: &str, data: &[u8], durable: bool) -> Result<()> {
     let path = evidence::checked_path(root, path)?;
     fs::create_dir_all(path.parent().expect("file has a parent"))?;
     let mut out = OpenOptions::new()
@@ -79,7 +122,9 @@ fn write(root: &Path, path: &str, data: &[u8]) -> Result<()> {
         .mode(0o600)
         .open(path)?;
     out.write_all(data)?;
-    out.sync_all()?;
+    if durable {
+        out.sync_all()?;
+    }
     Ok(())
 }
 
@@ -110,7 +155,9 @@ pub(super) fn publish(
     output: &Path,
     host: &impl Compatibility,
     backup: bool,
+    include_evidence: bool,
 ) -> Result<PathBuf> {
+    let with_evidence = backup || include_evidence;
     fs::create_dir_all(output)?;
     let publisher = OpenOptions::new()
         .create(true)
@@ -127,7 +174,11 @@ pub(super) fn publish(
             fs::remove_dir_all(item.path())?;
         }
     }
-    let mut guard = Some(evidence::guard(root)?);
+    let mut guard = if with_evidence {
+        Some(evidence::guard(root)?)
+    } else {
+        None
+    };
     let writer = if backup {
         evidence::prune_pins(db, schema_version, root)?;
         let path = db
@@ -154,6 +205,11 @@ pub(super) fn publish(
                 "Backup and compatibility exports require separate outputs",
             ));
         }
+        if with_evidence && generation.join(NO_EVIDENCE_MARKER).is_file() {
+            return Err(invalid(
+                "Full and evidence-free exports require separate outputs",
+            ));
+        }
         read.commit()?;
         return Ok(generation);
     }
@@ -170,8 +226,14 @@ pub(super) fn publish(
             Err(e) => return Err(e.into()),
         }
     };
-    let evidence_files = evidence::export_files(&read)?;
-    let review_objects = evidence::review_index(&read)?;
+    let (evidence_files, review_objects) = if with_evidence {
+        (
+            evidence::export_files(&read)?,
+            evidence::review_index(&read)?,
+        )
+    } else {
+        (Vec::new(), Vec::new())
+    };
     let pins = if let Some(anchor) = anchor.take() {
         let pins = evidence::BackupPin::register(&anchor, root, &evidence_files)?;
         anchor.commit()?;
@@ -200,12 +262,14 @@ pub(super) fn publish(
         }
     }
     read.commit()?;
-    evidence::copy_export(evidence_files, root, &stage.0, host, !backup)?;
-    if let (Some(pins), Some(writer)) = (pins, writer) {
-        pins.release(&writer, schema_version)?;
+    if with_evidence {
+        evidence::copy_export(evidence_files, root, &stage.0, host, !backup)?;
+        if let (Some(pins), Some(writer)) = (pins, writer) {
+            pins.release(&writer, schema_version)?;
+        }
+        drop(guard);
+        evidence::review_objects(review_objects, root, Some(&stage.0), !backup)?;
     }
-    drop(guard);
-    evidence::review_objects(review_objects, root, Some(&stage.0), !backup)?;
     for (path, bytes) in files {
         if let Some(relative) = path.strip_prefix('@') {
             if path == super::super::BUILTIN
@@ -216,26 +280,150 @@ pub(super) fn publish(
                 ));
             }
         } else {
-            write(&stage.0, &path, &bytes)?;
+            write(&stage.0, &path, &bytes, backup)?;
         }
     }
     let journal = host.render(&stage.0)?;
-    write(&stage.0, "expense_ledger.ledger", &journal)?;
-    write(
-        &stage.0,
-        "ledger-format3.json",
-        &serde_json::to_vec(&table_data)?,
-    )?;
+    write(&stage.0, "expense_ledger.ledger", &journal, backup)?;
+    write(&stage.0, "ledger-format3.json", &table_data, backup)?;
+    if !with_evidence {
+        write(&stage.0, NO_EVIDENCE_MARKER, b"", false)?;
+    }
     if backup {
         fs::rename(stage.0.join(".backup-db"), stage.0.join("ledger.sqlite3"))?;
+        sync(&stage.0)?;
     }
-    sync(&stage.0)?;
     host.fault("export_staged")?;
     match fs::rename(&stage.0, &generation) {
-        Ok(()) => File::open(output)?.sync_all()?,
+        Ok(()) => {
+            if backup {
+                File::open(output)?.sync_all()?;
+            }
+        }
         Err(_) if generation.is_dir() => (),
         Err(error) => return Err(error.into()),
     }
     host.fault("export_published")?;
     Ok(generation)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sqlite::format3::{CREATE_SCHEMA, Format3, schema_version};
+    use rusqlite::params;
+
+    struct StubHost;
+
+    impl Compatibility for StubHost {
+        fn application(&self) -> &Path {
+            Path::new(".")
+        }
+
+        fn forecast(&self, _: &serde_json::Value) -> Result<super::super::verify::Forecast> {
+            unreachable!()
+        }
+
+        fn audit_line(&self, _: &serde_json::Value) -> Result<Vec<u8>> {
+            unreachable!()
+        }
+
+        fn sha256(&self, data: &[u8]) -> Result<String> {
+            Ok(evidence::sha256_bytes(data))
+        }
+
+        fn file_sha256(&self, path: &Path) -> Result<String> {
+            evidence::sha256_file(path)
+        }
+
+        fn render(&self, _: &Path) -> Result<Vec<u8>> {
+            Ok(b"; stub journal\n".to_vec())
+        }
+    }
+
+    fn seed_ledger(root: &Path) -> (PathBuf, Format3<StubHost>) {
+        fs::create_dir_all(root.join("Bills/2026")).unwrap();
+        let bill = root.join("Bills/2026/receipt.txt");
+        fs::write(&bill, b"fictional receipt").unwrap();
+        let digest = evidence::sha256_bytes(b"fictional receipt");
+        let db_path = root.join("ledger.sqlite3");
+        let db = Connection::open(&db_path).unwrap();
+        db.pragma_update(None, "journal_mode", "WAL").unwrap();
+        db.execute_batch(CREATE_SCHEMA).unwrap();
+        db.execute_batch(
+            "INSERT INTO changes(number,incarnation,time,actor,kind,message)
+             VALUES (1,'00000000-0000-0000-0000-000000000001','2026-01-01T00:00:00Z','application','baseline','init');
+             INSERT INTO ledger_state(singleton,uuid,incarnation,format,schema_version,change_number)
+             VALUES (1,'00000000-0000-0000-0000-000000000002','00000000-0000-0000-0000-000000000001',3,3,1);
+             INSERT INTO ledger_settings(singleton,body)
+             VALUES (1,'{\"format\":2,\"name\":\"Fictional\",\"defaultCurrency\":\"USD\",\"extensions\":{}}');
+             INSERT INTO documents(path) VALUES ('data/recurring-settings.json'),('data/trash.json');",
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO evidence_files(path,sha256,byte_size,lifecycle,created_change)
+             VALUES ('Bills/2026/receipt.txt',?,?, 'live', 1)",
+            params![digest, 17u64],
+        )
+        .unwrap();
+        drop(db);
+        let store = Format3::open(&db_path, root, StubHost).unwrap();
+        (db_path, store)
+    }
+
+    #[test]
+    fn publish_projection_modes_and_output_guards() {
+        let _forks = evidence::tests::FORKS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let root = std::env::temp_dir().join(format!("ae-export-modes-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (_db_path, store) = seed_ledger(&root);
+
+        // Evidence-free export does not require or block on evidence::guard(root).
+        let held_guard = evidence::guard(&root).unwrap();
+        let no_ev_dir = root.join("out-no-evidence");
+        let no_ev = store.publish_projection(&no_ev_dir, false).unwrap();
+        assert!(no_ev.join("ledger.json").is_file());
+        assert!(no_ev.join("expense_ledger.ledger").is_file());
+        assert!(no_ev.join("ledger-format3.json").is_file());
+        assert!(no_ev.join(NO_EVIDENCE_MARKER).is_file());
+        assert!(!no_ev.join("Bills").exists());
+        drop(held_guard);
+
+        // Requesting a full export into an evidence-free output dir must fail.
+        let err = store.publish_projection(&no_ev_dir, true).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("Full and evidence-free exports require separate outputs"),
+            "unexpected error: {err}"
+        );
+
+        // Full compatibility export writes Bills/ and no .no-evidence marker.
+        let full_dir = root.join("out-full");
+        let full = store.publish(&full_dir).unwrap();
+        assert_eq!(
+            fs::read(full.join("Bills/2026/receipt.txt")).unwrap(),
+            b"fictional receipt"
+        );
+        assert!(!full.join(NO_EVIDENCE_MARKER).exists());
+        assert!(!full.join("ledger.sqlite3").exists());
+        // Evidence-free request can reuse an already-published full export.
+        assert_eq!(store.publish_projection(&full_dir, false).unwrap(), full);
+
+        // Durable backup export writes ledger.sqlite3 + Bills/ and refuses mixing with publish.
+        let backup_dir = root.join("out-backup");
+        let backup = store.backup(&backup_dir).unwrap();
+        assert!(backup.join("ledger.sqlite3").is_file());
+        assert_eq!(
+            fs::read(backup.join("Bills/2026/receipt.txt")).unwrap(),
+            b"fictional receipt"
+        );
+        assert!(!backup.join(NO_EVIDENCE_MARKER).exists());
+        assert!(store.publish(&backup_dir).is_err());
+
+        // Silence unused import warning for schema_version when running clippy.
+        let _ = schema_version;
+        fs::remove_dir_all(root).unwrap();
+    }
 }

@@ -9,15 +9,49 @@ Any refusal is rerun through the full checker to retain its exact reason/priorit
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from decimal import Decimal, localcontext
 from pathlib import Path
 import os
 import stat
+import threading
 
-from store import entries
+from store import entries, file_signature, settings_paths, store_paths
 from ledger_manifest import read_manifest
 import strict_check
+
+# Bounded per-root cache of Bills/ directory -> (dir_stat, child_subdirs).
+# Directory mtime/ctime changes whenever any child file or subdir is added,
+# deleted, renamed, or atomically replaced, so unchanged leaf date dirs under
+# Bills/ do not need os.scandir() on every fingerprint(). Bills/Reviews/ is
+# always walked in full because review evidence digests are verified on content.
+_BILLS_CACHE_LOCK = threading.Lock()
+_BILLS_CACHE: OrderedDict[
+    Path, dict[str, tuple[tuple, tuple[tuple[str, str], ...]]]
+] = OrderedDict()
+_BILLS_CACHE_MAX = 16
+
+
+def _bills_cache_for(
+    root: Path,
+) -> dict[str, tuple[tuple, tuple[tuple[str, str], ...]]]:
+    key = root.resolve()
+    with _BILLS_CACHE_LOCK:
+        cache = _BILLS_CACHE.get(key)
+        if cache is None:
+            cache = {}
+            _BILLS_CACHE[key] = cache
+            while len(_BILLS_CACHE) > _BILLS_CACHE_MAX:
+                _BILLS_CACHE.popitem(last=False)
+        else:
+            _BILLS_CACHE.move_to_end(key)
+        return cache
+
+
+def _iter_entries(documents):
+    for path, rows in documents.items():
+        if path.parent.name == "expenses":
+            yield from rows
 
 
 def fingerprint(root):
@@ -27,10 +61,13 @@ def fingerprint(root):
     files. No financial content, repository snapshot or lock mutation is involved.
     Callers hold the ledger lock; cooperating writers cannot interleave the scan.
     """
+    root = Path(root)
     result = []
+    append = result.append
+    isdir = stat.S_ISDIR
 
     def add(relative, info):
-        result.append(
+        append(
             (
                 relative,
                 info.st_dev,
@@ -41,7 +78,7 @@ def fingerprint(root):
             )
         )
 
-    def walk(folder, relative):
+    def walk_full(folder, relative):
         # DirEntry supplies the same lstat metadata without allocating/sorting a
         # Path for every evidence file, then statting the whole tree again.
         with os.scandir(folder) as children:
@@ -49,8 +86,71 @@ def fingerprint(root):
                 name = relative + "/" + child.name
                 info = child.stat(follow_symlinks=False)
                 add(name, info)
-                if stat.S_ISDIR(info.st_mode):
-                    walk(child.path, name)
+                if isdir(info.st_mode):
+                    walk_full(child.path, name)
+
+    bills_cache = _bills_cache_for(root)
+
+    def walk_bills_subdir(folder, relative, dir_stat):
+        if relative == "Bills/Reviews":
+            walk_full(folder, relative)
+            return
+        with _BILLS_CACHE_LOCK:
+            cached = bills_cache.get(relative)
+        if cached is not None and cached[0] == dir_stat:
+            # Directory entries inside `folder` have not changed; only check
+            # nested subdirectories (usually none for Bills/YYYY-MM-DD/ folders).
+            for sub_path, sub_rel in cached[1]:
+                try:
+                    sub_info = os.lstat(sub_path)
+                except FileNotFoundError:
+                    break
+                add(sub_rel, sub_info)
+                if isdir(sub_info.st_mode):
+                    sub_stat = (
+                        sub_info.st_dev,
+                        sub_info.st_ino,
+                        sub_info.st_size,
+                        sub_info.st_mtime_ns,
+                        sub_info.st_ctime_ns,
+                    )
+                    walk_bills_subdir(sub_path, sub_rel, sub_stat)
+            else:
+                return
+        subdirs = []
+        with os.scandir(folder) as children:
+            for child in children:
+                info = child.stat(follow_symlinks=False)
+                if isdir(info.st_mode):
+                    name = relative + "/" + child.name
+                    add(name, info)
+                    subdirs.append((child.path, name))
+                    sub_stat = (
+                        info.st_dev,
+                        info.st_ino,
+                        info.st_size,
+                        info.st_mtime_ns,
+                        info.st_ctime_ns,
+                    )
+                    walk_bills_subdir(child.path, name, sub_stat)
+        with _BILLS_CACHE_LOCK:
+            bills_cache[relative] = (dir_stat, tuple(subdirs))
+
+    def walk_bills(folder):
+        with os.scandir(folder) as children:
+            for child in children:
+                name = "Bills/" + child.name
+                info = child.stat(follow_symlinks=False)
+                add(name, info)
+                if isdir(info.st_mode):
+                    sub_stat = (
+                        info.st_dev,
+                        info.st_ino,
+                        info.st_size,
+                        info.st_mtime_ns,
+                        info.st_ctime_ns,
+                    )
+                    walk_bills_subdir(child.path, name, sub_stat)
 
     for relative in (
         "ledger.json",
@@ -65,36 +165,43 @@ def fingerprint(root):
         try:
             info = path.lstat()
             add(relative, info)
-            if (
-                relative in ("data", "extensions", "Bills", ".jj/repo/op_heads/heads")
+            if relative == "Bills" and path.is_dir():
+                walk_bills(path)
+            elif (
+                relative in ("data", "extensions", ".jj/repo/op_heads/heads")
                 and path.is_dir()
             ):
-                walk(path, relative)
+                walk_full(path, relative)
         except FileNotFoundError:
-            result.append((relative, None))
-    return tuple(sorted(result))
+            append((relative, None))
+    result.sort()
+    return tuple(result)
 
 
 def histories(documents):
     result = defaultdict(list)
     for entry in entries(documents):
+        entry_id = entry["id"]
+        entry_date = entry["date"]
         for number, posting in enumerate(entry["postings"]):
-            key = (posting["account"], posting["commodity"])
+            account = posting["account"]
+            commodity = posting["commodity"]
+            assertion = posting["assert"]
+            key = (account, commodity)
             result[key].append(
                 (
-                    entry["id"],
+                    entry_id,
                     number,
-                    entry["date"],
+                    entry_date,
                     posting["amount"],
-                    (posting["assert"] or {}).get("amount")
-                    if (posting["assert"] or {}).get("commodity") == key[1]
+                    assertion["amount"]
+                    if assertion and assertion["commodity"] == commodity
                     else None,
                 )
             )
-            assertion = posting["assert"]
-            if assertion and assertion["commodity"] != key[1]:
-                result[(posting["account"], assertion["commodity"])].append(
-                    (entry["id"], number, entry["date"], "0", assertion["amount"])
+            if assertion and assertion["commodity"] != commodity:
+                result[(account, assertion["commodity"])].append(
+                    (entry_id, number, entry_date, "0", assertion["amount"])
                 )
     return dict(result)
 
@@ -115,12 +222,37 @@ def running(rows, prefix=(), previous=()):
     return totals
 
 
+def _optional_file_sig(paths):
+    out = []
+    for path in paths:
+        try:
+            info = path.stat()
+            out.append(
+                (path, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+            )
+        except OSError:
+            out.append((path, None))
+    return tuple(out)
+
+
 class LedgerIndex:
     def __init__(self, documents, root, *, previous=None, native=None):
         self.native = native
         self.root = root
         self.documents = documents
-        self.start_date = read_manifest(root).get("startDate")
+        self.manifest = read_manifest(root)
+        self.start_date = self.manifest.get("startDate")
+        try:
+            self.store_files_sig = file_signature(store_paths(root))
+        except OSError:
+            self.store_files_sig = None
+        self.extra_files_sig = _optional_file_sig(
+            [
+                root / "data/prices/mutual-funds.prices",
+                root / "data/fuel-log.json",
+                *(p for p in settings_paths(root) if p.name != "ledger.json"),
+            ]
+        )
         self.ids = {
             row["id"]: row
             for values in documents.values()
@@ -132,7 +264,7 @@ class LedgerIndex:
             for member in statement.get("members", []):
                 if member["entry-id"]:
                     self.membership[member["entry-id"]].add(statement["id"])
-        for row in entries(documents):
+        for row in _iter_entries(documents):
             if row["statement"] and row["statement"]["end"]:
                 self.membership[row["id"]].add(row["statement"]["end"])
         self.histories = self.balances = None
@@ -162,12 +294,16 @@ class LedgerIndex:
             != self.documents[root / "data/accounts.json"]
         ):
             return check_card_statements(documents, root)
-        changed = [row for row in entries(documents) if row != self.ids.get(row["id"])]
+        changed = [
+            row for row in _iter_entries(documents) if row != self.ids.get(row["id"])
+        ]
         changed += [
             self.ids[row["id"]] for row in list(changed) if row["id"] in self.ids
         ]
-        present = {row["id"] for row in entries(documents)}
-        changed += [row for row in entries(self.documents) if row["id"] not in present]
+        present = {row["id"] for row in _iter_entries(documents)}
+        changed += [
+            row for row in _iter_entries(self.documents) if row["id"] not in present
+        ]
         metadata = documents[root / "data/accounts.json"]["accounts"]
         accounts = {
             p["account"]
@@ -197,12 +333,14 @@ class LedgerIndex:
         # Serial uniqueness spans accounts; this global index check cannot be
         # narrowed to only the accounts receiving new statement members.
         serials = set()
-        for row in entries(documents):
-            serial = (row["statement"] or {}).get("serial")
-            if serial is not None:
-                if serial in serials:
-                    return check_card_statements(documents, root)
-                serials.add(serial)
+        for row in _iter_entries(documents):
+            row_statement = row["statement"]
+            if row_statement is not None:
+                serial = row_statement.get("serial")
+                if serial is not None:
+                    if serial in serials:
+                        return check_card_statements(documents, root)
+                    serials.add(serial)
         if not accounts:
             return dict(statements=[], unbilled=[])
         subset = {

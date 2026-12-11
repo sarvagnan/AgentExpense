@@ -273,7 +273,7 @@ class LightSaveTests(Fixture):
         builder = self.application / "review-dashboard/scripts/build-dashboard-data.mjs"
         with builder.open("a") as handle:
             handle.write(
-                "\nconst reviewFs = await import('node:fs/promises');\nconst reviewFile = process.env.DASHBOARD_DATA_DIR + '/app/data/dashboard.json';\nconst reviewValue = JSON.parse(await reviewFs.readFile(reviewFile, 'utf8'));\nreviewValue.meta.reviewBuilderFixture = 'updated';\nawait reviewFs.writeFile(reviewFile, JSON.stringify(reviewValue));\n"
+                "\npayload.meta.reviewBuilderFixture = 'updated';\nsetBuildSnapshot(outputPath, payload, { builtBy: 'build-dashboard-data' });\nawait writeSnapshotFile(outputPath, JSON.stringify(payload, null, 2) + '\\n');\n"
             )
         app = create_app(self.settings, start_worker=False)
         job = app.state.data_refresh

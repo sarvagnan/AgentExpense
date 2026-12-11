@@ -46,7 +46,7 @@ class Compatibility:
         from generate_ledger import render
         from store import load_parsed
 
-        return render(load_parsed(projection)[0], projection).encode()
+        return render(load_parsed(projection, readonly=True)[0], projection).encode()
 
 
 @lru_cache(maxsize=1)

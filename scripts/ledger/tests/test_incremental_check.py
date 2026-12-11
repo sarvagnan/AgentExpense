@@ -350,3 +350,78 @@ class IncrementalAgreementTests(Base):
             self.assertEqual(verdict(index.check_membership), full)
         finally:
             fixture.doCleanups()
+
+    def test_fingerprint_detects_bills_subdir_top_file_and_review_changes(self):
+        from incremental_check import fingerprint
+
+        ledger = self.copy("bills-fingerprint")
+        bills = ledger.root / "Bills"
+        if bills.is_symlink():
+            bills.unlink()
+            bills.mkdir()
+        date_dir = bills / "2026-04-01"
+        date_dir.mkdir(parents=True, exist_ok=True)
+        receipt = date_dir / "receipt.pdf"
+        receipt.write_bytes(b"pdf-1")
+        top = bills / "statement.csv"
+        top.write_text("a,b\n", encoding="utf-8")
+        review_dir = bills / "Reviews/issue-1/item-1"
+        review_dir.mkdir(parents=True, exist_ok=True)
+        review_file = review_dir / "note.txt"
+        review_file.write_text("v1", encoding="utf-8")
+
+        cold = fingerprint(ledger.root)
+        warm = fingerprint(ledger.root)
+        self.assertEqual(cold, warm)
+
+        # Adding a file inside a Bills date directory changes its parent dir stat.
+        second = date_dir / "receipt-2.pdf"
+        second.write_bytes(b"pdf-2")
+        after_add = fingerprint(ledger.root)
+        self.assertNotEqual(after_add, warm)
+
+        # Deleting a file inside a Bills date directory is detected.
+        second.unlink()
+        after_del = fingerprint(ledger.root)
+        self.assertNotEqual(after_del, after_add)
+
+        # In-place edit of a top-level Bills file is detected.
+        top.write_text("a,b,c,d\n", encoding="utf-8")
+        after_top = fingerprint(ledger.root)
+        self.assertNotEqual(after_top, after_del)
+
+        # In-place edit of a Bills/Reviews file is detected.
+        review_file.write_text("v2-longer", encoding="utf-8")
+        after_review = fingerprint(ledger.root)
+        self.assertNotEqual(after_review, after_top)
+
+    def test_name_only_verify_fast_path_skips_render_and_checks_canonical_manifest(
+        self,
+    ):
+        import commit
+        import generate_ledger
+        from store import dump, read_json
+
+        ledger = self.copy("name-only-verify")
+        documents = load(ledger.root)
+        journal = ledger.root / "expense_ledger.ledger"
+        journal.write_text(
+            generate_ledger.render(documents, ledger.root), encoding="utf-8"
+        )
+        index = LedgerIndex(documents, ledger.root)
+        manifest_path = ledger.root / "ledger.json"
+        manifest = read_json(manifest_path)
+        dump(manifest_path, {**manifest, "name": "Renamed Fictional Ledger"})
+        with patch.object(
+            generate_ledger,
+            "render",
+            side_effect=AssertionError("render should not run on name-only change"),
+        ):
+            verified = commit.verify(ledger.root, index=index, emit=lambda *args: None)
+        self.assertEqual(verified, documents)
+        # Non-canonical ledger.json is still refused even on the fast path.
+        manifest_path.write_text(
+            json.dumps({**manifest, "name": "Unformatted Name"}), encoding="utf-8"
+        )
+        with self.assertRaisesRegex(ValueError, "ledger.json is not canonical"):
+            commit.verify(ledger.root, index=index, emit=lambda *args: None)

@@ -16,6 +16,7 @@ from collections import Counter, OrderedDict
 from decimal import Decimal
 from functools import lru_cache
 import json
+import json.encoder
 import os
 from pathlib import Path
 import re
@@ -72,13 +73,51 @@ def _invalidate_readonly(resolved_root: Path) -> None:
             del _READONLY_CACHE[key]
 
 
+_CANONICAL_ENCODER = json.JSONEncoder(
+    ensure_ascii=False, separators=(", ", ": "), allow_nan=False
+).encode
+_COMPACT_ENCODER = json.JSONEncoder(
+    ensure_ascii=False, separators=(",", ":"), allow_nan=False
+).encode
+_ENCODE_STR = json.encoder.encode_basestring
+_INDENTS = tuple("  " * i for i in range(16))
+_YEAR_FILE = re.compile(r"\d{4}\.json")
+
+_CORE_CANONICAL_UNSET = object()
+_CORE_CANONICAL = _CORE_CANONICAL_UNSET
+
+
+def _core_canonical_text():
+    global _CORE_CANONICAL
+    if os.environ.get("EXPENSES_CORE") == "0":
+        return None
+    if _CORE_CANONICAL is _CORE_CANONICAL_UNSET:
+        try:
+            import agentexpense_core
+
+            _CORE_CANONICAL = getattr(agentexpense_core, "canonical_text", None)
+        except ImportError:
+            _CORE_CANONICAL = None
+    return _CORE_CANONICAL
+
+
+def _file_stat(path: Path) -> tuple[int, int, int, int]:
+    info = path.stat()
+    return (info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
 class ModelMemo:
     def __init__(self, canonical_cache=None):
         self.lock = threading.RLock()
         self.rows = {}
+        self.row_key_by_id = {}
+        self.row_canonical = {}
         self.documents = {}
         self.loaded = None
+        self.file_cache = {}
+        self.validated_sig = None
         self.canonical_cache = canonical_cache if canonical_cache is not None else {}
+        self.canonical_stats = {}
         self.canonical_values = {}
         self.audit_lines = set()
 
@@ -87,43 +126,57 @@ class ModelMemo:
         if verdict is None or verdict[0] is not canonical_model(path, root):
             return False
         raw = verdict[1]
-        if not path.exists() or path.read_bytes() != raw:
+        try:
+            st = _file_stat(path)
+        except OSError:
             return False
         with self.lock:
+            stat_entry = self.canonical_stats.get(path)
+            if stat_entry is None or stat_entry[0] != st or stat_entry[1] != raw:
+                if path.read_bytes() != raw:
+                    return False
+                self.canonical_stats[path] = (st, raw)
             known = self.canonical_values.get(path)
             if known is None or known[0] != raw:
-                known = (
-                    raw,
-                    json.dumps(
-                        json.loads(raw), ensure_ascii=False, separators=(",", ":")
-                    ),
-                )
+                known = (raw, _COMPACT_ENCODER(json.loads(raw)))
                 self.canonical_values[path] = known
-            return (
-                json.dumps(document, ensure_ascii=False, separators=(",", ":"))
-                == known[1]
-            )
+            return _COMPACT_ENCODER(document) == known[1]
+
+    def _remember_row(self, entries_model, key, value, canonical_entry=None):
+        row_id = getattr(value, "id", None)
+        if row_id is not None:
+            id_key = (entries_model, row_id)
+            old_key = self.row_key_by_id.get(id_key)
+            if old_key is not None and old_key != key:
+                self.rows.pop(old_key, None)
+                self.row_canonical.pop(old_key, None)
+            self.row_key_by_id[id_key] = key
+        self.rows[key] = value
+        if canonical_entry is not None:
+            self.row_canonical[key] = canonical_entry
+
+    def _trim_rows(self):
+        if len(self.rows) > 200000:
+            self.rows.clear()
+            self.row_key_by_id.clear()
+            self.row_canonical.clear()
 
     def validate(self, model, document, *, entries_model=None):
         if entries_model is None or not isinstance(document, list):
             return model.model_validate(document)
         with self.lock:
+            encoded_rows = [_COMPACT_ENCODER(row) for row in document]
             document_key = (
                 model,
-                hashlib.sha256(
-                    json.dumps(
-                        document, ensure_ascii=False, separators=(",", ":")
-                    ).encode()
-                ).digest(),
+                hashlib.sha256("\n".join(encoded_rows).encode()).digest(),
             )
-            if document_key in self.documents:
-                return self.documents[document_key]
-            retained, values = {}, []
-            for row in document:
-                key = (
-                    entries_model,
-                    json.dumps(row, ensure_ascii=False, separators=(",", ":")),
-                )
+            cached_doc = self.documents.get(document_key)
+            if cached_doc is not None:
+                return cached_doc
+            values = []
+            new_rows = []
+            for row, encoded_row in zip(document, encoded_rows, strict=True):
+                key = (entries_model, encoded_row)
                 value = self.rows.get(key)
                 if value is None:
                     try:
@@ -131,23 +184,53 @@ class ModelMemo:
                     except ValidationError:
                         # The full document keeps its normal indexed error paths.
                         return model.model_validate(document)
-                retained[key] = value
+                    new_rows.append((key, value))
                 values.append(value)
             result = model.model_construct(root=values)
-            # Keep only the latest version of each ID, plus other year files.
-            changed_ids = {row.get("id") for row in document if isinstance(row, dict)}
-            self.rows = {
-                key: value
-                for key, value in self.rows.items()
-                if getattr(value, "id", None) not in changed_ids
-            }
-            self.rows.update(retained)
-            if len(self.rows) > 200000:
-                self.rows = retained
+            if len(self.rows) + len(new_rows) > 200000:
+                self._trim_rows()
+            for key, value in new_rows:
+                self._remember_row(entries_model, key, value)
             self.documents[document_key] = result
             if len(self.documents) > 24:
                 self.documents.pop(next(iter(self.documents)))
             return result
+
+    def serialize_expenses(self, model, entries_model, document):
+        """Validate and canonically format an ExpenseYear list reusing per-entry cache."""
+        with self.lock:
+            if not document:
+                return "[]\n", model.model_construct(root=[])
+            values = []
+            parts = []
+            new_entries = []
+            for row in document:
+                key = (entries_model, _COMPACT_ENCODER(row))
+                value = self.rows.get(key)
+                text = self.row_canonical.get(key)
+                if value is None:
+                    try:
+                        value = entries_model.model_validate(row)
+                    except ValidationError:
+                        parsed = model.model_validate(document)
+                        return canonical(parsed), parsed
+                    text = "  " + _render_canonical(
+                        value.model_dump(by_alias=True), 1, True
+                    )
+                    new_entries.append((key, value, text))
+                elif text is None:
+                    text = "  " + _render_canonical(
+                        value.model_dump(by_alias=True), 1, True
+                    )
+                    new_entries.append((key, value, text))
+                values.append(value)
+                parts.append(text)
+            parsed = model.model_construct(root=values)
+            if len(self.rows) + len(new_entries) > 200000:
+                self._trim_rows()
+            for key, value, text in new_entries:
+                self._remember_row(entries_model, key, value, text)
+            return "[\n" + ",\n".join(parts) + "\n]\n", parsed
 
 
 def new_id(used: set[str]) -> str:
@@ -159,11 +242,14 @@ def new_id(used: set[str]) -> str:
 
 
 def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    result = {}
-    for key, value in pairs:
-        if key in result:
+    result = dict(pairs)
+    if len(result) == len(pairs):
+        return result
+    seen: set[str] = set()
+    for key, _ in pairs:
+        if key in seen:
             raise ValueError(f"Duplicate JSON key: {key!r}")
-        result[key] = value
+        seen.add(key)
     return result
 
 
@@ -290,78 +376,126 @@ def check_document(path: Path, value: Any, root=None, *, model=None) -> None:
         ) from None
 
 
+def _render_canonical(item: Any, level: int, flat: bool) -> str:
+    t = type(item)
+    if t is str:
+        return _ENCODE_STR(item)
+    if item is None:
+        return "null"
+    if item is True:
+        return "true"
+    if item is False:
+        return "false"
+    if t is int:
+        return str(item)
+    if t is list or isinstance(item, list):
+        if not item:
+            return "[]"
+        pad = _INDENTS[level] if level < 16 else "  " * level
+        inner = _INDENTS[level + 1] if level + 1 < 16 else "  " * (level + 1)
+        return (
+            "[\n"
+            + ",\n".join(
+                inner
+                + (
+                    _ENCODE_STR(x)
+                    if type(x) is str
+                    else _render_canonical(x, level + 1, flat)
+                )
+                for x in item
+            )
+            + "\n"
+            + pad
+            + "]"
+        )
+    if t is dict or isinstance(item, dict):
+        if not item:
+            return "{}"
+        if flat:
+            for v in item.values():
+                if isinstance(v, (dict, list)) and v:
+                    break
+            else:
+                return _CANONICAL_ENCODER(item)
+        pad = _INDENTS[level] if level < 16 else "  " * level
+        inner = _INDENTS[level + 1] if level + 1 < 16 else "  " * (level + 1)
+        parts = []
+        for key, val in item.items():
+            if key == "postings" and isinstance(val, list) and val:
+                inner2 = _INDENTS[level + 2] if level + 2 < 16 else "  " * (level + 2)
+                text = (
+                    "[\n"
+                    + ",\n".join(inner2 + _CANONICAL_ENCODER(x) for x in val)
+                    + "\n"
+                    + inner
+                    + "]"
+                )
+            else:
+                text = _render_canonical(val, level + 1, flat)
+            key_text = _ENCODE_STR(key) if type(key) is str else _CANONICAL_ENCODER(key)
+            parts.append(f"{inner}{key_text}: {text}")
+        return "{\n" + ",\n".join(parts) + "\n" + pad + "}"
+    return _CANONICAL_ENCODER(item)
+
+
 def canonical_text(value: Any, *, flat: bool = True) -> str:
     """The canonical layout: two-space indentation and a final newline.
 
     Each posting, and (with ``flat``) each object that holds only plain values,
     sits on one line. A list of strings has one item per line.
     """
-
-    def plain(item: Any) -> bool:
-        return not isinstance(item, (dict, list)) or not item
-
-    def render(item: Any, level: int, compact: bool = False) -> str:
-        if (
-            compact
-            or plain(item)
-            or flat
-            and isinstance(item, dict)
-            and all(plain(v) for v in item.values())
-        ):
-            return json.dumps(
-                item, ensure_ascii=False, separators=(", ", ": "), allow_nan=False
-            )
-        pad, inner = "  " * level, "  " * (level + 1)
-        if isinstance(item, list):
-            return (
-                "[\n"
-                + ",\n".join(inner + render(x, level + 1) for x in item)
-                + "\n"
-                + pad
-                + "]"
-            )
-        parts = []
-        for key, val in item.items():
-            if key == "postings" and isinstance(val, list) and val:
-                text = (
-                    "[\n"
-                    + ",\n".join("  " * (level + 2) + render(x, 0, True) for x in val)
-                    + "\n"
-                    + inner
-                    + "]"
-                )
-            else:
-                text = render(val, level + 1)
-            parts.append(inner + json.dumps(key, ensure_ascii=False) + ": " + text)
-        return "{\n" + ",\n".join(parts) + "\n" + pad + "}"
-
-    return render(value, 0) + "\n"
+    native = _core_canonical_text()
+    if native is not None:
+        return native(value, flat=flat)
+    return _render_canonical(value, 0, flat) + "\n"
 
 
-def serialize(path: Path, value: Any, root: Path | None = None) -> str:
-    """The canonical bytes of one document, validated and in the model's key order."""
+def _serialize_with_parsed(
+    path: Path, value: Any, root: Path | None = None, *, memo: ModelMemo | None = None
+) -> tuple[str, Any, Any]:
+    """Return ``(canonical_text, model_cls_or_None, parsed_or_None)``."""
     path = Path(path)
     kind = kind_of(path)
     if kind == "manifest":
-        return canonical_text(ordered_manifest(value), flat=False)
+        return (
+            canonical_text(ordered_manifest(value), flat=False),
+            ordered_manifest,
+            None,
+        )
     if kind is None:
         # Not a store document (a reconciliation record, for example): plain layout, no model.
-        return canonical_text(value, flat=False)
+        return canonical_text(value, flat=False), None, None
     root = ledger_of(path) if root is None else root
-    model = ledger_models(root).document(kind_of(path))
+    models = ledger_models(root)
+    model = models.document(kind)
     try:
+        if memo is not None and kind == "expenses" and isinstance(value, list):
+            text, parsed = memo.serialize_expenses(model, models.entry, value)
+            return text, model, parsed
         parsed = model.model_validate(value)
     except ValidationError as error:
         raise _error(
             str(path.relative_to(root)) if path.is_relative_to(root) else path.name,
             error,
         ) from None
-    return canonical(parsed)
+    return canonical(parsed), model, parsed
+
+
+def serialize(path: Path, value: Any, root: Path | None = None) -> str:
+    """The canonical bytes of one document, validated and in the model's key order."""
+    path = Path(path)
+    kind = kind_of(path)
+    memo = (
+        _model_memos.get((root or ledger_of(path)).resolve())
+        if kind == "expenses"
+        else None
+    )
+    return _serialize_with_parsed(path, value, root, memo=memo)[0]
 
 
 def canonical(parsed: Any) -> str:
     """The canonical bytes of a document the models have already validated."""
-    return canonical_text(parsed.model_dump(mode="json", by_alias=True))
+    return canonical_text(parsed.model_dump(by_alias=True))
 
 
 def write_text(path: Path, text: str) -> None:
@@ -379,19 +513,28 @@ def write_text(path: Path, text: str) -> None:
 def dump(path: Path, value: Any, root: Path | None = None) -> None:
     """Validate a whole document against its model and write it canonically."""
     path = Path(path)
-    memo = (
-        _model_memos.get((root or ledger_of(path)).resolve()) if kind_of(path) else None
-    )
+    kind = kind_of(path)
+    memo = _model_memos.get((root or ledger_of(path)).resolve()) if kind else None
     if memo and memo.unchanged(path, value, root=root):
         return  # already validated, canonical and byte-identical; no write
-    text = serialize(path, value, root)
+    text, model_cls, parsed = _serialize_with_parsed(path, value, root, memo=memo)
     write_text(path, text)
-    if kind_of(path):
+    if kind:
         _invalidate_readonly((root or ledger_of(path)).resolve())
     if memo is not None:
         # serialize validated this whole document and produced its canonical
         # bytes. Reuse that exact verdict; external byte changes still miss it.
-        memo.canonical_cache[path] = (canonical_model(path, root), text.encode("utf-8"))
+        raw = text.encode("utf-8")
+        memo.canonical_cache[path] = (model_cls, raw)
+        try:
+            st = _file_stat(path)
+        except OSError:
+            st = None
+        if st is not None:
+            with memo.lock:
+                memo.canonical_stats[path] = (st, raw)
+                if kind != "manifest" and parsed is not None:
+                    memo.file_cache[path] = (st, model_cls, text, parsed, None)
 
 
 def store_paths(root: Path = ROOT) -> list[Path]:
@@ -495,21 +638,28 @@ def extension_mismatch(
 ) -> None:
     """Entries whose extension groups don't match ledger.json, counted, with what to run."""
     held, differing, names = Counter(), 0, set()
+    listed_tuple = tuple(listed)
+    listed_len = len(listed_tuple)
+    listed_set = set(listed_tuple)
     for path, document in documents.items():
-        items = (
-            document
-            if path.parent.name == "expenses"
-            else [item.get("entry", {}) for item in document]
-            if path.name == "trash.json"
-            else []
-        )
+        if path.parent.name == "expenses":
+            items = document
+        elif path.name == "trash.json":
+            items = [item.get("entry", {}) for item in document]
+        else:
+            continue
         for entry in items:
             groups = entry.get("extensions") if isinstance(entry, dict) else None
-            if not isinstance(groups, dict) or list(groups) == listed:
+            if not isinstance(groups, dict):
+                continue
+            if listed_len == 0:
+                if not groups:
+                    continue
+            elif len(groups) == listed_len and tuple(groups) == listed_tuple:
                 continue
             differing += 1
-            names |= groups.keys() ^ set(listed)
-            for name in groups.keys() - set(listed):
+            names |= groups.keys() ^ listed_set
+            for name in groups.keys() - listed_set:
                 held[name] += groups[name] is not None
     for name in sorted(held):
         if held[name]:
@@ -525,7 +675,12 @@ def extension_mismatch(
 
 
 def validate(
-    documents: dict[Path, Any], root: Path = ROOT, *, manifest=None, models=None
+    documents: dict[Path, Any],
+    root: Path = ROOT,
+    *,
+    manifest=None,
+    models=None,
+    prevalidated: dict[Path, Any] | None = None,
 ) -> dict[Path, Any]:
     """Validate every document against the models, then the checks that span documents.
 
@@ -535,12 +690,15 @@ def validate(
     models = ledger_models(root) if models is None else models
     extension_mismatch(documents, root, list(manifest["extensions"]))
     parsed = {}
+    memo = _model_memos.get(root.resolve())
     for path, document in documents.items():
         if path.name == "ledger.json":
             continue
+        if prevalidated is not None and path in prevalidated:
+            parsed[path] = prevalidated[path]
+            continue
         kind = kind_of(path)
         try:
-            memo = _model_memos.get(root.resolve())
             parsed[path] = (
                 memo.validate(
                     models.document(kind),
@@ -571,11 +729,12 @@ def validate(
         )
     codes = currency_codes()
     ids: dict[str, Path] = {}
+    actual: dict[str, dict[str, Any]] = {}
     for path, document in documents.items():
         kind = kind_of(path)
         if kind in ("manifest", "accounts", "recurring-settings", "trash"):
             continue
-        if kind == "expenses" and not re.fullmatch(r"\d{4}\.json", path.name):
+        if kind == "expenses" and not _YEAR_FILE.fullmatch(path.name):
             raise ValueError(f"Not a calendar-year filename: {path.name}")
         previous = ""
         for entry in document:
@@ -583,6 +742,8 @@ def validate(
             if identity in ids:
                 raise ValueError(f"Duplicate id {identity}: {ids[identity]} and {path}")
             ids[identity] = path
+            if kind == "expenses":
+                actual[identity] = entry
             if kind == "card-statements":
                 if entry["start"] > entry["end"]:
                     raise ValueError(f"{identity}: statement start is after end")
@@ -692,7 +853,6 @@ def validate(
                         f"{identity}: bill must name the current occurrence"
                     )
 
-    actual = {e["id"]: e for e in entries(documents)}
     rules = {r["id"]: r for r in documents.get(root / "data/forecast.json", [])}
     for identity, entry in actual.items():
         if entry["rule"] and entry["rule"]["id"] not in rules:
@@ -746,6 +906,19 @@ def validate(
     return parsed
 
 
+_REAL_VALIDATE = validate
+_REAL_LEDGER_MODELS = ledger_models
+_REAL_READ_JSON = read_json
+
+
+def _store_unpatched() -> bool:
+    return (
+        validate is _REAL_VALIDATE
+        and ledger_models is _REAL_LEDGER_MODELS
+        and read_json is _REAL_READ_JSON
+    )
+
+
 def load(root: Path = ROOT) -> dict[Path, Any]:
     return load_parsed(root)[0]
 
@@ -775,9 +948,10 @@ def load_readonly(root: Path = ROOT) -> dict[Path, Any]:
     """
     root = Path(root)
     require_live(root / "data/accounts.json")
+    cacheable = _store_unpatched()
     try:
         paths = store_paths(root)
-        sig = _readonly_signature(root, paths)
+        sig = _readonly_signature(root, paths) if cacheable else None
     except OSError:
         sig = None
     key = (root, root.resolve())
@@ -787,7 +961,7 @@ def load_readonly(root: Path = ROOT) -> dict[Path, Any]:
             if hit is not None and hit[0] == sig:
                 _READONLY_CACHE.move_to_end(key)
                 return hit[1]
-    documents, _ = load_parsed(root)
+    documents, _ = load_parsed(root, readonly=True)
     if sig is not None:
         try:
             after_sig = _readonly_signature(root, store_paths(root))
@@ -817,31 +991,78 @@ def store_signature(root: Path, paths=None):
     return ledger_models(root), file_signature([*paths, root / "ledger.json"])
 
 
-def load_parsed(root: Path = ROOT) -> tuple[dict[Path, Any], dict[Path, Any]]:
-    """The validated documents and their models (``validate``'s result)."""
-    read_manifest(root)
+def load_parsed(
+    root: Path = ROOT, *, readonly: bool = False
+) -> tuple[dict[Path, Any], dict[Path, Any]]:
+    """The validated documents and their models (``validate``'s result).
+
+    When ``readonly=True``, callers must not mutate the returned documents; this
+    allows ``ModelMemo`` to share already-parsed dicts for unchanged files.
+    """
+    manifest = read_manifest(root)
     paths = store_paths(root)
-    memo = _model_memos.get(root.resolve())
-    stamp = store_signature(root, paths) if memo else None
-    if memo:
+    memo = _model_memos.get(root.resolve()) if _store_unpatched() else None
+    if not memo:
+        documents = {path: read_json(path) for path in paths}
+        parsed = validate(documents, root, manifest=manifest)
+        return documents, parsed
+    models = ledger_models(root)
+    sig_entries = file_signature([*paths, root / "ledger.json"])
+    stamp = (models, sig_entries)
+    stat_by_path = {entry[0]: entry[1:] for entry in sig_entries[:-1]}
+    documents: dict[Path, Any] = {}
+    prevalidated: dict[Path, Any] = {}
+    missed: list[tuple[Path, tuple[int, int, int, int], Any, str]] = []
+    with memo.lock:
+        validated_sig = memo.validated_sig
+        file_cache = memo.file_cache
+        for path in paths:
+            model_cls = models.document(kind_of(path) or "")
+            path_stat = stat_by_path[path]
+            cached = file_cache.get(path)
+            if cached is not None and cached[0] == path_stat and cached[1] is model_cls:
+                # Duplicate JSON keys and model validation already passed for this exact file stat.
+                if readonly:
+                    doc_value = cached[4]
+                    if doc_value is None:
+                        doc_value = json.loads(cached[2])
+                        file_cache[path] = (
+                            cached[0],
+                            cached[1],
+                            cached[2],
+                            cached[3],
+                            doc_value,
+                        )
+                    documents[path] = doc_value
+                else:
+                    documents[path] = json.loads(cached[2])
+                prevalidated[path] = cached[3]
+            else:
+                missed.append((path, path_stat, model_cls, ""))
+    if not missed and validated_sig == stamp:
+        return documents, prevalidated
+    filled_missed: list[tuple[Path, tuple[int, int, int, int], Any, str]] = []
+    for path, path_stat, model_cls, _ in missed:
+        raw_bytes = read_bytes(path)
+        documents[path] = read_json(path, raw=raw_bytes)
+        filled_missed.append((path, path_stat, model_cls, raw_bytes.decode("utf-8")))
+    parsed = validate(
+        documents, root, manifest=manifest, models=models, prevalidated=prevalidated
+    )
+    if store_signature(root, paths) == stamp:
         with memo.lock:
-            if memo.loaded and memo.loaded[0] == stamp:
-                _, encoded, parsed = memo.loaded
-                # Isolated mutable values for each caller, from already validated
-                # exact JSON; duplicate keys were checked on the original read.
-                return {
-                    Path(path): value for path, value in json.loads(encoded).items()
-                }, parsed
-    documents = {path: read_json(path) for path in paths}
-    parsed = validate(documents, root)
-    if memo and store_signature(root, paths) == stamp:
-        encoded = json.dumps(
-            {str(path): value for path, value in documents.items()},
-            ensure_ascii=False,
-            separators=(",", ":"),
-        )
-        with memo.lock:
-            memo.loaded = stamp, encoded, parsed
+            for path, path_stat, model_cls, raw_text in filled_missed:
+                # Keep an isolated parsed copy for readonly hits when this call
+                # returned a mutable document to its caller.
+                cached_doc = documents[path] if readonly else None
+                memo.file_cache[path] = (
+                    path_stat,
+                    model_cls,
+                    raw_text,
+                    parsed[path],
+                    cached_doc,
+                )
+            memo.validated_sig = stamp
     return documents, parsed
 
 
@@ -850,9 +1071,8 @@ def entries(documents: dict[Path, Any]) -> list[dict[str, Any]]:
     return sorted(
         (
             entry
-            for path, items in documents.items()
-            if path.parent.name == "expenses"
-            for entry in items
+            for path in sorted(p for p in documents if p.parent.name == "expenses")
+            for entry in documents[path]
         ),
         key=lambda e: e["date"],
     )

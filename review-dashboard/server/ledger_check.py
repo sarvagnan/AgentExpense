@@ -155,8 +155,9 @@ class LedgerCheck:
             try:
                 self.check_once()
             except Exception as exc:
-                LOG.exception("The ledger check could not run")
-                self.record_error(exc)
+                if not self.closed:
+                    LOG.exception("The ledger check could not run")
+                    self.record_error(exc)
             with self.condition:
                 if self.queued and not self.closed:
                     self.queued = False

@@ -763,7 +763,6 @@ def create_app(
         file_signature,
         load_readonly,
         read_json,
-        store_signature,
     )
 
     def trash_signature(root):
@@ -899,6 +898,9 @@ def create_app(
         return agent_clock() if agent_clock else datetime.now().astimezone()
 
     def rebuild_rules():
+        data_refresh.wait_before_warm()
+        if closing:
+            return
         at = rules_clock()
         with request_deadline.set(time.monotonic() + REQUEST_LOCK_WAIT):
             for cache, day, build in (
@@ -1484,6 +1486,7 @@ def create_app(
 
     def build_rules(at):
         from rules_service import compact_snapshot, snapshot
+        import store as store_module
 
         root = settings.ledger
 
@@ -1491,21 +1494,67 @@ def create_app(
             if active_sqlite:
                 revision, documents, audit, *_ = committed_inputs(root, audit=True)
                 return revision, (revision, documents, audit)
+            cached_docs = None
             with ledger_read(root):
-                store_stamp = store_signature(root)
+                paths = store_module.store_paths(root)
+                files = file_signature(paths + [root / "ledger.json"])
+                metadata = file_signature(store_module.settings_paths(root))
                 audit = audit_signature(root)
-                documents = load_readonly(root)
                 manifest = read_manifest(root)
                 lines = records(root)
                 stamp = typing_stamp(root, typing_signature(root))
-            return (store_stamp, audit), (stamp, documents, manifest, lines)
+                if getattr(store_module, "_store_unpatched", lambda: False)():
+                    key = (root, root.resolve())
+                    try:
+                        sig = store_module._readonly_signature(root, paths)
+                    except OSError:
+                        sig = None
+                    if sig is not None:
+                        with store_module._READONLY_LOCK:
+                            hit = store_module._READONLY_CACHE.get(key)
+                            if hit is not None and hit[0] == sig:
+                                cached_docs = hit[1]
+                raw = (
+                    {path: path.read_bytes() for path, *_ in files}
+                    if cached_docs is None
+                    else None
+                )
+            models = store_module.ledger_models(root)
+            if metadata != file_signature(store_module.settings_paths(root)):
+                raise BlockingIOError("Rules settings changed during capture")
+            store_stamp = (models, files)
+            if cached_docs is None:
+                return (store_stamp, audit), (
+                    stamp,
+                    None,
+                    manifest,
+                    lines,
+                    raw,
+                    models,
+                )
+            return (store_stamp, audit), (
+                stamp,
+                cached_docs,
+                manifest,
+                lines,
+                None,
+                None,
+            )
 
         def project(pinned):
             if active_sqlite:
                 stamp, documents, lines = pinned
                 manifest = documents[root / "ledger.json"]
             else:
-                stamp, documents, manifest, lines = pinned
+                stamp, documents, manifest, lines, raw, models = pinned
+                if documents is None:
+                    manifest = read_manifest(root, raw=raw.pop(root / "ledger.json"))
+                    documents = {
+                        path: read_json(path, raw=body) for path, body in raw.items()
+                    }
+                    store_module.validate(
+                        documents, root, manifest=manifest, models=models
+                    )
             payload = dict(
                 snapshot(settings, clock=lambda: at, inputs=(documents, lines)),
                 stamp=stamp,
