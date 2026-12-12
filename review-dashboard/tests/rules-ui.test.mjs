@@ -327,12 +327,12 @@ test("guess card renders payment choices, duplicate entry link, missing payer an
     (await server.ssrLoadModule("/app/data.ts")).setData(data);
     const { RuleGuessChoice } = await server.ssrLoadModule("/app/live/rule-guess.tsx");
     const match = matchRules([rule()], "Willow 21 EUR", accounts, "2026-11-02", "EUR").matches[0];
-    const render = (r) =>
+    const render = (r, text = "Willow 21 EUR") =>
       renderToStaticMarkup(
         createElement(RuleGuessChoice, {
           rule: r,
           match,
-          text: "Willow 21 EUR",
+          text,
           initialDate: "2026-11-02",
           disabled: false,
           onAdd: () => {},
@@ -343,6 +343,9 @@ test("guess card renders payment choices, duplicate entry link, missing payer an
     assert.match(html, /Matched ‘willow’ and €21.00/);
     assert.match(html, /This payment only/);
     assert.match(html, /Update the rule too/);
+    assert.match(html, /Date from .* to /);
+    const unchanged = render(rule(), "Willow 20 EUR");
+    assert.doesNotMatch(unchanged, /Date from |Update the rule too/);
     assert.match(html, /Not this/);
     const paid = render(rule({ payments: [{ id: "0000000000000001", date: "2026-11-01" }] }));
     assert.match(paid, /Already added for November 2026/);
@@ -495,6 +498,33 @@ test("an early usual payment preview uses the nearby due date, even across month
     "2",
   );
   assert.equal(nextDueForPayment(r, "2026-10-05"), due);
+});
+
+test("an early fixed amount change offers a new day and previews it from the payment", () => {
+  for (const [due, day, interval, next, reanchored] of [
+    ["2026-12-20", "2026-12-10", 1, "2027-01-20", "2027-01-10"],
+    ["2027-01-05", "2026-12-27", 1, "2027-02-05", "2027-01-27"],
+    ["2026-02-05", "2026-01-31", 1, "2026-03-05", "2026-02-28"],
+    ["2026-10-05", "2026-09-30", 3, "2027-01-05", "2026-12-30"],
+  ]) {
+    const r = rule({ date: due, schedule: { every: "month", interval, from: due } });
+    assert.equal(changedPaymentDay(r, day), "");
+    assert.equal(changedPaymentDay(r, day, true), due);
+    assert.equal(nextDueForPayment(r, day), next);
+    assert.equal(nextDueForPayment(r, day, true), reanchored);
+  }
+});
+
+test("the early date offer respects the due occurrence, grace period and rule type", () => {
+  const r = rule();
+  assert.equal(changedPaymentDay(r, "2026-10-10", true), "");
+  assert.equal(changedPaymentDay(r, "2026-11-12", true), "");
+  assert.equal(changedPaymentDay({ ...r, amount: "varies" }, "2026-11-05", true), "");
+  assert.equal(changedPaymentDay({ ...r, bill: { occurrence: r.date } }, "2026-11-05", true), "");
+  const weekly = { ...r, schedule: { ...r.schedule, every: "week" } };
+  assert.equal(changedPaymentDay(weekly, "2026-11-05", true), "");
+  const quarterly = { ...r, schedule: { ...r.schedule, interval: 3 } };
+  assert.equal(changedPaymentDay(quarterly, "2026-10-15", true), "");
 });
 
 test("compact rule with 3 latest payments still matches older periods via paid_periods", () => {

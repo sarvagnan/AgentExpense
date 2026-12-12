@@ -271,7 +271,7 @@ function useTypedAmount(text: string, code: string, currency: string) {
 }
 
 function useRuleChoice(rule: Rule, date: string, amountChange = "") {
-  const period = changedPaymentDay(rule, date);
+  const period = changedPaymentDay(rule, date, !!amountChange);
   const difference = [amountChange, period && `Date from ${dayLabel(period)} to ${dayLabel(date)}`]
     .filter(Boolean)
     .join(" · ");

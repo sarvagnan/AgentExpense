@@ -342,6 +342,30 @@ class RuleTests(Fixture):
                     expected_amount,
                 )
 
+    def test_usual_early_amount_change_can_update_the_future_day(self):
+        for due, day, interval, update, expected_due in (
+            ("2027-01-05", "2026-12-27", 1, True, "2027-01-27"),
+            ("2027-01-05", "2026-12-27", 1, False, "2027-02-05"),
+            ("2026-02-05", "2026-01-31", 1, True, "2026-02-28"),
+            ("2026-10-05", "2026-09-30", 3, True, "2026-12-30"),
+        ):
+            with self.subTest(day=day, interval=interval, update=update):
+                rule = payment_rule(day=due)
+                rule["schedule"]["interval"] = interval
+                self.seed(rule, [])
+                _, _, result = self.add_direct(
+                    date=day, amount="125", update_rule=update
+                )
+                self.assertEqual(result["rule"]["occurrence"], due)
+                self.assertEqual(result["next_due"], expected_due)
+                after = read_json(self.ledger / "data/forecast.json")[0]
+                self.assertEqual(
+                    after["schedule"]["anchor-day"], int((day if update else due)[-2:])
+                )
+                self.assertEqual(
+                    after["postings"][0]["amount"], "125.00" if update else "100.00"
+                )
+
     def test_reanchored_payment_can_be_deleted_and_restored(self):
         from retention_service import Retention
         from replacements import entry_hash
@@ -412,19 +436,21 @@ class RuleTests(Fixture):
 
     @format2_only("format2-reseed")
     def test_agent_link_waits_for_the_rule_choice(self):
-        for choice, expected_amount, expected_due in (
-            ("This payment only", "100.00", "2026-12-15"),
-            ("Update the rule too", "125.00", "2026-12-25"),
+        for day, choice, expected_amount, expected_due in (
+            ("2026-11-25", "This payment only", "100.00", "2026-12-15"),
+            ("2026-11-25", "Update the rule too", "125.00", "2026-12-25"),
+            ("2026-11-05", "This payment only", "100.00", "2026-12-15"),
+            ("2026-11-05", "Update the rule too", "125.00", "2026-12-05"),
         ):
-            with self.subTest(choice=choice):
+            with self.subTest(day=day, choice=choice):
                 self.seed(payment_rule(day="2026-11-15"), [])
                 with self.client() as client:
-                    identity, draft = self.agent_payment(client, "2026-11-25", "125.00")
+                    identity, draft = self.agent_payment(client, day, "125.00")
                     self.assertEqual(draft["state"], "question")
                     self.assertIsNotNone(draft["proposal"])
                     self.assertEqual(list(entries(load(self.ledger))), [])
                     question = draft["questions"][-1]["question"]
-                    for value in ("100.00", "125.00", "2026-11-15", "2026-11-25"):
+                    for value in ("100.00", "125.00", f"Date from 2026-11-15 to {day}"):
                         self.assertIn(value, question)
                     path = f"/api/drafts/{identity}/answer"
                     body = dict(answer=choice, rule_choice=draft["rule_question"]["id"])
@@ -468,8 +494,10 @@ class RuleTests(Fixture):
 
     def test_agent_rule_question_excludes_grace_dates_and_varying_amounts(self):
         for varies, date, amount in (
+            (False, "2026-11-05", "100.00"),
             (False, "2026-11-10", "100.00"),
             (False, "2026-11-18", "100.00"),
+            (True, "2026-11-05", "125.00"),
             (True, "2026-11-15", "125.00"),
             (True, "2026-11-25", "125.00"),
         ):

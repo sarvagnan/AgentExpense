@@ -768,6 +768,13 @@ pub fn addition(
                 || totals
                     .iter()
                     .any(|(k, amount)| !paid.get(k).is_some_and(|new| new.equals(amount))));
+        let early_move = price
+            && !input.statement
+            && day.ordinal() + 3 < occurrence.ordinal()
+            && day.2 != occurrence.2
+            && occurrence.value() == rule["date"]
+            && rule["bill"].is_null()
+            && matches!(string(&rule["schedule"]["every"]), "month" | "year");
         let moved = update
             && day.2 != occurrence.2
             && day.ordinal() > occurrence.ordinal() + 3
@@ -828,7 +835,11 @@ pub fn addition(
             .map(|e| string(&e["date"]))
             .max()
             .unwrap_or("");
-        if !paid_bill.is_null() {
+        if early_move && !another {
+            set_date(&mut rule, day.value());
+            rule["schedule"]["anchor-day"] = json!(day.2);
+            Schedule::from_rule(&rule)?.advance(&mut rule, day)?;
+        } else if !paid_bill.is_null() {
             schedule.advance(&mut rule, occurrence)?;
         } else if !another
             && string(&entry["date"]) >= latest
@@ -1047,5 +1058,116 @@ mod tests {
         assert_eq!(early.value(), "2026-02-28");
         schedule.advance(&mut rule, early).unwrap();
         assert_eq!(rule["date"], "2026-03-31");
+    }
+
+    #[test]
+    fn early_fixed_amount_change_reanchors_from_the_payment_when_accepted() {
+        let postings = |amount: &str| {
+            json!([
+                {"account": "Expenses:Club", "amount": amount, "commodity": "EUR"},
+                {"account": "Assets:Cash", "amount": format!("-{amount}"), "commodity": "EUR"},
+            ])
+        };
+        for (due, day, interval, amount, update, expected, anchor) in [
+            (
+                "2026-12-20",
+                "2026-12-10",
+                1,
+                "125.00",
+                true,
+                "2027-01-10",
+                10,
+            ),
+            (
+                "2027-01-05",
+                "2026-12-27",
+                1,
+                "125.00",
+                true,
+                "2027-01-27",
+                27,
+            ),
+            (
+                "2027-01-05",
+                "2026-12-27",
+                1,
+                "125.00",
+                false,
+                "2027-02-05",
+                5,
+            ),
+            (
+                "2027-01-05",
+                "2026-12-27",
+                1,
+                "100.00",
+                true,
+                "2027-02-05",
+                5,
+            ),
+            (
+                "2026-02-05",
+                "2026-01-31",
+                1,
+                "125.00",
+                true,
+                "2026-02-28",
+                31,
+            ),
+            (
+                "2026-10-05",
+                "2026-09-30",
+                3,
+                "125.00",
+                true,
+                "2026-12-30",
+                30,
+            ),
+        ] {
+            let rule = json!({
+                "id": "rule", "date": due, "description": "Willow club",
+                "lifecycle": "active", "postings": postings("100.00"),
+                "schedule": {"every": "month", "interval": interval, "from": due},
+            });
+            let mut ledger = Ledger {
+                rules: vec![rule],
+                accounts: serde_json::from_value(json!({
+                    "Assets:Cash": {"kind": "cash"},
+                    "Expenses:Club": {},
+                }))
+                .unwrap(),
+                ..Ledger::default()
+            };
+            let input = Addition {
+                entry: json!({
+                    "id": "payment", "date": day, "description": "Willow club",
+                    "postings": postings(amount),
+                }),
+                today: day.into(),
+                text: "Willow club".into(),
+                cadence: ("month".into(), 1),
+                typed_words: vec![],
+                billed_cadence: false,
+                declined: vec![],
+                usual: None,
+                rule_hash_matches: false,
+                update_rule: update,
+                statement: false,
+                pending: BTreeSet::new(),
+            };
+            let result = addition(&mut ledger, input, &mut || {
+                panic!("Expected an existing rule")
+            })
+            .unwrap();
+            assert_eq!(result["entry"]["rule"]["occurrence"], due);
+            assert_eq!(result["result"]["next_due"], expected);
+            let rule = &ledger.rules[0];
+            assert_eq!(rule["schedule"]["from"], expected);
+            assert_eq!(rule["schedule"]["anchor-day"], anchor);
+            assert_eq!(
+                rule["postings"][0]["amount"],
+                if update { amount } else { "100.00" }
+            );
+        }
     }
 }

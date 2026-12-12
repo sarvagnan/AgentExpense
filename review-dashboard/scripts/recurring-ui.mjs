@@ -529,6 +529,7 @@ export function nextDueForPayment(rule, day, reanchor = false) {
   if (!reanchor && latest && day < latest) return rule.next_due || rule.date;
   const bucket = periodFor(rule, day),
     through = day > bucket ? day : bucket;
+  if (reanchor && day < bucket) return occurrenceDate(day, scheduleStep(rule.schedule));
   if (!reanchor && through < rule.date) return rule.date;
   const { from, "anchor-day": anchor } = rule.schedule;
   const step = scheduleStep(rule.schedule),
@@ -540,10 +541,16 @@ export function nextDueForPayment(rule, day, reanchor = false) {
   return reanchor && next <= day ? occurrenceDate(next, step, selected) : next;
 }
 
-export function changedPaymentDay(rule, day) {
+export function changedPaymentDay(rule, day, amountChanged = false) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !Number.isFinite(Date.parse(day))) return "";
   const period = rule.bill?.occurrence || periodFor(rule, day);
-  return day.slice(8) !== period.slice(8) && Date.parse(day) - Date.parse(period) > 3 * 86400000
-    ? period
-    : "";
+  const offset = (Date.parse(day) - Date.parse(period)) / 86400000;
+  const early =
+    offset < -3 &&
+    amountChanged &&
+    rule.amount !== "varies" &&
+    period === rule.date &&
+    !rule.bill &&
+    ["month", "year"].includes(rule.schedule.every);
+  return day.slice(8) !== period.slice(8) && (offset > 3 || early) ? period : "";
 }

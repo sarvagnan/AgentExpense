@@ -80,8 +80,11 @@ for the occurrence is refused unless `another_anyway` is true, which leaves the 
 scales the balanced posting set; rounding must pass the ordinary strict checks.
 `update_rule: false` keeps the rule's planned amount and day. `true` uses the
 payment's changed fixed amount or day for future occurrences, keeping the cadence.
-The card requires a choice for those changes. The existing early-payment window
-and three days after the assigned occurrence are within the date grace period.
+The card requires a choice for those changes. Payments within three days of
+the assigned occurrence keep the existing day. For a fixed rule on a month or
+year schedule without a saved bill, a changed amount paid more than three days
+before its next due occurrence also offers a different day of the month.
+Accepting that day sets the next due date one interval after the payment date.
 When an agent proposal matches one rule, Queue asks the same question before
 saving. The server rechecks the answer against the proposal, rule and occurrence
 under the ledger lock. A missing payer asks for `account`. `remember_account: true` changes

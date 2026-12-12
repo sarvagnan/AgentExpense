@@ -1,7 +1,7 @@
 """Recurring-rule services and checked saves under the ledger lock."""
 
 from copy import deepcopy
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from hashlib import sha256
 import json
@@ -247,16 +247,21 @@ def linked_rule(entry, rules, accounts, declined, *, indexed=False):
     return matches[0] if len(matches) == 1 else None
 
 
-def payment_changes(rule, entry, accounts, period):
+def payment_changes(rule, entry, accounts, period, *, statement=False):
     old, paid = amounts(rule, accounts), amounts(entry, accounts)
     price = (old, paid) if rule["amount"] != "varies" and old != paid else None
     day = entry["date"]
-    moved = (
-        day[-2:] != period[-2:]
-        and day > (date.fromisoformat(period) + timedelta(days=3)).isoformat()
-        and (not rule["bill"] or rule["bill"]["occurrence"] == period)
+    offset = (date.fromisoformat(day) - date.fromisoformat(period)).days
+    late = offset > 3 and (not rule["bill"] or rule["bill"]["occurrence"] == period)
+    early = (
+        offset < -3
+        and price is not None
+        and period == rule["date"]
+        and not rule["bill"]
+        and not statement
+        and rule["schedule"]["every"] in ("month", "year")
     )
-    return price, moved
+    return price, day[-2:] != period[-2:] and (late or early)
 
 
 def payment_choice(root, draft, prepared):
@@ -426,7 +431,7 @@ def addition_effects(
         entry["rule"] = dict(id=link["id"], occurrence=occurrence)
         another = usual and usual["another_anyway"]
         price, moved = (
-            payment_changes(link, entry, accounts, occurrence)
+            payment_changes(link, entry, accounts, occurrence, statement=statement)
             if update_rule
             else (None, False)
         )
@@ -475,7 +480,13 @@ def addition_effects(
             ),
             default="",
         )
-        if paid_bill:
+        early_move = moved and entry["date"] < occurrence
+        if early_move and not another:
+            index = rules.index(link)
+            link["date"] = link["schedule"]["from"] = entry["date"]
+            link["schedule"]["anchor-day"] = int(entry["date"][-2:])
+            rules[index] = link = advance(link, entry["date"])
+        elif paid_bill:
             # A saved bill identifies exactly one occurrence, even if its
             # payment is backdated or arrives after the following due date.
             index = (
@@ -491,7 +502,7 @@ def addition_effects(
                 batch.positions[link["id"]] if batch is not None else rules.index(link)
             )
             rules[index] = link = advance(link, max(entry["date"], occurrence))
-        if moved and not another:
+        if moved and not early_move and not another:
             link["schedule"]["anchor-day"] = int(entry["date"][-2:])
             link["date"] = link["schedule"]["from"] = calendar_occurrence(link)
             if not paid_bill and link["date"] <= entry["date"]:
