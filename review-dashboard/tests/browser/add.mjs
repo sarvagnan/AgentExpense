@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { runAddTiming, holdAddResponse } from "./add-timing.mjs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { networkIdle } from "./idle.mjs";
 export async function runAdd({
   page,
   base,
@@ -161,7 +162,7 @@ export async function runAdd({
     many.slice(0, 3).map((x) => x.id),
   );
   await shots("three-rows");
-  await page.waitForLoadState("networkidle");
+  await networkIdle(page);
   await page.reload();
   await expect(page.locator(".just-added-row")).toHaveCount(3);
   record(

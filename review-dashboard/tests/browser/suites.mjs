@@ -28,6 +28,7 @@ import { runReview } from "./review.mjs";
 import { runQueueProgress, runWorkflows } from "./workflows.mjs";
 import { execFileSync } from "node:child_process";
 import { gzipSync } from "node:zlib";
+import { networkIdle, trackRequests } from "./idle.mjs";
 
 const routes = [
   "add",
@@ -117,6 +118,7 @@ export async function runSuite({
       stage.activeCase = `${engine}-${theme}-${width}`;
       const page = await context.newPage(),
         errors = [];
+      trackRequests(page);
       // ae-3zy: WebKit logs a harmless save-progress request cancelled by page departure.
       const cancelledSaveProgress = (text) =>
         engine === "webkit" &&
@@ -222,11 +224,11 @@ export async function runSuite({
       const snap = (state, { target = page, ...options } = {}) =>
         capture(target, { state, theme, width, height, ...options });
       const go = async (route) => {
-        await page.waitForLoadState("networkidle");
+        await networkIdle(page);
         await page.goto(base + route);
         await page.locator(".content h1").first().waitFor();
         await expect(page.locator(".loading-state")).toHaveCount(0);
-        await page.waitForLoadState("networkidle");
+        await networkIdle(page);
       };
       const overflow = async (label) => {
         // On overflow, name the outermost elements reaching past the viewport, so a failure says where.
@@ -289,7 +291,7 @@ export async function runSuite({
               '[data-action-path][data-action-state="queued"],[data-action-path][data-action-state="saving"],[data-action-path][data-action-state="waiting"]',
             ),
           ).toHaveCount(0);
-          if (!writesSettled) await page.waitForLoadState("networkidle");
+          if (!writesSettled) await networkIdle(page);
           await beforeDeparture?.();
           // Unload first so a late Add autosave cannot repopulate recovery after clearing it.
           await page.goto(idleUrl);

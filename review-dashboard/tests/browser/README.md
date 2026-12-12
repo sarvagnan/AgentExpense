@@ -732,22 +732,6 @@ About/opening writes. It captures pending and failed states and checks input,
 focus and ≤2 px geometry across each refusal. It also checks zero/negative costs
 through the actual Edit form. These cases run in the full suite.
 
-`BROWSER_LARGE=1 BROWSER_FOCUS=latency CAPTURE=0 THEMES=light PERSONA=asha make browser-tests`
-
-The Add typing check holds a Queue response while typing 41 characters and
-checks focus, Upload geometry, local recovery and reload before the recovery
-timer fires. It allows up to 50 ms of input dispatch delay and no overlapping
-long task. Chromium uses Long Tasks and WebKit measures main-thread heartbeat
-delay. Run the same case as CI at both widths with:
-
-```sh
-ENGINES=chromium,webkit PERSONA=asha THEMES=light CAPTURE=0 BROWSER_LARGE=1 BROWSER_LARGE_ENTRIES=1600 BROWSER_FOCUS=add-typing make browser-tests
-```
-generates the large fictional ledger inside the browser test root. Five held
-Settings saves per engine and size measure pointer-down to a computed pressed-state frame checkpoint and
-click to a pending-DOM frame checkpoint (not physical display/GPU paint). `IMMEDIATE_LATENCY` output retains every sample; no CPU
-or network throttling is applied.
-
 Action timing captures use the exact viewport only: a full-page resize can
 trigger the application’s mobile viewport observer. Other capture helpers
 restore document scroll after their full-page companion. The forced stale-publication Settings regression also saves back to

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { networkIdle } from "./idle.mjs";
 
 export async function runCorrections({
   page,
@@ -59,7 +60,7 @@ export async function runCorrections({
         (await get("drafts")).find((d) => d.text === "Birch rent yesterday please")?.declined_rules,
     )
     .toEqual([seed.rules[0].id]);
-  await page.waitForLoadState("networkidle");
+  await networkIdle(page);
   await page.reload();
   await expect(words).toHaveValue("Birch rent yesterday please");
   await expect(guess).toHaveCount(0);
@@ -204,7 +205,7 @@ export async function runCorrections({
       timeout: 180000,
     });
     await refresh();
-    await page.waitForLoadState("networkidle");
+    await networkIdle(page);
     await expect(page.getByText("Correction saved", { exact: true })).toBeVisible();
     await overflow("correction " + view);
     await snap("correction-" + view + "-saved");
@@ -268,7 +269,7 @@ export async function runCorrections({
       timeout: 180000,
     });
     await refresh();
-    await page.waitForLoadState("networkidle");
+    await networkIdle(page);
     await go("explorer/?month=2026-09&entry=0000000000000104");
     details = page.getByRole("dialog");
     learning = details.getByRole("region", { name: "Learning", exact: true });

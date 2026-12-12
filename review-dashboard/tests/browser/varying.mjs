@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { networkIdle } from "./idle.mjs";
 
 export async function runVarying({
   page,
@@ -50,7 +51,7 @@ export async function runVarying({
       .poll(async () => (await get("drafts/" + draft.id)).state, { timeout: 180000 })
       .toBe("added");
     await refresh();
-    await page.waitForLoadState("networkidle");
+    await networkIdle(page);
     return get("drafts/" + draft.id);
   };
   const clickOp = async (button) => {
@@ -62,7 +63,7 @@ export async function runVarying({
       button.click(),
     ]);
     assert.ok(r.ok(), await r.text());
-    await page.waitForLoadState("networkidle");
+    await networkIdle(page);
   };
   const openRules = async () => {
     await go("forecast/?section=rules");

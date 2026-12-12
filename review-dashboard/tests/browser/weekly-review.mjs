@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { forward, fullBodyRequestHeaders, hold, replacementHeaders, settleTasks } from "./held.mjs";
 import { expectInjectedHttp } from "./expected-errors.mjs";
 import { fixtureContext } from "./suites.mjs";
+import { networkIdle } from "./idle.mjs";
 
 const runId = "a".repeat(32);
 const profile = {
@@ -37,7 +38,7 @@ export async function runWeeklyReview({
   const go = async (path) => {
     await page.goto(base + path);
     await expect(page.locator(".content h1").first()).toBeVisible();
-    await page.waitForLoadState("networkidle");
+    await networkIdle(page);
   };
   const status = {
     enabled: false,
@@ -154,7 +155,7 @@ export async function runWeeklyReview({
     await settleTasks(page);
     await page.clock.runFor(2000);
     await page.getByRole("button", { name: "Retry summary" }).click();
-    assert.equal(actions.at(-1).action, "retry-summary");
+    await expect.poll(() => actions.at(-1).action).toBe("retry-summary");
     assert.equal(actions.at(-1).run_id, runId);
     record("weekly-review-settings-and-wait-states");
     status.active = null;
@@ -494,7 +495,7 @@ export async function runWeeklyReviewIssue({
   await finding.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(heldAnswer).toHaveCount(0);
   await refresh();
-  await page.waitForLoadState("networkidle");
+  await networkIdle(page);
   const afterKeep = await hold(page, queue, {
     limit: 10000,
     transform: (body) => body,

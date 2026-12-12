@@ -2,6 +2,7 @@
 // held open while saves go on, failing (banner, Queue item, Apply waiting), passing on Check
 // again, and the fake agent's fix approved in Edit entry.
 import assert from "node:assert/strict";
+import { networkIdle } from "./idle.mjs";
 
 const KINDS = [
   ["unbalanced", "An entry doesn’t balance"],
@@ -109,7 +110,7 @@ export async function runLedgerCheck({
       "The save committed while the check was still held",
     );
     await words.fill("Paper Kite notebook");
-    await page.waitForLoadState("networkidle");
+    await networkIdle(page);
     await refresh();
     await expect(banner).toHaveCount(0);
     record("ledger check held open: no banner, and a save commits meanwhile");

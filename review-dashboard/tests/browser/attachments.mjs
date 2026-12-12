@@ -146,8 +146,10 @@ export async function runAttachments({
       const d = await (await fetch(base + `api/drafts/${failed.id}`)).json();
       assert.equal(d.state, "queued");
       assert.equal(d.consecutive_timeouts, 1);
-      assert.equal(d.runs.length, 4);
-      assert.ok(d.runs.every((r) => r.duration >= 1));
+      // On a slow computer the agent check can also reach the 1 s limit; that attempt is not a timeout.
+      const timeouts = d.runs.filter((r) => r.failure_kind === "timeout");
+      assert.equal(timeouts.length, 4);
+      assert.ok(timeouts.every((r) => r.duration >= 1));
     } finally {
       await control("attachment-timeouts", { action: "release" });
     }

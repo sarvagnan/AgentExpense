@@ -4,6 +4,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { networkIdle } from "./idle.mjs";
 
 export async function runRules(args) {
   await args.control("add-clock", { fixed: true });
@@ -56,9 +57,9 @@ async function checkRules({
     return get("drafts/" + id);
   };
   const reload = async () => {
-    await page.waitForLoadState("networkidle");
+    await networkIdle(page);
     await page.reload();
-    await page.waitForLoadState("networkidle");
+    await networkIdle(page);
   };
   await quiesce();
   await control("reset-review", {});
@@ -190,7 +191,7 @@ async function checkRules({
   assert.ok(removed.ok, await removed.clone().text());
   await refresh();
   await expect.poll(async () => (await byName("Birch rent")).date).toBe("2026-11-02");
-  await page.waitForLoadState("networkidle");
+  await networkIdle(page);
   record(
     "6c2 usual payment commits entry and advance together, this-payment amount, checked Delete and Trash",
   );
@@ -222,7 +223,7 @@ async function checkRules({
   submitted.add(duplicate.id);
   await wait(duplicate.id);
   await refresh();
-  await page.waitForLoadState("networkidle");
+  await networkIdle(page);
   await expect(page.locator(".just-added-row").first()).toContainText("Birch rent");
   await expect(saved().getByRole("button", { name: "Undo", exact: true })).toHaveCount(0);
   record("6c2 updating rule amount, duplicate-period disclosure, View entry and explicit override");

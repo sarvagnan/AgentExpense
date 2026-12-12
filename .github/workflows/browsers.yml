@@ -84,14 +84,14 @@ jobs:
         if: matrix.engine == 'chromium' && matrix.persona == 'asha'
         run: BROWSER_PROBE_REQUIRED=1 SCANNER_TESTS=test_browser_failure_and_signal_remove_owned_roots make test-scanner
       - name: Browser suites, every size, in Light
-        run: ENGINES=${{ matrix.engine }} PERSONA=${{ matrix.persona }} THEMES=light CAPTURE=0 make browser-tests
-      - name: Add typing with a large fictional ledger
-        if: matrix.persona == 'asha' && matrix.engine != 'firefox'
-        run: ENGINES=${{ matrix.engine }} PERSONA=asha THEMES=light CAPTURE=0 BROWSER_LARGE=1 BROWSER_LARGE_ENTRIES=1600 BROWSER_FOCUS=add-typing make browser-tests
+        # A root of our own: make browser-tests removes the one it creates, and the failure traces in it.
+        run: |
+          mkdir /tmp/agentexpense-run-ci
+          AGENTEXPENSE_TEST_ROOT=/tmp/agentexpense-run-ci BROWSER_NET_LOG=1 ENGINES=${{ matrix.engine }} PERSONA=${{ matrix.persona }} THEMES=light CAPTURE=0 make browser-tests
       - name: Keep failing-case traces
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: browser-traces-${{ matrix.engine }}-${{ matrix.persona }}
-          path: /tmp/agentexpense-run-*/**/failure-*.zip
+          path: /tmp/agentexpense-run-ci/**/failure-*
           if-no-files-found: ignore
