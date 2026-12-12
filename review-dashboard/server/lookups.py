@@ -23,7 +23,8 @@ class LookupStore:
         self.review = review
         self.ledger = review.ledger if review else ledger
         self.manifest = read_manifest(self.ledger)
-        self.old_path = old if review else old_ledger_path(ledger, fallback=old)
+        # A path given here is already resolved; an export can't resolve one relative to the ledger.
+        self.old_path = old if review or old else old_ledger_path(ledger)
         self.cutoff, self.excluded = cutoff, tuple(exclude)
         if review is None or not review.uses_sqlite():
             # Add and the format 2 reader capture the scope at construction.

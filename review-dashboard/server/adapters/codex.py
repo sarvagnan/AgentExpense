@@ -115,7 +115,7 @@ class Codex:
             with (task.work / "answer.json").open("rb") as answer_file:
                 answer = (
                     review_json(answer_file.read(REVIEW_ANSWER_BYTES + 1))
-                    if config
+                    if self.settings.role == "review"
                     else json.load(answer_file)
                 )
             return Result(

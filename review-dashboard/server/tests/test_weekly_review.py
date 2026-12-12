@@ -42,6 +42,60 @@ class WeeklyReviewTests(Fixture):
             )
             time.sleep(0.02)
 
+    def test_the_agent_checks_pass_on_this_ledger_format(self):
+        from adapters.cli import CLI
+        from agent_gate import AgentGate, fingerprint
+        from ledger_manifest import activated
+
+        offline = dict(
+            version=Mock(return_value="fixture"),
+            offline_check=Mock(),
+            signed_in=Mock(return_value=True),
+            live_probe=Mock(),
+        )
+        manifest = read_json(self.ledger / "ledger.json")
+        manifest.setdefault("modules", {})["history"] = {"oldLedger": "older.ledger"}
+        dump(self.ledger / "ledger.json", manifest)
+        (self.ledger / "older.ledger").write_text("; fictional archive\n")
+        self.checkpoint("Fictional older ledger beside this one")
+        with self.client(worker=False), patch.multiple(CLI, **offline):
+            self.assertEqual(activated(self.ledger), FORMAT3)
+            for adapter in ("claude", "pi", "opencode"):
+                with self.subTest(adapter=adapter, role="add"):
+                    adder = replace(
+                        self.settings, adapter=adapter, allow_unisolated=True
+                    )
+                    self.assertIn("adapter policy", fingerprint(adder, "fixture"))
+            for adapter in ("claude", "codex", "pi"):
+                with self.subTest(adapter=adapter):
+                    reviewer = replace(self.settings, role="review", adapter=adapter)
+                    names = {
+                        tool["name"]
+                        for tool in fingerprint(reviewer, "fixture")["review_inventory"]
+                    }
+                    self.assertIn("review_pending", names)
+            from adapters import get_adapter
+            from adapters.base import LookupTools, Task
+
+            lookups = LookupTools.for_settings(self.settings, probe=True)
+            self.assertIn("search_old_ledger", {t["name"] for t in lookups.definitions})
+            # The weekly review's answer limit never applies to a long statement in Add.
+            long = {"text": "x" * (129 * 1024)}
+            self.set_answers(long)
+            work = self.base / "long-answer"
+            work.mkdir()
+            task = Task("Fictional", (), lookups, {}, time.monotonic() + 20, work=work)
+            self.assertEqual(get_adapter(self.settings).run(task).answer, long)
+            gate = AgentGate(replace(self.settings, role="review", adapter="claude"))
+            self.addCleanup(gate.close)
+            gate.require_ready()
+            self.assertEqual(gate.status(), dict(state="ready", reason=None))
+            # The result is kept across saves: the check describes tools, not entries.
+            self.add()
+            self.checkpoint("Fictional save after the check")
+            gate.require_ready()
+            offline["live_probe"].assert_called_once()
+
     def review(self, task):
         if "fine" in task.schema["properties"]:
             notes = json.loads(task.lookups.call("review_run_facts", {})["data"])

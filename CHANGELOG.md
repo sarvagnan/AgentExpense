@@ -12,6 +12,12 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+### Fixed
+
+- The weekly review can run on a format 3 ledger. Its agent check read the ledger as format 2, so the review waited with "Agent check unavailable" and **Retry** could not help. Add had the same problem with the Claude, Pi and OpenCode adapters; Codex and the direct APIs were not affected.
+- On a format 3 ledger, Codex can read long statements again: the weekly review's answer limit also applied to them.
+- On a format 3 ledger, Add finds an older ledger whose path in `ledger.json` is relative.
+
 ## [0.3.4] - 2026-12-13
 
 ### Fixed

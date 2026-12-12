@@ -38,8 +38,14 @@ class LookupTools:
         cls, settings, *, grant=None, work=None, probe=False, prepared=None, view=None
     ):
         from lookups import LookupStore
-        from ledger_manifest import old_ledger_path
+        from ledger_manifest import activated, old_ledger_path
 
+        if probe and view is None and grant is None and activated(settings.ledger):
+            # Format 3 keeps the store in SQLite: describe the tools from its published copy.
+            from format3_store import pinned_export
+
+            with pinned_export(settings.ledger) as view:
+                return cls.for_settings(settings, probe=True, view=view)
         old = old_ledger_path(
             settings.ledger,
             fallback=settings.old_ledger,
@@ -60,7 +66,9 @@ class LookupTools:
 
         if grant is None and not probe:
             raise ValueError("A review lookup requires a batch grant")
-        review = ReviewLookup(settings.ledger, grant or probe_grant(settings.ledger))
+        review = ReviewLookup(
+            settings.ledger, grant or probe_grant(view or settings.ledger)
+        )
         options, images = ("--review-probe",), ()
         if grant is not None:
             from core_reads import read_source
