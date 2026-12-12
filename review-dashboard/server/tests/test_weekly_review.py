@@ -493,7 +493,7 @@ class WeeklyReviewTests(Fixture):
                 )
         adapter.run.assert_called_once()
 
-    @format2_only("format 3 review commits have no audit journal")
+    @format2_only("format2-transaction")
     def test_weekly_recovery_leaves_the_lanes_active_audit_save_alone(self):
         self.add()
         self.checkpoint("Fictional audit save")

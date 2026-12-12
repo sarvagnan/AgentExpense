@@ -720,6 +720,7 @@ class WeeklyReview:
                     self.next_check = min(self.next_check, self.clock() + remaining)
                 return False
         if self.ready:
+            self.waiting = None  # A wait from an earlier step is over.
             return True
         try:
             force = (

@@ -368,7 +368,8 @@ def review_saves(bench):
 
     weekly.gate, weekly.ready = Mock(), True
     with patch("adapters.get_adapter", return_value=Mock(run=review)):
-        worker.call(weekly_run, kind="weekly-review")
+        with worker.agent_slot:  # The agent lane must not step the same run.
+            worker.call(weekly_run, kind="weekly-review")
         wait(lambda: True, "Weekly finish")
         issue = next(r for r in rows("review") if r["verdict"] == "issue")["id"]
         url = f"/api/review/issues/{issue}"
@@ -647,7 +648,9 @@ def suggestion_saves(bench):
 
     weekly.gate, weekly.ready = Mock(), True
     with patch("adapters.get_adapter", return_value=Mock(run=review)):
-        bench.client.app.state.worker.call(weekly_run, kind="weekly-review")
+        worker = bench.client.app.state.worker
+        with worker.agent_slot:  # The agent lane must not step the same run.
+            worker.call(weekly_run, kind="weekly-review")
     if not bench.data_refresh.wait_idle(bench.timeout):
         raise RuntimeError("Background data build did not finish")
     rows = audit.records(bench.ledger)

@@ -207,7 +207,7 @@ export function WeeklyReview({ agent, foreground }: { agent: AgentStatus; foregr
                     />
                   )}
                   {foreground && active.state === "running" && (
-                    <p>Foreground work is waiting. It will run after this batch.</p>
+                    <p>Work in Queue is waiting. It will run after this batch.</p>
                   )}
                   {signIn ? (
                     <p>
