@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { forward } from "./held.mjs";
+import { networkIdle } from "./idle.mjs";
 
 export async function runReview({
   browser,
@@ -174,6 +175,8 @@ export async function runReview({
   assert.equal(state.decisions[entry.id].status, "followup");
   assert.equal(state.decisions[entry.id].notes, "Checked invented receipt");
   assert.equal(state.entries[entry.id].description, entry.description);
+  // The page reads the entry's new version after the save; a dialog opened before that keeps the old one.
+  await networkIdle(page);
   await open();
   dialog = page.getByRole("dialog");
   await expect(dialog.getByLabel("Ledger account", { exact: true })).toHaveValue(
