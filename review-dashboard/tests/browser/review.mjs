@@ -25,7 +25,8 @@ export async function runReview({
   quiesce,
 }) {
   const get = async () => {
-    const r = await fetch(base + "api/review/details");
+    // Without fresh, format 2 may answer a busy ledger with the view from before the save.
+    const r = await fetch(base + "api/review/details?fresh=true");
     assert.ok(r.ok, await r.clone().text());
     return r.json();
   };
