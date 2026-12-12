@@ -129,6 +129,47 @@ test("Add defers local recovery to the next task and flushes pending words on de
   }
 });
 
+test("A change made just as the first autosave replies keeps that draft (ae-8m5j)", async () => {
+  const held = deferred();
+  let creates = 0;
+  const edits = [];
+  const f = composerFixture({
+      api: {
+        create: async (text) => {
+          creates++;
+          await held.promise;
+          return { id, text, state: "editing", files: [], declined_rules: [] };
+        },
+        edit: async (_id, text, _pieces, _at, declined_rules) => {
+          edits.push([_id, declined_rules]);
+          return { id, text, state: "editing", files: [], declined_rules };
+        },
+      },
+    }),
+    { h } = f,
+    rule = "f00000000000a001";
+  try {
+    await h.settle();
+    f.type("Birch rent 100");
+    await h.advance(350);
+    assert.equal(creates, 1);
+    // The button was drawn before the reply, so its form has no id.
+    const drawn = h.current;
+    held.resolve();
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    assert.equal(drawn.form.id, null);
+    drawn.update((form) => ({ ...form, declined_rules: [rule] }));
+    h.render();
+    await h.advance(350);
+    await h.settle();
+    assert.equal(h.current.form.id, id);
+    assert.equal(creates, 1, "one expense is one draft");
+    assert.equal(JSON.stringify(edits), JSON.stringify([[id, [rule]]]));
+  } finally {
+    h.close();
+  }
+});
+
 test("Add autosave waits 350ms, serializes held edits, and preserves newer words across a late response", async () => {
   const f = composerFixture(),
     { h } = f;

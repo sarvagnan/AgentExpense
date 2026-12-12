@@ -33,7 +33,8 @@ Keep payments on the same day in the order they happened.
 
 Use declared accounts and match the person's words to labels and aliases. Ask
 when more than one account matches. If a new account is needed, follow the
-existing structure and declare it in `new-accounts`.
+existing structure and declare it in `new-accounts`. The person approves it
+before anything is saved, so it is not a doubt.
 
 ## Currencies and conversions
 

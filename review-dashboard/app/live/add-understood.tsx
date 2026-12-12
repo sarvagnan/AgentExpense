@@ -22,7 +22,7 @@ export function AddUnderstood({
   const hasUploads = !!c.draft?.files.length || !!c.pending.length;
   const hasPieces = !!c.form.text.trim() || hasUploads;
   function choice(id: string, next: FileChoice) {
-    c.update({ ...c.form, fileChoices: { ...c.form.fileChoices, [id]: next } });
+    c.update((form) => ({ ...form, fileChoices: { ...form.fileChoices, [id]: next } }));
   }
   return (
     <section className="panel understood-panel" data-has-pieces={hasPieces}>
@@ -136,7 +136,7 @@ export function AddUnderstood({
             onSubmit={(e) => {
               e.preventDefault();
               if (editError) return;
-              c.update({ ...c.form, edits: { ...c.form.edits, [edit]: value } });
+              c.update((form) => ({ ...form, edits: { ...form.edits, [edit]: value } }));
               setEdit(null);
             }}
           >

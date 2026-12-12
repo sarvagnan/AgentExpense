@@ -214,7 +214,7 @@ function AddPage({ live, composer: c }: { live: LiveDrafts; composer: Composer }
   }
   function chooseExample(example: string) {
     setShowExamples(false);
-    update({ ...form, text: example, edits: {} });
+    update((old) => ({ ...old, text: example, edits: {} }));
     requestAnimationFrame(() => input.current?.focus({ preventScroll: true }));
   }
   const examples = showExamples ? addExamples() : [];

@@ -183,8 +183,10 @@ export function useComposer(active: boolean) {
     setLocalOK(ok);
     return ok;
   }
-  function update(next: Recovery, deferLocal = false) {
+  /** Pass a function to change fields: a form drawn before a save replied can lack the draft's id. */
+  function update(change: Recovery | ((form: Recovery) => Recovery), deferLocal = false) {
     const previous = current.current;
+    let next = typeof change === "function" ? change(previous) : change;
     if (next.text !== previous.text && (!next.id || next.id !== previous.id)) setDirectPath(null);
     if (
       next.id &&

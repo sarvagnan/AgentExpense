@@ -145,10 +145,10 @@ export function RuleGuess({
   // Varying radio state follows the current words even while the match preview is deferred.
   const choiceText = rule?.amount === "varies" ? c.form.text : c.previewText;
   const decline = (ids: string[]) =>
-    c.update({
-      ...c.form,
-      declined_rules: [...new Set([...(c.form.declined_rules || []), ...ids])],
-    });
+    c.update((form) => ({
+      ...form,
+      declined_rules: [...new Set([...(form.declined_rules || []), ...ids])],
+    }));
   if (!rule && !matches.length)
     return (
       <aside className="rule-guess rule-suggestion" aria-label="Usual payment">
@@ -242,9 +242,7 @@ export function RuleGuess({
             if (day !== localDate()) setLive(null);
             else if (fresh) return c.save({ ...body, stamp });
           }}
-          onDecline={() => {
-            c.update({ ...c.form, declined_rules: [...(c.form.declined_rules || []), rule.id] });
-          }}
+          onDecline={() => decline([rule.id])}
         />
       )}
       {matchStatus}

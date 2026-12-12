@@ -294,6 +294,12 @@ def statement_members(documents, root):
     }
 
 
+def saved_doubts(line):
+    """Doubts about the saved proposal; the audit also keeps those earlier attempts settled."""
+    proposal = line.get("proposal") or line
+    return proposal.get("doubts") or []
+
+
 def timed_snapshot(root, at, *, base=None, documents=None, lines=None, extra_ids=None):
     lines = records(root) if lines is None else lines
     times = (
@@ -301,7 +307,7 @@ def timed_snapshot(root, at, *, base=None, documents=None, lines=None, extra_ids
         for line in lines
         if line["kind"] == "draft"
         and line.get("outcome") == "added"
-        and line.get("doubts")
+        and saved_doubts(line)
     )
     # The bounds in snapshot are inclusive. A doubt ages out on the following microsecond.
     changes = [
@@ -383,7 +389,7 @@ def snapshot(
         and line["kind"] == "draft"
         and line.get("outcome") == "added"
         and line.get("entry_id") in by_id
-        and line.get("doubts")
+        and saved_doubts(line)
         and cutoff <= datetime.fromisoformat(line["time"]) <= at
         and line["entry_id"] not in reviewed
     }
@@ -438,7 +444,7 @@ def snapshot(
                     kind="doubt",
                     important=True,
                     reason="Added this week — the agent wasn’t sure",
-                    doubts=doubts[identity]["doubts"],
+                    doubts=saved_doubts(doubts[identity]),
                     added_at=doubts[identity]["time"],
                     entries=[entry_summary(identity)],
                     **pending,
@@ -609,7 +615,7 @@ def _target_state(root, documents, actual, lines, target_ids, *, clock=None):
         and line["kind"] == "draft"
         and line.get("outcome") == "added"
         and line.get("entry_id") in selected_ids
-        and line.get("doubts")
+        and saved_doubts(line)
         and cutoff <= datetime.fromisoformat(line["time"]) <= at
         and line["entry_id"] not in reviewed
     }
@@ -634,7 +640,7 @@ def _target_state(root, documents, actual, lines, target_ids, *, clock=None):
                     kind="doubt",
                     important=True,
                     reason="Added this week — the agent wasn’t sure",
-                    doubts=doubts[identity]["doubts"],
+                    doubts=saved_doubts(doubts[identity]),
                     added_at=doubts[identity]["time"],
                     entries=[public[identity]],
                     **pending,

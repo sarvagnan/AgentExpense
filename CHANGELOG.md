@@ -15,6 +15,8 @@ that fails and keep its output.
 ### Fixed
 
 - The dashboard reads recurring rules one request at a time. Several identical reads at once could crash the page in the WebKit build our browser tests use, just after answering a rule question on a new payment. Safari itself was not tested.
+- Add no longer leaves two drafts of one expense when **Not this**, or another change to what it understood, is pressed just as the first draft is saved.
+- Review shows only the doubts about the payment that was saved, not those of earlier attempts that your answers already settled. The audit still keeps them all.
 
 ## [0.3.3] - 2026-12-12
 

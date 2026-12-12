@@ -19,6 +19,7 @@ from support import (
     posting,
     metadata,
     format2_only,
+    ready,
 )
 from store import dump, load, read_json, entries
 from audit import records, event, append
@@ -732,6 +733,38 @@ class ReviewTests(Fixture):
             after = client.get(route, headers={"If-None-Match": before.headers["etag"]})
             self.assertEqual(after.status_code, 200)
             self.assertEqual(after.json()["decisions"][row["id"]]["status"], "followup")
+
+    def test_review_shows_only_the_saved_proposals_doubts(self):
+        settled, open_ = self.seed()[:2]
+        earlier = "No account is declared for these points"
+        for row, doubts in ((settled, []), (open_, ["Check the category"])):
+            line = event(
+                "draft",
+                draft_id="fictional-" + row["id"],
+                outcome="added",
+                text="Willow workshop",
+                saved_at=None,
+                pieces=None,
+                files=[],
+                questions=[],
+                runs=[],
+                proposal=dict(ready(), doubts=doubts),
+                doubts=[earlier, *doubts],
+                check_errors=[],
+                error=None,
+                entry_id=row["id"],
+            )
+            line["time"] = (AT - timedelta(days=1)).isoformat()
+            append(self.ledger, line)
+        self.checkpoint("Fictional answered doubts")
+        app = create_app(self.settings, start_worker=False, review_clock=lambda: AT)
+        with TestClient(app) as client:
+            for path in ("/api/review", "/api/review/details"):
+                items = client.get(path).json()["items"]
+                self.assertEqual(
+                    {i["id"]: i["doubts"] for i in items if i["kind"] == "doubt"},
+                    {open_["id"]: ["Check the category"]},
+                )
 
     def test_review_cache_ages_out_doubts_and_reads_a_committed_decision(self):
         row = self.seed()[0]
