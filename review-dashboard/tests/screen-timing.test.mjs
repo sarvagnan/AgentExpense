@@ -346,7 +346,8 @@ function ruleGuessHarness(instant, fresh = undefined) {
     draft: null,
     pending: [],
     interpretation: { busy: false, value: null },
-    update(next) {
+    update(change) {
+      const next = typeof change === "function" ? change(composer.form) : change;
       updates.push(next);
       composer.form = next;
     },
