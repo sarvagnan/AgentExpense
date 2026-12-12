@@ -124,8 +124,6 @@ class Worker:
         # one agent run per ledger at a time.
         self.agent_wake, self.agent_thread = threading.Event(), None
         self.agent_slot, self.barrier = threading.Lock(), None
-        # Set by the line when a due weekly review finds the slot taken.
-        self.slot_wanted = threading.Event()
         # The draft each thread is running ("line", "agent"), set as start_draft claims it.
         self.running = {}
         self.stop_event = threading.Event()
@@ -584,23 +582,10 @@ class Worker:
                 if not draft:
                     continue
             if not draft:
-                # The weekly reviewer is a model run: only while the agent lane is idle.
-                # The lane also holds the slot while it looks for work and finds none, so ask
-                # it for a wake, then look again in case it let go in between.
-                due = bool(weekly) and not weekly.delay()
-                slot = due and self.agent_slot.acquire(blocking=False)
-                if due and not slot:
-                    self.slot_wanted.set()
-                    slot = self.agent_slot.acquire(blocking=False)
-                if weekly and slot:
-                    self.slot_wanted.clear()
-                    try:
-                        if weekly.tick():
-                            continue
-                    finally:
-                        self.agent_slot.release()
+                if weekly and not self.agent_thread and weekly.tick():
+                    continue
                 delay = self.idle_delay(next_maintenance)
-                if weekly and (slot or not due):
+                if weekly and not self.agent_thread:
                     delay = min(delay, weekly.delay())
                 self.wake.wait(delay)
                 continue
@@ -812,21 +797,19 @@ class Worker:
                 self.agent_wake.clear()
                 draft = worked = None
                 try:
-                    draft, _, reading, before = self.next_work("agent")
                     with self.agent_slot:
                         if self.stop_event.is_set():
                             break  # After a stop the lane starts no new item.
+                        draft, _, reading, before = self.next_work("agent")
                         worked = self.agent_item(draft, reading, before)
                 except Exception:
                     logging.exception("Agent lane item failed; the lane continues")
                     if draft:
                         self.fail_stuck(draft["id"])
-                wanted = self.slot_wanted.is_set()
-                if worked or wanted:
-                    self.slot_wanted.clear()
+                if worked:
                     self.wake.set()  # Line work behind this item may run now.
-                if not worked:
-                    self.agent_wake.wait(30)
+                else:
+                    self.agent_wake.wait(self.weekly.delay() or (30 if draft else 0.5))
         finally:
             self.wake.set()  # A stop seen here reaches the line at once.
 
@@ -849,7 +832,7 @@ class Worker:
             finally:
                 self.running.pop("agent", None)
             return True
-        return False
+        return not self.weekly.delay() and self.weekly.recover() and self.weekly.tick()
 
     def line_ahead(self, draft):
         """Line work queued before this agent draft, or running: it commits first, so the

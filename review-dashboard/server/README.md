@@ -116,17 +116,18 @@ an optional JSON object. Blank answers are refused.
 One worker lease prevents two server instances processing the same ledger.
 The worker has two threads. Its FIFO line runs `Worker.call` operations, drafts
 that already carry a proposal (hand forms, usual payments, bills, approved
-accounts), saving receipt details, statement Apply, maintenance and the weekly
-review. Its agent lane runs model work one item at a time in FIFO order: Add and
-ledger-check fix drafts, receipt readings and statement readings by the agent. An
+accounts), saving receipt details, statement Apply and maintenance. Its agent
+lane runs Add and ledger-check fix drafts, receipt readings and statement
+readings in FIFO order, then one weekly batch, report or follow-up step when idle. An
 agent result commits from the agent lane through the same checked transaction
 under the ledger lock, so a human operation waits at most for a commit already in
 progress, never for an agent's thinking. Drafts and statement Apply keep Queue
 order with agent drafts: the lane starts an agent draft only after line work queued
 before it has saved, and while an agent draft runs the line starts no draft or
-statement work, so the agent judges the ledger as its result is saved. The weekly reviewer stays on the line and starts only
-while the agent lane is idle, so one model runs per ledger at a time; while it
-runs, every human action still waits for it (follow-up ae-i1n4).
+statement work, so the agent judges the ledger as its result is saved. The lane
+checks for queued work between weekly steps. Review state writes use a revision
+check to preserve owner actions during a step. The state mutex never spans a
+model run or acquisition of the ledger lock.
 Queued and interrupted working drafts resume on restart. A ready proposal waits
 for a clean ledger, retrying every 30 seconds and exposing `waiting` in the draft.
 Do not edit ledger files concurrently outside the shared `.lock` protocol.

@@ -8,6 +8,7 @@ from pathlib import Path
 import secrets
 import shutil
 from tempfile import TemporaryDirectory
+from threading import RLock
 
 import agent_timeouts
 import audit
@@ -77,6 +78,7 @@ class WeeklyReview:
         self.root = settings.ledger
         self.folder = self.root / "drafts/weekly-review"
         self.path = self.folder / "state.json"
+        self.mutex = RLock()
         self.clock, self.today = clock, today
         self.next_check = 0
         self.ready = False
@@ -97,8 +99,19 @@ class WeeklyReview:
         )
 
     def write(self, state):
-        self.folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-        save(self.path, state)
+        # A turn works from a snapshot while owner requests can save a newer one.
+        with self.mutex:
+            generation = state.get("generation", 0)
+            if generation != self.state().get("generation", 0):
+                return
+            self.folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+            save(self.path, {**state, "generation": generation + 1})
+
+    def reschedule(self, *, invalidate=False):
+        with self.mutex:
+            if invalidate:
+                self.write(self.state())
+            self.next_check = 0
 
     def published(self):
         from format3_store import revision as sqlite_revision
@@ -184,6 +197,7 @@ class WeeklyReview:
             if row["kind"] == "weekly-review-summary"
         }
         if run and not any(row["run_id"] == run["run_id"] for row in history):
+            waiting = self.waiting
             active = {
                 key: run[key]
                 for key in ("run_id", "trigger", "slot", "started", *self.reviewer)
@@ -207,9 +221,9 @@ class WeeklyReview:
                 else "report-pending"
                 if run.get("report_pending")
                 else "waiting"
-                if self.waiting or self.pause.blocked()
+                if waiting or self.pause.blocked()
                 else "running",
-                reason=run.get("error") or self.waiting,
+                reason=run.get("error") or waiting,
             )
             if run.get("report_pending"):
                 active.update(
@@ -279,6 +293,10 @@ class WeeklyReview:
         )
 
     def action(self, action, request_id, run_id):
+        with self.mutex:
+            return self._action(action, request_id, run_id)
+
+    def _action(self, action, request_id, run_id):
         state = self.state()
         request = [action, run_id]
         if request_id in state["requests"]:
@@ -351,6 +369,8 @@ class WeeklyReview:
                 continue
             try:
                 with ledger_lock(self.root, blocking=False):
+                    if not tx.journal.exists():
+                        continue
                     revision, _, rows = self.published()
                     if any(
                         row["run_id"] == run["run_id"]
@@ -504,25 +524,28 @@ class WeeklyReview:
         return max(0, self.next_check - self.clock())
 
     def tick(self):
-        if self.delay():
-            return False
-        self.next_check = self.clock() + 30
+        state = None
         try:
-            again = self.advance(self.state())
+            with self.mutex:
+                if self.delay():
+                    return False
+                self.next_check = self.clock() + 30
+                state = self.state()
+            again = self.advance(state)
         except BlockingIOError:
             self.waiting = WAITING
             return False
         except Exception:
             logging.exception("Weekly review failed")
-            state = self.state()
-            if run := state["active"]:
+            current = self.state()
+            if state is not None and (run := current["active"]):
                 run["error"] = (
                     "Weekly review could not continue. Retry after checking the ledger."
                 )
-                self.write(state)
+                self.write({**current, "generation": state.get("generation", 0)})
             return False
         if again:
-            self.next_check = 0
+            self.reschedule()
         return again
 
     def advance(self, state):
@@ -673,7 +696,6 @@ class WeeklyReview:
         else:
             if status["status"] in ("busy", "dirty"):
                 self.waiting = WAITING
-                self.next_check = self.clock() + 30
                 return False
             if status["status"] in ("prepared", "retry", "failed"):
                 self.pause.success()
@@ -694,7 +716,8 @@ class WeeklyReview:
             ).total_seconds()
             if remaining > 0:
                 self.waiting = pause["reason"]
-                self.next_check = self.clock() + min(30, remaining)
+                with self.mutex:
+                    self.next_check = min(self.next_check, self.clock() + remaining)
                 return False
         if self.ready:
             return True
@@ -709,5 +732,6 @@ class WeeklyReview:
         else:
             if pause and pause["kind"] == "auth":
                 self.pause.success()
-            self.ready, self.next_check, self.waiting = True, 0, None
+            self.ready, self.waiting = True, None
+            self.reschedule()
         return False

@@ -1,8 +1,10 @@
 """Offline owner messages and read-only follow-up."""
 
+from concurrent.futures import ThreadPoolExecutor
 from secrets import token_hex
 import json
 from datetime import date, timedelta
+from threading import Event
 from unittest.mock import Mock, patch
 
 from support import FORMAT3, Fixture, entry, png, posting
@@ -352,6 +354,74 @@ class WeeklyReviewFollowupTests(Fixture):
             self.assertEqual(
                 client.get(f"/api/drafts/{draft}").json()["state"], "added"
             )
+
+    def test_owner_requests_survive_a_blocked_weekly_followup(self):
+        from review_followup import job_for, reply_id, turn
+
+        line = self.add()
+        issue = self.review_suggestions((line, {"kind": "question-only"}))[line]["id"]
+        entered, release, published = Event(), Event(), Event()
+
+        def reply(task):
+            if not entered.is_set():
+                entered.set()
+                self.assertTrue(release.wait(120))
+            return Result(
+                dict(text="I compared the two purchase dates.", suggestion=None)
+            )
+
+        def observe(weekly, state, revision, rows, owner):
+            saving = job_for(state, owner).get("answer") is not None
+            worked = turn(weekly, state, revision, rows, owner)
+            if saving and worked:
+                published.set()
+            return worked
+
+        with (
+            self.client(timeout=180) as client,
+            ThreadPoolExecutor(1) as pool,
+            patch("adapters.get_adapter", return_value=Mock(run=reply)),
+            patch("review_followup.turn", side_effect=observe),
+        ):
+            client.app.state.worker.weekly.gate = Mock()
+            finding = f"/api/review/issues/{issue}"
+            weekly = "/api/review/weekly"
+
+            def post(path, body):
+                response = pool.submit(client.post, path, json=body).result(timeout=30)
+                self.assertEqual(response.status_code, 200, response.text)
+                return response.json()
+
+            try:
+                owner = post(
+                    f"{finding}/explain/{token_hex(16)}", {"text": "Which date?"}
+                )
+                operation = reply_id({"id": owner["audit_id"]})
+                self.assertTrue(entered.wait(60))
+                self.assertEqual(
+                    post(f"{finding}/retry/{operation}", {}), {"reply_id": operation}
+                )
+                start = dict(action="start", request_id=token_hex(16))
+                started = post(weekly, start)
+                close = dict(
+                    action="close-partial",
+                    run_id=started["run_id"],
+                    request_id=token_hex(16),
+                )
+                closed = post(weekly, close)
+            finally:
+                release.set()
+            self.assertTrue(published.wait(90))
+            self.assertEqual(post(weekly, start), started)
+            self.assertEqual(post(weekly, close), closed)
+            replay = post(f"{finding}/retry/{operation}", {})
+            self.assertEqual(replay, {"reply_id": operation, "replayed": True})
+        replies = [
+            r
+            for r in audit.records(self.view)
+            if r.get("review_issue_id") == issue and r.get("actor") == "reviewer"
+        ]
+        self.assertEqual([r["id"] for r in replies], [operation])
 
     def test_review_followup_retry_keeps_reply_identity(self):
         line = self.add()

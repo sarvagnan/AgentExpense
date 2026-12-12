@@ -6,6 +6,7 @@ when the worker is idle. If it misses a week, it catches up on the latest due we
 Add and other work take priority between review steps. You can select **Review now**
 in **Review › Weekly review** even with the schedule off. If a run stops, use its
 **Retry** or **Retry summary** button to continue from saved progress.
+You can save edits and change review settings while the reviewer is thinking.
 
 Settings shows the reviewer’s adapter, model and effort. By default it uses the
 same profile as Add. For a separate profile, set `reviewAgent` in the server’s

@@ -344,7 +344,6 @@ def job_for(state, owner):
 
 def retry(weekly, issue, operation):
     rows = published(weekly.root, committed_revision(weekly.root))
-    state = weekly.state()
     owner = pending(rows).get(issue)
     if not owner or reply_id(owner) != operation:
         if any(
@@ -353,9 +352,11 @@ def retry(weekly, issue, operation):
         ):
             return dict(reply_id=operation, replayed=True)
         raise ValueError("This reviewer turn has changed")
-    if job_for(state, owner).get("error"):
-        state.setdefault("followups", {})[issue] = {"id": operation}
-        weekly.write(state)
+    with weekly.mutex:
+        state = weekly.state()
+        if job_for(state, owner).get("error"):
+            state.setdefault("followups", {})[issue] = {"id": operation}
+            weekly.write(state)
     return dict(reply_id=operation)
 
 

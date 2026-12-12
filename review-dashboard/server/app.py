@@ -2054,7 +2054,7 @@ def create_app(
             result = update_weekly_review(
                 settings, body.enabled, body.day, body.request_id, worker.weekly.today
             )
-            worker.weekly.next_check = 0
+            worker.weekly.reschedule(invalidate=True)
             return result
 
         try:
@@ -2497,7 +2497,7 @@ def create_app(
                     settings, drafts, issue_id, operation_id, action, text, draft_id
                 )
             )
-            worker.weekly.next_check = 0
+            worker.weekly.reschedule()
             return result
 
         try:

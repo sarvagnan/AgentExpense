@@ -1,19 +1,22 @@
 """Controlled calendar and FIFO tests for scheduled weekly review."""
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import timedelta
 import json
+from secrets import token_hex
 from threading import Event, Thread
 import time
 from unittest.mock import Mock, patch
 
-from support import Fixture
+from support import Fixture, entry, format2_only, posting, ready
 import test_weekly_review_batch as batch_tests
 import audit
 from adapters.base import AdapterError, Result
 from drafts import Drafts
 from ledger_lock import ledger_lock
 from store import dump, read_json
+from transactions import Transaction
 from worker import Worker
 
 
@@ -68,6 +71,17 @@ class WeeklyReviewTests(Fixture):
 
     def state(self, weekly):
         return weekly.state()["active"]
+
+    def finish_event(self, weekly):
+        finish = Event()
+        write = weekly.write
+
+        def observe(state):
+            write(state)
+            if state["active"] is None and weekly.state()["active"] is None:
+                finish.set()
+
+        return finish, patch.object(weekly, "write", side_effect=observe)
 
     def test_existing_weekly_review_true_enables_monday_without_migration(self):
         manifest = self.ledger / "ledger.json"
@@ -303,11 +317,233 @@ class WeeklyReviewTests(Fixture):
                     self.assertTrue(sleeping.wait(20))
                 finally:
                     worker.agent_slot.release()
-                # Without a wake from the lane the line sleeps until its 30 s maintenance.
+                # The lane can start the due review while the line is idle.
                 self.assertTrue(started.wait(10))
                 self.wait_for(lambda: self.state(worker.weekly) is None)
             finally:
                 worker.close()
+
+    def test_weekly_batch_and_report_yield_to_human_actions_and_queued_add(self):
+        from adapters import get_adapter
+        from agent import run as run_add
+
+        corrected = entry(
+            "0000000000000001",
+            "2026-10-21",
+            "Fictional purchase",
+            [posting("Expenses:Food", "12.50"), posting("Assets:Cash", "-12.50")],
+        )
+        dump(self.ledger / "data/expenses/2026.json", [corrected])
+        self.add()
+        self.checkpoint("Fictional weekly backlog")
+        self.set_answers(ready(new=False))
+        batch, report, release_batch, release_report = (Event() for _ in range(4))
+        batch_answered = Event()
+        calls = []
+
+        def invoke(task):
+            fields = task.schema["properties"]
+            stage, entered, release = (
+                ("report", report, release_report)
+                if "fine" in fields
+                else ("batch", batch, release_batch)
+            )
+            calls.append(stage)
+            if not entered.is_set():
+                entered.set()
+                self.assertTrue(release.wait(120))
+            result = self.review(task)
+            if stage == "batch":
+                batch_answered.set()
+            return result
+
+        def add(*args, **kwargs):
+            self.assertTrue(batch_answered.is_set())
+            calls.append("add")
+            return run_add(*args, **kwargs)
+
+        def adapter(settings):
+            return (
+                Mock(run=invoke) if settings.role == "review" else get_adapter(settings)
+            )
+
+        with (
+            self.client(timeout=180) as client,
+            ThreadPoolExecutor(1) as pool,
+            patch("adapters.get_adapter", side_effect=adapter),
+            patch("agent.run", side_effect=add),
+        ):
+            weekly = client.app.state.worker.weekly
+            weekly.gate = Mock()
+            finish, observe = self.finish_event(weekly)
+            url = "/api/review/weekly"
+
+            def post(path, body, code=200):
+                response = pool.submit(client.post, path, json=body).result(timeout=30)
+                self.assertEqual(response.status_code, code, response.text)
+                return response.json()
+
+            with observe:
+                try:
+                    run_id = post(url, dict(action="start", request_id=token_hex(16)))[
+                        "run_id"
+                    ]
+                    self.assertTrue(batch.wait(60))
+                    entry_url = f"/api/entries/{corrected['id']}"
+                    opened = post(entry_url + "/correction-form", {})
+                    proposal = opened["hand_form"]
+                    proposal["entry"]["description"] = "Checked fictional purchase"
+                    post(
+                        entry_url + "/corrections/" + token_hex(16),
+                        dict(
+                            version=opened["correction"]["version"],
+                            proposal=proposal,
+                            sources=[],
+                            approved_accounts=[],
+                        ),
+                    )
+                    start = dict(action="start", request_id=token_hex(16))
+                    retry = dict(
+                        action="retry", run_id=run_id, request_id=token_hex(16)
+                    )
+                    for body in (start, retry):
+                        self.assertEqual(post(url, body), {"run_id": run_id})
+                    post(
+                        url,
+                        {
+                            **retry,
+                            "action": "retry-summary",
+                            "request_id": token_hex(16),
+                        },
+                        409,
+                    )
+                    added = self.create(client)
+                    self.save(client, added)
+                    self.assertEqual(calls, ["batch"])
+                    release_batch.set()
+                    self.assertTrue(report.wait(90))
+                    self.assertEqual(calls[:2], ["batch", "add"])
+                    summary = dict(
+                        action="retry-summary", run_id=run_id, request_id=token_hex(16)
+                    )
+                    self.assertEqual(post(url, summary), {"run_id": run_id})
+                finally:
+                    release_batch.set()
+                    release_report.set()
+                self.assertTrue(finish.wait(90))
+                for body in (start, retry, summary):
+                    self.assertEqual(post(url, body), {"run_id": run_id})
+                self.wait(client, added, "added")
+        rows = [r for r in audit.records(self.view) if r.get("run_id") == run_id]
+        self.assertEqual(sum(r.get("status") == "batch" for r in rows), 1)
+        self.assertEqual(sum(r["kind"] == "weekly-review-summary" for r in rows), 1)
+        self.assertEqual(
+            sum(r.get("status") in ("completed", "partial") for r in rows), 1
+        )
+
+    def test_close_and_schedule_save_during_batch_stop_further_batches(self):
+        for _ in range(4):
+            self.add()
+        self.checkpoint("Two fictional batches")
+        entered, release = Event(), Event()
+
+        def invoke(task):
+            entered.set()
+            self.assertTrue(release.wait(120))
+            return self.review(task)
+
+        adapter = Mock(run=Mock(side_effect=invoke))
+        with (
+            self.client(timeout=180) as client,
+            ThreadPoolExecutor(1) as pool,
+            patch("adapters.get_adapter", return_value=adapter),
+        ):
+            weekly = client.app.state.worker.weekly
+            weekly.gate = Mock()
+            finish, observe = self.finish_event(weekly)
+            with observe:
+                try:
+                    run_id = self.start_review(weekly)
+                    client.app.state.worker.wake.set()
+                    self.assertTrue(entered.wait(60))
+                    self.assertEqual(len(weekly.state()["active"]["batches"]), 2)
+                    schedule = pool.submit(
+                        client.post,
+                        "/api/settings/weekly-review",
+                        json=dict(
+                            enabled=False, day="Tuesday", request_id=token_hex(16)
+                        ),
+                    ).result(timeout=30)
+                    self.assertEqual(schedule.status_code, 200, schedule.text)
+                    body = dict(
+                        action="close-partial", run_id=run_id, request_id=token_hex(16)
+                    )
+                    closed = pool.submit(
+                        client.post, "/api/review/weekly", json=body
+                    ).result(timeout=30)
+                    self.assertEqual(closed.status_code, 200, closed.text)
+                finally:
+                    release.set()
+                self.assertTrue(finish.wait(90))
+                self.assertEqual(
+                    client.post("/api/review/weekly", json=body).json(), closed.json()
+                )
+                self.assertEqual(
+                    weekly.status(0, 20)["history"][0]["status"], "partial"
+                )
+        adapter.run.assert_called_once()
+
+    @format2_only("format 3 review commits have no audit journal")
+    def test_weekly_recovery_leaves_the_lanes_active_audit_save_alone(self):
+        self.add()
+        self.checkpoint("Fictional audit save")
+        entered, release, inspected = Event(), Event(), Event()
+        verified_commit = Transaction.verified_commit
+
+        def hold_commit(tx, *args, **kwargs):
+            if tx.journal.parent.name == "1" and "weekly-review" in tx.journal.parts:
+                entered.set()
+                self.assertTrue(release.wait(120))
+            return verified_commit(tx, *args, **kwargs)
+
+        with (
+            self.client() as client,
+            patch("adapters.get_adapter", return_value=Mock(run=self.review)),
+            patch.object(Transaction, "verified_commit", hold_commit),
+        ):
+            worker = client.app.state.worker
+            weekly = worker.weekly
+            weekly.gate = Mock()
+            finish, observe = self.finish_event(weekly)
+            recover = weekly.recover
+
+            def inspect():
+                result = recover()
+                if not result and entered.is_set():
+                    inspected.set()
+                return result
+
+            with observe, patch.object(weekly, "recover", side_effect=inspect):
+                try:
+                    run_id = self.start_review(weekly)
+                    worker.wake.set()
+                    self.assertTrue(entered.wait(60))
+                    journal = weekly.transaction(weekly.state()["active"]).journal
+                    before = journal.read_bytes()
+                    worker.wake.set()
+                    self.assertTrue(inspected.wait(30))
+                    self.assertEqual(journal.read_bytes(), before)
+                finally:
+                    release.set()
+                self.assertTrue(finish.wait(90))
+                self.assertFalse(journal.exists())
+        self.assertEqual(
+            sum(
+                r.get("run_id") == run_id and r.get("status") == "batch"
+                for r in audit.records(self.view)
+            ),
+            1,
+        )
 
     def test_review_restarts_and_role_pauses_are_independent(self):
         self.add()
