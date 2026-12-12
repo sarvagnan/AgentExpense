@@ -255,7 +255,8 @@ class WeeklyReviewTests(Fixture):
 
             job = Thread(target=worker.call, args=(work,), daemon=True)
             job.start()
-            self.wait_for(lambda: bool(worker.calls))
+            # An owner's call finishes while the reviewer is still thinking.
+            self.assertTrue(signal.wait(20))
             return job
 
         with patch("adapters.get_adapter", return_value=Mock(run=invoke)):
