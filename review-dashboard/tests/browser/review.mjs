@@ -2,8 +2,7 @@ import { benignConsole } from "./console-filter.mjs";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { forward } from "./held.mjs";
-import { networkIdle } from "./idle.mjs";
+import { forward, settleTasks } from "./held.mjs";
 
 export async function runReview({
   browser,
@@ -169,6 +168,16 @@ export async function runReview({
   await dialog.getByLabel("Ledger account", { exact: true }).fill(account);
   await dialog.getByLabel("Label (optional)", { exact: true }).fill("Willow learning");
   await dialog.getByLabel("Notes (optional)", { exact: true }).fill("Checked invented receipt");
+  const updated = page.waitForResponse(
+    async (response) => {
+      if (!new URL(response.url()).pathname.endsWith("/api/review/details") || !response.ok())
+        return false;
+      const version = (await response.json()).entries[entry.id]?.version;
+      return Boolean(version) && version !== entry.version;
+    },
+    { timeout: 180000 },
+  );
+  updated.catch(() => {}); // Awaited below; an earlier failure must not leave it unhandled.
   await dialog.getByRole("button", { name: "Mark for Follow-up", exact: true }).click();
   await expect(dialog).toHaveCount(0, { timeout: 180000 });
   await waitCount(initialCount);
@@ -177,7 +186,9 @@ export async function runReview({
   assert.equal(state.decisions[entry.id].notes, "Checked invented receipt");
   assert.equal(state.entries[entry.id].description, entry.description);
   // The page reads the entry's new version after the save; a dialog opened before that keeps the old one.
-  await networkIdle(page);
+  // networkIdle cannot wait for that read: the page has been idle once since it loaded.
+  await updated;
+  await settleTasks(page);
   await open();
   dialog = page.getByRole("dialog");
   await expect(dialog.getByLabel("Ledger account", { exact: true })).toHaveValue(
