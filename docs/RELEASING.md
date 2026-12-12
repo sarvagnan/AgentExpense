@@ -99,8 +99,9 @@ one), `--pre` includes pre-releases, `--remote NAME` reads tags from another rem
    `systemd` restarts a `systemctl --user` unit; `launchd` runs
    `launchctl kickstart -k gui/<uid>/<label>`. Without `service`, no service is touched.
 
-If any step after the checkout fails, or you press Ctrl-C, `make update` rolls back: it
-returns the checkout to where it was (your branch, if you were on one), reinstalls that
+If any step after checkout fails or you press Ctrl-C, `make update` rolls back.
+For format 2 or an installation without a ledger, it returns the checkout to
+where it was (your branch, if you were on one), reinstalls that
 release's dependencies where they differ, restores the prior Rust installation from
 its local checkpoint, restores the ledger to its checkpoint
 (`jj op restore` or `git reset --keep`) if nothing else has committed since the upgrade,
@@ -117,12 +118,33 @@ local wheel method in [CORE.md](CORE.md#release-wheels). With a local Git remote
 has the release tags and cached or installed dependencies, that method also works
 for an offline update.
 
-For an explicitly activated format 3 rehearsal, the updater stops the configured
-service, fences SQLite writes and seals a database and evidence checkpoint before
-changing releases. It builds the dashboard from a sealed generation. Rollback
-restores the checkpoint and dashboard pointer, then reopens the database with
-a fresh incarnation. Keep a failed update's checkpoint under `drafts/` until
-recovery succeeds. The fence at `.format3/update` records its relative path.
+For an activated format 3 ledger, the updater stops the configured service,
+fences SQLite writes, and seals a database and evidence checkpoint before changing
+releases. It builds the dashboard from a sealed generation. Once the installed
+release passes its checks, the updater records the live revision and lifts the
+fence. It keeps the checkpoint until the service stays up, or until the checks
+finish if there is no configured service.
+
+If the restart fails or is interrupted, the updater stops the service and
+reinstates the fence under the ledger lock before comparing the live revision.
+If the revision is unchanged, rollback restores the checkpoint and dashboard
+pointer with a fresh database incarnation, rebuilds the previous release, then
+lifts the fence and restarts the service. Failures before the fence is lifted
+follow the same checkpoint rollback. If the revision advanced, rollback restores
+the application and keeps the live ledger and checkpoint. The service stays
+stopped and SQLite writes stay fenced because the previous release may be
+incompatible with the live ledger. Keep the checkpoint under `drafts/` until
+recovery succeeds. The fence at `.format3/update` records the checkpoint's
+relative path.
+
+The updater runs from the installed release. For a one-time update from 0.3.2
+or earlier with an activated format 3 ledger and a configured service:
+
+1. Stop the service and save a copy of `local.json` outside the application
+   folder. The updater refuses a folder with files git does not ignore.
+2. Remove the `service` setting from `local.json` for this run.
+3. Run `LEDGER_DIR=/path/to/ledger make update`.
+4. Put the original `local.json` back, then start the service.
 
 The format switch-back command restores the activation checkpoint before
 format 3 has recorded any changes. Release rollback uses its own SQLite
@@ -131,13 +153,32 @@ checkpoint and may reopen an activated ledger at a later change number. See
 
 ### Going back by hand
 
-`make update` never downgrades. To return to an earlier release after a successful
-update, stop the server, check out the earlier tag (`jj new vX.Y.Z` or
-`git switch --detach vX.Y.Z`), restore the ledger to the checkpoint commit that
-`make update` printed (in the ledger: `jj op restore` to the operation before the
-upgrade, or `git reset --keep <checkpoint>`), then run `make install`, `make ledger`,
-`make build-dashboard` and restart the server. Entries saved after the update are lost
-by restoring the checkpoint; copy them out first.
+`make update` never downgrades. Stop the server and check out the earlier
+application tag (`jj new vX.Y.Z` or `git switch --detach vX.Y.Z`).
+
+- **Format 2.** Restore the ledger to the checkpoint that `make update` printed
+  using `jj op restore` to the operation before the upgrade, or
+  `git reset --keep <checkpoint>`. Copy out any entries saved after the update
+  before restoring the checkpoint. Run `make install`, `make ledger` and
+  `make build-dashboard`, then restart the server.
+- **Format 3.** Choose a release that supports the live SQLite ledger and keep
+  the live database and evidence. The printed revision identifies a SQLite
+  state and has no corresponding jj or git checkpoint. A successful update
+  removes its sealed checkpoint. With `LEDGER_DIR` set, run `make install`,
+  `make verify-data` and `make build-frontend`. Then start the service.
+
+### Finishing an incomplete format 3 rollback
+
+When a rollback can't finish, `make update` says so, names the sealed checkpoint and
+leaves the server stopped and the ledger fenced, so nothing can be saved. With the
+server still stopped and `LEDGER_DIR` set:
+
+1. Only if the output does **not** say that the ledger moved on, put the checkpoint
+   back. This replaces the live ledger, so never run it on a ledger that moved on:
+   `uv run --locked --project review-dashboard/server python scripts/ledger/format3_snapshot.py restore-update --root <checkpoint> --destination "$LEDGER_DIR"`.
+2. Run `make install`, `make verify-data` and `make build-frontend`. Stop if one fails.
+3. Remove `.format3/update` from the ledger, then start the server.
+4. Once the dashboard works, remove the `.release-checkpoint-…` folder under `drafts/`.
 
 ## The update notice
 

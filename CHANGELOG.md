@@ -12,6 +12,20 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+### Fixed
+
+- `make update` works on a format 3 ledger when `local.json` names a service. The updater used to restart the server while its own write fence was still up, so the new server refused to start and the update rolled back. If the restart fails after something was saved, the rollback now keeps that save and the checkpoint, and leaves the server stopped. An incomplete rollback now says when the ledger is still fenced and the server stopped, and docs/RELEASING.md has the recovery steps.
+- `make update` waits until the restarted server has stayed up for about ten seconds, not two, before it discards the checkpoint.
+
+### Upgrade notes
+
+1. For a format 3 installation on 0.3.2 or earlier with a configured service,
+   stop the service and save a copy of `local.json` outside the application folder.
+2. Remove `service` from `local.json` for the update run.
+3. Run `LEDGER_DIR=/absolute/path/to/ledger make update`. This runs the updater from the
+   installed release.
+4. Restore the original `local.json` and start the service.
+
 ## [0.3.2] - 2026-12-12
 
 ### Changed

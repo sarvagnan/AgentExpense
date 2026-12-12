@@ -4,17 +4,20 @@ The end-to-end update between tagged releases is test_update.py (make test-updat
 """
 
 from argparse import Namespace
+from io import StringIO
 from pathlib import Path
 import plistlib
 import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 APPLICATION = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(APPLICATION / "scripts"))
 import releases  # noqa: E402
 import update  # noqa: E402
+from ledger.ledger_lock import ledger_contended  # noqa: E402
 
 
 class Clock:
@@ -130,9 +133,7 @@ class ServiceTests(unittest.TestCase):
                 "activating",
                 "active",
                 "activating",
-                "active",
-                "active",
-                "active",
+                *["active"] * 10,
             ],
         ).restart()
         self.assertEqual(
@@ -141,13 +142,13 @@ class ServiceTests(unittest.TestCase):
         )
         self.assertEqual(
             self.commands[1:],
-            [["systemctl", "--user", "is-active", "expense-dashboard.service"]] * 7,
+            [["systemctl", "--user", "is-active", "expense-dashboard.service"]] * 14,
         )
-        # Three consecutive active readings, one second apart; a dip starts the count again.
-        self.assertEqual(self.clock.sleeps, [1.0] * 6)
+        # Ten consecutive active readings, one second apart; a dip starts the count again.
+        self.assertEqual(self.clock.sleeps, [1.0] * 13)
 
     def test_launchd_kickstarts_the_agent_and_reads_its_state(self):
-        self.service("launchd", ["waiting", "running", "running", "running"]).restart()
+        self.service("launchd", ["waiting", *["running"] * 10]).restart()
         self.assertEqual(
             self.commands[0],
             ["launchctl", "kickstart", "-k", "gui/501/org.example.agentexpense"],
@@ -155,7 +156,7 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(
             self.commands[1], ["launchctl", "print", "gui/501/org.example.agentexpense"]
         )
-        self.assertEqual(self.clock.sleeps, [1.0] * 3)
+        self.assertEqual(self.clock.sleeps, [1.0] * 10)
 
     def test_launchd_sqlite_maintenance_unloads_and_reloads_the_definition(self):
         commands = []
@@ -181,7 +182,7 @@ class ServiceTests(unittest.TestCase):
         service.restart()
         self.assertEqual(
             [command[1] for command in commands],
-            ["print", "bootout", "bootstrap", "kickstart", "print", "print", "print"],
+            ["print", "bootout", "bootstrap", "kickstart", *["print"] * 10],
         )
         self.assertEqual(commands[2][-1], "/private/tmp/test-expenses.plist")
 
@@ -215,6 +216,200 @@ class ServiceTests(unittest.TestCase):
         ):
             self.service("systemd", [], restart_code=5).restart()
         self.assertEqual(self.clock.sleeps, [])
+
+
+class Format3UpdateTests(unittest.TestCase):
+    snapshot: Path
+    marker: str
+
+    def apply(self, *, failure=None, late_write=False, restore_fails=False):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name).resolve()
+        (root / "drafts").mkdir()
+        self.fence = root / ".format3/update"
+        self.fence.parent.mkdir()
+        self.revision = root / "revision"
+        self.revision.write_text("before-upgrade")
+        self.release = "previous"
+        self.restarts, self.makes = [], []
+        state, clock = "active", Clock()
+        self.output = StringIO()
+
+        def checkout(release):
+            self.assertTrue(self.fence.is_file())
+            self.release = release
+
+        def revision():
+            if self.release == "new" and (self.checked or self.stopped_after_restart):
+                self.assertTrue(self.fence.is_file())
+                self.assertTrue(ledger_contended(root))
+            return self.revision.read_text()
+
+        self.checked = self.stopped_after_restart = False
+        app = SimpleNamespace(
+            state=lambda: {"commit": "previous", "branch": None},
+            checkout=checkout,
+            restore=lambda previous: checkout(previous["commit"]),
+        )
+        ledger = SimpleNamespace(
+            sqlite=True, root=root, commit=revision, format=lambda: 3
+        )
+
+        def run(command, **options):
+            nonlocal state
+            action = command[2]
+            if action == "is-active":
+                if self.release == "new" and state in ("active", "activating"):
+                    self.assertTrue(self.snapshot.is_dir())
+                return SimpleNamespace(returncode=0, stdout=state + "\n")
+            if action == "stop":
+                if self.release == "new":
+                    self.assertFalse(self.fence.exists())
+                    if late_write:
+                        # A writer can commit just before rollback reacquires the lock.
+                        with update.ledger_lock(root):
+                            self.revision.write_text("saved-after-upgrade")
+                    self.stopped_after_restart = True
+                state = "inactive"
+            else:
+                self.assertEqual(action, "restart")
+                self.restarts.append(self.release)
+                self.assertTrue(self.snapshot.is_dir())
+                if self.fence.exists():
+                    # The manager accepted the restart, but server startup hit the fence.
+                    state = "failed"
+                    return SimpleNamespace(returncode=0, stdout="")
+                if failure == "inactive" and self.release == "new":
+                    return SimpleNamespace(returncode=0, stdout="")
+                state = "activating" if failure and self.release == "new" else "active"
+            return SimpleNamespace(returncode=0, stdout="")
+
+        def sleep(seconds):
+            if failure == "interrupt" and self.release == "new":
+                raise KeyboardInterrupt
+            clock.sleep(seconds)
+
+        service = update.Service(
+            "systemd", "test.service", run=run, clock=clock, sleep=sleep
+        )
+        updater = update.Updater(
+            Namespace(yes=True),
+            application=root,
+            environ={},
+            out=self.output,
+            service_factory=lambda *_: service,
+        )
+
+        def sqlite_tool(action, source, destination):
+            if action == "publish-update":
+                self.snapshot = destination / "sealed"
+                self.snapshot.mkdir()
+                (self.snapshot / "revision").write_text(revision())
+                self.marker = f"{self.snapshot.relative_to(root)}\n"
+                self.fence.write_text(self.marker)
+                return self.snapshot
+            self.assertEqual(action, "restore-update")
+            self.assertEqual(source, self.snapshot)
+            self.assertEqual(destination, root)
+            self.assertEqual(self.fence.read_text(), self.marker)
+            if restore_fails:
+                raise update.UpdateError("SQLite restore-update failed.")
+            self.revision.write_text((source / "revision").read_text())
+            return None
+
+        def make(target, *, step, environ=None):
+            self.makes.append((self.release, target))
+            self.assertTrue(self.fence.is_file())
+            if target == "upgrade-ledger":
+                self.revision.write_text("after-upgrade")
+
+        def sqlite_checks(_root):
+            self.assertTrue(self.fence.is_file())
+            if failure == "checks" and self.release == "new":
+                raise update.UpdateError("Installation check failed.")
+
+        def frontend_problem(_version, _application):
+            self.assertTrue(self.fence.is_file())
+            self.checked = True
+
+        with (
+            patch.object(updater, "make", make),
+            patch.object(updater, "sqlite_tool", sqlite_tool),
+            patch.object(updater, "sqlite_checks", sqlite_checks),
+            patch.object(update.check_version, "frontend_problem", frontend_problem),
+            patch.object(update.core_wheel, "restore"),
+        ):
+            return updater.apply_release(
+                app,
+                "new",
+                ledger,
+                ("systemd", "test.service"),
+                releases.Version("0.3.2"),
+                releases.Version("0.3.3"),
+                "origin",
+                root / "wheel",
+            )
+
+    def test_startup_opens_the_store_before_the_checkpoint_is_removed(self):
+        self.assertEqual(self.apply(), 0, self.output.getvalue())
+        self.assertEqual(self.restarts, ["new"])
+        self.assertEqual(self.revision.read_text(), "after-upgrade")
+        self.assertFalse(self.fence.exists())
+        self.assertFalse(self.snapshot.parent.exists())
+
+    def test_failed_restart_restores_an_unmoved_ledger_and_restarts(self):
+        for failure in ("timeout", "inactive"):
+            with self.subTest(failure=failure):
+                self.assertEqual(self.apply(failure=failure), 1)
+                self.assertEqual(self.restarts, ["new", "previous"])
+                self.assertTrue(self.stopped_after_restart)
+                self.assertEqual(self.release, "previous")
+                self.assertEqual(self.revision.read_text(), "before-upgrade")
+                self.assertFalse(self.fence.exists())
+                self.assertFalse(self.snapshot.parent.exists())
+
+    def test_failed_or_interrupted_restart_preserves_a_late_write(self):
+        for failure in ("timeout", "interrupt"):
+            with self.subTest(failure=failure):
+                self.assertEqual(self.apply(failure=failure, late_write=True), 1)
+                self.assertEqual(self.restarts, ["new"])
+                self.assertTrue(self.stopped_after_restart)
+                self.assertEqual(self.release, "previous")
+                self.assertIn(("previous", "install"), self.makes)
+                self.assertIn(("previous", "build-frontend"), self.makes)
+                self.assertEqual(self.revision.read_text(), "saved-after-upgrade")
+                self.assertEqual(self.fence.read_text(), self.marker)
+                self.assertEqual(
+                    (self.snapshot / "revision").read_text(), "before-upgrade"
+                )
+                self.assertIn("the ledger moved on", self.output.getvalue())
+                self.assertIn(str(self.snapshot), self.output.getvalue())
+                self.assertIn("SQLite writes remain fenced", self.output.getvalue())
+                self.assertIn("was left stopped", self.output.getvalue())
+                if failure == "interrupt":
+                    self.assertIn("Interrupted.", self.output.getvalue())
+
+    def test_failure_before_restart_restores_the_checkpoint(self):
+        self.assertEqual(self.apply(failure="checks"), 1)
+        self.assertEqual(self.restarts, ["previous"])
+        self.assertEqual(self.release, "previous")
+        self.assertEqual(self.revision.read_text(), "before-upgrade")
+        self.assertFalse(self.fence.exists())
+        self.assertFalse(self.snapshot.parent.exists())
+
+    def test_an_incomplete_rollback_says_what_is_fenced_and_stopped(self):
+        self.assertEqual(self.apply(failure="checks", restore_fails=True), 1)
+        self.assertEqual(self.restarts, [])
+        self.assertEqual(self.fence.read_text(), self.marker)
+        self.assertTrue(self.snapshot.is_dir())
+        output = self.output.getvalue()
+        self.assertIn("NOT restored: ledger restored to its checkpoint", output)
+        self.assertIn(
+            f"SQLite writes remain fenced: every save is refused until recovery is finished. Sealed checkpoint: {self.snapshot}",
+            output,
+        )
+        self.assertIn("was left stopped", output)
 
 
 class EnvironmentTests(unittest.TestCase):
