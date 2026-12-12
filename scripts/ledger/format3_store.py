@@ -1,7 +1,7 @@
 """Shared host callbacks and selection of the activated SQLite adapter."""
 
 from collections import OrderedDict
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from functools import lru_cache
 import fcntl
 from hashlib import file_digest
@@ -341,6 +341,18 @@ def prune_exports(output, current):
             continue
 
 
+class RevisionMoved(ValueError):
+    """A save replaced the requested revision before it was opened; read it again."""
+
+
+def at_latest(read):
+    """Repeat a read of the current revision when a save lands as it opens."""
+    for _ in range(4):
+        with suppress(RevisionMoved):
+            return read()
+    return read()
+
+
 @contextmanager
 def pinned_export(root, requested=None, *, maintenance=False):
     """Keep the immutable projection available until its reader is finished."""
@@ -359,12 +371,12 @@ def pinned_export(root, requested=None, *, maintenance=False):
             generation = output / (requested or current)
             if not _projection_complete(generation, use_cache=True):
                 if requested is not None and requested != current:
-                    raise ValueError("revision_unavailable")
+                    raise RevisionMoved("revision_unavailable")
                 generation = Path(
                     connect(root, maintenance=maintenance).publish(output)
                 )
                 if requested is not None and generation.name != requested:
-                    raise ValueError("revision_unavailable")
+                    raise RevisionMoved("revision_unavailable")
                 current = generation.name
             reader.enter_context(generation_lock(generation, fcntl.LOCK_SH))
             if (output / current).is_dir():

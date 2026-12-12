@@ -15,6 +15,7 @@ import audit
 from adapters.base import AdapterError
 from audit_changes import identity
 from daily_refresh import local_today
+from format3_store import RevisionMoved, at_latest
 from ledger_lock import ledger_lock
 from ledger_manifest import module_settings, read_manifest
 from read_cache import main_commit
@@ -114,6 +115,9 @@ class WeeklyReview:
             self.next_check = 0
 
     def published(self):
+        return at_latest(self._published)
+
+    def _published(self):
         from format3_store import revision as sqlite_revision
         from review_decisions import _remember_published
 
@@ -510,6 +514,8 @@ class WeeklyReview:
             elif exc.kind != "timeout":
                 self.pause.fail(exc.kind, exc.reset_at)
                 self.ready = False
+        except RevisionMoved:
+            raise
         except (ValueError, TypeError, RecursionError):
             agent_timeouts.reset(run)
             run["invalid_reports"] = run.get("invalid_reports", 0) + 1
@@ -534,6 +540,9 @@ class WeeklyReview:
             again = self.advance(state)
         except BlockingIOError:
             self.waiting = WAITING
+            return False
+        except RevisionMoved:
+            self.reschedule()  # A save landed as this step opened the ledger.
             return False
         except Exception:
             logging.exception("Weekly review failed")

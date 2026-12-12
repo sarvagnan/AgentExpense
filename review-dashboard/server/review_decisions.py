@@ -16,6 +16,7 @@ from audit_changes import HistoryUnavailable, identity, unrecorded
 from corrections import wire_entry
 from jsonschema import Draft202012Validator
 from ledger_lock import ledger_lock
+from ledger_writer import revision as committed_revision
 from read_cache import main_commit
 from replacements import entry_hash, safe_evidence
 from rules_service import EDIT_FIELDS, digest, ignored_entries, prepare_edit
@@ -96,6 +97,17 @@ def published(root, revision):
             committed_snapshot(root, Path(work), revision, audit_only=True)
         )
     return _remember_published(root, revision, rows)
+
+
+def latest_published(root):
+    """The current revision and its audit rows, also while another thread saves."""
+    from format3_store import at_latest
+
+    def read():
+        revision = committed_revision(root)
+        return revision, published(root, revision)
+
+    return at_latest(read)
 
 
 def open_issues(rows):

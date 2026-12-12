@@ -2509,16 +2509,9 @@ def create_app(
     def entry_review_history(
         entry_id: str, offset: int = Query(0, ge=0), limit: int = Query(20, ge=1, le=50)
     ):
-        from review_decisions import entry_issues, issue_history, published
+        from review_decisions import entry_issues, issue_history, latest_published
 
-        root = settings.ledger
-        if active_sqlite:
-            from format3_store import revision
-
-            key = revision(root)
-        else:
-            key = main_commit(root)
-        rows = published(root, key)
+        _, rows = latest_published(settings.ledger)
         return issue_history(
             rows,
             entry_issues(rows).get(entry_id, set()),

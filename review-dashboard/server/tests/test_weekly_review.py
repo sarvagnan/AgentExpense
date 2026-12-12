@@ -7,9 +7,10 @@ import json
 from secrets import token_hex
 from threading import Event, Thread
 import time
+from unittest import skipUnless
 from unittest.mock import Mock, patch
 
-from support import Fixture, entry, format2_only, posting, ready
+from support import FORMAT3, Fixture, entry, format2_only, posting, ready
 import test_weekly_review_batch as batch_tests
 import audit
 from adapters.base import AdapterError, Result
@@ -440,6 +441,44 @@ class WeeklyReviewTests(Fixture):
         self.assertEqual(
             sum(r.get("status") in ("completed", "partial") for r in rows), 1
         )
+
+    @skipUnless(FORMAT3, "format 2 reads each revision from jj history")
+    def test_saves_landing_as_a_step_opens_the_ledger_do_not_stop_the_review(self):
+        import inspect
+        import format3_store
+
+        self.add()
+        self.checkpoint("Fictional review beside saves")
+        opened, moved = format3_store.pinned_export, set()
+
+        def replaced_once(root, requested=None, **options):
+            # The first open from each place finds that a save replaced its revision.
+            places = tuple(frame.function for frame in inspect.stack(0)[1:3])
+            if requested and places not in moved:
+                moved.add(places)
+                raise format3_store.RevisionMoved("revision_unavailable")
+            return opened(root, requested, **options)
+
+        adapter = Mock(run=Mock(side_effect=self.review))
+        with (
+            self.client(worker=False) as client,
+            patch("adapters.get_adapter", return_value=adapter),
+            patch("format3_store.pinned_export", replaced_once),
+        ):
+            weekly = client.app.state.worker.weekly
+            weekly.gate = Mock()
+            self.start_review(weekly)
+            for _ in range(40):
+                weekly.next_check = 0
+                weekly.tick()
+                if not (run := self.state(weekly)):
+                    break
+                self.assertNotIn("error", run)
+            self.assertIsNone(self.state(weekly))
+            self.assertEqual(weekly.status(0, 20)["history"][0]["status"], "completed")
+        for place in ("_published", "freeze_run", "_run_batch", "issue_grant"):
+            self.assertTrue(any(place in names for names in moved), place)
+        self.assertEqual(adapter.run.call_count, 2)  # One batch and one report.
 
     def test_close_and_schedule_save_during_batch_stop_further_batches(self):
         for _ in range(4):

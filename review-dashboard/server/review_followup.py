@@ -14,6 +14,7 @@ import audit
 from adapters.base import AdapterError, review_json
 from audit_changes import HistoryUnavailable, read_deadline
 from check_store import review_file_digest
+from format3_store import RevisionMoved
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError, best_match
 from ledger_lock import ledger_lock
@@ -23,6 +24,7 @@ from review_decisions import (
     check_owner_prose,
     check_suggestion,
     issue_history,
+    latest_published,
     open_issues,
     owner_records,
     owner_transaction,
@@ -343,7 +345,7 @@ def job_for(state, owner):
 
 
 def retry(weekly, issue, operation):
-    rows = published(weekly.root, committed_revision(weekly.root))
+    _, rows = latest_published(weekly.root)
     owner = pending(rows).get(issue)
     if not owner or reply_id(owner) != operation:
         if any(
@@ -623,6 +625,8 @@ def turn(weekly, state, revision, rows, owner):
             job.update(answer=answer, revision=revision, profile=weekly.profile)
             weekly.pause.success()
             agent_timeouts.reset(job)
+        except RevisionMoved:
+            raise  # The next step starts from the newer save.
         except (AdapterError, HistoryUnavailable, InvalidReply) as exc:
             if weekly.stop.is_set():
                 return False
