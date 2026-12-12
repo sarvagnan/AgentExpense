@@ -12,6 +12,8 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-12
+
 ### Fixed
 
 - Corrections, Trash and Queue changes, Review actions, rules and settings no longer wait while a weekly review is thinking. Work in Queue still runs between the review's steps, so an Add waits at most for the step in progress.
