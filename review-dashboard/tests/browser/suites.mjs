@@ -1430,7 +1430,14 @@ export async function runSuite({
             new RegExp(`^(?:, )?${seeded.attention}(?: needs? attention)?$`),
           );
         else await expect(draftsLink.locator(".nav-count")).toHaveCount(0);
-        const reviewData = await (await fetch(base + "api/review")).json();
+        // While the ledger is busy the server repeats its previous answer, marked fresh: false.
+        let reviewData;
+        await expect
+          .poll(async () => {
+            reviewData = await (await fetch(base + "api/review")).json();
+            return reviewData.fresh;
+          })
+          .not.toBe(false);
         const reviewLink = nav.locator('a[href$="review/"]');
         if (reviewData.count)
           await expect(reviewLink.locator(".nav-count")).toContainText(String(reviewData.count));
