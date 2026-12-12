@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 from support import Fixture, ready, format2_only
+from agent_gate import get_gate
 from drafts import Drafts
 import worker as worker_module
 from worker import Worker
@@ -438,6 +439,8 @@ class AgentLaneTests(Fixture):
             stopped = Drafts(self.ledger).get(first)
             self.assertEqual(stopped["state"], "queued")
             self.assertEqual(stopped["runs"][-1]["outcome"], "interrupted")
+            # A restart is a new process: it does not share the stopped server's gate.
+            get_gate.cache_clear()
             with self.client() as client:
                 self.assertEqual(self.wait(client, first, "added")["state"], "added")
         recorded = Drafts(self.ledger).get(first)["runs"]
