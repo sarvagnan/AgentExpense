@@ -399,7 +399,8 @@ export async function runLedgerCheck({
     await form.getByLabel("Notes", { exact: true }).fill("Owner changes before asking again");
     await form.getByLabel("Reason (optional)").fill("Kept Retry reason");
     await form.getByRole("button", { name: "Back to Queue", exact: true }).click();
-    // Back saves and releases the draft first; a goto while those writes run is refused by the unload guard.
+    // Back saves the draft and loads Ledger check. Wait for that load before navigating away.
+    await page.waitForURL(base + "queue/?check=ledger");
     await expect(form).toHaveCount(0);
     await control("edit-intent", { id: proposalId, mode: "failed" });
     await go("queue/?draft=" + proposalId);
