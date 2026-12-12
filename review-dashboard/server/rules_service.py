@@ -288,7 +288,9 @@ def payment_choice(root, draft, prepared):
         changes.append(f"Date from {period} to {entry['date']}")
     if not changes:
         return False
-    key = digest([rule, prepared["proposal_hash"], period])
+    # A question asked before early dates were offered never moves the day unasked.
+    early = ["early"] if moved and entry["date"] < period else []
+    key = digest([rule, prepared["proposal_hash"], period, *early])
     current = draft.get("rule_question")
     if current and current["id"] == key:
         answer = draft["questions"][current["index"]]["answer"]

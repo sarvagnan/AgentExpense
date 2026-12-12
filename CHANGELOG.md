@@ -14,7 +14,7 @@ that fails and keep its output.
 
 ### Fixed
 
-- An early payment that changes a fixed recurring amount can also move the renewal day when you choose to update the rule.
+- An early payment that changes a fixed recurring amount can also move the renewal day when you choose to update the rule. Correcting that payment later, without changing its date or its rule, keeps the day you chose.
 - The dashboard reads recurring rules one request at a time. Several identical reads at once could crash the page in the WebKit build our browser tests use, just after answering a rule question on a new payment. Safari itself was not tested.
 - Add no longer leaves two drafts of one expense when **Not this**, or another change to what it understood, is pressed just as the first draft is saved.
 - Review shows only the doubts about the payment that was saved, not those of earlier attempts that your answers already settled. The audit still keeps them all.

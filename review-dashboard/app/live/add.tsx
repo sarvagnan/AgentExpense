@@ -60,8 +60,7 @@ function AddPage({ live, composer: c }: { live: LiveDrafts; composer: Composer }
   // A pending controlled render can restore the old value during input propagation.
   // Capture the native words before that writeback, then apply them on input.
   const capturedWords = useRef<string | null>(null);
-  const rows = useAddResults(live),
-    current = { current: form };
+  const rows = useAddResults(live);
   const busyFiles = pending.some((p) => p.busy);
   const cancellingFile = pending.some((p) => p.busy && p.cancelled);
   const intake = intakeView(c.interpretation, draft?.files || [], pending.length);
@@ -324,7 +323,7 @@ function AddPage({ live, composer: c }: { live: LiveDrafts; composer: Composer }
                 const text = capturedWords.current ?? e.currentTarget.value;
                 capturedWords.current = null;
                 guard.touch();
-                update({ ...current.current, text }, true);
+                update((old) => ({ ...old, text }), true);
               }}
               aria-describedby="upload-hint"
             />

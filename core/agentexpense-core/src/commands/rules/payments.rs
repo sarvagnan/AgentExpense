@@ -994,8 +994,12 @@ pub fn correction(ledger: &mut Ledger, input: Correction) -> Result<Value, Refus
             string(&e["id"]).to_owned(),
         )
     };
-    if first_max_by_key(std::iter::once(&before).chain(actual.iter().copied()), key)
-        == Some(&before)
+    // A correction that keeps the payment's date and link leaves the schedule alone: it may
+    // hold a day the owner chose for this payment.
+    let unmoved = kept && before["date"] == after["date"];
+    if !unmoved
+        && first_max_by_key(std::iter::once(&before).chain(actual.iter().copied()), key)
+            == Some(&before)
     {
         if kept {
             actual.push(&after);
@@ -1168,6 +1172,26 @@ mod tests {
                 rule["postings"][0]["amount"],
                 if update { amount } else { "100.00" }
             );
+            if amount != rule["postings"][0]["amount"] {
+                continue;
+            }
+            // A later note on the same payment keeps the day it chose.
+            let schedule = rule["schedule"].clone();
+            let mut noted = result["entry"].clone();
+            noted["notes"] = json!(["A fictional note"]);
+            let corrected = correction(
+                &mut ledger,
+                Correction {
+                    before: result["entry"].clone(),
+                    after: noted,
+                    bill_payments: BTreeSet::new(),
+                    ignored: BTreeSet::new(),
+                },
+            )
+            .unwrap();
+            assert_eq!(corrected["result"]["status"], "kept");
+            assert_eq!(corrected["result"]["next_due"], expected);
+            assert_eq!(ledger.rules[0]["schedule"], schedule);
         }
     }
 }

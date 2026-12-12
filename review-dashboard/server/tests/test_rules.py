@@ -366,6 +366,40 @@ class RuleTests(Fixture):
                     after["postings"][0]["amount"], "125.00" if update else "100.00"
                 )
 
+    def test_a_note_on_an_early_payment_keeps_the_day_it_chose(self):
+        from corrections import apply, wire_entry
+        from replacements import entry_hash
+
+        for due, day, every, interval, expected in (
+            ("2026-12-20", "2026-12-10", "month", 1, "2027-01-10"),
+            ("2026-10-05", "2026-09-30", "month", 3, "2026-12-30"),
+            ("2027-01-05", "2026-12-27", "year", 1, "2027-12-27"),
+        ):
+            with self.subTest(every=every, interval=interval):
+                rule = payment_rule(day=due)
+                rule["schedule"].update(every=every, interval=interval)
+                self.seed(rule, [])
+                _, _, result = self.add_direct(date=day, amount="125", update_rule=True)
+                self.assertEqual(result["next_due"], expected)
+                saved = read_json(self.ledger / "data/forecast.json")[0]
+                entry = next(iter(entries(load(self.ledger))))
+                form = wire_entry(self.settings, entry)
+                form["entry"]["notes"] = ["A fictional note"]
+                apply(
+                    self.settings,
+                    entry["id"],
+                    secrets.token_hex(16),
+                    dict(
+                        version=entry_hash(entry),
+                        proposal=form,
+                        sources=entry["evidence"],
+                        reason="",
+                    ),
+                )
+                self.assertEqual(
+                    read_json(self.ledger / "data/forecast.json")[0], saved
+                )
+
     def test_reanchored_payment_can_be_deleted_and_restored(self):
         from retention_service import Retention
         from replacements import entry_hash

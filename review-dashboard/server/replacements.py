@@ -295,8 +295,10 @@ def correction_rules(documents, root, before, after):
         [before, *actual],
         key=lambda e: (paid_through(e) if varying else e["date"], e["id"]),
     )
-    # An older correction never shifts the current schedule.
-    if latest_before["id"] == before["id"]:
+    # An older correction never shifts the current schedule, nor does one that keeps the
+    # payment's date and link: the schedule may hold a day the owner chose for this payment.
+    unmoved = kept and before["date"] == after["date"]
+    if latest_before["id"] == before["id"] and not unmoved:
         if kept:
             actual.append(after)
         if actual:
