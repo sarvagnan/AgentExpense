@@ -104,7 +104,23 @@ export const rulesApi = {
       { signal },
     ),
 };
-let cachedRulesSnapshot: SnapshotRead<RuleData> | undefined;
+let cachedRulesSnapshot: SnapshotRead<RuleData> | undefined,
+  rulesReading: Promise<unknown> = Promise.resolve(),
+  rulesNext: Promise<SnapshotRead<RuleData>> | undefined;
+/**
+ * One rules read at a time: WebKit can crash when several identical conditional reads overlap.
+ * Callers that arrive before a read starts share it; later callers share the next one, so nobody
+ * receives a reply that began before they asked. No caller's unmount cancels a shared read.
+ */
+function readRules() {
+  return (rulesNext ??= rulesReading
+    .catch(() => undefined)
+    .then(() => {
+      rulesReading = rulesNext!;
+      rulesNext = undefined;
+      return readSnapshot<RuleData>("rules?compact=1", cachedRulesSnapshot);
+    }));
+}
 export function useRules(online: boolean | null) {
   const [data, setData] = useState<RuleData>({ rules: [], suggestions: [] }),
     [error, setError] = useState(""),
@@ -114,7 +130,6 @@ export function useRules(online: boolean | null) {
       started: number;
       controller: AbortController;
       value?: RuleData;
-      snapshot?: SnapshotRead<RuleData>;
     } | null>(null);
   const refresh = useCallback(async () => {
     const live = connection.current;
@@ -124,20 +139,13 @@ export function useRules(online: boolean | null) {
     try {
       const value = await rulesApi.list(signal, async () => {
         sent = ++live.started;
-        const reply = await readSnapshot<RuleData>(
-          "rules?compact=1",
-          live.snapshot ?? cachedRulesSnapshot,
-          signal,
-        );
+        const reply = await readRules();
         const answer = reply.value;
         // The higher projection wins: a late reply never replaces a newer projection.
         if (!signal.aborted && (answer.projection ?? 0) >= (live.value?.projection ?? 0)) {
           live.value = answer;
-          if (reply.fresh !== false) {
-            live.snapshot = reply;
-            if (connection.current === live) cachedRulesSnapshot = reply;
-          }
           if (connection.current === live) {
+            if (reply.fresh !== false) cachedRulesSnapshot = reply;
             receivedLive.current = true;
             setData(answer);
             setReady(true);

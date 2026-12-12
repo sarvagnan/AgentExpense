@@ -171,6 +171,70 @@ test("useRules reuses its module-level ETag across unmount and remount to hit 30
   }
 });
 
+test("rules reads never overlap: callers share one, and later callers share the next", async () => {
+  const reads = [];
+  let running = 0;
+  const h = hookHarness("../app/live/rules-api.ts", {
+    "../data": { reloadData: async () => {} },
+    "./add-patterns": { fetchAddPatterns: async () => ({ rules: [] }) },
+    "../date-time": { clientTime: () => ({}) },
+    "./use-drafts": { draftsChanged() {} },
+    "./api": {
+      readSnapshot: (path, previous, signal) => {
+        assert.equal(++running, 1, "two rules reads overlapped");
+        const read = deferred();
+        reads.push({ path, previous, signal, ...read });
+        return read.promise.finally(() => running--);
+      },
+    },
+  });
+  const reply = (projection, id) => ({
+    etag: `W/"${projection}"`,
+    value: { rules: [{ id }], suggestions: [], projection },
+  });
+  try {
+    h.render((m) => m.useRules(true));
+    const { refresh } = h.current;
+    const together = [refresh(), refresh()];
+    await h.settle();
+    assert.equal(reads.length, 1, "callers in one moment share a read");
+    assert.equal(reads[0].signal, undefined, "one caller's unmount must not cancel it");
+
+    // A save lands here: its refresh must not accept the read already running.
+    const after = [refresh(), refresh()];
+    await h.settle();
+    assert.equal(reads.length, 1);
+    const old = reply(1, "old");
+    reads[0].resolve(old);
+    assert.deepEqual(
+      (await Promise.all(together)).map((v) => v.rules[0].id),
+      ["old", "old"],
+    );
+    await h.settle();
+    assert.equal(reads.length, 2, "later callers share one following read");
+    assert.equal(reads[1].previous, old);
+    reads[1].resolve(reply(2, "saved"));
+    assert.deepEqual(
+      (await Promise.all(after)).map((v) => v.rules[0].id),
+      ["saved", "saved"],
+    );
+
+    // A failed read does not block the next one.
+    const failed = refresh();
+    await h.settle();
+    reads[2].reject(new Error("Offline"));
+    await failed;
+    await h.settle();
+    assert.equal(h.current.error, "Offline");
+    const recovered = refresh();
+    await h.settle();
+    reads[3].resolve(reply(3, "back"));
+    assert.equal((await recovered).rules[0].id, "back");
+  } finally {
+    h.close();
+  }
+});
+
 test("useDrafts dedupes passive triggers, preserves explicit refresh, and keeps working draft progress live", async () => {
   let healthCalls = 0,
     queueCalls = 0,

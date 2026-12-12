@@ -12,6 +12,10 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+### Fixed
+
+- The dashboard reads recurring rules one request at a time. Several identical reads at once could crash the page in the WebKit build our browser tests use, just after answering a rule question on a new payment. Safari itself was not tested.
+
 ## [0.3.3] - 2026-12-12
 
 ### Fixed
