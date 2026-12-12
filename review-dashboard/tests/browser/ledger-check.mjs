@@ -449,6 +449,8 @@ export async function runLedgerCheck({
       .locator(".ledger-fix-notice")
       .getByRole("button", { name: "Discard proposal", exact: true })
       .click();
+    // Discard loads the page the proposal was opened from; leaving before that load would cancel ours.
+    await page.waitForURL(base + "queue/?check=ledger");
     await expect(form).toHaveCount(0);
     await go("trash/?item=" + proposalId);
     await page

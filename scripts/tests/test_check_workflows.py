@@ -196,8 +196,8 @@ class WorkflowCheckTests(unittest.TestCase):
             ),
             (
                 "workflows/browsers.yml",
-                "run: ENGINES=${{ matrix.engine }} PERSONA=${{ matrix.persona }} THEMES=light CAPTURE=0 make browser-tests",
-                "run: ENGINES=${{ matrix.engine }} PERSONA=${{ matrix.persona }} CAPTURE=0 make browser-tests",
+                "PERSONA=${{ matrix.persona }} THEMES=light CAPTURE=0 make browser-tests",
+                "PERSONA=${{ matrix.persona }} CAPTURE=0 make browser-tests",
                 "CI browser runs use THEMES=light",
             ),
             (
