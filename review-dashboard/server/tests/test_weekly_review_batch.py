@@ -416,6 +416,39 @@ class WeeklyReviewBatchTests(Fixture):
             [batch, dict(lines=[], rules={}, carry=[carry])],
         )
 
+    def test_rejected_review_reply_names_the_field_and_rule(self):
+        from jsonschema import Draft202012Validator
+        from jsonschema.exceptions import best_match
+        from weekly_review_batch import SCHEMA, schema_problem
+
+        line = "a" * 32
+        ok = dict(line=line, verdict="ok", note="Matches the receipt.")
+        issue = dict(line=line, verdict="issue", title="Date unclear")
+        covered = dict(line=line, verdict="covered", issue_line="unknown")
+        rule = dict(rule="b" * 16, verdict="confirm", reason="x" * 601)
+        text = "must not contain record IDs or ledger file paths"
+        for lines, rules, expected in (
+            ([ok, ok | dict(note="Line " + line)], [], f"lines 2 note {text}"),
+            ([ok | dict(note="See Bills/private.pdf")], [], f"lines 1 note {text}"),
+            ([ok | dict(note="x" * 601)], [], "lines 1 note must be at most 600"),
+            (
+                [ok | dict(private=1)],
+                [],
+                "can only have the fields line, verdict, note",
+            ),
+            ([issue], [], "lines 1 is missing decide, points, evidence, suggestion"),
+            ([covered], [], "lines 1 issue_line failed the pattern schema rule"),
+            ([ok | dict(verdict=["ok"])], [], "lines 1 needs the verdict ok, issue"),
+            ([ok], [rule], "rules 1 reason must be at most 600 characters"),
+        ):
+            with self.subTest(expected=expected):
+                answer = dict(lines=lines, rules=rules)
+                error = best_match(Draft202012Validator(SCHEMA).iter_errors(answer))
+                problem = schema_problem(error, answer)
+                self.assertIn(expected, problem)
+                self.assertNotIn("private", problem)
+                self.assertNotIn(line, problem)
+
     def test_new_review_prose_rejects_long_notes_tokens_and_paths(self):
         from jsonschema import Draft202012Validator
         from review_lookup import review_wire_schema

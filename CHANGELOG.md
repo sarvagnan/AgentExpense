@@ -15,6 +15,7 @@ that fails and keep its output.
 ### Fixed
 
 - `make update` works on a format 3 ledger when `local.json` names a service. The updater used to restart the server while its own write fence was still up, so the new server refused to start and the update rolled back. If the restart fails after something was saved, the rollback now keeps that save and the checkpoint, and leaves the server stopped. An incomplete rollback now says when the ledger is still fenced and the server stopped, and docs/RELEASING.md has the recovery steps.
+- A weekly review could stop when a note or rule reason held a record ID, a file path or too much text, because the reviewer never knew those limits. It is now told the limits at the start, and a rejected reply now names the field and the rule it broke, without its text. A review that has already stopped still needs **Retry**.
 - `make update` waits until the restarted server has stayed up for about ten seconds, not two, before it discards the checkpoint.
 
 ### Upgrade notes

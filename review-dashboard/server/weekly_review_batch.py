@@ -13,6 +13,7 @@ from tempfile import TemporaryDirectory
 import time
 
 from adapters.base import AdapterError, review_json
+from jsonschema import Draft202012Validator
 from jsonschema.exceptions import best_match
 from transactions import Transaction
 
@@ -416,9 +417,31 @@ class CoverageError(ValueError):
         }
 
 
-def validate(raw, batch, review, needed, receipt_path, overflow):
-    from jsonschema import Draft202012Validator
+def schema_problem(error, answer):
+    """Name the field and rule a reply broke, without repeating its text."""
+    path = list(error.absolute_path)
+    row = answer["lines"][path[1]] if path[:1] == ["lines"] and path[1:] else None
+    if isinstance(row, dict):
+        verdicts = {"ok": LINE, "issue": ISSUE, "covered": COVERED}
+        if (verdict := row.get("verdict")) not in tuple(verdicts):
+            return f"lines {path[1] + 1} needs the verdict ok, issue or covered"
+        error = best_match(Draft202012Validator(verdicts[verdict]).iter_errors(row))
+        path = [*path[:2], *error.absolute_path]
+    field = " ".join(str(p + 1 if isinstance(p, int) else p) for p in path) or "reply"
+    if error.validator == "required":
+        names = [n for n in error.validator_value if n not in error.instance]
+        return f"{field} is missing {', '.join(names)}"
+    if error.validator == "additionalProperties":
+        names = ", ".join(error.schema["properties"])
+        return f"{field} can only have the fields {names}"
+    if error.validator == "not":
+        return f"{field} must not contain record IDs or ledger file paths"
+    if error.validator == "maxLength":
+        return f"{field} must be at most {error.validator_value} characters"
+    return f"{field} failed the {error.validator} schema rule"
 
+
+def validate(raw, batch, review, needed, receipt_path, overflow):
     answer = review_json(encode(raw) if isinstance(raw, dict) else raw)
     audit.reject_invisible(
         answer,
@@ -438,7 +461,10 @@ def validate(raw, batch, review, needed, receipt_path, overflow):
                 "choices",
             ):
                 check_owner_prose(path[2], error.instance)
-        raise ValueError("Use only the fields and verdicts in the review schema")
+        raise ValueError(
+            "Use only the fields and verdicts in the review schema: "
+            + schema_problem(error, answer)
+        )
     findings = {
         item["line"]: item for item in answer["lines"] if item["verdict"] == "issue"
     }
@@ -721,7 +747,9 @@ def _run_batch(settings, plan_path, batch_number, batch, one_turn, cancel, deadl
                         "each additional line supporting that same decision. Cite evidence for all covered lines. "
                         "For issues, propose a complete ready entry answer or a complete rule form "
                         "(description, date, status, postings, schedule, amount, notes) only for a target from that source. "
-                        "Use question-only when unsure and report any unavailable source."
+                        "Use question-only when unsure and report any unavailable source. "
+                        "Keep notes and rule reasons within 600 characters, without record IDs or "
+                        "Bills/ or data/ paths."
                     )
                     if error:
                         prompt += (
