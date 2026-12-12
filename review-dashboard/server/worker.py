@@ -124,6 +124,8 @@ class Worker:
         # one agent run per ledger at a time.
         self.agent_wake, self.agent_thread = threading.Event(), None
         self.agent_slot, self.barrier = threading.Lock(), None
+        # Set by the line when a due weekly review finds the slot taken.
+        self.slot_wanted = threading.Event()
         # The draft each thread is running ("line", "agent"), set as start_draft claims it.
         self.running = {}
         self.stop_event = threading.Event()
@@ -583,16 +585,24 @@ class Worker:
                     continue
             if not draft:
                 # The weekly reviewer is a model run: only while the agent lane is idle.
-                # A busy lane wakes the line after each item, so the line need not poll.
-                slot = bool(weekly) and self.agent_slot.acquire(blocking=False)
-                if slot:
+                # The lane also holds the slot while it looks for work and finds none, so ask
+                # it for a wake, then look again in case it let go in between.
+                due = bool(weekly) and not weekly.delay()
+                slot = due and self.agent_slot.acquire(blocking=False)
+                if due and not slot:
+                    self.slot_wanted.set()
+                    slot = self.agent_slot.acquire(blocking=False)
+                if weekly and slot:
+                    self.slot_wanted.clear()
                     try:
                         if weekly.tick():
                             continue
                     finally:
                         self.agent_slot.release()
                 delay = self.idle_delay(next_maintenance)
-                self.wake.wait(min(delay, weekly.delay()) if slot else delay)
+                if weekly and (slot or not due):
+                    delay = min(delay, weekly.delay())
+                self.wake.wait(delay)
                 continue
             try:
                 self.run_draft(draft, timing)
@@ -811,9 +821,11 @@ class Worker:
                     logging.exception("Agent lane item failed; the lane continues")
                     if draft:
                         self.fail_stuck(draft["id"])
-                if worked:
+                wanted = self.slot_wanted.is_set()
+                if worked or wanted:
+                    self.slot_wanted.clear()
                     self.wake.set()  # Line work behind this item may run now.
-                else:
+                if not worked:
                     self.agent_wake.wait(30)
         finally:
             self.wake.set()  # A stop seen here reaches the line at once.

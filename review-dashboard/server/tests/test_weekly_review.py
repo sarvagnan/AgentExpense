@@ -278,6 +278,37 @@ class WeeklyReviewTests(Fixture):
         )
         self.assertTrue(finish["history_errors"])
 
+    def test_review_starts_after_the_idle_agent_lane_held_the_slot(self):
+        self.add()
+        self.checkpoint("One fictional audit line")
+        worker = self.worker()
+        started, sleeping = Event(), Event()
+        idle_delay = worker.idle_delay
+
+        def asleep(next_maintenance):
+            sleeping.set()
+            return idle_delay(next_maintenance)
+
+        def invoke(task):
+            started.set()
+            return self.review(task)
+
+        worker.idle_delay = asleep
+        with patch("adapters.get_adapter", return_value=Mock(run=invoke)):
+            self.start_review(worker.weekly)
+            worker.agent_slot.acquire()
+            try:
+                try:
+                    worker.start()
+                    self.assertTrue(sleeping.wait(20))
+                finally:
+                    worker.agent_slot.release()
+                # Without a wake from the lane the line sleeps until its 30 s maintenance.
+                self.assertTrue(started.wait(10))
+                self.wait_for(lambda: self.state(worker.weekly) is None)
+            finally:
+                worker.close()
+
     def test_review_restarts_and_role_pauses_are_independent(self):
         self.add()
         path = self.ledger / "ledger.json"
