@@ -216,6 +216,7 @@ export async function runReview({
   await dialog.getByRole("button", { name: "Resolve", exact: true }).click();
   const failed = dialog.locator('.action-feedback [data-action-state="failed"]');
   await expect(failed).toBeVisible();
+  assert.deepEqual(forwarded, [], "The forwarded resolve reached the server");
   await expect(failed.getByRole("button", { name: "Retry", exact: true })).toBeEnabled();
   await expect(dialog.getByLabel("Notes (optional)", { exact: true })).toHaveValue(
     "Checked invented receipt",
@@ -232,7 +233,6 @@ export async function runReview({
   await expect(dialog.getByRole("button", { name: "Resolve", exact: true })).toBeEnabled({
     timeout: 180000,
   });
-  assert.deepEqual(forwarded, [], "The forwarded resolve reached the server");
   await go("review/");
   await expect(page.locator('[aria-label="Unsent review"]')).toBeVisible();
   assert.equal(
