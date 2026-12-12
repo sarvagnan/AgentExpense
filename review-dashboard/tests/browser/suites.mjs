@@ -699,6 +699,8 @@ export async function runSuite({
               .poll(async () => (await api("drafts/" + handed.id)).result.description)
               .toBe(edited);
             await page.getByRole("button", { name: "Back to Queue", exact: true }).click();
+            // Back loads a page; a navigation started before it finishes can lose to it.
+            await page.waitForURL((url) => !url.searchParams.has("correct"));
             await go("queue/?correct=" + handEntry);
             await editor.getByLabel("Description", { exact: true }).fill("Discard these words");
             await editor.getByRole("button", { name: "Cancel", exact: true }).click();
