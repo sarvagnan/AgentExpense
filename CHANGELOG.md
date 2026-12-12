@@ -23,6 +23,7 @@ that fails and keep its output.
 
 - Continue on Add answers at once while another draft's agent is working, and the draft keeps its place in Queue. Corrections, Trash and Queue changes, Review actions, rules and settings no longer wait for an agent run either: the agent works beside the ledger's queue and its result is saved as a short checked commit. Queued drafts and statement Apply still save in Queue order with agent drafts, and none of them saves while an agent works on a draft. Creating a statement account from Add says "Waiting for the earlier action." when it waits. A running weekly review still delays every human action until it finishes; a later release moves it beside the queue too.
 - The Upload label on Add lines up with its button's icon.
+- In a narrow window, pressing a button partly covered by the bar at the bottom works the first time. The page used to scroll the button away before the press ended.
 - Format 2 Review resolutions and imported decisions again record the saved account and notes in the audit history and the response the same way the Rust core does.
 - Queue keeps showing an agent's progress while the draft list itself is unchanged.
 - An open Queue item shows the draft's latest state while the list keeps its row order, including when a draft fails after its retries.

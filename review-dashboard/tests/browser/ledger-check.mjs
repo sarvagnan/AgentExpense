@@ -356,7 +356,21 @@ export async function runLedgerCheck({
     await item.getByRole("link", { name: "Review the fix", exact: true }).click();
     await expect(form).toBeVisible();
     await form.getByLabel("Notes", { exact: true }).fill("Unsaved owner change to the proposal");
-    await form.getByRole("button", { name: "Cancel", exact: true }).click();
+    // The fixed banner covers a quarter of Cancel. Focus must not scroll it away mid-press.
+    const cancel = form.getByRole("button", { name: "Cancel", exact: true });
+    await expect(cancel).toBeEnabled();
+    await cancel.evaluate((button) => {
+      const bar = document.querySelector(".ledger-check-banner").getBoundingClientRect(),
+        box = button.getBoundingClientRect();
+      window.scrollBy({ top: box.top + box.height * 0.75 - bar.top, behavior: "instant" });
+    });
+    const covered = await cancel.boundingBox();
+    await page.mouse.move(covered.x + covered.width / 2, covered.y + covered.height * 0.6);
+    await page.mouse.down();
+    await page.evaluate(
+      () => new Promise((settled) => requestAnimationFrame(() => requestAnimationFrame(settled))),
+    );
+    await page.mouse.up();
     await page
       .getByRole("alertdialog")
       .getByRole("button", { name: "Discard changes", exact: true })

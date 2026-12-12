@@ -71,9 +71,26 @@ export function useLiveFocus(view: string) {
     changes.observe(document.body, { childList: true, subtree: true });
     changes.observe(document.head, { childList: true });
     observeBars();
+    // Pressing a control focuses it. Scrolling before the release would move it from
+    // under the pointer, and the press would do nothing.
+    let pressed = false,
+      held = false;
     const focus = () => {
+      if (pressed) {
+        held = true;
+        return;
+      }
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(reveal);
+    };
+    const press = () => {
+      pressed = true;
+      held = false;
+    };
+    const release = () => {
+      pressed = false;
+      if (held) focus();
+      held = false;
     };
     const viewport = () => {
       measure();
@@ -81,6 +98,9 @@ export function useLiveFocus(view: string) {
     };
     measure();
     document.addEventListener("focusin", focus);
+    window.addEventListener("pointerdown", press, true);
+    window.addEventListener("pointerup", release, true);
+    window.addEventListener("pointercancel", release, true);
     window.addEventListener("resize", viewport);
     window.visualViewport?.addEventListener("resize", viewport);
     window.visualViewport?.addEventListener("scroll", measure);
@@ -89,6 +109,9 @@ export function useLiveFocus(view: string) {
       resize.disconnect();
       cancelAnimationFrame(frame);
       document.removeEventListener("focusin", focus);
+      window.removeEventListener("pointerdown", press, true);
+      window.removeEventListener("pointerup", release, true);
+      window.removeEventListener("pointercancel", release, true);
       window.removeEventListener("resize", viewport);
       window.visualViewport?.removeEventListener("resize", viewport);
       window.visualViewport?.removeEventListener("scroll", measure);
