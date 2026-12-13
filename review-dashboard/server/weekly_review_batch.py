@@ -460,6 +460,13 @@ def owner_references(batch, review):
             references.extend(
                 change.get("changed_fields", {}).get("references", {}).values()
             )
+    statements = review.documents.get(review.ledger / "data/card-statements.json", [])
+    references.extend(
+        member
+        for statement in statements
+        for member in statement.get("members", [])
+        if member.get("entry-id") in entry_ids
+    )
     words = {
         match[0].casefold()
         for key in ("reference", "order-id")
