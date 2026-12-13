@@ -31,6 +31,7 @@ QUESTION = {"kind": "question-only"}
 STALE = "Suggestion is out of date"
 REFUSALS = (ValueError, TypeError, KeyError, OSError, ArithmeticError, StopIteration)
 CHOICE_LENGTH = 60
+ID_PROSE = r"\b(?:[a-f0-9]{16,64}|[k-z]{32}|(?=[a-f0-9]*[0-9])(?=[a-f0-9]*[a-f])[a-f0-9]{7,15})\b"
 INTERNAL_PROSE = (
     (r"\b(?:Bills|data)/|\b[\w-]+\.jsonl?\b", "ledger file names or paths"),
     (r"\b[a-z][\w-]*(?:\.[a-z][\w-]*)+\b", "field paths"),
@@ -38,10 +39,7 @@ INTERNAL_PROSE = (
         r"""["'][\w-]+["']\s*:|\b(?:[a-z]+(?:_[a-z]+)+|order-id|original-amount|anchor-day|new-accounts)\b""",
         "JSON keys",
     ),
-    (
-        r"\b(?:[a-f0-9]{16,64}|[k-z]{32}|(?=[a-f0-9]*[0-9])(?=[a-f0-9]*[a-f])[a-f0-9]{7,15})\b",
-        "record or change IDs",
-    ),
+    (ID_PROSE, "record or change IDs"),
     (
         r"\b(?:assertions?|postings?|revisions?|commits?|change IDs?)\b",
         "internal ledger terms",
@@ -53,7 +51,7 @@ class OwnerProseError(ValueError):
     """A finding or reply needs to be rewritten in the owner's language."""
 
 
-def check_owner_prose(field, text):
+def check_owner_prose(field, text, *, references=()):
     if field == "decide" and text.count("?") != 1:
         raise OwnerProseError("decide must ask one question")
     if field == "text" and text.count("?") > 1:
@@ -63,10 +61,14 @@ def check_owner_prose(field, text):
             f"choices must be at most {CHOICE_LENGTH} characters each"
         )
     for pattern, constraint in INTERNAL_PROSE:
-        if re.search(pattern, text, re.IGNORECASE):
-            raise OwnerProseError(
-                f"{field} must use owner language without {constraint}"
-            )
+        for match in re.finditer(pattern, text, re.IGNORECASE):
+            message = f"{field} must use owner language without {constraint}"
+            if pattern == ID_PROSE:
+                word = match[0]
+                if word.casefold() in references:
+                    continue
+                message += f' ("{word}"). Please describe the expense by date, payee and amount.'
+            raise OwnerProseError(message)
 
 
 _published_cache = OrderedDict()

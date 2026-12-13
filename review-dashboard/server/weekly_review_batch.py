@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import shutil
 from tempfile import TemporaryDirectory
@@ -28,6 +29,7 @@ from review_lookup import (
     encode,
     evidence_paths,
     git,
+    identifiers,
     issue_grant,
     line_entry_ids,
     lookup_calls,
@@ -36,6 +38,7 @@ from review_lookup import (
 )
 from review_decisions import (
     CHOICE_LENGTH,
+    ID_PROSE,
     QUESTION,
     OwnerProseError,
     check_owner_prose,
@@ -341,18 +344,19 @@ def object_schema(**properties):
     )
 
 
-def prose(length):
+def prose(length, *, check_ids=False):
+    pattern = r"[Bb][Ii][Ll][Ll][Ss]/|[Dd][Aa][Tt][Aa]/"
+    if check_ids:
+        pattern += r"|\b(?:[A-Fa-f0-9]{16}|[A-Fa-f0-9]{32})\b"
     return {
         "type": "string",
         "minLength": 1,
         "maxLength": length,
-        "not": {
-            "pattern": r"\b(?:[A-Fa-f0-9]{16}|[A-Fa-f0-9]{32})\b|[Bb][Ii][Ll][Ll][Ss]/|[Dd][Aa][Tt][Aa]/"
-        },
+        "not": {"pattern": pattern},
     }
 
 
-TEXT = prose(600)
+TEXT = prose(600, check_ids=True)
 ID = dict(type="string", pattern="^[0-9a-f]{32}$")
 TARGET = dict(type="string", pattern="^[0-9a-f]{16}$")
 SUGGESTION = dict(
@@ -441,6 +445,49 @@ def schema_problem(error, answer):
     return f"{field} failed the {error.validator} schema rule"
 
 
+def owner_references(batch, review):
+    lines = [review.lines[line] for line in batch["lines"]]
+    entry_ids = set().union(*(line_entry_ids(line) for line in lines))
+    actual = [review.entries_by_id.get(identity, {}) for identity in entry_ids]
+    references = [entry.get("references") for entry in actual]
+    for line in lines:
+        if line.get("kind") == "correction":
+            references.extend(
+                (line.get(key) or {}).get("references") for key in ("before", "after")
+            )
+        for change in line.get("entries", []):
+            references.append(change.get("entry", {}).get("references"))
+            references.extend(
+                change.get("changed_fields", {}).get("references", {}).values()
+            )
+    words = {
+        match[0].casefold()
+        for key in ("reference", "order-id")
+        for value in identifiers(references, key, many=True)
+        for match in re.finditer(ID_PROSE, value, re.IGNORECASE)
+    }
+    if not words:
+        return words
+    record_ids = review.entries_by_id.keys() | batch["rules"].keys() | entry_ids
+    for name in ("forecast", "card-statements"):
+        record_ids.update(
+            row["id"]
+            for row in review.documents.get(review.ledger / f"data/{name}.json", [])
+        )
+    records = [*review.lines.values(), *actual]
+    for key in (
+        "id",
+        "entry_id",
+        "entry-id",
+        "rule_id",
+        "change_id",
+        "commit",
+        "draft_id",
+    ):
+        record_ids.update(value.casefold() for value in identifiers(records, key))
+    return words - {identity.casefold() for identity in record_ids}
+
+
 def validate(raw, batch, review, needed, receipt_path, overflow):
     answer = review_json(encode(raw) if isinstance(raw, dict) else raw)
     audit.reject_invisible(
@@ -451,6 +498,7 @@ def validate(raw, batch, review, needed, receipt_path, overflow):
         allow=audit.TEXT,
     )
     carry = carry_answers(answer, batch.get("carry", []))
+    references = owner_references(batch, review)
     if error := best_match(Draft202012Validator(SCHEMA).iter_errors(answer)):
         path = list(error.absolute_path)
         if len(path) >= 3 and path[0] == "lines" and isinstance(error.instance, str):
@@ -460,7 +508,7 @@ def validate(raw, batch, review, needed, receipt_path, overflow):
                 "points",
                 "choices",
             ):
-                check_owner_prose(path[2], error.instance)
+                check_owner_prose(path[2], error.instance, references=references)
         raise ValueError(
             "Use only the fields and verdicts in the review schema: "
             + schema_problem(error, answer)
@@ -527,7 +575,7 @@ def validate(raw, batch, review, needed, receipt_path, overflow):
                     ("points", item["points"]),
                 ]:
                     for value in values:
-                        check_owner_prose(field, value)
+                        check_owner_prose(field, value, references=references)
                 item["points"] = [point.strip() for point in item["points"]]
                 if not all(item["points"]):
                     raise ValueError("Every finding point needs concrete text")

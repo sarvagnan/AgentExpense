@@ -12,6 +12,10 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+### Fixed
+
+- Weekly reviews can quote payment references and order numbers from the expenses being reviewed.
+
 ## [0.3.5] - 2026-12-13
 
 ### Fixed

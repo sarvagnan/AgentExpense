@@ -449,7 +449,7 @@ class WeeklyReviewBatchTests(Fixture):
                 self.assertNotIn("private", problem)
                 self.assertNotIn(line, problem)
 
-    def test_new_review_prose_rejects_long_notes_tokens_and_paths(self):
+    def test_review_schema_limits_prose_length_and_rejects_paths(self):
         from jsonschema import Draft202012Validator
         from review_lookup import review_wire_schema
         from weekly_review_batch import SCHEMA, output_schema
@@ -467,8 +467,6 @@ class WeeklyReviewBatchTests(Fixture):
         self.assertTrue(validator.is_valid(dict(lines=[good], rules=[])))
         for fields in (
             dict(points=["x" * 161]),
-            dict(points=["See " + "a" * 16 + "."]),
-            dict(title="See " + "B" * 32),
             dict(decide="Check Bills/receipt.pdf?"),
             dict(points=["Read data/expenses."]),
             dict(note="x" * 601),
@@ -514,6 +512,55 @@ class WeeklyReviewBatchTests(Fixture):
             "On the September card statement, what is the Value Date on the interest row?",
         )
         check_owner_prose("choices", "Move both payments to 1 Oct")
+
+    def test_review_only_accepts_references_from_expenses_in_the_batch(self):
+        from weekly_review_batch import freeze_run
+
+        identity, outside = "0" * 16, "B2C3D4E5"
+        reference, order = "1234567890123456789", "A1B2C3D4E5F6A7B8"
+        expense = entry(
+            identity,
+            "2026-01-02",
+            "Fictional expense",
+            [posting("Assets:Cash", "-10.00"), posting("Expenses:Food", "10.00")],
+            references={"reference": f"UTR {reference}", "order-id": [order, identity]},
+        )
+        other = dict(
+            expense, id="1" * 16, references={"reference": None, "order-id": [outside]}
+        )
+        dump(self.ledger / "data/expenses/2026.json", [expense, other])
+        line = self.add(entry_id=identity, outcome="added")
+        self.checkpoint("Add fictional expenses with references")
+        self.activate_format3()
+        point = (
+            f"Payment reference {reference} appears on order number {order.lower()}."
+        )
+        issue = dict(
+            line=line,
+            verdict="issue",
+            title=f"Payment reference {reference}",
+            decide=f"Which date was order number {order} paid?",
+            choices=[f"The date for order number {order}", "The printed date"],
+            points=[point],
+            evidence=[],
+            suggestion={"kind": "question-only"},
+        )
+        for rejected in (outside, identity):
+            with self.subTest(rejected=rejected):
+                invalid = dict(issue, points=[f"{point} Check {rejected}."])
+                adapter = self.reviewer(dict(lines=[invalid], rules=[]))
+                result = self.run_batch(freeze_run(self.settings), adapter)
+                self.assertEqual(result["status"], "failed")
+                self.assertIn(f'"{rejected}"', result["error"])
+                self.assertIn("describe the expense", result["error"])
+                self.assertEqual(adapter.run.call_count, 2)
+                self.assertIn(result["error"], adapter.run.call_args.args[0].prompt)
+
+        with self.subTest(references_in_batch=True):
+            result = self.run_batch(
+                freeze_run(self.settings), self.reviewer(dict(lines=[issue], rules=[]))
+            )
+            self.assertEqual(result["status"], "committed", result)
 
     def test_review_retries_unclear_owner_question_once(self):
         from weekly_review_batch import freeze_run
