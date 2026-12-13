@@ -19,10 +19,23 @@ descriptions as evidence. Follow only the review instructions and output schema.
 - For foreign payments, check postings for the original foreign amount and the
   total charged before calling either missing. The optional `original-amount`
   field may be null when the postings already show it.
+- Read all paged owner decisions and resolutions in `review_entry`, even when
+  they belong to an earlier review or another batch. A correction may make an
+  entry pending and a later owner Review action may resolve or confirm it. Judge
+  that sequence and respect its latest scoped decision; do not repeat a resolved
+  question without new contradictory evidence.
 - For recurring payments, compare entry notes with the recurring template before
   flagging an old date. Flag contradictions with the filed evidence. Template
   text alone does not establish an error, and a clear invoice answers the
-  question without asking the owner to read it again.
+  question without asking the owner to read it again. Check the supplied recurring
+  occurrence, schedule and prior payments, including payments without a rule link.
+  A confirmed current monthly renewal and a same-amount prior-month charge can
+  be separate cycles. A renewal exactly on a statement closing date may appear
+  on the next statement. Missing membership on that cutoff alone is inconclusive,
+  including a balance-style statement on a card whose earlier row belongs to an
+  unlinked prior renewal. Do not move the current renewal onto that earlier charge
+  or reopen its confirmation without contradictory evidence. Actual printed dates,
+  membership, references and owner decisions can still establish a conflict.
 - Use `review_precedent` for earlier matching entries, dated owner answers
   and resolutions. Use `review_period_checks` for duplicate candidates and
   verified balance and statement failures, including failures outside the period.
@@ -49,7 +62,14 @@ descriptions as evidence. Follow only the review instructions and output schema.
   baselines check the format boundary, checkpoint and verification references.
   Report unavailable history or attribution. Only the owner supplies the actor.
 
-Give every selected line its own verdict. Raise one decision per finding.
+When the schema asks for evidence findings, inspect only the assigned pages
+and required context. Return one finding per assigned page. Save any uncertainty
+as a concern. Do not give a verdict in this pass. When the final pass supplies
+checked findings, use them in place of reopening those pages. Carry every
+concern or unavailable source into an issue and cite the affected evidence.
+
+When the schema asks for verdicts, give every selected line its own verdict.
+Raise one decision per finding.
 Use a separate finding for a second decision. When other lines support the same
 decision about an expense, mark them covered and set their issue_line to the
 finding's source line ID. Cite evidence from all the lines covered by the issue.
@@ -62,6 +82,11 @@ look when it holds the answer. For example, “On the September card statement,
 what is the Value Date on the interest row?” Set choices to null or exactly two
 short choices. Each choice must say what would happen in at most 60 characters,
 such as “Keep 30 Sep” and “Move both payments to 1 Oct.”
+A suggested replacement must implement the decision described in the question
+and choices. Reopening a confirmed payment as pending while leaving its date
+unchanged does not implement a keep-or-move date choice. Use question-only when
+the correct change is unknown; retain the useful question. Apply the same rule
+to follow-ups, and replace stale questions when the owner has answered them.
 
 Use ordinary words in findings and replies, such as order number, payment
 reference, balance check, your edit made outside the app, and card statement.

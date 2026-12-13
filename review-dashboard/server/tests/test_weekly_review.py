@@ -24,6 +24,9 @@ from worker import Worker
 class WeeklyReviewTests(Fixture):
     add = batch_tests.WeeklyReviewBatchTests.add
     clock = batch_tests.WeeklyReviewBatchTests.clock
+    answer = batch_tests.WeeklyReviewBatchTests.answer
+    large_statement = batch_tests.WeeklyReviewBatchTests.large_statement
+    inspect_pass = batch_tests.WeeklyReviewBatchTests.inspect_pass
 
     def worker(self, *, today="2026-11-23"):
         worker = Worker(self.settings, Drafts(self.ledger))
@@ -262,6 +265,93 @@ class WeeklyReviewTests(Fixture):
         )
         self.assertEqual(sum(row.get("status") == "batch" for row in records), 31)
         self.assertEqual(weekly.status(0, 20)["history"][0]["status"], "completed")
+
+    def test_old_failed_statement_retries_with_prior_batches_and_resumable_slices(self):
+        from weekly_review_batch import save
+
+        self.settings = replace(self.settings, timeout=15)
+        ordinary = self.add()
+        self.large_statement()
+        worker = self.worker()
+        weekly = worker.weekly
+        run_id = self.start_review(weekly)
+        adapter = Mock(run=Mock(side_effect=self.review))
+        with patch("adapters.get_adapter", return_value=adapter):
+            for _ in range(10):
+                weekly.next_check = 0
+                weekly.tick()
+                if self.state(weekly).get("index") == 1:
+                    break
+            self.assertEqual(self.state(weekly)["index"], 1)
+            # An existing v0.3.7 run: its plan and committed batches survive the
+            # upgrade, but this single statement stopped after three deadlines.
+            old = weekly.state()
+            old["active"].update(
+                error="The reviewer reached its deadline three times. Retry this batch.",
+                consecutive_timeouts=3,
+            )
+            weekly.write(old)
+            attempt = weekly.transaction(old["active"]).journal.with_name(
+                "attempt.json"
+            )
+            attempt.parent.mkdir(exist_ok=True)
+            save(attempt, dict(error="Old failed attempt", failures=3))
+            worker.stop_event.set()
+            worker = self.worker()
+            weekly = worker.weekly
+            weekly.action("retry", token_hex(16), run_id)
+            visited = []
+
+            def inspect(task):
+                if "fine" in task.schema["properties"]:
+                    return self.review(task)
+                for row in task.lookups.call("review_pending", {})["items"]:
+                    self.assertNotEqual(row["id"], ordinary)
+                    visited.extend(
+                        (c["arguments"]["evidence_id"], c["arguments"]["page"])
+                        for c in row["required"]
+                        if c["tool"] == "review_evidence"
+                    )
+                return self.inspect_pass(task)
+
+            adapter.run.side_effect = inspect
+            for _ in range(8):
+                weekly.next_check = 0
+                weekly.tick()
+                progress = attempt.with_name("progress.json")
+                if progress.exists() and read_json(progress).get("passes"):
+                    break
+            saved = read_json(progress)
+            before = len(visited)
+            adapter.run.side_effect = AdapterError("Fictional deadline", kind="timeout")
+            for _ in range(3):
+                weekly.next_check = 0
+                weekly.tick()
+            self.assertIn("error", self.state(weekly))
+            self.assertEqual(read_json(progress), saved)
+            worker.stop_event.set()
+            worker = self.worker()
+            weekly = worker.weekly
+            weekly.action("retry", token_hex(16), run_id)
+            adapter.run.side_effect = inspect
+            for _ in range(20):
+                weekly.next_check = 0
+                weekly.tick()
+                active = self.state(weekly)
+                if active is None:
+                    break
+                self.assertNotIn("error", active)
+            self.assertIsNone(self.state(weekly))
+        completed = {
+            (f["evidence"], f["page"])
+            for part in saved["passes"]
+            for f in part["findings"]
+        }
+        self.assertFalse(completed.intersection(visited[before:]))
+        records = audit.records(self.view)
+        self.assertEqual(sum(r["kind"] == "review" for r in records), 2)
+        self.assertEqual(sum(r.get("status") == "batch" for r in records), 2)
+        self.assertEqual(sum(r["kind"] == "weekly-review-summary" for r in records), 1)
 
     def test_existing_weekly_review_true_enables_monday_without_migration(self):
         manifest = self.ledger / "ledger.json"

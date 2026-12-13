@@ -242,9 +242,65 @@ def entry_issues(rows):
     return issues
 
 
-def current_suggestion(rows, link, *, kind=None, target=None):
+# Only an explicit status decision can offer a status-only reversal. This does
+# not try to infer a date, merchant, or accounting intention from ordinary prose.
+PENDING_REQUEST = re.compile(
+    r"\breopen\b|\b(?:mark|make|set|put|return|move|keep|leave|change)"
+    r"(?:\s+(?:this|the|it|payment|entry|expense|charge|item|back|as|to|into)){0,5}"
+    r"\s+pending\b|\b(?:marked|made|set|be|remain|stay)\s+(?:as\s+)?pending\b",
+    re.IGNORECASE,
+)
+CONFLICT = "The proposed change does not match the question and choices."
+
+
+def suggestion_question(rows, issue):
+    """A replacement in a follow-up belongs to that reply, not the old question."""
+    for row in reversed(rows):
+        if (
+            row.get("review_issue_id") == issue.get("id")
+            and row["kind"] == "review-message"
+            and "suggestion" in row
+        ):
+            return dict(text=row.get("text", ""))
+    return issue
+
+
+def conflicting_suggestion(question, suggestion, baseline=None):
+    """A confirmed-to-pending reversal alone must be an explicit owner decision.
+
+    Compare checked forms, not an approximation reconstructed from prose. Other
+    financial/description changes and already-pending entries keep their normal
+    validation. Legacy saved suggestions are checked against the current baseline
+    at display, open and save time, without rewriting their audit records.
+    """
+    if suggestion.get("kind") != "entry" or baseline is None:
+        return False
+    proposed = suggestion.get("form", {}).get("entry", {})
+    original = baseline["entry"]
+    if (original["status"], proposed.get("status")) != ("confirmed", "pending"):
+        return False
+    if {k: v for k, v in proposed.items() if k != "status"} != {
+        k: v for k, v in original.items() if k != "status"
+    }:
+        return False
+    if suggestion["form"].get("new-accounts", []) != baseline.get("new-accounts", []):
+        return False
+    prompt = question.get("decide", question.get("text", ""))
+    if not PENDING_REQUEST.search(prompt):
+        return True
+    choices = question.get("choices") or []
+    return bool(
+        choices
+        and not any(PENDING_REQUEST.search(choice) for choice in choices)
+        and {choice.lower().strip() for choice in choices} != {"yes", "no"}
+    )
+
+
+def current_suggestion(rows, link, *, kind=None, target=None, baseline=None):
     issue = open_issues(rows).get(link.get("review_issue_id"), {})
     suggestion = issue.get("suggestion", QUESTION)
+    if conflicting_suggestion(suggestion_question(rows, issue), suggestion, baseline):
+        raise ValueError(STALE)
     if (
         suggestion["kind"] == "question-only"
         or suggestion["id"] != link.get("review_suggestion_id")
@@ -258,8 +314,9 @@ def current_suggestion(rows, link, *, kind=None, target=None):
 def open_suggestion(settings, link, *, kind=None, target=None, export=False):
     """`export`: settings name a format 3 committed export, read as it is."""
     root = settings.ledger
+    rows = audit.records(root) if export else published(root, main_commit(root))
     suggestion = current_suggestion(
-        audit.records(root) if export else published(root, main_commit(root)),
+        rows,
         link,
         kind=kind,
         target=target,
@@ -272,17 +329,22 @@ def open_suggestion(settings, link, *, kind=None, target=None, export=False):
         raise ValueError(STALE) from None
     if version != suggestion["version"]:
         raise ValueError(STALE)
+    issue = open_issues(rows).get(link.get("review_issue_id"), {})
+    if conflicting_suggestion(suggestion_question(rows, issue), suggestion, baseline):
+        raise ValueError(STALE)
     return {**suggestion, "baseline": baseline}
 
 
-def save_link(rows, body, kind, target, version, form, *, extras=False):
+def save_link(rows, body, kind, target, version, form, *, extras=False, baseline=None):
     link = {
         key: body[key]
         for key in ("review_issue_id", "review_suggestion_id")
         if key in body
     }
     if link:
-        suggestion = current_suggestion(rows, link, kind=kind, target=target)
+        suggestion = current_suggestion(
+            rows, link, kind=kind, target=target, baseline=baseline
+        )
         if version != suggestion["version"] or body.get("version") != version:
             raise ValueError(STALE)
         link["review_suggestion_edited"] = extras or form != suggestion["form"]
@@ -466,7 +528,9 @@ def check_suggestion(settings, review, item):
                 raise ValueError("Invalid rule form")
         if proposal["target"] not in allowed:
             raise ValueError("Target outside the source")
-        version, _ = frozen_preview(settings, review, proposal, form)
+        version, baseline = frozen_preview(settings, review, proposal, form)
+        if conflicting_suggestion(item, dict(proposal, form=form), baseline):
+            return dict(QUESTION, reason=CONFLICT)
         return dict(
             kind=kind,
             target=proposal["target"],
@@ -489,9 +553,11 @@ def suggestions_current(settings, review, answer):
         if suggestion["kind"] == "question-only":
             continue
         try:
-            version, _ = frozen_preview(
+            version, baseline = frozen_preview(
                 settings, review, suggestion, suggestion["form"]
             )
+            if conflicting_suggestion(row, suggestion, baseline):
+                return False
             if version != suggestion["version"]:
                 return False
         except REFUSALS:
@@ -650,15 +716,20 @@ def queue_projection(settings, revision, snapshot, documents, rows, history):
         if suggestion["kind"] == "entry" and suggested_target in actual:
             entry = actual[suggested_target]
             baseline = wire_entry(settings, entry)
-            form = suggestion["form"]
-            new_accounts = sorted(set(form["new-accounts"]) - accounts.keys())
-            suggestion = dict(
-                suggestion,
-                baseline=baseline,
-                outdated=entry_hash(entry) != suggestion["version"],
-                new_accounts=new_accounts,
-                direct_limit=entry_card_limit(entry, form, baseline, new_accounts),
-            )
+            if conflicting_suggestion(
+                suggestion_question(rows, row), suggestion, baseline
+            ):
+                suggestion = dict(QUESTION, reason=CONFLICT)
+            else:
+                form = suggestion["form"]
+                new_accounts = sorted(set(form["new-accounts"]) - accounts.keys())
+                suggestion = dict(
+                    suggestion,
+                    baseline=baseline,
+                    outdated=entry_hash(entry) != suggestion["version"],
+                    new_accounts=new_accounts,
+                    direct_limit=entry_card_limit(entry, form, baseline, new_accounts),
+                )
         elif suggestion["kind"] == "rule" and suggested_target in rules:
             rule = rules[suggested_target]
             suggestion = dict(

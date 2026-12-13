@@ -479,10 +479,8 @@ def apply(
         from review_decisions import STALE, save_link
 
         link_rows = lines
-        if (
-            session.format3
-            and {"review_issue_id", "review_suggestion_id"} & body.keys()
-        ):
+        linked = {"review_issue_id", "review_suggestion_id"} & body.keys()
+        if session.format3 and linked:
             from read_cache import committed_inputs
 
             link_rows = committed_inputs(root, [], audit=True)[2]
@@ -493,6 +491,7 @@ def apply(
             entry_id,
             entry_hash(before) if before else None,
             body.get("proposal"),
+            baseline=wire_entry(settings, before) if linked and before else None,
             extras=bool(
                 before and body.get("sources", before["evidence"]) != before["evidence"]
             ),

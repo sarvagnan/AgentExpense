@@ -73,6 +73,337 @@ class WeeklyReviewBatchTests(Fixture):
         with patch("adapters.get_adapter", return_value=adapter):
             return run_batch(replace(self.settings, timeout=15), path, batch, **options)
 
+    def large_statement(self, count=13, *, pages=1):
+        from support import metadata
+
+        paths = [f"Bills/proof-{i:02}.md" for i in range(count)]
+        for path in paths:
+            (self.ledger / path).write_text("🧾" * 9000)
+        account = "Liabilities:Card"
+        declarations = json.loads((self.ledger / "data/accounts.json").read_text())
+        declarations["accounts"]["Equity:Opening Balances"] = {}
+        declarations["accounts"][account] = metadata(
+            account, kind="card", currency="INR", label="Fictional card"
+        )
+        dump(self.ledger / "data/accounts.json", declarations)
+        identity = "1" * 16
+        expense = entry(
+            identity,
+            "2026-01-02",
+            "Fictional purchase",
+            [posting("Expenses:Food", "10.00"), posting(account, "-10.00")],
+            evidence=[*paths, "Bills/statement.pdf"],
+            statement={
+                "end": "2026-01-31",
+                "serial": "1",
+                "page": 1,
+                "source-page": None,
+                "source-row": None,
+            },
+        )
+        opening = entry(
+            "3" * 16,
+            "2026-01-01",
+            "Fictional opening",
+            [posting(account, "0.00"), posting("Equity:Opening Balances", "0.00")],
+        )
+        dump(self.ledger / "data/expenses/2026.json", [opening, expense])
+        import pypdfium2 as pdfium
+
+        with pdfium.PdfDocument.new() as pdf:
+            for _ in range(pages):
+                pdf.new_page(200, 200).close()
+            pdf.save(self.ledger / "Bills/statement.pdf")
+        summary = dict(
+            kind="card",
+            id="2" * 16,
+            account=account,
+            start="2026-01-01",
+            end="2026-01-31",
+            source="Bills/statement.pdf",
+            **{
+                "previous-balance": "0.00",
+                "purchases": "10.00",
+                "cash-advances": None,
+                "credits": "0.00",
+                "total-due": "10.00",
+                "rows": 1,
+            },
+        )
+        dump(self.ledger / "data/card-statements.json", [summary])
+        from reconcile_statement import reconciliation_path
+
+        reconciliation = reconciliation_path(
+            self.ledger, summary["end"], account, declarations["accounts"][account]
+        )
+        reconciliation.parent.mkdir(exist_ok=True)
+        dump(
+            reconciliation,
+            dict(
+                rows=[
+                    dict(
+                        serial="1",
+                        date="2026-01-02",
+                        description="Fictional purchase",
+                        amount="10.00",
+                        direction="Debit",
+                        page=1,
+                    )
+                ]
+            ),
+        )
+        row = audit.event(
+            "statement",
+            statement=dict(
+                periodStart=summary["start"],
+                periodEnd=summary["end"],
+                source=summary["source"],
+                account=account,
+            ),
+            counts={},
+            decisions=[],
+            entry_ids=[identity],
+            extraction="parser",
+        )
+        audit.append(self.ledger, row)
+        self.checkpoint("Fictional large statement")
+        self.activate_format3()
+        return row["id"]
+
+    def inspect_pass(self, task, *, incomplete=False, concern=False):
+        rows = task.lookups.call("review_pending", {})["items"]
+        for row in rows:
+            for call in row["required"]:
+                args = call["arguments"]
+                result = task.lookups.call(call["tool"], args)
+                while result.get("next") and not incomplete:
+                    args = {**args, "cursor": result["next"]}
+                    result = task.lookups.call(call["tool"], args)
+        if "findings" in task.schema["properties"]:
+            calls = [
+                c
+                for row in rows
+                for c in row["required"]
+                if c["tool"] == "review_evidence"
+            ]
+            return Result(
+                dict(
+                    findings=[
+                        dict(
+                            evidence=c["arguments"]["evidence_id"],
+                            page=c["arguments"]["page"],
+                            status="concern" if concern else "checked",
+                            note="The receipt needs clarification."
+                            if concern
+                            else "Checked receipt against statement.",
+                        )
+                        for c in calls
+                    ]
+                )
+            )
+        return Result(self.answer(*(row["id"] for row in rows)))
+
+    def test_statement_checkpoint_validates_cursors_and_resumes_after_timeout(self):
+        from adapters.base import AdapterError
+        from weekly_review_batch import freeze_run
+
+        line = self.large_statement()
+        plan = freeze_run(self.settings)
+        adapter = self.reviewer(None)
+        adapter.run.side_effect = lambda task: self.inspect_pass(task, incomplete=True)
+        self.assertEqual(
+            self.run_batch(plan, adapter, one_turn=True)["status"], "retry"
+        )
+        progress = plan.parent / "1/progress.json"
+        self.assertFalse(progress.exists())
+        adapter.run.side_effect = self.inspect_pass
+        self.assertEqual(
+            self.run_batch(plan, adapter, one_turn=True)["status"], "progress"
+        )
+        first = json.loads(progress.read_text())
+        self.assertTrue(first["passes"])
+        # A partial record cannot count as proof that every page was seen.
+        broken = json.loads(progress.read_text())
+        broken["passes"][0]["findings"].pop()
+        progress.write_text(json.dumps(broken))
+        self.assertEqual(
+            self.run_batch(plan, adapter, one_turn=True)["status"], "progress"
+        )
+        self.assertEqual(json.loads(progress.read_text()), first)
+        self.assertFalse(any(r["kind"] == "review" for r in audit.records(self.view)))
+        adapter.run.side_effect = AdapterError("Fictional deadline", kind="timeout")
+        with self.assertRaises(AdapterError):
+            self.run_batch(plan, adapter, one_turn=True)
+        self.assertEqual(json.loads(progress.read_text()), first)
+        seen = []
+
+        def resume(task):
+            seen.extend(
+                (c["arguments"]["evidence_id"], c["arguments"]["page"])
+                for row in task.lookups.call("review_pending", {})["items"]
+                for c in row["required"]
+                if c["tool"] == "review_evidence"
+            )
+            return self.inspect_pass(task)
+
+        adapter.run.side_effect = resume
+        for _ in range(10):
+            result = self.run_batch(plan, adapter, one_turn=True)
+            if result["status"] == "committed":
+                break
+        self.assertEqual(result["status"], "committed")
+        completed = {
+            (f["evidence"], f["page"]) for p in first["passes"] for f in p["findings"]
+        }
+        self.assertFalse(completed.intersection(seen))
+        self.assertEqual(self.run_batch(plan, adapter)["status"], "committed")
+        rows = audit.records(self.view)
+        self.assertEqual(sum(r.get("line_id") == line for r in rows), 1)
+        self.assertEqual(sum(r.get("status") == "batch" for r in rows), 1)
+
+    def test_statement_checkpoint_concerns_cannot_be_passed_as_ok(self):
+        from weekly_review_batch import freeze_run
+
+        self.large_statement()
+        plan = freeze_run(self.settings)
+        adapter = self.reviewer(None)
+        adapter.run.side_effect = lambda task: self.inspect_pass(task, concern=True)
+        for _ in range(8):
+            result = self.run_batch(plan, adapter, one_turn=True)
+            if result["status"] == "failed":
+                break
+        self.assertEqual(result["status"], "failed")
+        self.assertFalse(any(r["kind"] == "review" for r in audit.records(self.view)))
+
+    def test_statement_checkpoint_invalidates_changed_input_and_profile(self):
+        from weekly_review_batch import freeze_run, run_batch
+
+        self.large_statement()
+        plan = freeze_run(self.settings)
+        adapter = self.reviewer(None)
+        starts = []
+
+        def inspect(task):
+            calls = [
+                c
+                for row in task.lookups.call("review_pending", {})["items"]
+                for c in row["required"]
+                if c["tool"] == "review_evidence"
+            ]
+            starts.append(calls[0]["arguments"])
+            return self.inspect_pass(task)
+
+        adapter.run.side_effect = inspect
+        self.assertEqual(
+            self.run_batch(plan, adapter, one_turn=True)["status"], "progress"
+        )
+        # A new revision must invalidate the checkpoint even if the filed
+        # receipt bytes are unchanged. Format 3 evidence is immutable.
+        self.add()
+        self.checkpoint("Another fictional audit event")
+        self.assertEqual(
+            self.run_batch(plan, adapter, one_turn=True)["status"], "progress"
+        )
+        with patch("adapters.get_adapter", return_value=adapter):
+            result = run_batch(
+                replace(self.settings, model="fictional-other", timeout=15),
+                plan,
+                1,
+                one_turn=True,
+            )
+        self.assertEqual(result["status"], "progress")
+        self.assertEqual(starts, [starts[0]] * 3)
+        progress = json.loads((plan.parent / "1/progress.json").read_text())
+        self.assertEqual(len(progress["passes"]), 1)
+        self.assertFalse(any(r["kind"] == "review" for r in audit.records(self.view)))
+
+    def test_statement_checkpoint_splits_one_pdf_into_disjoint_page_passes(self):
+        from weekly_review_batch import freeze_run
+
+        self.large_statement(count=0, pages=13)
+        plan = freeze_run(self.settings)
+        adapter = self.reviewer(None)
+        pages = []
+
+        def inspect(task):
+            calls = [
+                c
+                for row in task.lookups.call("review_pending", {})["items"]
+                for c in row["required"]
+                if c["tool"] == "review_evidence"
+            ]
+            self.assertLessEqual(len(calls), 6)
+            self.assertEqual(len(task.images), len(calls))
+            pages.append([c["arguments"]["page"] for c in calls])
+            return self.inspect_pass(task)
+
+        adapter.run.side_effect = inspect
+        for _ in range(3):
+            self.assertEqual(
+                self.run_batch(plan, adapter, one_turn=True)["status"], "progress"
+            )
+        self.assertEqual(pages, [list(range(1, 7)), list(range(7, 13)), [13]])
+        self.assertFalse(any(r["kind"] == "review" for r in audit.records(self.view)))
+
+    def test_statement_checkpoint_can_report_unavailable_statement_context(self):
+        from weekly_review_batch import freeze_run
+
+        line = self.large_statement()
+        plan = freeze_run(self.settings)
+        adapter = self.reviewer(None)
+
+        def inspect(task):
+            if "findings" in task.schema["properties"]:
+                return self.inspect_pass(task, concern=True)
+            pending = task.lookups.call("review_pending", {})["items"]
+            for row in pending:
+                task.lookups.call("review_audit_line", dict(line_id=row["id"]))
+            return Result(
+                dict(
+                    lines=[
+                        dict(
+                            line=line,
+                            verdict="issue",
+                            title="Statement context unavailable",
+                            points=["The filed statement details could not be opened."],
+                            decide="Can you check the filed statement details?",
+                            evidence=pending[0]["evidence_ids"],
+                            suggestion={"kind": "question-only"},
+                        )
+                    ],
+                    rules=[],
+                )
+            )
+
+        adapter.run.side_effect = inspect
+        with patch(
+            "review_lookup.ReviewLookup.statement",
+            side_effect=ValueError("Unavailable fictional reconciliation"),
+        ):
+            for _ in range(12):
+                result = self.run_batch(plan, adapter, one_turn=True)
+                if result["status"] == "prepared":
+                    break
+            self.assertEqual(result["status"], "prepared")
+        self.assertFalse(any(r["kind"] == "review" for r in audit.records(self.view)))
+
+    def test_bulk_review_action_does_not_join_independent_corrections(self):
+        from weekly_review_batch import related_lines
+
+        rows = [
+            dict(id="a", kind="correction", entry_id="1" * 16),
+            dict(id="b", kind="correction", entry_id="2" * 16),
+            dict(
+                id="c",
+                kind="review-action",
+                changes=[dict(entry_id="1" * 16), dict(entry_id="2" * 16)],
+            ),
+        ]
+        self.assertEqual(
+            [[r["id"] for r in group] for group in related_lines(rows)],
+            [["a"], ["b"], ["c"]],
+        )
+
     def test_third_verdict_with_three_choices_commits_on_first_attempt(self):
         from weekly_review_batch import freeze_run, run_batch
 

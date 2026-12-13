@@ -12,6 +12,28 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+### Fixed
+
+- Weekly review saves progress on large statements. A retry can resume with the
+  first unfinished group of evidence pages, even after a server restart.
+- The reviewer sees earlier owner decisions for the same expense, including
+  confirmations recorded separately from the original edit. It also checks the
+  billing cycle and statement cutoff before questioning a recurring payment.
+- A review question can no longer offer to change a confirmed expense back to
+  pending as its only edit without asking about that change. This applies to
+  existing suggestions as well as new ones.
+
+### Upgrade notes
+
+1. Wait until Queue has no payment waiting to be saved.
+2. From 0.3.3 through 0.3.7, run `LEDGER_DIR=/absolute/path/to/ledger make update`.
+   On a format 3 installation with a configured service running 0.3.2 or earlier,
+   follow the 0.3.3 upgrade notes first.
+3. If a weekly review stopped at a large statement, open Review and choose
+   **Retry**. Completed batches stay saved. The first retry after upgrading
+   checks the unfinished statement in smaller steps. No ledger migration is
+   needed. Existing questions stay open until you decide them.
+
 ## [0.3.7] - 2026-12-13
 
 ### Fixed

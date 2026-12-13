@@ -521,7 +521,10 @@ def evidence_paths(row):
 def line_entry_ids(row):
     from review_decisions import targets
 
-    return targets(row)[0] | set(identifiers(source_records(row), "entry-id"))
+    related = targets(row)[0] | set(identifiers(source_records(row), "entry-id"))
+    if row.get("kind") == "review-action":
+        related.update(change["entry_id"] for change in row.get("changes", []))
+    return related
 
 
 def entry_statements(entry, statements):
@@ -948,10 +951,142 @@ class ReviewLookup:
         changes = [
             change
             for line in self.lines.values()
-            for change in [line, *line.get("entries", [])]
+            for change in (
+                line.get("changes", [])
+                if line["kind"] == "review-action"
+                else [line, *line.get("entries", [])]
+            )
             if change.get("entry_id", change.get("id")) == entry_id
         ]
         return changes
+
+    def owner_decisions(self, entry_id):
+        """All committed owner decisions for this entry, independent of batch selection.
+
+        Project multi-entry actions onto this entry. Context never issues edit or
+        evidence grants for siblings, and is paged with the rest of the entry.
+        """
+        from review_decisions import entry_issues
+
+        issues = entry_issues(self.audit_rows).get(entry_id, set())
+        result = []
+        for row in self.audit_rows:
+            kind = row["kind"]
+            direct = kind in (
+                "correction",
+                "review-action",
+            ) and entry_id in line_entry_ids(row)
+            linked = row.get("review_issue_id") in issues
+            if not (
+                direct
+                or (
+                    linked
+                    and (
+                        kind == "review-resolution"
+                        or kind == "review-message"
+                        and row.get("actor") == "user"
+                    )
+                )
+            ):
+                continue
+            item = {
+                key: row[key]
+                for key in (
+                    "id",
+                    "kind",
+                    "time",
+                    "actor",
+                    "action",
+                    "entry_id",
+                    "review_issue_id",
+                    "reason",
+                    "note",
+                    "text",
+                    "before",
+                    "after",
+                    "decision",
+                    "changed_fields",
+                )
+                if key in row
+            }
+            if kind == "review-action":
+                item["changes"] = [
+                    {key: value for key, value in change.items() if key != "other_id"}
+                    for change in row["changes"]
+                    if change["entry_id"] == entry_id
+                ]
+            result.append(item)
+        return result
+
+    def entry_cycle(self, item):
+        """Read-only cycle and cutoff facts; membership absence at cutoff is inconclusive."""
+        from recurring import period_for, same_payment
+
+        if not item:
+            return dict(recurring=[], statement_cutoffs=[])
+        documents = self.documents
+        accounts = documents[self.ledger / "data/accounts.json"]["accounts"]
+        linked = item.get("rule") or {}
+        statements = documents[self.ledger / "data/card-statements.json"]
+        recurring = []
+        for rule in documents[self.ledger / "data/forecast.json"]:
+            if rule["id"] != linked.get("id"):
+                continue
+            payments = []
+            for other in entries(documents):
+                link = other.get("rule") or {}
+                if link.get("id") == rule["id"] or same_payment(other, rule, accounts):
+                    payments.append(
+                        dict(
+                            date=other["date"],
+                            status=other["status"],
+                            period=link.get("occurrence")
+                            or period_for(rule, other["date"]),
+                            linked=link.get("id") == rule["id"],
+                            statement_ids=[
+                                s["id"] for s, _ in entry_statements(other, statements)
+                            ],
+                        )
+                    )
+            recurring.append(
+                dict(
+                    rule_id=rule["id"],
+                    schedule=rule["schedule"],
+                    next_date=rule["date"],
+                    period=linked.get("occurrence") or period_for(rule, item["date"]),
+                    payments=sorted(payments, key=lambda p: p["date"]),
+                )
+            )
+        used = {p["account"] for p in item["postings"]}
+        membership = {s["id"] for s, _ in entry_statements(item, statements)}
+        cutoffs = [
+            dict(
+                statement_id=s["id"],
+                account=s["account"],
+                start=s["start"],
+                end=s["end"],
+                member=s["id"] in membership,
+                on_closing_date=item["date"] == s["end"],
+                membership_conclusion=(
+                    "filed"
+                    if s["id"] in membership
+                    else "inconclusive_at_cutoff"
+                    if item["date"] == s["end"]
+                    else "not_filed"
+                ),
+            )
+            for s in statements
+            if s["account"] in used and s["start"] <= item["date"] <= s["end"]
+        ]
+        return dict(recurring=recurring, statement_cutoffs=cutoffs)
+
+    def entry_context_text(self, raw, entry_id):
+        return encode(
+            dict(
+                owner_decisions=self.owner_decisions(entry_id),
+                cycle=self.entry_cycle(json.loads(raw) if raw else None),
+            )
+        )[1:-1]
 
     def entry_reply(self, wire_id, entry_id, cursor=None):
         changes = self.entry_changes(entry_id)
@@ -966,7 +1101,8 @@ class ReviewLookup:
                 )
                 body = (
                     f'{{"entry":{raw or "null"},"changes":{encode(changes)},'
-                    f'"statements":{statements},"evidence":{encode(handles)},"accounts":{accounts}}}'
+                    f'"statements":{statements},"evidence":{encode(handles)},"accounts":{accounts},'
+                    f"{self.entry_context_text(raw, entry_id)}}}"
                 )
                 page = self.page_slice("entry", [entry_id], body, cursor)
                 return backend.review_reply(wire_id, *(page or (None, None)))
@@ -981,6 +1117,7 @@ class ReviewLookup:
             body = snapshot.review_entry_text(
                 entry_id, encode(changes), encode(handles)
             )
+            body = body[:-1] + "," + self.entry_context_text(raw, entry_id) + "}"
             page = self.page_slice("entry", [entry_id], body, cursor)
             return snapshot.review_reply(wire_id, *(page or (None, None)))
 
@@ -1015,6 +1152,8 @@ class ReviewLookup:
                 }
                 if item
                 else {},
+                owner_decisions=self.owner_decisions(entry_id),
+                cycle=self.entry_cycle(item),
             ),
             cursor,
         )
@@ -1261,6 +1400,22 @@ class ReviewLookup:
             return None
 
     def evidence(self, evidence_id, page=1, cursor=None):
+        result = self._evidence(evidence_id, page, cursor)
+        if result.get("status") in {
+            "too_many_pages",
+            "oversized",
+            "visual_unavailable",
+            "unsupported",
+            "password_required",
+            "evidence_unavailable",
+        }:
+            call = encode(["evidence", [evidence_id, page]])
+            if self.receipts:
+                with self.receipts.with_suffix(".outcomes.jsonl").open("a") as output:
+                    output.write(call + "\n")
+        return result
+
+    def _evidence(self, evidence_id, page=1, cursor=None):
         if evidence_id not in self.grant.evidence:
             return {"status": "outside_grant"}
         import pypdfium2 as pdfium
@@ -1286,9 +1441,14 @@ class ReviewLookup:
                 visuals=self.visuals.get(evidence_id, []),
             )
             if Path(path).suffix.lower() in TEXT_EXTENSIONS:
-                if page != 1:
+                text = evidence_text(data)
+                size = source.get("text_page_chars", max(1, len(text)))
+                count = max(1, (len(text) + size - 1) // size)
+                if not 1 <= page <= count:
                     return {"status": "invalid_page"}
-                result.update(page=1, pages=1, text=evidence_text(data))
+                result.update(
+                    page=page, pages=count, text=text[(page - 1) * size : page * size]
+                )
             elif statement_id := self.statement_export(path):
                 return dict(
                     status="statement_export",
@@ -1324,7 +1484,9 @@ class ReviewLookup:
                     return {"status": "invalid_page"}
                 result.update(
                     page=page,
-                    pages=omitted.get("pages", len(result["visuals"])),
+                    pages=omitted.get(
+                        "pages", max(v["page"] for v in result["visuals"])
+                    ),
                     visuals=[visual],
                 )
             else:
@@ -1443,6 +1605,11 @@ class ReviewLookup:
                             ImageOps.exif_transpose(image, in_place=True)
                             _, tiles = receipt_tiles(image)
                             for page, box in enumerate(tiles, 1):
+                                if (
+                                    source.get("pages") is not None
+                                    and page not in source["pages"]
+                                ):
+                                    continue
                                 if self.check() or not attach(
                                     page, resize_receipt, image, box
                                 ):

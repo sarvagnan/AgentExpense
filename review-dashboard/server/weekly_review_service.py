@@ -705,7 +705,10 @@ class WeeklyReview:
                 agent_timeouts.reset(run)
                 self.pause.fail(exc.kind, exc.reset_at)
                 self.ready = False
-            elif len(parts := split(batch)) > 1:
+            elif (
+                not (attempt.exists() and read_json(attempt).get("stage") == "evidence")
+                and len(parts := split(batch)) > 1
+            ):
                 run["batches"][run["index"] : run["index"] + 1] = parts
                 agent_timeouts.reset(run)
             elif agent_timeouts.failed(run, exc.kind):
@@ -716,7 +719,7 @@ class WeeklyReview:
             if status["status"] in ("busy", "dirty"):
                 self.waiting = WAITING
                 return False
-            if status["status"] in ("prepared", "retry", "failed"):
+            if status["status"] in ("prepared", "progress", "retry", "failed"):
                 self.pause.success()
             agent_timeouts.reset(run)
             if status["status"] in ("committed", "empty"):

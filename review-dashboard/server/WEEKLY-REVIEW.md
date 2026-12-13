@@ -16,6 +16,24 @@ With the optional Rust wheel enabled, review decisions such as **Keep as is**,
 review messages, batch verdicts and completion records are planned by Rust and
 committed through the checked format 2 writer. For development comparisons, set `EXPENSES_CORE=0` to use Python.
 
+## Resuming a large statement
+
+Large statements are checked in small evidence passes, each with its own normal
+review deadline. A pass is saved only after its required sources and cursor pages
+have been read and its concise findings have passed validation. Add and other
+queued work can run between passes. The final reviewer combines all saved
+findings with the statement context and writes one batch verdict; evidence
+passes alone do not mark any audit line reviewed or change any expense.
+
+If a run reaches its deadline, use the ordinary **Retry** button. Completed
+batches and validated evidence passes survive Retry and a server restart. This
+also works for a statement batch that failed before upgrading to this version;
+there is no need to close the run or start another review. A changed source,
+committed snapshot or reviewer profile invalidates its saved evidence passes and
+checks that batch again. Concerns, unavailable sources and omitted evidence must
+remain issues in the final decision. Keep the run's ignored ledger-local
+`drafts/weekly-review/` folder until recovery finishes.
+
 ## Needs you
 
 Open an expense in **Queue › Needs you** to see what the reviewer is asking you
