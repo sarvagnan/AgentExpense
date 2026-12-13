@@ -12,6 +12,8 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+## [0.3.8] - 2026-12-13
+
 ### Fixed
 
 - Weekly review saves progress on large statements. A retry can resume with the
