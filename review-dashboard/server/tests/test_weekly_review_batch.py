@@ -428,7 +428,11 @@ class WeeklyReviewBatchTests(Fixture):
         rule = dict(rule="b" * 16, verdict="confirm", reason="x" * 601)
         text = "must not contain record IDs or ledger file paths"
         for lines, rules, expected in (
-            ([ok, ok | dict(note="Line " + line)], [], f"lines 2 note {text}"),
+            (
+                [ok, ok | dict(note="Read data/private.json")],
+                [],
+                f"lines 2 note {text}",
+            ),
             ([ok | dict(note="See Bills/private.pdf")], [], f"lines 1 note {text}"),
             ([ok | dict(note="x" * 601)], [], "lines 1 note must be at most 600"),
             (
@@ -517,7 +521,7 @@ class WeeklyReviewBatchTests(Fixture):
         from weekly_review_batch import freeze_run
 
         identity, outside = "0" * 16, "B2C3D4E5"
-        reference, order = "1234567890123456789", "A1B2C3D4E5F6A7B8"
+        reference, order = "1234567890123456789", "A1" * 8
         expense = entry(
             identity,
             "2026-01-02",
@@ -551,8 +555,18 @@ class WeeklyReviewBatchTests(Fixture):
                 adapter = self.reviewer(dict(lines=[invalid], rules=[]))
                 result = self.run_batch(freeze_run(self.settings), adapter)
                 self.assertEqual(result["status"], "failed")
-                self.assertIn(f'"{rejected}"', result["error"])
-                self.assertIn("describe the expense", result["error"])
+                self.assertNotIn(rejected, result["error"])
+                self.assertNotIn("describe the expense", result["error"])
+                self.assertIn("character", result["error"])
+                self.assertIn(
+                    "describe the expense", adapter.run.call_args.args[0].prompt
+                )
+                for saved in (self.ledger / "drafts/weekly-review").rglob(
+                    "attempt.json"
+                ):
+                    diagnostic = json.loads(saved.read_text())["error"]
+                    self.assertNotIn(rejected, diagnostic)
+                    self.assertNotIn("Please describe", diagnostic)
                 self.assertEqual(adapter.run.call_count, 2)
                 self.assertIn(result["error"], adapter.run.call_args.args[0].prompt)
 
@@ -561,6 +575,125 @@ class WeeklyReviewBatchTests(Fixture):
                 freeze_run(self.settings), self.reviewer(dict(lines=[issue], rules=[]))
             )
             self.assertEqual(result["status"], "committed", result)
+
+    def test_reference_question_survives_carry_and_followup_after_edit(self):
+        from corrections import wire_entry
+        from replacements import entry_hash
+        from weekly_review_batch import freeze_run
+
+        identity, reference = "0" * 16, "1234567890123456789"
+        expense = entry(
+            identity,
+            "2026-01-02",
+            "Fictional workshop",
+            [posting("Assets:Cash", "-10.00"), posting("Expenses:Food", "10.00")],
+            references={"reference": reference, "order-id": []},
+        )
+        dump(self.ledger / "data/expenses/2026.json", [expense])
+        source, covered = self.add(entry_id=identity), self.add(entry_id=identity)
+        self.checkpoint("Fictional linked review sources")
+        self.activate_format3()
+        question = f"Which date was payment reference {reference} paid?"
+        initial = dict(
+            lines=[
+                dict(
+                    line=source,
+                    verdict="issue",
+                    title="Check the payment date",
+                    points=[f"The payment reference is {reference}."],
+                    decide=question,
+                    evidence=[],
+                    suggestion={"kind": "question-only"},
+                ),
+                dict(line=covered, verdict="covered", issue_line=source),
+            ],
+            rules=[],
+        )
+        self.assertEqual(
+            self.run_batch(freeze_run(self.settings), self.reviewer(initial))["status"],
+            "committed",
+        )
+        issue = next(
+            row for row in audit.records(self.view) if row.get("verdict") == "issue"
+        )
+
+        def carry(task):
+            pending = task.lookups.call("review_pending", {})
+            self.assertEqual(pending["items"], [])
+            self.assertEqual(
+                pending["carry"], [dict(id=issue["id"], question=question)]
+            )
+            return Result(
+                dict(
+                    lines=[],
+                    rules=[],
+                    carry=[dict(issue=issue["id"], question=question)],
+                )
+            )
+
+        adapter = self.reviewer(None)
+        adapter.run.side_effect = carry
+        self.assertEqual(
+            self.run_batch(freeze_run(self.settings), adapter)["status"], "committed"
+        )
+        adapter.run.assert_called_once()
+
+        with self.client(worker=False, timeout=15) as client:
+            weekly = client.app.state.worker.weekly
+            weekly.gate = Mock()
+            proposal = wire_entry(self.settings, expense)
+            proposal["entry"]["references"] = None
+            result = client.post(
+                f"/api/entries/{identity}/corrections/{token_hex(16)}",
+                json=dict(version=entry_hash(expense), proposal=proposal),
+            )
+            self.assertEqual(result.status_code, 200, result.text)
+            # Both follow-up routes retain the original scoped reference after an edit.
+            for action in ("explain", "answer"):
+                response = client.post(
+                    f"/api/review/issues/{issue['id']}/{action}/{token_hex(16)}",
+                    json=dict(text="Please compare the payment dates."),
+                )
+                self.assertEqual(response.status_code, 200, response.text)
+
+                def reply(task):
+                    sources = task.lookups.call("review_pending", {})["items"]
+                    self.assertEqual({row["id"] for row in sources}, {source, covered})
+                    return Result(dict(text=question, suggestion=None))
+
+                adapter.run.reset_mock()
+                adapter.run.side_effect = reply
+                with patch("adapters.get_adapter", return_value=adapter):
+                    for _ in range(5):
+                        weekly.next_check = 0
+                        weekly.tick()
+                        if audit.records(self.view)[-1].get("actor") == "reviewer":
+                            break
+                adapter.run.assert_called_once()
+                self.assertEqual(audit.records(self.view)[-1]["text"], question)
+
+        # The next matched carry also retains the original reference from the edit's before values.
+        plan = freeze_run(self.settings)
+
+        def matched(task):
+            pending = task.lookups.call("review_pending", {})
+            lines = [
+                dict(line=row["id"], verdict="ok", note="Checked edit")
+                for row in pending["items"]
+            ]
+            for row in pending["items"]:
+                for call in row["required"]:
+                    task.lookups.call(call["tool"], call["arguments"])
+            return Result(
+                dict(
+                    lines=lines,
+                    rules=[],
+                    carry=[dict(issue=issue["id"], question=question)],
+                )
+            )
+
+        adapter.run.side_effect = matched
+        self.assertEqual(self.run_batch(plan, adapter)["status"], "committed")
 
     def test_review_retries_unclear_owner_question_once(self):
         from weekly_review_batch import freeze_run

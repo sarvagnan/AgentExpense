@@ -30,7 +30,9 @@ from review_decisions import (
     owner_transaction,
     published,
     review_writer,
+    review_feedback,
 )
+from review_references import issue_references
 from rules_service import digest
 from transactions import LedgerBusy, reject_invisible
 
@@ -55,7 +57,7 @@ def schema_problem(error):
     return f"{field} failed the {error.validator} schema rule"
 
 
-def checked_reply(raw, schema):
+def checked_reply(raw, schema, *, references=()):
     from review_lookup import encode
 
     try:
@@ -76,7 +78,10 @@ def checked_reply(raw, schema):
         )
     try:
         reject_invisible(normalized, "text", allow=audit.TEXT)
-        check_owner_prose("text", text)
+    except ValueError:
+        raise InvalidReply("text contains an invisible or control character") from None
+    try:
+        check_owner_prose("text", text, references=references)
     except ValueError as exc:
         raise InvalidReply(str(exc)) from None
     try:
@@ -502,7 +507,9 @@ def prepare(weekly, revision, issue, exchange, deadline, *, feedback=""):
             )
         )
         if feedback:
-            prompt += "\nThe previous reply could not be used. " + feedback
+            prompt += "\nThe previous reply could not be used. " + review_feedback(
+                feedback
+            )
         output = output_schema(review.ledger)
         proposal = output["properties"]["lines"]["items"]["anyOf"][1]["properties"][
             "suggestion"
@@ -522,6 +529,7 @@ def prepare(weekly, revision, issue, exchange, deadline, *, feedback=""):
         answer = checked_reply(
             get_adapter(weekly.settings.for_role("review")).run(task).answer,
             task.schema,
+            references=issue_references(issue, review),
         )
         if answer["suggestion"] is not None:
             answer["suggestion"] = check_suggestion(

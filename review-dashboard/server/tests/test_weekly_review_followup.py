@@ -438,12 +438,13 @@ class WeeklyReviewFollowupTests(Fixture):
             self.assertEqual(audit.records(self.view)[-1]["text"], owner_text)
             weekly.folder.rename(weekly.folder.with_name("old-review-drafts"))
             private = "Fictional reply content that must stay out of feedback"
+            rejected_reference = "9876543210987654321"
             adapter = Mock(
                 run=Mock(
                     side_effect=[
                         Result(dict(text=private.ljust(6001, "a"), suggestion=None)),
                         Result(
-                            dict(text="Check references.order-id?", suggestion=None)
+                            dict(text=f"Check {rejected_reference}?", suggestion=None)
                         ),
                     ]
                 )
@@ -481,7 +482,12 @@ class WeeklyReviewFollowupTests(Fixture):
                 self.assertIn(diagnostic, second)
                 self.assertIn(diagnostic, "\n".join(logs.output))
                 self.assertNotIn(private, second + "\n".join(logs.output))
-                self.assertNotIn("references.order-id", "\n".join(logs.output))
+                self.assertNotIn(rejected_reference, "\n".join(logs.output))
+                diagnostics = weekly.path.read_text()
+                self.assertNotIn(rejected_reference, diagnostics)
+                self.assertNotIn(
+                    "Please describe", diagnostics + "\n".join(logs.output)
+                )
                 retry = f"/api/review/issues/{issue}/retry/{reply_id}"
                 for _ in range(2):
                     self.assertEqual(

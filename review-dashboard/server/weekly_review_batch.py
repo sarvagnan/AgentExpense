@@ -4,10 +4,8 @@ from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime
 import hashlib
-import json
 import os
 from pathlib import Path
-import re
 import secrets
 import shutil
 from tempfile import TemporaryDirectory
@@ -29,7 +27,6 @@ from review_lookup import (
     encode,
     evidence_paths,
     git,
-    identifiers,
     issue_grant,
     line_entry_ids,
     lookup_calls,
@@ -38,16 +35,19 @@ from review_lookup import (
 )
 from review_decisions import (
     CHOICE_LENGTH,
-    ID_PROSE,
     QUESTION,
     OwnerProseError,
     check_owner_prose,
+    check_review_note,
+    review_feedback,
+    safe_review_diagnostics,
     check_suggestion,
     issue_target,
     review_writer,
     rule_form_schema,
     suggestions_current,
 )
+from review_references import owner_references
 from rules_service import digest
 from store import activated, entries, ledger_models, load, read_json
 from weekly_review_report import (
@@ -63,7 +63,7 @@ from weekly_review_report import (
 def save(path, value):
     temporary = path.with_suffix(".tmp")
     with temporary.open("w") as output:
-        output.write(encode(value))
+        output.write(encode(safe_review_diagnostics(value)))
         output.flush()
         os.fsync(output.fileno())
     temporary.replace(path)
@@ -356,7 +356,8 @@ def prose(length, *, check_ids=False):
     }
 
 
-TEXT = prose(600, check_ids=True)
+# ID exceptions require source context and are checked after schema validation.
+TEXT = prose(600)
 ID = dict(type="string", pattern="^[0-9a-f]{32}$")
 TARGET = dict(type="string", pattern="^[0-9a-f]{16}$")
 SUGGESTION = dict(
@@ -445,56 +446,6 @@ def schema_problem(error, answer):
     return f"{field} failed the {error.validator} schema rule"
 
 
-def owner_references(batch, review):
-    lines = [review.lines[line] for line in batch["lines"]]
-    entry_ids = set().union(*(line_entry_ids(line) for line in lines))
-    actual = [review.entries_by_id.get(identity, {}) for identity in entry_ids]
-    references = [entry.get("references") for entry in actual]
-    for line in lines:
-        if line.get("kind") == "correction":
-            references.extend(
-                (line.get(key) or {}).get("references") for key in ("before", "after")
-            )
-        for change in line.get("entries", []):
-            references.append(change.get("entry", {}).get("references"))
-            references.extend(
-                change.get("changed_fields", {}).get("references", {}).values()
-            )
-    statements = review.documents.get(review.ledger / "data/card-statements.json", [])
-    references.extend(
-        member
-        for statement in statements
-        for member in statement.get("members", [])
-        if member.get("entry-id") in entry_ids
-    )
-    words = {
-        match[0].casefold()
-        for key in ("reference", "order-id")
-        for value in identifiers(references, key, many=True)
-        for match in re.finditer(ID_PROSE, value, re.IGNORECASE)
-    }
-    if not words:
-        return words
-    record_ids = review.entries_by_id.keys() | batch["rules"].keys() | entry_ids
-    for name in ("forecast", "card-statements"):
-        record_ids.update(
-            row["id"]
-            for row in review.documents.get(review.ledger / f"data/{name}.json", [])
-        )
-    records = [*review.lines.values(), *actual]
-    for key in (
-        "id",
-        "entry_id",
-        "entry-id",
-        "rule_id",
-        "change_id",
-        "commit",
-        "draft_id",
-    ):
-        record_ids.update(value.casefold() for value in identifiers(records, key))
-    return words - {identity.casefold() for identity in record_ids}
-
-
 def validate(raw, batch, review, needed, receipt_path, overflow):
     answer = review_json(encode(raw) if isinstance(raw, dict) else raw)
     audit.reject_invisible(
@@ -504,7 +455,7 @@ def validate(raw, batch, review, needed, receipt_path, overflow):
         ),
         allow=audit.TEXT,
     )
-    carry = carry_answers(answer, batch.get("carry", []))
+    carry = carry_answers(answer, batch.get("carry", []), review=review)
     references = owner_references(batch, review)
     if error := best_match(Draft202012Validator(SCHEMA).iter_errors(answer)):
         path = list(error.absolute_path)
@@ -574,7 +525,14 @@ def validate(raw, batch, review, needed, receipt_path, overflow):
                 if not all(item["choices"]):
                     raise ValueError("Both offered choices need text")
             identity = item[identifier]
+            if kind == "rules" or item["verdict"] == "ok":
+                field = "reason" if kind == "rules" else "note"
+                check_review_note(field, item[field], references=references)
             if item["verdict"] == "issue":
+                # A later reply or carry can use only this finding's source lines.
+                finding_refs = owner_references(
+                    dict(lines=sources[identity], rules={}), review
+                )
                 for field, values in [
                     ("title", [item["title"]]),
                     ("decide", [item["decide"]]),
@@ -582,7 +540,7 @@ def validate(raw, batch, review, needed, receipt_path, overflow):
                     ("points", item["points"]),
                 ]:
                     for value in values:
-                        check_owner_prose(field, value, references=references)
+                        check_owner_prose(field, value, references=finding_refs)
                 item["points"] = [point.strip() for point in item["points"]]
                 if not all(item["points"]):
                     raise ValueError("Every finding point needs concrete text")
@@ -654,7 +612,7 @@ def _run_batch(settings, plan_path, batch_number, batch, one_turn, cancel, deadl
     folder = plan_path.parent / str(batch_number)
     folder.mkdir(mode=0o700, exist_ok=True)
     path = folder / "attempt.json"
-    state = read_json(path) if path.exists() else {}
+    state = safe_review_diagnostics(read_json(path)) if path.exists() else {}
     tx = Transaction(
         settings, None, {"id": plan["run_id"]}, journal=folder / "transaction.json"
     )
@@ -808,7 +766,8 @@ def _run_batch(settings, plan_path, batch_number, batch, one_turn, cancel, deadl
                     )
                     if error:
                         prompt += (
-                            "\nThe previous answer failed the server checks. " + error
+                            "\nThe previous answer failed the server checks. "
+                            + review_feedback(error)
                         )
                     if missing:
                         prompt += "\nMissing required calls by ID: " + encode(missing)

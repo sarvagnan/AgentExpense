@@ -138,6 +138,131 @@ class WeeklyReviewTests(Fixture):
 
         return finish, patch.object(weekly, "write", side_effect=observe)
 
+    def test_reference_failure_resumes_remaining_31_batches_after_restart(self):
+        """Keep prior commits and finish one summary after the owner retries."""
+        reference = "1234567890123456789"
+        identity = "0" * 16
+        expense = entry(
+            identity,
+            "2026-01-02",
+            "Fictional workshop",
+            [posting("Assets:Cash", "-10.00"), posting("Expenses:Food", "10.00")],
+            references={"reference": reference, "order-id": []},
+        )
+        dump(self.ledger / "data/expenses/2026.json", [expense])
+        manifest = read_json(self.ledger / "ledger.json")
+        manifest["auditStart"] = {"after": None}
+        dump(self.ledger / "ledger.json", manifest)
+        lines = [
+            self.add(entry_id=identity, outcome="added") if index == 6 else self.add()
+            for index in range(93)
+        ]
+        self.checkpoint("Fictional 31-batch recovery sources")
+        self.activate_format3()
+        reviewed, summaries, report_pages = [], [], []
+
+        def invoke(task):
+            if "fine" in task.schema["properties"]:
+                chunks, args = [], {}
+                while True:
+                    page = task.lookups.call("review_run_facts", args)
+                    chunks.append(page["data"])
+                    if not page.get("next"):
+                        break
+                    args = dict(cursor=page["next"])
+                facts = json.loads("".join(chunks))
+                report_pages.append(len(chunks))
+                summaries.append(facts)
+                return Result(
+                    dict(
+                        fine=[
+                            dict(
+                                reason="Checked fictional records",
+                                lines=[
+                                    row["line_id"]
+                                    for row in facts["verdicts"]
+                                    if row.get("verdict") == "ok"
+                                ],
+                            )
+                        ],
+                        decisions=[row["id"] for row in facts["decisions"]],
+                        patterns=[],
+                    )
+                )
+            answer = []
+            for source in task.lookups.call("review_pending", {})["items"]:
+                reviewed.append(source["id"])
+                for call in source["required"]:
+                    task.lookups.call(call["tool"], call["arguments"])
+                if source["id"] == lines[6]:
+                    answer.append(
+                        dict(
+                            line=source["id"],
+                            verdict="issue",
+                            title="Check the payment date",
+                            points=[f"The payment reference is {reference}."],
+                            decide=f"Which date was payment reference {reference} paid?",
+                            evidence=[],
+                            suggestion={"kind": "question-only"},
+                        )
+                    )
+                else:
+                    answer.append(
+                        dict(
+                            line=source["id"],
+                            verdict="ok",
+                            note="Checked fictional record",
+                        )
+                    )
+            return Result(dict(lines=answer, rules=[]))
+
+        adapter = Mock(run=Mock(side_effect=invoke))
+        worker = self.worker()
+        weekly = worker.weekly
+        run_id = self.start_review(weekly)
+        with patch("adapters.get_adapter", return_value=adapter):
+            # Simulate the old validator refusing the legitimate reference twice.
+            with patch("weekly_review_batch.owner_references", return_value=set()):
+                for _ in range(25):
+                    weekly.next_check = 0
+                    weekly.tick()
+                    if self.state(weekly).get("error"):
+                        break
+            stopped = self.state(weekly)
+            self.assertEqual(stopped["index"], 2, stopped)
+            self.assertEqual(len(stopped["batches"]), 31)
+            self.assertIn("record or change IDs", stopped["error"])
+            self.assertNotIn(reference, stopped["error"])
+            self.assertFalse(summaries)
+            before_restart = len(reviewed)
+            worker.stop_event.set()
+
+            worker = self.worker()
+            weekly = worker.weekly
+            self.assertEqual(
+                weekly.action("retry", token_hex(16), run_id), {"run_id": run_id}
+            )
+            for _ in range(100):
+                weekly.next_check = 0
+                weekly.tick()
+                active = self.state(weekly)
+                if active is None:
+                    break
+                self.assertNotIn("error", active)
+            self.assertIsNone(self.state(weekly))
+        self.assertFalse(set(reviewed[before_restart:]) & set(lines[:6]))
+        self.assertEqual(set(reviewed[before_restart:]), set(lines[6:]))
+        self.assertEqual(len(summaries), 1)
+        self.assertGreater(report_pages[0], 1)
+        records = audit.records(self.view)
+        verdicts = [row for row in records if row["kind"] == "review"]
+        self.assertCountEqual([row["line_id"] for row in verdicts], lines)
+        self.assertEqual(
+            sum(row["kind"] == "weekly-review-summary" for row in records), 1
+        )
+        self.assertEqual(sum(row.get("status") == "batch" for row in records), 31)
+        self.assertEqual(weekly.status(0, 20)["history"][0]["status"], "completed")
+
     def test_existing_weekly_review_true_enables_monday_without_migration(self):
         manifest = self.ledger / "ledger.json"
         dump(manifest, {**read_json(manifest), "modules": {"weeklyReview": True}})

@@ -7,6 +7,7 @@ from functools import lru_cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Lock
+from typing import TypeVar, cast
 import json
 import re
 import secrets
@@ -63,12 +64,60 @@ def check_owner_prose(field, text, *, references=()):
     for pattern, constraint in INTERNAL_PROSE:
         for match in re.finditer(pattern, text, re.IGNORECASE):
             message = f"{field} must use owner language without {constraint}"
-            if pattern == ID_PROSE:
-                word = match[0]
-                if word.casefold() in references:
-                    continue
-                message += f' ("{word}"). Please describe the expense by date, payee and amount.'
-            raise OwnerProseError(message)
+            if pattern == ID_PROSE and match[0].casefold() in references:
+                continue
+            raise OwnerProseError(f"{message} (character {match.start() + 1})")
+
+
+def check_review_note(field, text, *, references=()):
+    """Internal notes keep technical terms, but cannot expose IDs or ledger paths."""
+    for pattern, constraint in (
+        (r"\b(?:Bills|data)/", "ledger file paths"),
+        (ID_PROSE, "record or change IDs"),
+    ):
+        for match in re.finditer(pattern, text, re.IGNORECASE):
+            if pattern == ID_PROSE and match[0].casefold() in references:
+                continue
+            raise OwnerProseError(
+                f"{field} must not contain {constraint} (character {match.start() + 1})"
+            )
+
+
+def review_feedback(error):
+    """A rewording hint belongs only in the next reviewer prompt."""
+    return error + (
+        " Please describe the expense by date, payee and amount."
+        if "record or change IDs" in error
+        else ""
+    )
+
+
+_Diagnostic = TypeVar("_Diagnostic")
+
+
+def safe_review_diagnostics(value: _Diagnostic) -> _Diagnostic:
+    """Remove legacy quoted rejects and retry-only hints on both reads and saves."""
+    if isinstance(value, dict):
+        return cast(
+            _Diagnostic,
+            {
+                key: (
+                    re.sub(
+                        r"^(\w+ must (?:use owner language without|not contain) "
+                        r"(?:record or change IDs|ledger file paths|ledger file names or paths|"
+                        r"field paths|JSON keys|internal ledger terms)) \(\".*$",
+                        r"\1",
+                        child,
+                    )
+                    if key in ("error", "validation_error") and isinstance(child, str)
+                    else safe_review_diagnostics(child)
+                )
+                for key, child in value.items()
+            },
+        )
+    if isinstance(value, list):
+        return cast(_Diagnostic, [safe_review_diagnostics(child) for child in value])
+    return value
 
 
 _published_cache = OrderedDict()

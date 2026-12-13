@@ -20,6 +20,7 @@ from ledger_lock import ledger_lock
 from ledger_manifest import module_settings, read_manifest
 from read_cache import main_commit
 from review_lookup import committed_snapshot
+from review_decisions import safe_review_diagnostics
 from ledger_writer import revision as committed_revision
 from review_write import audit_key, plan_review, save_format3
 from rules_service import digest
@@ -94,7 +95,7 @@ class WeeklyReview:
 
     def state(self):
         return (
-            read_json(self.path)
+            safe_review_diagnostics(read_json(self.path))
             if self.path.exists()
             else {"requests": {}, "active": None}
         )
@@ -343,7 +344,16 @@ class WeeklyReview:
             attempt = self.transaction(run).journal.with_name("attempt.json")
             if run.get("error") and attempt.exists():
                 value = read_json(attempt)
-                save(attempt, {**value, "error": "", "failures": 0, "missing": {}})
+                save(
+                    attempt,
+                    {
+                        **value,
+                        "error": "",
+                        "failures": 0,
+                        "prose_failures": 0,
+                        "missing": {},
+                    },
+                )
             run.pop("error", None)
             run.pop("invalid_reports", None)
             agent_timeouts.reset(run)

@@ -14,6 +14,7 @@ from review_decisions import (
     targets,
 )
 from review_lookup import encode, git, validate_evidence
+from review_references import issue_references
 from rules_service import digest
 
 
@@ -160,7 +161,7 @@ def carry_scope(lookup, items):
     )
 
 
-def carry_answers(answer, items):
+def carry_answers(answer, items, *, review=None):
     carry = answer.pop("carry", []) if items and isinstance(answer, dict) else []
     if not Draft202012Validator(CARRY_SCHEMA).is_valid(carry) or sorted(
         row["issue"] for row in carry
@@ -178,7 +179,20 @@ def carry_answers(answer, items):
                 raise ValueError(
                     f"Carry-over issue {row['issue']}: the question needs concrete text"
                 )
-            check_owner_prose("decide", question)
+            issue = (
+                next(
+                    (
+                        source
+                        for source in review.audit_rows
+                        if source["id"] == row["issue"]
+                    ),
+                    None,
+                )
+                if review is not None
+                else None
+            )
+            references = issue_references(issue, review) if issue else ()
+            check_owner_prose("decide", question, references=references)
         if question is None and row["issue"] not in answered:
             raise ValueError(
                 f"Carry-over issue {row['issue']}: the owner has not answered it, so give its question again"

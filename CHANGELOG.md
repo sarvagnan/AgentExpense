@@ -14,7 +14,7 @@ that fails and keep its output.
 
 ### Fixed
 
-- Weekly reviews can quote payment references and order numbers from the expenses being reviewed.
+- Weekly reviews can quote payment references and order numbers from their source expenses, including carried questions, follow-up replies, notes and rule reasons. Internal IDs remain excluded, and rejected wording stays out of saved diagnostics and logs.
 
 ## [0.3.5] - 2026-12-13
 
