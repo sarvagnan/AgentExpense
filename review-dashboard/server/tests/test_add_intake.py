@@ -583,7 +583,7 @@ class AddIntake(Fixture):
         self,
     ):
         self.checkpoint("Fictional accounts")
-        password = "fictional-secret"
+        password = "fictional-secret"  # pragma: allowlist secret (test PDF)
         original = statement_pdf("Fictional lunch receipt", password=password)
         with self.client(worker=False) as client:
             identity, files = self.attach(

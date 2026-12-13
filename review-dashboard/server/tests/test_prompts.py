@@ -39,8 +39,9 @@ class PromptTests(unittest.TestCase):
                         set(re.findall(r"`([a-z]+(?:-[a-z]+)*)`", prompt)), fields
                     )
                     self.assertNotIn(
-                        "1234567890abcdef", prompt
-                    )  # pragma: allowlist secret
+                        "1234567890abcdef",  # pragma: allowlist secret (fixture ID)
+                        prompt,
+                    )
                     if name == "ledger-fix":
                         saved_entry = prompt.split("# Saved entry\n", 1)[
                             1

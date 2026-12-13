@@ -736,7 +736,10 @@ pub(super) mod tests {
         }
         fn file_sha256(&self, path: &Path) -> Result<String> {
             if fs::read(path)? == b"abc" {
-                Ok("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".into())
+                Ok(
+                    "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" // pragma: allowlist secret (SHA-256 test vector)
+                        .into(),
+                )
             } else {
                 Err(invalid("unexpected test bytes"))
             }
@@ -895,7 +898,7 @@ pub(super) mod tests {
 
     #[test]
     fn a_revision_reads_the_evidence_live_at_its_change() {
-        const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"; // pragma: allowlist secret (SHA-256 test vector)
         let root = std::env::temp_dir().join(format!("ae-evidence-range-{}", std::process::id()));
         fs::create_dir_all(root.join("Bills")).unwrap();
         let db = Connection::open(root.join("test.sqlite")).unwrap();
@@ -1000,11 +1003,11 @@ pub(super) mod tests {
     fn sha256_helpers_match_known_vectors_across_chunk_boundaries() {
         assert_eq!(
             sha256_bytes(b""),
-            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" // pragma: allowlist secret (SHA-256 test vector)
         );
         assert_eq!(
             sha256_bytes(b"abc"),
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" // pragma: allowlist secret (SHA-256 test vector)
         );
         let root = std::env::temp_dir().join(format!("ae-sha256-{}", std::process::id()));
         fs::create_dir_all(&root).unwrap();

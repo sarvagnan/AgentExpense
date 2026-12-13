@@ -63,8 +63,8 @@ PINS = {
     "playwright": "1.64.1",
     "fnm_sha256": "7807664f39d39fc518da1c35ba0181e4b3267603c4b1dedeb4b5fc6ae440a224",  # pragma: allowlist secret (public release checksum)
     "uv_sha256": "bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c",  # pragma: allowlist secret (public release checksum)
-    "jj_sha256": "d4b657f622ee50929c8916466dfa3d6a6c17a0a32b50e7b2c793707ec9ebcad7",
-}  # pragma: allowlist secret (public release checksum)
+    "jj_sha256": "d4b657f622ee50929c8916466dfa3d6a6c17a0a32b50e7b2c793707ec9ebcad7",  # pragma: allowlist secret (public release checksum)
+}
 LOCKS = (
     ".node-version",
     "review-dashboard/package-lock.json",

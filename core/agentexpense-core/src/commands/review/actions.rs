@@ -723,7 +723,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             version(&entry, "entry-audit"),
-            "50b59679e0e7d6eff7f98db1d2b22f42560bbb4e647b313d45b5c27a71311d3d"
+            "50b59679e0e7d6eff7f98db1d2b22f42560bbb4e647b313d45b5c27a71311d3d" // pragma: allowlist secret (version digest test vector)
         );
     }
 }

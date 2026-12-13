@@ -76,7 +76,7 @@ class AdapterTests(unittest.TestCase):
             os.environ,
             {
                 "EXPENSES_FAKE_CONFIG": str(self.config),
-                "OFFLINE_API_KEY": "fictional-secret-token",
+                "OFFLINE_API_KEY": "fictional-secret-token",  # pragma: allowlist secret (fictional test token)
             },
         )
         self.env.start()
@@ -206,8 +206,13 @@ class AdapterTests(unittest.TestCase):
         for role in ("add", "review"):
             with (
                 self.subTest(role=role),
-                patch.dict(os.environ, {"ANTHROPIC_API_KEY": "fictional-key"}),
-            ):  # pragma: allowlist secret
+                patch.dict(
+                    os.environ,
+                    {
+                        "ANTHROPIC_API_KEY": "fictional-key",  # pragma: allowlist secret (fictional key)
+                    },
+                ),
+            ):
                 adapter = self.adapter("claude")
                 adapter = get_adapter(replace(adapter.settings, role=role))
                 adapter.offline_check(self.work)

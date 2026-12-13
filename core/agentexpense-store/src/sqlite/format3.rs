@@ -857,7 +857,7 @@ mod tests {
     fn schema_text_is_pinned_to_the_version() {
         // SQLite stores CREATE text verbatim. Change it only with a schema version bump and migration.
         let expected = match SCHEMA_VERSION {
-            3 => "5401046dbcdf002e00868e654492be7d7f2ac25f005f469400969cf5309b724d",
+            3 => "5401046dbcdf002e00868e654492be7d7f2ac25f005f469400969cf5309b724d", // pragma: allowlist secret (schema checksum)
             _ => panic!("Pin the new format 3 schema hash after adding its migration"),
         };
         assert_eq!(format!("{:x}", Sha256::digest(CREATE_SCHEMA)), expected);

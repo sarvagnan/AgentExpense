@@ -68,9 +68,12 @@ def run(settings, config):
                     argv=args,
                     home=os.environ["HOME"],
                     cwd=os.getcwd(),
-                    api_key_present="ANTHROPIC_API_KEY" in os.environ,
+                    # Record only whether the variable is set.
+                    api_key_present=(
+                        "ANTHROPIC_API_KEY" in os.environ  # pragma: allowlist secret
+                    ),
                 ),
-            )  # pragma: allowlist secret
+            )
             init.update(settings.get("offline_init", {}))
             emit(init)
             emit({"type": "assistant", "error": "authentication_failed"})
