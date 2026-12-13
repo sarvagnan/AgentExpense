@@ -162,6 +162,101 @@ class ReviewReferenceTests(TestCase):
         issue["decide"] = f"Was payment {self.reference} made twice?"
         self.assertTrue(validate(answer, batch, self.review, {}, receipts, set()))
 
+    def test_unusable_choices_keep_required_finding_fields(self):
+        from review_lookup import encode
+
+        self.review.grant = SimpleNamespace(evidence={})
+        receipts = Path("/tmp/nonexistent-review-reference-receipts")
+        issue = dict(
+            line=self.line,
+            verdict="issue",
+            title="Check the payment",
+            points=["The dates differ."],
+            decide="Which date is correct?",
+            evidence=[],
+            suggestion={"kind": "question-only"},
+        )
+
+        def checked(row):
+            return validate(
+                dict(lines=[row], rules=[]),
+                self.batch,
+                self.review,
+                {},
+                receipts,
+                set(),
+            )["lines"][0]
+
+        baseline = checked(issue)
+        for choices in (
+            None,
+            [],
+            ["One"],
+            ["One", "Two", "Three"],
+            {"bad": "shape"},
+            [True, "Two"],
+            ["  ", "Two"],
+            ["x" * 61, "Two"],
+            ["See Bills/private.pdf", "Two"],
+            ["Read ledger.json", "Two"],
+            [f"Use {self.identity}", "Two"],
+        ):
+            with self.subTest(choices=choices):
+                self.assertEqual(checked(dict(issue, choices=choices)), baseline)
+        self.assertEqual(
+            checked(dict(issue, choices=[f" Use {self.reference} ", " Two "]))[
+                "choices"
+            ],
+            [f"Use {self.reference}", "Two"],
+        )
+        for fields, field in (
+            (dict(points=[]), "points"),
+            (dict(suggestion={"kind": "unsupported"}), "suggestion"),
+            (dict(decide=None), "decide"),
+            (dict(evidence=["f" * 32]), "evidence"),
+        ):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, field):
+                checked(issue | fields | {"choices": ["One", "Two", "Three"]})
+        for row in (
+            dict(line=self.line, verdict="ok", note="Checked"),
+            dict(line=self.line, verdict="covered", issue_line=self.covered),
+        ):
+            with self.assertRaisesRegex(ValueError, "can only have"):
+                checked(dict(row, choices=None))
+        raw = encode(dict(lines=[dict(issue, choices=None)], rules=[]))
+        for reply, error in (
+            (
+                raw.replace('"choices":null', '"choices":["One","\\u200b","Three"]'),
+                "invisible",
+            ),
+            (
+                raw.replace('"choices":null', '"choices":{"key":1,"key":2}'),
+                "unique keys",
+            ),
+            (raw.replace('"choices":null', '"choices":[NaN]'), "valid review JSON"),
+            (
+                raw.replace('"choices":null', '"choices":"' + "x" * (128 * 1024) + '"'),
+                "128 KiB",
+            ),
+        ):
+            with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
+                validate(reply, self.batch, self.review, {}, receipts, set())
+
+    def test_carry_question_limit_has_safe_guidance(self):
+        from review_lookup import review_wire_schema
+        from weekly_review_report import CARRY_SCHEMA
+
+        wire = review_wire_schema(CARRY_SCHEMA)
+        self.assertIn("at most 3", wire["description"])
+        question = wire["items"]["properties"]["question"]
+        self.assertNotIn("maxLength", question)
+        self.assertIn("at most 600", question["description"])
+        items = [dict(id=self.issue["id"], turns=[])]
+        with self.assertRaisesRegex(ValueError, "carry 1 question must be at most 600"):
+            carry_answers(
+                dict(carry=[dict(issue=self.issue["id"], question="x" * 601)]), items
+            )
+
     def test_carry_and_followup_share_issue_scope_even_with_unrelated_batch(self):
         items = [dict(id=self.issue["id"], turns=[])]
         schema = dict(

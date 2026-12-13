@@ -1555,18 +1555,53 @@ def resize_receipt(image, box):
     return output.getvalue(), "jpg"
 
 
+def review_schema_limit(keyword, value):
+    if keyword == "uniqueItems":
+        return "must have unique items" if value else ""
+    if keyword in ("minItems", "maxItems"):
+        bound = "at least" if keyword == "minItems" else "at most"
+        return f"must have {bound} {value} " + ("item" if value == 1 else "items")
+    template = {
+        "minLength": "must be at least {} characters",
+        "maxLength": "must be at most {} characters",
+        "minimum": "must be at least {}",
+        "maximum": "must be at most {}",
+        "exclusiveMinimum": "must be greater than {}",
+        "exclusiveMaximum": "must be less than {}",
+        "multipleOf": "must be a multiple of {}",
+        "not": "must not contain record IDs or ledger file paths",
+    }.get(keyword)
+    return template.format(value) if template else ""
+
+
 def review_wire_schema(schema):
-    """Send provider-supported structure. The server validates the full schema."""
+    """Send provider-supported structure and describe limits checked by the server."""
     from store_models import WIRE_DROPPED
 
     def project(node):
-        result = {
-            key: value
+        if "$ref" in node and len(node) > 1:
+            # Summary line and citation lists apply tighter bounds to reviewRefs.
+            definition = schema["$defs"][node["$ref"].removeprefix("#/$defs/")]
+            node = {**definition, **{k: v for k, v in node.items() if k != "$ref"}}
+        dropped = WIRE_DROPPED | {"not", "maxItems"}
+        result = {key: value for key, value in node.items() if key not in dropped}
+        limits = [
+            review_schema_limit(key, value)
             for key, value in node.items()
-            if key not in WIRE_DROPPED | {"not", "maxItems"}
-        }
+            if key in dropped or (key == "minItems" and value > 1)
+        ]
         if result.get("minItems", 0) > 1:
             result["minItems"] = 1
+        if limits:
+            result["description"] = " ".join(
+                filter(
+                    None,
+                    [
+                        node.get("description"),
+                        *(f"Value {limit}." for limit in limits if limit),
+                    ],
+                )
+            )
         for key in ("properties", "$defs"):
             if key in result:
                 result[key] = {

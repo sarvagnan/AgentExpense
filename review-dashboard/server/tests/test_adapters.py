@@ -625,7 +625,8 @@ class AdapterTests(unittest.TestCase):
         Image.new("RGB", (8, 8), "white").save(evidence)
         answer = dict(
             read_ok=True,
-            references=["fictional-reference"],
+            payment_references=["fictional-payment"],
+            merchant_order_ids=["fictional-order"],
             payment_datetime=None,
             payee=None,
             date=None,

@@ -418,7 +418,7 @@ class DirectAPI:
                             if self.settings.role == "review"
                             else strict_json
                         )(text)
-                        validate(answer, task.schema)
+                        validate(answer, task.result_schema or task.schema)
                         return Result(
                             answer, usage, lookups, duration=time.monotonic() - started
                         )

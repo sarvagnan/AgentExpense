@@ -1367,8 +1367,8 @@ class LedgerModels:
             )
         )
 
-    def answer_schema(self) -> dict:
-        return wire_schema(self.answer)
+    def answer_schema(self, *, keep_limits=False) -> dict:
+        return wire_schema(self.answer, keep_limits=keep_limits)
 
 
 @cache
@@ -1673,20 +1673,21 @@ WIRE_DROPPED = frozenset(
 )
 
 
-def _tidy(node: Any, *, wire: bool = False) -> Any:
+def _tidy(node: Any, *, wire: bool = False, keep_limits: bool = False) -> Any:
     """Drop generated titles; for the wire schema also drop the x- annotations, WIRE_DROPPED keywords and $ref siblings."""
     if isinstance(node, dict):
         if wire and "$ref" in node:
             # Strict structured output refuses keywords beside $ref; the definition keeps its description.
             return {"$ref": node["$ref"]}
         return {
-            key: _tidy(value, wire=wire)
+            key: _tidy(value, wire=wire, keep_limits=keep_limits)
             for key, value in node.items()
             if not (key == "title" and isinstance(value, str))
-            and not (wire and (key.startswith("x-") or key in WIRE_DROPPED))
+            and not (wire and key.startswith("x-"))
+            and not (wire and not keep_limits and key in WIRE_DROPPED)
         }
     if isinstance(node, list):
-        return [_tidy(item, wire=wire) for item in node]
+        return [_tidy(item, wire=wire, keep_limits=keep_limits) for item in node]
     return node
 
 
@@ -1723,13 +1724,13 @@ def store_schema() -> dict:
     return _store_schema(tuple(DOCUMENTS.values()))
 
 
-def wire_schema(model: type[BaseModel]) -> dict:
+def wire_schema(model: type[BaseModel], *, keep_limits: bool = False) -> dict:
     schema = model.model_json_schema(
         schema_generator=_Generator, ref_template="#/$defs/{model}"
     )
     return {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        **_tidy(schema, wire=True),
+        **_tidy(schema, wire=True, keep_limits=keep_limits),
     }
 
 

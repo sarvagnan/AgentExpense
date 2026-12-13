@@ -424,10 +424,10 @@ def frozen_preview(settings, review, suggestion, form):
     )
 
 
-def rule_form_schema():
+def rule_form_schema(*, keep_limits=False):
     from store_models import Rule, wire_schema
 
-    schema = wire_schema(Rule)
+    schema = wire_schema(Rule, keep_limits=keep_limits)
     fields = {key: schema["properties"][key] for key in sorted(EDIT_FIELDS)}
     return dict(
         type="object",

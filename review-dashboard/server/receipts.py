@@ -425,6 +425,21 @@ def correction_body(settings, reading, choice, accounts):
     answer = reading["answer"]
     proposal = wire_entry(settings, before)
     entry = proposal["entry"]
+    payment_references = [
+        value for value in answer.get("payment_references") or [] if value.strip()
+    ]
+    order_ids = [
+        value for value in answer.get("merchant_order_ids") or [] if value.strip()
+    ]
+    existing = entry["references"]
+    reference = existing["reference"] if existing else None
+    if reference is None and payment_references:
+        reference = payment_references[0]
+    existing_order_ids = existing["order-id"] if existing else []
+    order_ids = list(dict.fromkeys([*existing_order_ids, *order_ids]))
+    if reference is not None or order_ids:
+        entry["references"] = {"reference": reference, "order-id": order_ids}
+
     notes = list(entry["notes"])
     for note in [
         *(answer["notes"] or []),
@@ -434,22 +449,21 @@ def correction_body(settings, reading, choice, accounts):
             if answer["payment_datetime"]
             else []
         ),
+        *(
+            f"Receipt reference: {value}"
+            for value in payment_references
+            if value != reference
+        ),
+        # Older pending readings did not distinguish the types of identifiers.
+        *(
+            f"Receipt identifier: {value}"
+            for value in answer.get("references") or []
+            if value.strip()
+        ),
     ]:
         lines = note.split("\n")
         if not any(notes[i : i + len(lines)] == lines for i in range(len(notes))):
             notes.extend(lines)
-    references = answer["references"] or []
-    if references:
-        group = entry["references"] or {"reference": None, "order-id": []}
-        if not group["reference"]:
-            group["reference"] = references[0]
-        for reference in references:
-            if (
-                reference != group["reference"]
-                and "Receipt reference: " + reference not in notes
-            ):
-                notes.append("Receipt reference: " + reference)
-        entry["references"] = group
     entry["notes"] = notes
     if choice == "use":
         payers = payment_rows(before, accounts)

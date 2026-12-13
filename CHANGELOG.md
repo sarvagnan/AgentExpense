@@ -12,6 +12,16 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+### Fixed
+
+- Weekly review keeps a valid finding and its question when the suggested answers cannot be used.
+- Reviewers receive the answer limits and clearer guidance on merchant numbers, foreign payments and recurring payment notes.
+- New receipt readings keep merchant order and invoice numbers separate from payment references. Older readings waiting for confirmation preserve unclassified numbers in notes.
+
+### Upgrade notes
+
+- If a weekly review stopped on invalid suggested answers, open Review and choose **Retry** to continue from the last completed batch.
+
 ## [0.3.6] - 2026-12-13
 
 ### Fixed

@@ -31,6 +31,7 @@ from review_lookup import (
     line_entry_ids,
     lookup_calls,
     recorded_revision,
+    review_schema_limit,
     review_task,
 )
 from review_decisions import (
@@ -370,6 +371,8 @@ SUGGESTION = dict(
     ]
 )
 LINE = object_schema(line=ID, verdict={"const": "ok"}, note=TEXT)
+CHOICES = dict(type="array", items=prose(CHOICE_LENGTH), minItems=2, maxItems=2)
+CHOICE_VALIDATOR = Draft202012Validator(CHOICES)
 ISSUE = object_schema(
     line=ID,
     verdict={"const": "issue"},
@@ -378,12 +381,7 @@ ISSUE = object_schema(
     points=dict(type="array", items=prose(160), minItems=1, maxItems=3),
     evidence=dict(type="array", items=ID, uniqueItems=True),
     suggestion=SUGGESTION,
-    choices=dict(
-        anyOf=[
-            dict(type="array", items=prose(CHOICE_LENGTH), minItems=2, maxItems=2),
-            {"type": "null"},
-        ]
-    ),
+    choices={},  # Optional labels are checked separately from the finding.
 )
 ISSUE["required"].remove("choices")
 COVERED = object_schema(line=ID, verdict={"const": "covered"}, issue_line=ID)
@@ -401,13 +399,19 @@ SCHEMA = object_schema(
 )
 
 
+def issue_schema(schema):
+    return schema["properties"]["lines"]["items"]["anyOf"][1]
+
+
 def output_schema(root, line_limit=3):
     schema = deepcopy(SCHEMA)
     schema["properties"]["lines"]["maxItems"] = line_limit
-    issue = schema["properties"]["lines"]["items"]["anyOf"][1]
+    issue = issue_schema(schema)
+    issue["properties"]["choices"] = {"anyOf": [CHOICES, {"type": "null"}]}
     issue["required"].append("choices")
     _, entry, rule = issue["properties"]["suggestion"]["anyOf"]
-    answer, form = ledger_models(root).answer_schema(), rule_form_schema()
+    answer = ledger_models(root).answer_schema(keep_limits=True)
+    form = rule_form_schema(keep_limits=True)
     schema["$defs"] = {**answer.pop("$defs", {}), **form.pop("$defs")}
     answer.pop("$schema")
     entry["properties"]["answer"], rule["properties"]["form"] = answer, form
@@ -439,11 +443,23 @@ def schema_problem(error, answer):
     if error.validator == "additionalProperties":
         names = ", ".join(error.schema["properties"])
         return f"{field} can only have the fields {names}"
-    if error.validator == "not":
-        return f"{field} must not contain record IDs or ledger file paths"
-    if error.validator == "maxLength":
-        return f"{field} must be at most {error.validator_value} characters"
+    if limit := review_schema_limit(error.validator, error.validator_value):
+        return f"{field} {limit}"
     return f"{field} failed the {error.validator} schema rule"
+
+
+def checked_choices(raw, references):
+    if not CHOICE_VALIDATOR.is_valid(raw):
+        return None
+    choices = [choice.strip() for choice in raw]
+    if not all(choices):
+        return None
+    try:
+        for choice in choices:
+            check_owner_prose("choices", choice, references=references)
+    except OwnerProseError:
+        return None
+    return choices
 
 
 def validate(raw, batch, review, needed, receipt_path, overflow):
@@ -464,7 +480,6 @@ def validate(raw, batch, review, needed, receipt_path, overflow):
                 "title",
                 "decide",
                 "points",
-                "choices",
             ):
                 check_owner_prose(path[2], error.instance, references=references)
         raise ValueError(
@@ -518,12 +533,6 @@ def validate(raw, batch, review, needed, receipt_path, overflow):
                 item[key] = item[key].strip()
                 if not item[key]:
                     raise ValueError("Notes, reasons and questions need concrete text")
-            if item.get("choices") is None:
-                item.pop("choices", None)
-            else:
-                item["choices"] = [choice.strip() for choice in item["choices"]]
-                if not all(item["choices"]):
-                    raise ValueError("Both offered choices need text")
             identity = item[identifier]
             if kind == "rules" or item["verdict"] == "ok":
                 field = "reason" if kind == "rules" else "note"
@@ -536,11 +545,12 @@ def validate(raw, batch, review, needed, receipt_path, overflow):
                 for field, values in [
                     ("title", [item["title"]]),
                     ("decide", [item["decide"]]),
-                    ("choices", item.get("choices", [])),
                     ("points", item["points"]),
                 ]:
                     for value in values:
                         check_owner_prose(field, value, references=finding_refs)
+                if choices := checked_choices(item.pop("choices", None), finding_refs):
+                    item["choices"] = choices
                 item["points"] = [point.strip() for point in item["points"]]
                 if not all(item["points"]):
                     raise ValueError("Every finding point needs concrete text")
@@ -786,6 +796,13 @@ def _run_batch(settings, plan_path, batch_number, batch, one_turn, cancel, deadl
                         prepared=(lookup, images),
                         **({"cancel": cancel} if cancel is not None else {}),
                     )
+                    # Some providers return plain JSON. Let the batch recover optional labels
+                    # while retaining the adapter checks on every other field.
+                    result_schema = deepcopy(task.schema)
+                    issue = issue_schema(result_schema)
+                    issue["properties"]["choices"] = {}
+                    issue["required"].remove("choices")
+                    task = replace(task, result_schema=result_schema)
                     checking = False
                     try:
                         task.remaining()

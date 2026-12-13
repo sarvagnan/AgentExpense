@@ -1091,7 +1091,8 @@ def edit_saves(bench, saved):
         entry = next(e for e in bench.actual() if e["id"] == entry_id)
         answer = dict(
             read_ok=True,
-            references=[f"Fictional reference {choice}"],
+            payment_references=[f"Fictional reference {choice}"],
+            merchant_order_ids=None,
             payment_datetime=None,
             payee=None,
             date=entry["date"],

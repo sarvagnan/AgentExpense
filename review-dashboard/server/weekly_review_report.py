@@ -5,6 +5,7 @@ import json
 
 import audit
 from jsonschema import Draft202012Validator
+from jsonschema.exceptions import best_match
 
 from review_decisions import (
     check_owner_prose,
@@ -13,7 +14,7 @@ from review_decisions import (
     source_title,
     targets,
 )
-from review_lookup import encode, git, validate_evidence
+from review_lookup import encode, git, review_schema_limit, validate_evidence
 from review_references import issue_references
 from rules_service import digest
 
@@ -163,9 +164,14 @@ def carry_scope(lookup, items):
 
 def carry_answers(answer, items, *, review=None):
     carry = answer.pop("carry", []) if items and isinstance(answer, dict) else []
-    if not Draft202012Validator(CARRY_SCHEMA).is_valid(carry) or sorted(
-        row["issue"] for row in carry
-    ) != sorted(item["id"] for item in items):
+    if error := best_match(Draft202012Validator(CARRY_SCHEMA).iter_errors(carry)):
+        if limit := review_schema_limit(error.validator, error.validator_value):
+            field = " ".join(
+                str(p + 1 if isinstance(p, int) else p) for p in error.path
+            )
+            raise ValueError(f"carry {field} {limit}" if field else f"carry {limit}")
+        raise ValueError("Give one carry-over result for each issued issue ID")
+    if sorted(row["issue"] for row in carry) != sorted(item["id"] for item in items):
         raise ValueError("Give one carry-over result for each issued issue ID")
     answered = {
         item["id"]

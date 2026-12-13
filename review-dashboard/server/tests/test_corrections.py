@@ -33,7 +33,15 @@ from receipts import read, choose, validate_reading
 
 
 class CorrectionTests(Fixture):
-    def seed(self, *, day="2026-10-29", evidence=True, rule=False):
+    def seed(
+        self,
+        *,
+        day="2026-10-29",
+        evidence=True,
+        rule=False,
+        reference="original-ref",
+        order_ids=(),
+    ):
         self.currency = json.loads((self.ledger / "ledger.json").read_text())[
             "defaultCurrency"
         ]
@@ -43,7 +51,9 @@ class CorrectionTests(Fixture):
             "Cafe — lunch — cash",
             [posting("Expenses:Food", "100.00"), posting("Assets:Cash", "-100.00")],
             classification="owner classification",
-            references={"reference": "original-ref", "order-id": []},
+            references={"reference": reference, "order-id": list(order_ids)}
+            if reference or order_ids
+            else None,
             notes=["User confirmed payment"],
         )
         if evidence:
@@ -1315,7 +1325,8 @@ class ReceiptTests(Fixture):
     def receipt(self, e, **values):
         answer = dict(
             read_ok=True,
-            references=["receipt-reference"],
+            payment_references=["receipt-reference"],
+            merchant_order_ids=None,
             payment_datetime=None,
             payee="Willow recipient",
             date=e["date"],
@@ -1349,12 +1360,20 @@ class ReceiptTests(Fixture):
         return drafts, drafts.get(draft["id"]), worker
 
     def test_agreement_adds_details_through_correction_and_reads_filed_files(self):
-        e = self.seed()
-        drafts, d, worker = self.receipt(e)
+        e = self.seed(order_ids=("owner-order",))
+        drafts, d, worker = self.receipt(
+            e, merchant_order_ids=["receipt-invoice", "owner-order", "receipt-invoice"]
+        )
         self.assertEqual(d["receipt_reading"]["state"], "done")
         after = entries(load(self.ledger))[0]
         self.assertEqual(after["postings"], e["postings"])
-        self.assertEqual(after["references"]["reference"], "original-ref")
+        self.assertEqual(
+            after["references"],
+            {
+                "reference": "original-ref",
+                "order-id": ["owner-order", "receipt-invoice"],
+            },
+        )
         self.assertIn("Receipt reference: receipt-reference", after["notes"])
         self.assertIn("Willow recipient", " ".join(after["notes"]))
         self.assertEqual(records(self.ledger)[-1]["receipt"]["choice"], "agree")
@@ -1367,6 +1386,77 @@ class ReceiptTests(Fixture):
             (drafts.folder(d["id"]) / "files").exists()
             and list((drafts.folder(d["id"]) / "files").iterdir())
         )
+
+    def test_merchant_numbers_do_not_become_payment_references(self):
+        entry = self.seed(reference=None)
+        _, draft, _ = self.receipt(
+            entry,
+            payment_references=["", " "],
+            merchant_order_ids=[
+                "fictional-invoice",
+                "fictional-order",
+                "fictional-invoice",
+            ],
+        )
+        self.assertEqual(draft["receipt_reading"]["state"], "done")
+        after = entries(load(self.ledger))[0]
+        self.assertEqual(
+            after["references"],
+            {"reference": None, "order-id": ["fictional-invoice", "fictional-order"]},
+        )
+
+    def test_receipt_keeps_payment_and_merchant_identifiers_distinct(self):
+        entry = self.seed(reference=None, order_ids=("owner-order",))
+        _, draft, _ = self.receipt(
+            entry,
+            payment_references=["fictional-payment", "secondary-payment"],
+            merchant_order_ids=["fictional-order"],
+            notes=["Printed identifier with unclear purpose: fictional-detail"],
+        )
+        self.assertEqual(draft["receipt_reading"]["state"], "done")
+        after = entries(load(self.ledger))[0]
+        self.assertEqual(
+            after["references"],
+            {
+                "reference": "fictional-payment",
+                "order-id": ["owner-order", "fictional-order"],
+            },
+        )
+        self.assertIn("Receipt reference: secondary-payment", after["notes"])
+        self.assertIn(
+            "Printed identifier with unclear purpose: fictional-detail", after["notes"]
+        )
+
+    def test_receipt_with_empty_identifier_groups_keeps_null_references(self):
+        entry = self.seed(reference=None)
+        _, draft, _ = self.receipt(
+            entry, payment_references=None, merchant_order_ids=["", " "]
+        )
+        self.assertEqual(draft["receipt_reading"]["state"], "done")
+        self.assertIsNone(entries(load(self.ledger))[0]["references"])
+
+    def test_pending_legacy_receipt_preserves_unclassified_identifiers_as_notes(self):
+        entry = self.seed(reference=None)
+        drafts, draft, _ = self.receipt(entry, amount="120.00", payment_references=None)
+        reading = draft["receipt_reading"]
+        self.assertEqual(reading["state"], "question")
+        answer = reading["answer"]
+        del answer["payment_references"], answer["merchant_order_ids"]
+        answer["references"] = [
+            "fictional-identifier",
+            "other-identifier",
+            "fictional-identifier",
+        ]
+        drafts.put(draft)
+        result = choose(self.settings, drafts, draft, "keep")
+        self.assertEqual(result["receipt_reading"]["state"], "done")
+        after = entries(load(self.ledger))[0]
+        self.assertIsNone(after["references"])
+        self.assertEqual(
+            after["notes"].count("Receipt identifier: fictional-identifier"), 1
+        )
+        self.assertIn("Receipt identifier: other-identifier", after["notes"])
+        self.assertEqual(after["postings"], entry["postings"])
 
     def test_receipt_note_paragraphs_are_filed_as_journal_comments(self):
         e = self.seed()
@@ -1390,6 +1480,8 @@ class ReceiptTests(Fixture):
         for field, value in [
             ("notes", ["Hidden\u200b detail"]),
             ("payee", "Fictional\nrecipient"),
+            ("payment_references", ["Hidden\u200b payment"]),
+            ("merchant_order_ids", ["Fictional\u2028order"]),
         ]:
             with (
                 self.subTest(field=field),
@@ -1763,7 +1855,8 @@ class ReceiptTests(Fixture):
         reading = d["receipt_reading"]
         answer = dict(
             read_ok=True,
-            references=["saved-reference"],
+            payment_references=["saved-reference"],
+            merchant_order_ids=None,
             payment_datetime=None,
             payee=None,
             date="2026-11-29",

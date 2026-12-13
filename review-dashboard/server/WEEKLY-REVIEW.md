@@ -37,6 +37,7 @@ a card. Each finding keeps its own question, evidence, conversation and actions.
 - **Answer** sends text, a supporting file or both. The finding stays open for
   your decision and moves to **In progress** while the reviewer prepares a reply.
   You can also send a reviewer’s suggested answer by choosing it on the card.
+  A question without suggested answers still accepts a written reply.
 - **Explain more** asks what the reviewer is unsure about, what evidence it
   checked, what each choice would change and what it recommends. Add an
   optional question about a specific point, or ask for a fresh suggestion.

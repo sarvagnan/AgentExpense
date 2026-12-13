@@ -873,7 +873,7 @@ class CLI:
             result.stderr_tail = diagnostic(
                 locals().get("err", getattr(self, "_stderr", ""))
             )
-            validate(result.answer, task.schema)
+            validate(result.answer, task.result_schema or task.schema)
             return result
         except subprocess.TimeoutExpired as exc:
             raise AdapterError(

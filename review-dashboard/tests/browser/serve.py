@@ -1529,7 +1529,8 @@ def receipt_answer(body: dict):
     currency = body.get("currency") or read_manifest(settings.ledger)["defaultCurrency"]
     answer = dict(
         read_ok=True,
-        references=["willow-receipt-reference"],
+        payment_references=["willow-receipt-reference"],
+        merchant_order_ids=None,
         payment_datetime=None,
         payee="Willow recipient",
         date=body.get("date"),

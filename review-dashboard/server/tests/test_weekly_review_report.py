@@ -326,6 +326,16 @@ class WeeklyReviewReportTests(Fixture):
                     )
                 )
             calls.append("summary")
+            patterns = task.schema["properties"]["patterns"]
+            self.assertIn("at most 20", patterns["description"])
+            citations = patterns["items"]["properties"]["citations"]
+            self.assertNotIn("$ref", citations)
+            self.assertEqual(citations["minItems"], 1)
+            self.assertIn("at most 20", citations["description"])
+            self.assertIn("unique", citations["description"])
+            self.assertIn(
+                "at most 600", task.schema["$defs"]["reviewText"]["description"]
+            )
             page = task.lookups.call("review_run_facts", {})
             notes = json.loads(page["data"])
             self.assertEqual(

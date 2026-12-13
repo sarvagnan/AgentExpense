@@ -199,7 +199,8 @@ class AddEditCases:
                 paying_account=CASH,
                 payment_datetime=None,
                 payee="Étoile stationery",
-                references=["REF-X"],
+                payment_references=["REF-X"],
+                merchant_order_ids=None,
                 notes=["Receipt details"],
             ),
         )

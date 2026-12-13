@@ -73,6 +73,112 @@ class WeeklyReviewBatchTests(Fixture):
         with patch("adapters.get_adapter", return_value=adapter):
             return run_batch(replace(self.settings, timeout=15), path, batch, **options)
 
+    def test_third_verdict_with_three_choices_commits_on_first_attempt(self):
+        from weekly_review_batch import freeze_run, run_batch
+
+        lines = [self.add() for _ in range(3)]
+        self.checkpoint("Fictional sources for three questions")
+        self.activate_format3()
+        question = "What happened here?"
+        discarded = "Third optional answer"
+        choices = [
+            None,
+            ["  First answer  ", "Second answer"],
+            ["One", "Two", discarded],
+        ]
+        self.set_answers(
+            dict(
+                lines=[
+                    dict(
+                        line=line,
+                        verdict="issue",
+                        title="Question about a draft",
+                        points=["The draft was left open."],
+                        decide=question,
+                        evidence=[],
+                        suggestion={"kind": "question-only"},
+                        choices=offered,
+                    )
+                    for line, offered in zip(lines, choices, strict=True)
+                ],
+                rules=[],
+            )
+        )
+        plan = freeze_run(self.settings)
+        result = run_batch(replace(self.settings, timeout=15), plan, 1)
+        self.assertEqual(result["status"], "committed")
+        (call,) = self.calls()
+        for guidance in (
+            "null or exactly two",
+            "merchant order or invoice numbers",
+            "original foreign amount",
+            "compare entry notes with the recurring template",
+        ):
+            self.assertIn(guidance, call["stdin"])
+        attempt = (plan.parent / "1/attempt.json").read_text()
+        self.assertNotIn(discarded, attempt)
+        self.assertEqual(json.loads(attempt)["attempt"], 1)
+        issues = {
+            row["line_id"]: row
+            for row in audit.records(self.view)
+            if row.get("verdict") == "issue"
+        }
+        self.assertEqual(set(issues), set(lines))
+        self.assertEqual(issues[lines[1]]["choices"], ["First answer", "Second answer"])
+        finding = issues[lines[2]]
+        self.assertEqual(finding["decide"], question)
+        self.assertNotIn("choices", finding)
+        with self.client(worker=False, timeout=15) as client:
+            reply = client.post(
+                f"/api/review/issues/{finding['id']}/answer/{token_hex(16)}",
+                json=dict(text="The draft is no longer needed."),
+            )
+            self.assertEqual(reply.status_code, 200, reply.text)
+        self.assertEqual(audit.records(self.view)[-1]["actor"], "user")
+
+    def test_direct_reviewer_passes_invalid_choice_shape_to_batch(self):
+        from adapters.direct import DirectAPI
+        from weekly_review_batch import freeze_run, run_batch
+
+        line = self.add()
+        self.checkpoint("Fictional source for a plain question")
+        self.activate_format3()
+        answer = dict(
+            lines=[
+                dict(
+                    line=line,
+                    verdict="issue",
+                    title="Question about a draft",
+                    points=["The draft was left open."],
+                    decide="What happened here?",
+                    evidence=[],
+                    suggestion={"kind": "question-only"},
+                    choices={"unexpected": "Discard this text"},
+                )
+            ],
+            rules=[],
+        )
+        settings = replace(
+            self.settings,
+            timeout=15,
+            review_profile=(
+                ("adapter", "openai"),
+                ("api_options", json.dumps({"baseUrl": "https://example.invalid"})),
+            ),
+        )
+        response = {"choices": [{"message": {"content": json.dumps(answer)}}]}
+        with (
+            patch.object(DirectAPI, "key", return_value="offline"),
+            patch.object(DirectAPI, "request", return_value=response) as request,
+        ):
+            result = run_batch(settings, freeze_run(settings), 1)
+        self.assertEqual(result["status"], "committed")
+        request.assert_awaited_once()
+        finding = next(
+            row for row in audit.records(self.view) if row.get("verdict") == "issue"
+        )
+        self.assertNotIn("choices", finding)
+
     def file_later_receipt(self):
         from PIL import Image
 
@@ -441,6 +547,19 @@ class WeeklyReviewBatchTests(Fixture):
                 "can only have the fields line, verdict, note",
             ),
             ([issue], [], "lines 1 is missing decide, points, evidence, suggestion"),
+            (
+                [
+                    issue
+                    | dict(
+                        decide="Which day?",
+                        points=[],
+                        evidence=[],
+                        suggestion={"kind": "question-only"},
+                    )
+                ],
+                [],
+                "lines 1 points must have at least 1 item",
+            ),
             ([covered], [], "lines 1 issue_line failed the pattern schema rule"),
             ([ok | dict(verdict=["ok"])], [], "lines 1 needs the verdict ok, issue"),
             ([ok], [rule], "rules 1 reason must be at most 600 characters"),
@@ -484,10 +603,23 @@ class WeeklyReviewBatchTests(Fixture):
         wire = review_wire_schema(schema)
         issue = wire["properties"]["lines"]["items"]["anyOf"][1]
         self.assertEqual(set(issue["properties"]), set(issue["required"]))
-        self.assertEqual(
-            issue["properties"]["points"],
-            dict(type="array", items=dict(type="string"), minItems=1),
-        )
+        points = issue["properties"]["points"]
+        self.assertEqual(points["minItems"], 1)
+        self.assertNotIn("maxItems", points)
+        self.assertIn("3", points["description"])
+        self.assertNotIn("maxLength", points["items"])
+        self.assertIn("160", points["items"]["description"])
+        self.assertIn("unique", issue["properties"]["evidence"]["description"])
+        definitions = wire["$defs"]
+        schedule = definitions["Schedule"]["properties"]
+        self.assertIn("at least 1", schedule["interval"]["description"])
+        anchor = schedule["anchor-day"]["anyOf"][0]
+        self.assertNotIn("minimum", anchor)
+        self.assertNotIn("maximum", anchor)
+        self.assertIn("at most 31", anchor["description"])
+        orders = definitions["References"]["properties"]["order-id"]
+        self.assertNotIn("uniqueItems", orders)
+        self.assertIn("unique", orders["description"])
 
     def test_owner_questions_reject_internal_language_and_multiple_decisions(self):
         from review_decisions import check_owner_prose

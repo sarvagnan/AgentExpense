@@ -107,6 +107,9 @@ class Task:
     cancel: threading.Event = field(default_factory=threading.Event)
     work: Path = Path(".")
     events: RunEvents | None = None
+    result_schema: dict | None = (
+        None  # Local validation may allow recovery beyond the provider schema.
+    )
 
     def remaining(self):
         if self.cancel.is_set():
@@ -197,7 +200,19 @@ def review_json(raw):
         raise ValueError("Return valid UTF-8 review JSON") from None
     if len(raw) > REVIEW_ANSWER_BYTES:
         raise ValueError("Weekly review answer exceeds 128 KiB")
+    from audit import reject_invisible
+
+    def object_pairs(pairs):
+        for key, _ in pairs:
+            reject_invisible(key)
+        return _unique_object(pairs)
+
+    def invalid_constant(_):
+        raise ValueError("Expected a JSON value")
+
     try:
-        return json.loads(raw, object_pairs_hook=_unique_object)
+        return json.loads(
+            raw, object_pairs_hook=object_pairs, parse_constant=invalid_constant
+        )
     except ValueError:
         raise ValueError("Return valid review JSON with unique keys") from None
