@@ -466,6 +466,71 @@ def checked_choices(raw, references):
     return choices
 
 
+OUTSIDE_EVIDENCE = "An evidence ID is outside this finding. Use only citations from its own and covered lines."
+MISSING_EVIDENCE = "Evidence is missing for a line in this finding. Cite at least one document per line with evidence."
+
+
+def checked_evidence(cited, allowed, concerns):
+    """Keep line-specific IDs when several lines cite the very same document."""
+    if not set(cited) <= allowed.keys():
+        raise ValueError(OUTSIDE_EVIDENCE)
+    missing = {source["line"] for source in allowed.values()} - {
+        allowed[key]["line"] for key in cited
+    }
+    if not missing:
+        return cited
+
+    def document(source):
+        pages = source.get("pages")
+        return (
+            source["path"],
+            source["revision"],
+            None if pages is None else tuple(pages),
+        )
+
+    # An explicit concern always needs its own citation from the reviewer.
+    documents = {document(allowed[key]) for key in cited}
+    result = list(cited)
+    for key, source in allowed.items():
+        line = source["line"]
+        if line in missing and line not in concerns and document(source) in documents:
+            result.append(key)
+            missing.remove(line)
+    if missing:
+        raise ValueError(MISSING_EVIDENCE)
+    return result
+
+
+def fit_points(points, references):
+    """Reflow long points only if every word fits in the existing audit limits."""
+    limits = ISSUE["properties"]["points"]
+    width, count = limits["items"]["maxLength"], limits["maxItems"]
+    if (
+        not isinstance(points, list)
+        or len(points) > count
+        or not all(isinstance(p, str) and p.strip() for p in points)
+        or all(len(p) <= width for p in points)
+    ):
+        return points
+    original = " ".join(p.strip() for p in points)
+    # Check before splitting as well, so a break cannot hide an internal phrase.
+    check_owner_prose("points", original, references=references)
+    for prefer_sentences in (True, False):
+        remaining, result = original, []
+        while len(remaining) > width and len(result) < count - 1:
+            cut = remaining.rfind(". ", 0, width + 1) + 1 if prefer_sentences else 0
+            if not cut:
+                cut = remaining.rfind(" ", 0, width + 1)
+            if cut <= 0:
+                break
+            result.append(remaining[:cut].strip())
+            remaining = remaining[cut + 1 :]
+        result.append(remaining.strip())
+        if len(remaining) <= width and all(result) and " ".join(result) == original:
+            return result
+    return points
+
+
 def validate(raw, batch, review, needed, receipt_path, overflow, *, concerns=()):
     answer = review_json(encode(raw) if isinstance(raw, dict) else raw)
     audit.reject_invisible(
@@ -477,6 +542,14 @@ def validate(raw, batch, review, needed, receipt_path, overflow, *, concerns=())
     )
     carry = carry_answers(answer, batch.get("carry", []), review=review)
     references = owner_references(batch, review)
+    if isinstance(answer, dict) and isinstance(answer.get("lines"), list):
+        for row in answer["lines"]:
+            if (
+                isinstance(row, dict)
+                and row.get("verdict") == "issue"
+                and "points" in row
+            ):
+                row["points"] = fit_points(row["points"], references)
     if error := best_match(Draft202012Validator(SCHEMA).iter_errors(answer)):
         path = list(error.absolute_path)
         if len(path) >= 3 and path[0] == "lines" and isinstance(error.instance, str):
@@ -567,13 +640,7 @@ def validate(raw, batch, review, needed, receipt_path, overflow, *, concerns=())
                     for e, source in review.grant.evidence.items()
                     if source["line"] in sources[identity]
                 }
-                cited = set(item["evidence"])
-                if cited - allowed.keys() or {allowed[e]["line"] for e in cited} != {
-                    s["line"] for s in allowed.values()
-                }:
-                    raise ValueError(
-                        "Cite evidence IDs issued for each audit line covered by the issue"
-                    )
+                item["evidence"] = checked_evidence(item["evidence"], allowed, concerns)
             elif item["verdict"] == "ok":
                 if identity in concerns:
                     raise ValueError(
@@ -1103,7 +1170,13 @@ def _run_batch(settings, plan_path, batch_number, batch, one_turn, cancel, deadl
                         + encode([selected["lines"], list(rules)])
                         + ". Other source lines are context. "
                         "Use one issue per decision. Use covered with issue_line pointing to its issue verdict for "
-                        "each additional line supporting that same decision. Cite evidence for all covered lines. "
+                        "each additional line supporting that same decision. In the issue's evidence array, "
+                        "cite at least one evidence_id for the issue line and each covered line that has evidence. "
+                        "Use only that line's IDs from review_pending or review_audit_line. "
+                        "The same document can have different IDs on different lines. "
+                        "Never borrow citations from ok lines, other issues or rule context. "
+                        "Keep each point to one short sentence, ideally under 120 characters. "
+                        "Use up to three points, each at most 160 characters. "
                         "For issues, propose a complete ready entry answer or a complete rule form "
                         "(description, date, status, postings, schedule, amount, notes) only for a target from that source. "
                         "Use question-only when unsure and report any unavailable source. "
@@ -1123,6 +1196,16 @@ def _run_batch(settings, plan_path, batch_number, batch, one_turn, cancel, deadl
                         prompt += (
                             "\nThe previous answer failed the server checks. "
                             + review_feedback(error)
+                        )
+                    if error in (
+                        OUTSIDE_EVIDENCE,
+                        MISSING_EVIDENCE,
+                    ) or error.startswith("Cite evidence IDs"):
+                        prompt += "\nValid evidence IDs by audit line: " + encode(
+                            {
+                                line: list(lookup.line_evidence(line))
+                                for line in selected["lines"]
+                            }
                         )
                     if missing:
                         prompt += "\nMissing required calls by ID: " + encode(missing)

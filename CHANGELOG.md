@@ -17,6 +17,11 @@ that fails and keep its output.
 - A weekly review reply can now mention an attached invoice without its
   filename being mistaken for an internal field name. The reply shows the
   document type. Suggested edits still need your approval.
+- Weekly review now gives the reviewer the correct citations for each line
+  when several changes share a receipt. If a citation is missing or belongs
+  to another finding, the next attempt gets a list of valid citations.
+- Weekly review can fit a long explanation into up to three points
+  without dropping words. Each point still has a 160-character limit.
 
 ### Upgrade notes
 
@@ -25,7 +30,9 @@ that fails and keep its output.
    On a format 3 installation with a configured service running 0.3.2 or earlier,
    follow the 0.3.3 upgrade notes first.
 3. For a failed reply, choose **Retry** on that question in Queue. Your
-   original answer is already saved. No ledger migration is needed.
+   original answer is already saved.
+4. If weekly review stopped on an evidence citation, choose **Retry** on the
+   weekly review. Completed batches stay saved. No ledger migration is needed.
 
 ## [0.3.8] - 2026-12-13
 

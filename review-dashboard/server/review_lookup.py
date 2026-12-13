@@ -868,7 +868,7 @@ class ReviewLookup:
         ]
         for item in rows:
             source = self.lines[item["id"]]
-            item["evidence_ids"] = list(self.evidence_handles(source))
+            item["evidence_ids"] = list(self.line_evidence(item["id"]))
             if item["id"] in self.grant.required:
                 item["required"] = lookup_calls(self.grant.required[item["id"]])
             if source["kind"] == "statement":
@@ -913,6 +913,10 @@ class ReviewLookup:
             return {"status": "outside_grant"}
         return self.page("run_facts", [], self.grant.report, cursor)
 
+    def line_evidence(self, line_id):
+        # A shared path has a distinct citation ID for each audit line.
+        return self.evidence_handles_text(line_id, None)
+
     def evidence_handles(self, value):
         return self.evidence_handles_text(value.get("id"), encode(value))
 
@@ -928,10 +932,14 @@ class ReviewLookup:
                 ),
             )
             for handle, source in self.grant.evidence.items()
-            if source.get("line") == identity
-            and "line" in source
-            or identity in source.get("entry_ids", ())
-            or encode(source["path"]) in raw
+            if ("line" in source and source["line"] == identity)
+            or (
+                raw is not None
+                and (
+                    identity in source.get("entry_ids", ())
+                    or encode(source["path"]) in raw
+                )
+            )
         }
 
     def audit_line(self, line_id, cursor=None):
@@ -939,7 +947,7 @@ class ReviewLookup:
             return {"status": "outside_grant"}
         value = dict(
             record=self.lines[line_id],
-            evidence=self.evidence_handles(self.lines[line_id]),
+            evidence=self.line_evidence(line_id),
         )
         if line_id in self.grant.required:
             value["required"] = lookup_calls(self.grant.required[line_id])

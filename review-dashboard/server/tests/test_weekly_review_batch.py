@@ -739,6 +739,153 @@ class WeeklyReviewBatchTests(Fixture):
         self.assertEqual(statement["label"], "Cedar Current statement · row 2")
         self.assertIn("statement_row=1", statement["href"])
 
+    def test_citations_never_cross_revision_page_or_finding_boundaries(self):
+        from weekly_review_batch import checked_evidence
+
+        first = dict(
+            line="first", path="Bills/later.png", revision="current", pages=[1]
+        )
+        second = dict(first, line="second")
+        allowed = {"a": first, "b": second}
+        self.assertEqual(checked_evidence(["a"], allowed, set()), ["a", "b"])
+        self.assertEqual(checked_evidence(["a", "b"], allowed, {"second"}), ["a", "b"])
+        self.assertEqual(checked_evidence([], {}, set()), [])
+        for change in (
+            dict(revision="older"),
+            dict(path="Bills/other.png"),
+            dict(pages=[2]),
+        ):
+            with (
+                self.subTest(change=change),
+                self.assertRaisesRegex(ValueError, "missing"),
+            ):
+                checked_evidence(
+                    ["a"], {"a": first, "b": dict(second, **change)}, set()
+                )
+        with self.assertRaisesRegex(ValueError, "outside"):
+            checked_evidence(["a", "b"], {"a": first}, set())
+        with self.assertRaisesRegex(ValueError, "missing"):
+            checked_evidence(["a"], allowed, {"second"})
+        with self.assertRaisesRegex(ValueError, "missing"):
+            checked_evidence([], allowed, set())
+
+    def test_retry_supplies_only_valid_citations_after_unknown_and_missing_ids(self):
+        from weekly_review_batch import freeze_run
+
+        line, _, _ = self.file_later_receipt()
+        plan = freeze_run(self.settings)
+        unknown = token_hex(16)
+
+        def review(task):
+            (row,) = task.lookups.call("review_pending", {})["items"]
+            count = adapter.run.call_count
+            if count > 1:
+                self.assertIn(
+                    "outside this finding" if count == 2 else "Evidence is missing",
+                    task.prompt,
+                )
+                self.assertNotIn(unknown, task.prompt)
+                mapping = json.loads(
+                    task.prompt.split("Valid evidence IDs by audit line: ")[
+                        1
+                    ].splitlines()[0]
+                )
+                self.assertEqual(mapping, {line: row["evidence_ids"]})
+            return Result(
+                dict(
+                    lines=[
+                        dict(
+                            line=line,
+                            verdict="issue",
+                            title="Check the receipt date",
+                            points=["The printed date is unclear."],
+                            decide="Which date did the payment go through?",
+                            evidence=(
+                                [unknown]
+                                if count == 1
+                                else []
+                                if count == 2
+                                else row["evidence_ids"]
+                            ),
+                            suggestion={"kind": "question-only"},
+                        ),
+                    ],
+                    rules=[],
+                )
+            )
+
+        adapter = self.reviewer(None)
+        adapter.run.side_effect = review
+        for _ in range(2):
+            result = self.run_batch(plan, adapter, one_turn=True)
+            self.assertEqual(result["status"], "retry", result)
+            attempt = plan.parent / "1" / "attempt.json"
+            self.assertNotIn(unknown, attempt.read_text())
+            self.assertNotIn("Valid evidence IDs", attempt.read_text())
+        result = self.run_batch(plan, adapter, one_turn=True)
+        self.assertEqual(result["status"], "prepared", result)
+        self.assertEqual(
+            self.run_batch(plan, adapter, one_turn=True)["status"], "committed"
+        )
+        self.assertEqual(adapter.run.call_count, 3)
+
+    def test_shared_file_citations_are_scoped_to_each_audit_line(self):
+        from weekly_review_batch import freeze_run
+
+        first, identity, _ = self.file_later_receipt()
+        second = self.add(
+            entry_id=identity,
+            files=[dict(original_name="Later receipt", filed_path="Bills/later.png")],
+        )
+        self.checkpoint("Two lines cite the same filed receipts")
+        plan = freeze_run(self.settings)
+        expected = []
+
+        def review(task):
+            rows = task.lookups.call("review_pending", {})["items"]
+            by_line = {}
+            for row in rows:
+                line = row["id"]
+                raw = task.lookups.call("review_audit_line", {"line_id": line})
+                handles = json.loads(raw["data"])["evidence"]
+                self.assertEqual(row["evidence_ids"], list(handles))
+                self.assertEqual(len(handles), 2)
+                by_line[line] = {
+                    source["label"]: key for key, source in handles.items()
+                }
+            self.assertTrue(
+                set(by_line[first].values()).isdisjoint(by_line[second].values())
+            )
+            expected.extend(by_line[line]["later.png"] for line in (first, second))
+            return Result(
+                dict(
+                    lines=[
+                        dict(
+                            line=first,
+                            verdict="issue",
+                            title="Check the receipt date",
+                            points=["The receipt and payment dates differ."],
+                            decide="Which date did the payment go through?",
+                            evidence=[expected[0]],
+                            suggestion={"kind": "question-only"},
+                        ),
+                        dict(line=second, verdict="covered", issue_line=first),
+                    ],
+                    rules=[],
+                )
+            )
+
+        adapter = self.reviewer(None)
+        adapter.run.side_effect = review
+        result = self.run_batch(plan, adapter)
+        self.assertEqual(result["status"], "committed", result)
+        self.assertEqual(adapter.run.call_count, 1)
+        (issue,) = [r for r in audit.records(self.view) if r.get("verdict") == "issue"]
+        self.assertEqual(issue["evidence"], expected)
+        self.assertEqual(
+            [ref["path"] for ref in issue["evidence_refs"]], ["Bills/later.png"] * 2
+        )
+
     def test_review_links_two_verdicts_to_one_expense_issue(self):
         from weekly_review_batch import freeze_run
 
@@ -902,6 +1049,69 @@ class WeeklyReviewBatchTests(Fixture):
                 self.assertIn(expected, problem)
                 self.assertNotIn("private", problem)
                 self.assertNotIn(line, problem)
+
+    def test_long_point_keeps_every_word_or_requests_a_shorter_answer(self):
+        from weekly_review_batch import freeze_run
+
+        first = self.add()
+        second = self.add()
+        self.checkpoint("Two fictional review lines")
+        plan = freeze_run(self.settings)
+        text = (
+            "The receipt shows a different date from the date on the statement. "
+            "The payment may have arrived after the billing period ended, so the two dates could both be correct."
+        )
+        self.assertGreater(len(text), 160)
+        issue = dict(
+            line=second,
+            verdict="issue",
+            title="Check the payment date",
+            decide="Which date should we keep?",
+            points=[text],
+            evidence=[],
+            suggestion={"kind": "question-only"},
+        )
+
+        answer = self.answer(first)
+        answer["lines"].append(issue)
+        adapter = self.reviewer(answer)
+        result = self.run_batch(plan, adapter)
+        self.assertEqual(result["status"], "committed", result)
+        self.assertEqual(adapter.run.call_count, 1)
+        (saved,) = [r for r in audit.records(self.view) if r.get("verdict") == "issue"]
+        self.assertEqual(" ".join(saved["points"]), text)
+        self.assertEqual(saved["note"], text)
+        self.assertEqual(len(saved["points"]), 2)
+        self.assertTrue(all(p.endswith(".") and len(p) <= 160 for p in saved["points"]))
+
+    def test_point_wrapping_preserves_limits_and_checks_before_splitting(self):
+        from weekly_review_batch import fit_points
+        from review_decisions import OwnerProseError
+
+        for original in (
+            ["x" * 161],
+            ["word " * 100],
+            ["word " * 35, "Two", "Three", "Four"],
+            ["word " * 35, "", "Three"],
+            [None],
+            [],
+            [""],
+        ):
+            with self.subTest(length=len(original)):
+                self.assertEqual(fit_points(original, ()), original)
+        third = [
+            "The dates differ.",
+            "Check the invoice.",
+            "The bank reported the same amount. " * 5,
+        ]
+        wrapped = fit_points(third, ())
+        self.assertEqual(" ".join(wrapped), " ".join(third).strip())
+        self.assertLessEqual(len(wrapped), 3)
+        self.assertTrue(all(len(p) <= 160 for p in wrapped))
+        with self.assertRaises(OwnerProseError):
+            fit_points(["A" * 153 + " change IDs here"], ())
+        with self.assertRaises(OwnerProseError):
+            fit_points(["word " * 31 + " Bills/receipt.pdf"], ())
 
     def test_review_schema_limits_prose_length_and_rejects_paths(self):
         from jsonschema import Draft202012Validator
