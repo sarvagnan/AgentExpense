@@ -12,6 +12,8 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+## [0.3.7] - 2026-12-13
+
 ### Fixed
 
 - Weekly review keeps a valid finding and its question when the suggested answers cannot be used.
@@ -20,7 +22,13 @@ that fails and keep its output.
 
 ### Upgrade notes
 
-- If a weekly review stopped on invalid suggested answers, open Review and choose **Retry** to continue from the last completed batch.
+1. Wait until Queue has no payment waiting to be saved.
+2. From 0.3.3 through 0.3.6, run `LEDGER_DIR=/absolute/path/to/ledger make update`.
+   On a format 3 installation with a configured service running 0.3.2 or earlier,
+   follow the 0.3.3 upgrade notes first.
+3. If a weekly review stopped on invalid suggested answers, open Review and choose
+   **Retry** to continue from the last completed batch. No ledger migration is needed.
+   Existing entries and review questions stay as saved.
 
 ## [0.3.6] - 2026-12-13
 
