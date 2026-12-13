@@ -57,7 +57,38 @@ def schema_problem(error):
     return f"{field} failed the {error.validator} schema rule"
 
 
-def checked_reply(raw, schema, *, references=()):
+def describe_attachments(text, evidence):
+    """Describe standalone filenames from this question without exposing paths."""
+    from review_lookup import TEXT_EXTENSIONS, WORKBOOK_EXTENSIONS
+
+    descriptions = {}
+    for source in evidence:
+        path = Path(source["path"])
+        if path.name not in text or not re.fullmatch(r"[\w-][\w .()-]*", path.name):
+            continue
+        suffix = path.suffix.lower()
+        if suffix == ".pdf":
+            kind = "PDF"
+        elif suffix in WORKBOOK_EXTENSIONS or suffix == ".csv":
+            kind = "spreadsheet"
+        elif suffix in TEXT_EXTENSIONS:
+            kind = "text"
+        elif suffix in {".png", ".jpg", ".jpeg", ".webp"}:
+            kind = "image"
+        else:
+            continue
+        descriptions[path.name] = f"{kind} attachment"
+    if not descriptions:
+        return text
+    names = "|".join(map(re.escape, sorted(descriptions, key=len, reverse=True)))
+    return re.sub(
+        rf"(?<![\w./\\@-])(?:{names})(?![\w/\\@-]|\.[\w-])",
+        lambda match: descriptions[match[0]],
+        text,
+    )
+
+
+def checked_reply(raw, schema, *, references=(), evidence=()):
     from review_lookup import encode
 
     try:
@@ -81,6 +112,9 @@ def checked_reply(raw, schema, *, references=()):
     except ValueError:
         raise InvalidReply("text contains an invisible or control character") from None
     try:
+        text = describe_attachments(text, evidence)
+        if len(text) > REPLY_LENGTH:
+            raise InvalidReply("Shorten the reply to fit the character limit")
         check_owner_prose("text", text, references=references)
     except ValueError as exc:
         raise InvalidReply(str(exc)) from None
@@ -476,7 +510,9 @@ def prepare(weekly, revision, issue, exchange, deadline, *, feedback=""):
         prompt = (
             "The owner wrote the following. " + encode(owner["text"]) + "\n"
             "Address the owner’s message first. Explain what exactly is wrong or uncertain. "
-            "Describe what you checked and name the evidence you opened. "
+            "Describe what you checked and name the evidence you opened by type and date. "
+            "Use plain words such as invoice, order number and payment reference. "
+            "Do not quote filenames, links or field paths. "
             "Explain what each choice would change in the ledger, "
             "and say which choice you recommend and why. If no choice remains, say what is now clear. "
             "Read review_entry for the affected expense, including all pages of owner decisions, "
@@ -534,6 +570,7 @@ def prepare(weekly, revision, issue, exchange, deadline, *, feedback=""):
             get_adapter(weekly.settings.for_role("review")).run(task).answer,
             task.schema,
             references=issue_references(issue, review),
+            evidence=grant.evidence.values(),
         )
         if answer["suggestion"] is not None:
             answer["suggestion"] = check_suggestion(

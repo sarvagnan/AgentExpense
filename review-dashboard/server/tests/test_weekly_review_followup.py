@@ -423,6 +423,152 @@ class WeeklyReviewFollowupTests(Fixture):
         ]
         self.assertEqual([r["id"] for r in replies], [operation])
 
+    def test_reply_describes_only_scoped_attachment_names(self):
+        from review_followup import InvalidReply, checked_reply
+
+        def check(text):
+            return checked_reply(
+                dict(text=text, suggestion=None),
+                {"type": "object"},
+                evidence=[
+                    dict(path="Bills/May invoice.pdf"),
+                    dict(path="Bills/invoice.pdf"),
+                    dict(path="Bills/monthly_note.md"),
+                    dict(path="Bills/scan.v2.png"),
+                    dict(path="Bills/totals.csv"),
+                    dict(path="Bills/internal.json"),
+                ],
+            )["text"]
+
+        self.assertEqual(
+            check("See May invoice.pdf, monthly_note.md, scan.v2.png and totals.csv."),
+            "See PDF attachment, text attachment, image attachment and spreadsheet attachment.",
+        )
+        for invalid in (
+            "other.pdf",
+            "Bills/invoice.pdf",
+            "data/invoice.pdf",
+            "../invoice.pdf",
+            "entry.invoice.pdf",
+            "my-invoice.pdf",
+            "invoice.pdf.extra",
+            "internal.json",
+            "invoice.pdf and references.order-id",
+            "invoice.pdf and entry_key",
+            "invoice.pdf and 0123456789abcdef",
+            "invoice.pdf? Which one?",
+            "invoice.pdf\u200b",
+            "a " * 1994 + "invoice.pdf",
+        ):
+            with self.subTest(invalid=invalid[:40]), self.assertRaises(InvalidReply):
+                check(invalid)
+
+    def test_retry_with_evidence_names_preserves_the_checked_order_edit(self):
+        from store import dump
+        from test_agent import pdf_bytes
+
+        item = entry(
+            token_hex(8),
+            "2026-10-21",
+            "Willow Workshop",
+            [posting("Expenses:Food", "12.50"), posting("Assets:Cash", "-12.50")],
+            references={"reference": "PAY-42", "order-id": []},
+        )
+        for name in (
+            "invoice.pdf",
+            "statement.pdf",
+            "confirmation.pdf",
+            "renewal.md",
+            "receipt-1.md",
+        ):
+            path = self.ledger / "Bills" / name
+            path.write_bytes(
+                pdf_bytes() if name.endswith(".pdf") else b"Fictional note"
+            )
+            item["evidence"].append("Bills/" + name)
+        dump(self.ledger / "data/expenses/2026.json", [item])
+        self.checkpoint("Fictional subscription and evidence")
+        line = self.add(entry_id=item["id"])
+        issue = self.review_suggestions((line, {"kind": "question-only"}))[line]["id"]
+        with self.client(worker=False, timeout=30) as client:
+            weekly = client.app.state.worker.weekly
+            weekly.gate = Mock()
+            url = f"/api/review/issues/{issue}"
+            message = "Save this as the order number."
+            response = client.post(
+                f"{url}/answer/{token_hex(16)}", json={"text": message}
+            )
+            self.assertEqual(response.status_code, 200, response.text)
+            proposal = wire_entry(self.settings, item)
+            proposal["entry"]["references"]["order-id"] = ["ORDER-42"]
+            suggestion = dict(
+                kind="entry",
+                target=item["id"],
+                answer={**proposal, "billing-period": None},
+            )
+            adapter = Mock(
+                run=Mock(
+                    return_value=Result(
+                        dict(text="Check entry.private_field.", suggestion=None)
+                    )
+                )
+            )
+
+            def finding():
+                return client.get("/api/drafts?include_review=true").json()["review"][
+                    "items"
+                ][0]
+
+            with patch("adapters.get_adapter", return_value=adapter):
+                with self.assertLogs(level="WARNING") as logs:
+                    for _ in range(4):
+                        weekly.tick()
+                        if finding().get("followup") == "failed":
+                            break
+                failed = finding()
+                self.assertEqual(failed["followup"], "failed")
+                hint = "Avoid dotted names"
+                self.assertIn(hint, adapter.run.call_args.args[0].prompt)
+                self.assertNotIn(hint, weekly.path.read_text() + "".join(logs.output))
+                self.assertNotIn(
+                    "entry.private_field",
+                    weekly.path.read_text() + "".join(logs.output),
+                )
+                reply = failed["reply_id"]
+                self.assertEqual(
+                    client.post(f"{url}/retry/{reply}", json={}).status_code, 200
+                )
+                adapter.run.return_value = Result(
+                    dict(
+                        text="I checked the invoice.pdf and the receipt-1.md. The order number is separate from the payment reference.",
+                        suggestion=suggestion,
+                    )
+                )
+                for _ in range(4):
+                    weekly.tick()
+                    if finding().get("followup") != "waiting":
+                        break
+                self.assertNotIn("followup", finding())
+                self.assertEqual(adapter.run.call_count, 3)
+                self.assertIn(message, adapter.run.call_args.args[0].prompt)
+            messages = [
+                r for r in audit.records(self.view) if r["kind"] == "review-message"
+            ]
+            self.assertEqual([r["actor"] for r in messages], ["user", "reviewer"])
+            saved = messages[-1]
+            self.assertEqual(saved["id"], reply)
+            self.assertEqual(
+                saved["text"],
+                "I checked the PDF attachment and the text attachment. The order number is separate from the payment reference.",
+            )
+            self.assertEqual(saved["suggestion"]["form"], proposal)
+            self.assertEqual(
+                json.loads((self.view / "data/expenses/2026.json").read_text())[0][
+                    "references"
+                ]["order-id"],
+                [],
+            )
+
     def test_review_followup_retry_keeps_reply_identity(self):
         line = self.add()
         issue = self.review_suggestions((line, {"kind": "question-only"}))[line]["id"]

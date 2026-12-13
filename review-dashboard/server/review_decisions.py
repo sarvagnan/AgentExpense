@@ -85,6 +85,12 @@ def check_review_note(field, text, *, references=()):
 
 def review_feedback(error):
     """A rewording hint belongs only in the next reviewer prompt."""
+    if "without field paths" in error:
+        return error + (
+            " Avoid dotted names, including filenames and web addresses. "
+            "Describe documents by type and date. Say order number or payment "
+            "reference instead of quoting a field name."
+        )
     return error + (
         " Please describe the expense by date, payee and amount."
         if "record or change IDs" in error

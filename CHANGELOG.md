@@ -12,6 +12,21 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+### Fixed
+
+- A weekly review reply can now mention an attached invoice without its
+  filename being mistaken for an internal field name. The reply shows the
+  document type. Suggested edits still need your approval.
+
+### Upgrade notes
+
+1. Wait until Queue has no payment waiting to be saved.
+2. From 0.3.3 through 0.3.8, run `LEDGER_DIR=/absolute/path/to/ledger make update`.
+   On a format 3 installation with a configured service running 0.3.2 or earlier,
+   follow the 0.3.3 upgrade notes first.
+3. For a failed reply, choose **Retry** on that question in Queue. Your
+   original answer is already saved. No ledger migration is needed.
+
 ## [0.3.8] - 2026-12-13
 
 ### Fixed
