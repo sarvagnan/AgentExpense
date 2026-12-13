@@ -12,6 +12,8 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+## [0.3.9] - 2026-12-14
+
 ### Fixed
 
 - A weekly review reply can now mention an attached invoice without its
@@ -31,8 +33,9 @@ that fails and keep its output.
    follow the 0.3.3 upgrade notes first.
 3. For a failed reply, choose **Retry** on that question in Queue. Your
    original answer is already saved.
-4. If weekly review stopped on an evidence citation, choose **Retry** on the
-   weekly review. Completed batches stay saved. No ledger migration is needed.
+4. If weekly review stopped on an evidence citation or a long explanation,
+   choose **Retry** on the weekly review. Completed batches stay saved.
+   No ledger migration is needed.
 
 ## [0.3.8] - 2026-12-13
 
