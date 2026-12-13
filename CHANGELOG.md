@@ -12,11 +12,23 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+## [0.3.5] - 2026-12-13
+
 ### Fixed
 
 - The weekly review can run on a format 3 ledger. Its agent check read the ledger as format 2, so the review waited with "Agent check unavailable" and **Retry** could not help. Add had the same problem with the Claude, Pi and OpenCode adapters; Codex and the direct APIs were not affected.
 - On a format 3 ledger, Codex can read long statements again: the weekly review's answer limit also applied to them.
 - On a format 3 ledger, Add finds an older ledger whose path in `ledger.json` is relative.
+
+### Upgrade notes
+
+1. Wait until Queue has no payment waiting to be saved.
+2. From 0.3.3 or 0.3.4, run `LEDGER_DIR=/absolute/path/to/ledger make update`. A
+   format 3 installation on 0.3.2 or earlier with a configured service follows the
+   upgrade notes of 0.3.3 instead.
+3. Nothing else is needed. A weekly review that was waiting with "Agent check
+   unavailable" runs its agent check again shortly after the restart and then
+   starts by itself.
 
 ## [0.3.4] - 2026-12-13
 
