@@ -12,9 +12,21 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+## [0.3.6] - 2026-12-13
+
 ### Fixed
 
-- Weekly reviews can quote payment references and order numbers from their source expenses, including carried questions, follow-up replies, notes and rule reasons. Internal IDs remain excluded, and rejected wording stays out of saved diagnostics and logs.
+- Weekly review questions and follow-up replies can quote payment references and order numbers from the expenses they cover. This also works when an unanswered question returns the following week.
+- The same checks distinguish payment references from internal IDs in review notes and rule explanations. If the reviewer needs to reword an answer, the error message and logs omit the rejected number.
+
+### Upgrade notes
+
+1. Wait until Queue has no payment waiting to be saved.
+2. From 0.3.3 through 0.3.5, run `LEDGER_DIR=/absolute/path/to/ledger make update`.
+   On a format 3 installation with a configured service running 0.3.2 or earlier,
+   follow the 0.3.3 upgrade notes first.
+3. If a weekly review stopped on a payment reference, open Review and choose
+   **Retry** to continue from the last completed batch. No ledger migration is needed.
 
 ## [0.3.5] - 2026-12-13
 
