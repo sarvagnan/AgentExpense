@@ -313,6 +313,43 @@ class FinishTests(Fixture):
                 )
                 self.assertNotIn("claim", queued)
 
+    def test_unclassified_account_can_be_completed_without_another_agent(self):
+        account = "Personal:Travel:Holiday"
+        proposal = ready(new=False)
+        proposal["entry"]["postings"][1]["account"] = account
+        proposal["new-accounts"] = [account]
+        self.set_answers(proposal)
+        with self.client() as client:
+            identity = self.create(client)
+            self.save(client, identity)
+            url = "/api/drafts/" + identity
+            draft = self.wait(client, identity, "question")
+            self.assertNotIn("account_proposal", draft)
+            self.assertIn("Choose", draft["questions"][-1]["question"])
+            claimed = client.post(url + "/claim", json={}).json()
+            form = claimed["form"]
+            self.assertEqual(form["entry"]["postings"], proposal["entry"]["postings"])
+            form["account-metadata"] = {account: dict(kind="wallet", currency="INR")}
+            token = claimed["claim_token"]
+            checked = client.post(
+                url + "/hand-form", json=dict(claim_token=token, proposal=form)
+            ).json()
+            self.assertTrue(checked["ok"], checked)
+            body = dict(
+                claim_token=token,
+                proposal_hash=checked["proposal_hash"],
+                approved_accounts=[account],
+            )
+            self.assertEqual(client.post(url + "/hand-add", json=body).status_code, 200)
+            self.wait(client, identity, "added")
+            self.assertEqual(len(self.calls()), 1)
+            self.assertEqual(
+                json.loads((self.view / "data/accounts.json").read_text())["accounts"][
+                    account
+                ]["kind"],
+                "wallet",
+            )
+
     def test_new_root_question_exact_approval_no_second_agent_and_free_text_clears(
         self,
     ):

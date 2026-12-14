@@ -1218,35 +1218,23 @@ class Worker:
                 raise
             except AccountError as exc:
                 draft.update(state="question", last_proposal=answer, proposal=None)
-                from proposal_consent import proposal_hash
-
-                from read_cache import committed_inputs
-                from store import load
-
-                root = self.settings.ledger
-                documents = (
-                    committed_inputs(root, ["data/accounts.json"])[1]
-                    if writer
-                    else load(root)
-                )
-                roots = {
-                    a.split(":")[0]
-                    for a in documents[root / "data/accounts.json"]["accounts"]
-                }
-                new_roots = [
-                    a for a in answer["new-accounts"] if a.split(":")[0] not in roots
-                ]
-                if new_roots:
-                    draft.update(
-                        account_proposal=answer,
-                        account_question=dict(
-                            proposal_hash=proposal_hash(answer),
-                            accounts=new_roots,
-                            postings=answer["entry"]["postings"],
-                        ),
+                # Only a successfully prepared proposal can be approved as-is.
+                # Keep the rejected proposal available to the checked hand form.
+                draft.pop("account_proposal", None)
+                draft.pop("account_question", None)
+                message = str(exc)
+                if (
+                    exc.field
+                    and exc.field.startswith("account-metadata.")
+                    and exc.field.endswith(".kind")
+                ):
+                    message = (
+                        "Choose the kind of account for "
+                        + exc.field[len("account-metadata.") : -len(".kind")]
+                        + ". Select Finish it yourself, then save to review the new account."
                     )
                 draft["questions"].append(
-                    dict(question=str(exc), answer=None, asked_at=now())
+                    dict(question=message, answer=None, asked_at=now())
                 )
                 self.drafts.put(draft)
                 return

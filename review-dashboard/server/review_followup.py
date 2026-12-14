@@ -22,6 +22,7 @@ from ledger_writer import revision as committed_revision
 from review_write import audit_key, plan_review, save_format3
 from review_decisions import (
     check_owner_prose,
+    repair_review_text,
     check_suggestion,
     issue_history,
     latest_published,
@@ -88,7 +89,7 @@ def describe_attachments(text, evidence):
     )
 
 
-def checked_reply(raw, schema, *, references=(), evidence=()):
+def checked_reply(raw, schema, *, references=(), evidence=(), feedback=""):
     from review_lookup import encode
 
     try:
@@ -115,7 +116,8 @@ def checked_reply(raw, schema, *, references=(), evidence=()):
         text = describe_attachments(text, evidence)
         if len(text) > REPLY_LENGTH:
             raise InvalidReply("Shorten the reply to fit the character limit")
-        check_owner_prose("text", text, references=references)
+        reply = repair_review_text("text", text, references, feedback, REPLY_LENGTH)
+        check_owner_prose("text", reply, references=references)
     except ValueError as exc:
         raise InvalidReply(str(exc)) from None
     try:
@@ -124,7 +126,7 @@ def checked_reply(raw, schema, *, references=(), evidence=()):
         raise InvalidReply(
             "suggestion contains an invisible or control character"
         ) from None
-    return {**answer, "text": text}
+    return dict(text=reply, suggestion=answer["suggestion"] if reply == text else None)
 
 
 def paragraphs(text):
@@ -575,6 +577,7 @@ def prepare(weekly, revision, issue, exchange, deadline, *, feedback=""):
             task.schema,
             references=issue_references(issue, review),
             evidence=grant.evidence.values(),
+            feedback=feedback,
         )
         if answer["suggestion"] is not None:
             answer["suggestion"] = check_suggestion(

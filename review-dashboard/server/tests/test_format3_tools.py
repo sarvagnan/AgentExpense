@@ -341,6 +341,34 @@ class Format3ToolsTests(Fixture):
         self.assertEqual(private_checks.run(self.ledger, output), 0, output.getvalue())
         self.assertIn("1 of 1 private checks passed.", output.getvalue())
 
+    def test_restored_evidence_keeps_its_original_revision(self):
+        from format3_snapshot import publish_snapshot, install_snapshot
+        from format3_store import revision
+        from review_lookup import validate_evidence
+        from format3_review import source
+        from uuid import uuid4
+
+        path = "Bills/proof.md"
+        (self.ledger / path).write_bytes(b"Fictional payment")
+        self.activate_any()
+        prior = self.head()
+        snapshot = publish_snapshot(self.ledger, self.base / "backups")
+        restored = self.base / "restored"
+        restored.mkdir()
+        install_snapshot(snapshot, restored)
+        current = revision(restored)
+        self.assertNotEqual(prior, current)
+        self.assertEqual(source(restored, prior, path), b"Fictional payment")
+        validate_evidence(restored, current, [dict(path=path, revision=prior)])
+        for invalid in (
+            str(uuid4()) + prior[36:],
+            prior[:37] + f"{int(prior[37:]) + 1:020}",
+        ):
+            with self.assertRaisesRegex(ValueError, "invalid_evidence_revision"):
+                validate_evidence(
+                    restored, current, [dict(path=path, revision=invalid)]
+                )
+
     def restore(self, snapshot):
         target = self.base / f"restored-{secrets.token_hex(4)}"
         subprocess.run(

@@ -207,6 +207,23 @@ export async function runFinish({
   await page.getByRole("button", { name: "Create and add", exact: true }).click();
   await wait(draft.id, "added");
   record("6a new top-level account question approves exact proposal without a second agent call");
+  await control("scenario", { mode: "missing-kind" });
+  const missing = await json("drafts", { text: "Fictional holiday purchase" });
+  await json("drafts/" + missing.id + "/save", {});
+  await wait(missing.id, "question");
+  await go("queue/?draft=" + missing.id);
+  await refresh();
+  const account = "Personal:Travel:Holiday";
+  await expect(page.locator(".draft-detail")).toContainText("Choose the kind of account");
+  await expect(page.getByRole("button", { name: "Create and add", exact: true })).toHaveCount(0);
+  await overflow("missing account kind");
+  await page.getByRole("button", { name: "Finish it yourself", exact: true }).click();
+  await save.click();
+  await form.getByLabel("Kind for " + account, { exact: true }).selectOption("wallet");
+  await form.getByRole("checkbox", { name: "Create " + account, exact: true }).check();
+  await save.click();
+  assert.equal((await wait(missing.id, "added")).finished_by.actor, "user");
+  record("Owner chooses a missing account kind before approving the saved proposal");
   await quiesce();
   await control("reset-workflows", {});
 }

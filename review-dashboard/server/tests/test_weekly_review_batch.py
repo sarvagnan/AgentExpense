@@ -203,6 +203,56 @@ class WeeklyReviewBatchTests(Fixture):
             )
         return Result(self.answer(*(row["id"] for row in rows)))
 
+    def test_grouped_drafts_checkpoint_large_evidence_without_a_statement(self):
+        from weekly_review_batch import freeze_run
+
+        paths = [f"Bills/proof-{i}.md" for i in range(8)]
+        for path in paths:
+            (self.ledger / path).write_text("Receipt")
+        expense = entry(
+            "1" * 16,
+            "2026-01-02",
+            "Fictional purchase",
+            [posting("Expenses:Food", "10.00"), posting("Assets:Cash", "-10.00")],
+            evidence=paths,
+        )
+        dump(self.ledger / "data/expenses/2026.json", [expense])
+        lines = [self.add(entry_id=expense["id"]) for _ in range(2)]
+        self.checkpoint("Related additions with several receipts")
+        self.activate_format3()
+        plan = freeze_run(self.settings)
+        self.assertEqual(json.loads(plan.read_text())["batches"][0]["lines"], lines)
+        adapter = self.reviewer(None)
+        calls = []
+
+        def inspect(task):
+            rows = task.lookups.call("review_pending", {})["items"]
+            calls.append([c["tool"] for row in rows for c in row["required"]])
+            if "review_entry" in calls[-1]:
+                lookup = task.lookups.call
+
+                def checked_lookup(tool, args):
+                    result = lookup(tool, args)
+                    if tool == "review_entry":
+                        changes = json.loads(result["data"])["changes"]
+                        self.assertEqual([c["audit_line"] for c in changes], lines)
+                    return result
+
+                task = replace(task, lookups=replace(task.lookups, call=checked_lookup))
+            return self.inspect_pass(task)
+
+        adapter.run.side_effect = inspect
+        for _ in range(9):
+            result = self.run_batch(plan, adapter, one_turn=True)
+            if result["status"] == "prepared":
+                break
+        self.assertEqual(result["status"], "prepared")
+        self.assertGreater(len(calls), 2)
+        self.assertLessEqual(max(row.count("review_evidence") for row in calls), 6)
+        self.assertEqual(sum(row.count("review_audit_line") for row in calls), 2)
+        self.assertEqual(sum(row.count("review_entry") for row in calls), 1)
+        self.assertEqual(sum(row.count("review_evidence") for row in calls), 16)
+
     def test_statement_checkpoint_validates_cursors_and_resumes_after_timeout(self):
         from adapters.base import AdapterError
         from weekly_review_batch import freeze_run
@@ -1805,6 +1855,8 @@ class WeeklyReviewBatchTests(Fixture):
         )
         self.assertEqual(adapter.run.call_count, 2)
 
+    # Exercise the single-turn visual cap even when checkpointing is disabled.
+    @patch("weekly_review_batch.EVIDENCE_PASS_PAGES", 40)
     def test_review_packs_twelve_images_and_reports_overflow_once(self):
         from subprocess import run
         from review_lookup import SOURCE, VISUAL_LIMIT

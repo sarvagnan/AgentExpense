@@ -242,6 +242,60 @@ class ReviewReferenceTests(TestCase):
             with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
                 validate(reply, self.batch, self.review, {}, receipts, set())
 
+    def test_retry_omits_internal_words_but_preserves_scoped_numbers(self):
+        feedback = "decide must use owner language without field paths (character 5)"
+        question = f"Does references.order-id match {self.outside} or {self.reference}?"
+        expected = f"Does the order number match [ID omitted] or {self.reference}?"
+        self.review.grant = SimpleNamespace(evidence={})
+        issue = dict(
+            line=self.line,
+            verdict="issue",
+            title="Order number",
+            decide=question,
+            choices=["First", "Second"],
+            points=["The receipt lists two orders."],
+            suggestion=dict(kind="entry", target=self.identity, answer={}),
+            evidence=[],
+        )
+        receipts = Path("/tmp/nonexistent-review-reference-receipts")
+        answer = dict(lines=[issue], rules=[])
+        with self.assertRaises(OwnerProseError):
+            validate(answer, self.batch, self.review, {}, receipts, set())
+        result = validate(
+            answer, self.batch, self.review, {}, receipts, set(), feedback=feedback
+        )["lines"][0]
+        self.assertEqual(result["decide"], expected)
+        self.assertNotIn("choices", result)
+        self.assertEqual(result["suggestion"], dict(kind="question-only"))
+        carry = carry_answers(
+            dict(carry=[dict(issue=self.issue["id"], question=question)]),
+            [dict(id=self.issue["id"], turns=[])],
+            review=self.review,
+            feedback=feedback,
+        )
+        self.assertEqual(carry[0]["question"], expected)
+        schema = dict(
+            type="object", properties=dict(text=dict(type="string"), suggestion={})
+        )
+        reply = checked_reply(
+            dict(text=question, suggestion=issue["suggestion"]),
+            schema,
+            references={self.reference},
+            feedback="text must use owner language without record or change IDs (character 10)",
+        )
+        self.assertEqual(reply, dict(text=expected, suggestion=None))
+        for bad in [
+            "Can I open data/file.json?",
+            "Was it paid? Is it correct?",
+            "Is the posting wrong?",
+        ]:
+            with self.assertRaises(ValueError):
+                checked_reply(
+                    dict(text=bad, suggestion=None),
+                    schema,
+                    feedback="text must use owner language without field paths (character 2)",
+                )
+
     def test_carry_question_limit_has_safe_guidance(self):
         from review_lookup import review_wire_schema
         from weekly_review_report import CARRY_SCHEMA

@@ -33,9 +33,11 @@ STALE = "Suggestion is out of date"
 REFUSALS = (ValueError, TypeError, KeyError, OSError, ArithmeticError, StopIteration)
 CHOICE_LENGTH = 60
 ID_PROSE = r"\b(?:[a-f0-9]{16,64}|[k-z]{32}|(?=[a-f0-9]*[0-9])(?=[a-f0-9]*[a-f])[a-f0-9]{7,15})\b"
+FIELD_PATH = r"\b[a-z][\w-]*(?:\.[a-z][\w-]*)+\b"
+LEDGER_PATH = r"\b(?:Bills|data)/|\b[\w-]+\.jsonl?\b"
 INTERNAL_PROSE = (
-    (r"\b(?:Bills|data)/|\b[\w-]+\.jsonl?\b", "ledger file names or paths"),
-    (r"\b[a-z][\w-]*(?:\.[a-z][\w-]*)+\b", "field paths"),
+    (LEDGER_PATH, "ledger file names or paths"),
+    (FIELD_PATH, "field paths"),
     (
         r"""["'][\w-]+["']\s*:|\b(?:[a-z]+(?:_[a-z]+)+|order-id|original-amount|anchor-day|new-accounts)\b""",
         "JSON keys",
@@ -67,6 +69,42 @@ def check_owner_prose(field, text, *, references=()):
             if pattern == ID_PROSE and match[0].casefold() in references:
                 continue
             raise OwnerProseError(f"{message} (character {match.start() + 1})")
+
+
+def repair_review_text(field, text, references, feedback, limit):
+    """After a refused rewrite, omit blocked tokens only from non-actionable prose."""
+    if not feedback.startswith(
+        (
+            f"{field} must use owner language without field paths",
+            f"{field} must use owner language without record or change IDs",
+        )
+    ) or re.search(LEDGER_PATH, text, re.I):
+        return text
+    labels = {
+        "references.order-id": "the order number",
+        "references.reference": "the payment reference",
+        "original-amount.amount": "the original amount",
+        "original-amount.currency": "the original currency",
+    }
+    cleaned = re.sub(
+        FIELD_PATH,
+        lambda m: labels.get(m[0].casefold(), "[name omitted]"),
+        text,
+        flags=re.I,
+    )
+    cleaned = re.sub(
+        ID_PROSE,
+        lambda m: m[0] if m[0].casefold() in references else "[ID omitted]",
+        cleaned,
+        flags=re.I,
+    )
+    # A bare request to check an omitted name conveys no decision. Leave it
+    # to the ordinary refusal path rather than publishing an empty instruction.
+    if cleaned != text:
+        remaining = re.sub(r"\[(?:ID|name) omitted\]", "", cleaned)
+        if len(re.findall(r"\w+", remaining)) < 3:
+            return text
+    return cleaned if len(cleaned) <= limit else text
 
 
 def check_review_note(field, text, *, references=()):

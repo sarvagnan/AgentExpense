@@ -669,6 +669,14 @@ export function DraftDetail({
               <div className="detail-footer">
                 {discard}
                 <button
+                  className="button"
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setHand(true)}
+                >
+                  Finish it yourself
+                </button>
+                <button
                   className="button primary"
                   disabled={busy}
                   onClick={() =>
@@ -815,6 +823,14 @@ export function DraftDetail({
               {answer.error && <p role="alert">{answer.error}</p>}
               <div className="detail-footer">
                 {discard}
+                <button
+                  className="button"
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setHand(true)}
+                >
+                  Finish it yourself
+                </button>
                 <button
                   className="button primary"
                   disabled={busy || blocked || !answer.text.trim()}

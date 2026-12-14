@@ -310,6 +310,8 @@ class ReviewGrant:
     report: dict | None = None
     required: dict = field(default_factory=dict)
     rule_sources: dict = field(default_factory=dict)
+    # Final passes already require every full audit record via audit_line.
+    link_changes: bool = False
 
 
 def issue_grant(
@@ -441,14 +443,22 @@ def issue_grant(
 def validate_evidence(root, revision, sources):
     active = archive.activated(root)
     revisions = None
+    ancestors = set()
     for source in sources:
         evidence_path(source["path"])
         historical = source.get("revision", revision)
         if active:
             if historical and re.fullmatch(SQLITE_REVISION, historical):
                 # A native token sees the evidence live at its change, retired or not (archive.source).
-                if historical[:36] != revision[:36] or historical > revision:
+                if historical[37:] > revision[37:]:
                     raise ValueError("invalid_evidence_revision")
+                if historical[:36] != revision[:36] and historical not in ancestors:
+                    # Restore rotates the current incarnation. Check the exact
+                    # original token against this snapshot's retained changes.
+                    change = archive.connect(root).change(int(historical[37:]))
+                    if not change or change["incarnation"] != historical[:36]:
+                        raise ValueError("invalid_evidence_revision")
+                    ancestors.add(historical)
             elif historical and historical != revision:
                 if revisions is None:
                     revisions = set(archive.revisions(root))
@@ -573,6 +583,7 @@ class ReviewLookup:
         self.receipts = receipts
         self.version = None
         self._workbook = None
+        self._revision_page = None
         self.sqlite_enabled = sqlite_enabled
 
     def uses_sqlite(self):
@@ -825,7 +836,10 @@ class ReviewLookup:
         raise ValueError("invalid_cursor")
 
     def page(self, tool, args, value, cursor=None):
-        result = self.page_slice(tool, args, encode(value), cursor)
+        return self.serialized_page(tool, args, encode(value), cursor)
+
+    def serialized_page(self, tool, args, raw, cursor):
+        result = self.page_slice(tool, args, raw, cursor)
         if result is None:
             return {"status": "invalid_cursor"}
         data, following = result
@@ -957,6 +971,12 @@ class ReviewLookup:
     def entry_changes(self, entry_id):
         if entry_id not in self.source_entries | self.discovered:
             return None
+        if self.grant.link_changes:
+            return [
+                {"audit_line": line["id"], "kind": line["kind"]}
+                for line in self.lines.values()
+                if entry_id in line_entry_ids(line)
+            ]
         changes = [
             change
             for line in self.lines.values()
@@ -1268,6 +1288,16 @@ class ReviewLookup:
             return {"status": "outside_grant"}
         if line["kind"] == "baseline":
             return self.page("revision", [line_id, parent_index], line, cursor)
+        # Only retain one in-flight diff, scoped to this lookup. Each page still
+        # authenticates its cursor and only the last page earns a receipt.
+        key = (self.grant.revision, line_id, parent_index)
+        if cursor and self._revision_page and self._revision_page[0] == key:
+            result = self.serialized_page(
+                "revision", [line_id, parent_index], self._revision_page[1], cursor
+            )
+            if result.get("status") == "available" and not result["next"]:
+                self._revision_page = None
+            return result
         info = recorded_revision(self.root, self.grant.revision, line)
         if not info:
             return {"status": "revision_unavailable"}
@@ -1289,9 +1319,7 @@ class ReviewLookup:
                 archive.diff_files(line),
                 limit=HISTORY_BYTES,
             )
-        return self.page(
-            "revision",
-            [line_id, parent_index],
+        raw = encode(
             dict(
                 info,
                 diff=patch,
@@ -1299,9 +1327,12 @@ class ReviewLookup:
                 entries=line.get("entries"),
                 rules=line.get("rules"),
                 moved=bool(line.get("commit") and line["commit"] != info["commit"]),
-            ),
-            cursor,
+            )
         )
+        result = self.serialized_page("revision", [line_id, parent_index], raw, cursor)
+        if self.receipts and result.get("next"):
+            self._revision_page = (key, raw)
+        return result
 
     def source(self, path, revision):
         relative = evidence_path(path)

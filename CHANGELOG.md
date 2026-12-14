@@ -14,6 +14,14 @@ that fails and keep its output.
 
 ### Fixed
 
+- Large reviews check up to six evidence pages at a time, including groups
+  of related changes. The final reviewer compares the findings with the ledger
+  history once. Older evidence remains accessible after a snapshot restore.
+- Queue accepts older questions without a question mark. If a rewritten question
+  or reply still contains internal identifiers, Queue can omit them and keep
+  the discussion open without offering a potentially ambiguous edit.
+- When Add needs an account type, **Finish it yourself** lets you choose it
+  and approve the proposed entry without another agent call.
 - Weekly review groups a payment and its confirmation on one card and
   carries forward the owner's previous answer. Each existing finding still
   has its own decision.

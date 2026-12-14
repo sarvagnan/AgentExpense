@@ -843,6 +843,9 @@ def scenario(body: dict):
         ),
     )
     mode = body["mode"]
+    if mode == "missing-kind":
+        answer["entry"]["postings"][1]["account"] = "Personal:Travel:Holiday"
+        answer["new-accounts"] = ["Personal:Travel:Holiday"]
     if mode == "new-root":
         answer["entry"]["postings"][0]["account"] = "Shared:Accounts Receivable:Finch"
         answer["new-accounts"] = ["Shared:Accounts Receivable:Finch"]

@@ -64,6 +64,37 @@ class ReviewLookupTests(Fixture):
         with patch("review_lookup.committed_snapshot", return_value=self.ledger):
             return issue_grant(self.ledger, self.work, "a" * 40, [line], {})
 
+    def test_history_pages_read_one_diff_and_require_the_complete_cursor(self):
+        from audit import records
+        from review_lookup import PAGE, ReviewLookup, encode
+
+        line = records(self.ledger)[0]["id"]
+        receipts = self.work / "cursor-receipts.jsonl"
+        lookup = ReviewLookup(self.ledger, self.revision(line), receipts=receipts)
+        info = dict(commit="b" * 40, parents=["a" * 40, "c" * 40])
+        with (
+            patch("review_lookup.recorded_revision", return_value=info),
+            patch("review_lookup.archive.activated", return_value=True),
+            patch(
+                "review_lookup.archive.parent_diff", return_value="x" * (PAGE * 3)
+            ) as diff,
+        ):
+            page = lookup.revision(line)
+            self.assertTrue(page["next"])
+            self.assertEqual(
+                lookup.revision(line, cursor=page["next"] + "1")["status"],
+                "invalid_cursor",
+            )
+            self.assertFalse(receipts.exists())
+            while page["next"]:
+                page = lookup.revision(line, cursor=page["next"])
+            self.assertEqual(
+                receipts.read_text().splitlines(), [encode(["revision", [line, 0]])]
+            )
+            diff.assert_called_once_with(self.ledger, line, 0)
+            lookup.revision(line, 1)
+            diff.assert_called_with(self.ledger, line, 1)
+
     def test_review_lookup_pages_and_budget(self):
         from audit import records
         from review_lookup import PAGE, ReviewLookup, encode

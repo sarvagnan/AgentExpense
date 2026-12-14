@@ -77,6 +77,16 @@ class WeeklyReviewReportTests(Fixture):
             reject_repeated_finding(verdict, carry)
         reject_repeated_finding(dict(verdict, decide="Was the date correct?"), carry)
 
+    def test_legacy_carry_question_does_not_block_a_batch(self):
+        from weekly_review_report import carry_answers
+
+        identity = "a" * 32
+        item = dict(id=identity, turns=[], question="Which payment was this")
+        answer = dict(carry=[dict(issue=identity, question=item["question"])])
+        self.assertEqual(
+            carry_answers(answer, [item])[0]["question"], "Which payment was this?"
+        )
+
     def test_carry_over_answers_keep_asking_until_the_owner_answers(self):
         from weekly_review_report import carry_answers
 
