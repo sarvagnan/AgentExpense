@@ -539,6 +539,9 @@ export function RuleEditor({
               aria-describedby={invalidNote ? "rule-notes-error" : undefined}
             />
           </label>
+          <p className="live-hint">
+            These notes stay on the rule. Add payment details to the individual entry.
+          </p>
           {invalidNote && (
             <p id="rule-notes-error" className="live-error" role="alert">
               Use Next date and Schedule for the next occurrence.

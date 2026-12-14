@@ -36,6 +36,47 @@ class WeeklyReviewReportTests(Fixture):
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()["run_id"]
 
+    def test_confirmation_carries_the_existing_decision_even_when_notes_change(self):
+        from weekly_review_report import carry_plan, reject_repeated_finding
+
+        entry = token_hex(8)
+        source = dict(id=token_hex(16), kind="draft", entry_id=entry)
+        issue = dict(
+            id=token_hex(16),
+            kind="review",
+            line_id=source["id"],
+            verdict="issue",
+            note="Check invoice",
+            decide="Which number was printed?",
+        )
+        action = dict(
+            id=token_hex(16), kind="review-action", changes=[dict(entry_id=entry)]
+        )
+        owner = dict(
+            id=token_hex(16),
+            kind="review-message",
+            actor="user",
+            review_issue_id=issue["id"],
+            text="Use the order number.",
+        )
+        batches = carry_plan(
+            [dict(lines=[action["id"]], rules={})],
+            [source, issue, owner, action],
+            "rev",
+        )
+        self.assertEqual(len(batches), 1)
+        carry = batches[0]["carry"]
+        self.assertEqual(carry[0]["turns"][0]["text"], owner["text"])
+        verdict = dict(
+            line=action["id"],
+            entry_id=entry,
+            decide=issue["decide"],
+            note="Check payment reference",
+        )
+        with self.assertRaisesRegex(ValueError, "carry-over"):
+            reject_repeated_finding(verdict, carry)
+        reject_repeated_finding(dict(verdict, decide="Was the date correct?"), carry)
+
     def test_carry_over_answers_keep_asking_until_the_owner_answers(self):
         from weekly_review_report import carry_answers
 

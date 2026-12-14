@@ -572,6 +572,7 @@ class ReviewLookup:
         self.discovered = set()
         self.receipts = receipts
         self.version = None
+        self._workbook = None
         self.sqlite_enabled = sqlite_enabled
 
     def uses_sqlite(self):
@@ -1364,6 +1365,17 @@ class ReviewLookup:
                 None,
             )
 
+    def _text(self, data, path):
+        # Reuse just the last workbook within this lookup. Each cursor still
+        # checks the grant and reads the source before using previously parsed cells.
+        suffix = Path(path).suffix.lower()
+        if suffix not in WORKBOOK_EXTENSIONS:
+            return evidence_text(data)
+        key = (suffix, hashlib.sha256(data).digest())
+        if self._workbook is None or self._workbook[0] != key:
+            self._workbook = (key, evidence_text(data, path))
+        return self._workbook[1]
+
     def evidence_pages(self, identity):
         """Pages requiring a lookup, or None for a source that could not be read."""
         import pypdfium2 as pdfium
@@ -1377,8 +1389,13 @@ class ReviewLookup:
             )
             if data is None:
                 return None
-            if Path(source["path"]).suffix.lower() in TEXT_EXTENSIONS:
-                evidence_text(data)
+            if self.statement_export(source["path"]):
+                return set()
+            if (
+                Path(source["path"]).suffix.lower()
+                in TEXT_EXTENSIONS | WORKBOOK_EXTENSIONS
+            ):
+                self._text(data, source["path"])
                 return {1}
             if data.startswith(b"%PDF"):
                 with pdfium.PdfDocument(data) as pdf:
@@ -1403,7 +1420,7 @@ class ReviewLookup:
                     return required
             if len(visuals) > 1 or omitted:
                 return visuals
-            return set() if visuals or self.statement_export(source["path"]) else None
+            return set() if visuals else None
         except (OSError, ValueError, pdfium.PdfiumError):
             return None
 
@@ -1448,8 +1465,11 @@ class ReviewLookup:
                 required=source.get("pages", "all"),
                 visuals=self.visuals.get(evidence_id, []),
             )
-            if Path(path).suffix.lower() in TEXT_EXTENSIONS:
-                text = evidence_text(data)
+            if (
+                Path(path).suffix.lower() in TEXT_EXTENSIONS | WORKBOOK_EXTENSIONS
+                and not self.statement_export(path)
+            ):
+                text = self._text(data, path)
                 size = source.get("text_page_chars", max(1, len(text)))
                 count = max(1, (len(text) + size - 1) // size)
                 if not 1 <= page <= count:
@@ -1510,7 +1530,7 @@ class ReviewLookup:
                 return {"status": status, "label": label}
         except Image.DecompressionBombError:
             return {"status": "oversized", "label": label}
-        except UnidentifiedImageError:
+        except (UnidentifiedImageError, UnsupportedWorkbook):
             return {"status": "unsupported", "label": label}
         except pdfium.PdfiumError as exc:
             return {
@@ -1687,7 +1707,31 @@ def render(pdf, index):
     return output.getvalue(), "png"
 
 
-def evidence_text(data):
+class UnsupportedWorkbook(ValueError):
+    pass
+
+
+def evidence_text(data, path=""):
+    suffix = Path(path).suffix.lower()
+    if suffix in WORKBOOK_EXTENSIONS:
+        from statement_reading import extract
+        from zipfile import ZipFile
+
+        # Only use the bytes returned by the pinned evidence grant. Retain
+        # addresses so a reviewer can distinguish repeated values across sheets.
+        try:
+            if suffix == ".xlsx":
+                with ZipFile(io.BytesIO(data)) as archive:
+                    if sum(i.file_size for i in archive.infolist()) > SOURCE * 2:
+                        raise UnsupportedWorkbook
+            elif not data.startswith(bytes.fromhex("d0cf11e0a1b11ae1")):
+                raise UnsupportedWorkbook
+            cells = extract(Path(path), None, workbook_data=data)["units"]
+        except Exception:
+            # Reader errors can contain private cell contents and file names.
+            raise UnsupportedWorkbook from None
+        reject_invisible(cells, "evidence", allow="\n\r\t")
+        return encode(cells)
     text = data.decode("utf-8")
     # Markdown can use tabs and either Unix or Windows line endings.
     reject_invisible(text.translate({9: None, 10: None, 13: None}), "evidence")

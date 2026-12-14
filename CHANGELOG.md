@@ -12,6 +12,31 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+### Fixed
+
+- Weekly review groups a payment and its confirmation on one card and
+  carries forward the owner's previous answer. Each existing finding still
+  has its own decision.
+- If a proposed edit fails validation during a reply, the reviewer gets
+  one chance to repair it. Queue explains why an edit is unavailable.
+- Weekly review can check spreadsheet evidence against individual cells
+  in XLS and XLSX files, including workbooks outside filed statements.
+- **Add as usual** keeps planning notes on the recurring rule. New payments
+  still show when a currency conversion is an estimate.
+- **Edit entry** separates the payment reference from order and invoice
+  numbers. Queue points out numbers supplied by older receipt readings.
+- Before saving an edit that unlinks a recurring payment or moves its next
+  due date earlier, the editor shows the effect on the forecast.
+
+### Upgrade notes
+
+1. Wait for pending payments to finish saving.
+2. From 0.3.3 through 0.3.9, run `LEDGER_DIR=/absolute/path/to/ledger make update`.
+   On a format 3 installation with a configured service running 0.3.2 or earlier,
+   follow the 0.3.3 upgrade notes first.
+3. No migration is needed. Existing notes, references and decisions are
+   unchanged. Use **Explain more** to request a fresh edit on an open finding.
+
 ## [0.3.9] - 2026-12-14
 
 ### Fixed

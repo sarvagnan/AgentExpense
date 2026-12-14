@@ -5,6 +5,7 @@ from bisect import bisect_left
 import csv
 from datetime import date, datetime
 from decimal import Decimal
+import io
 import json
 from pathlib import Path
 import re
@@ -95,7 +96,15 @@ def cell_address(sheet, row, column):
     return f"{sheet}!{column_name(column)}{row}"
 
 
-def extract(path, work, options=None, *, render_images=True, check=lambda: None):
+def extract(
+    path,
+    work,
+    options=None,
+    *,
+    render_images=True,
+    check=lambda: None,
+    workbook_data=None,
+):
     """Extract the complete bounded source; never silently truncate a statement."""
     check()
     options = options or {}
@@ -151,8 +160,9 @@ def extract(path, work, options=None, *, render_images=True, check=lambda: None)
     elif path.suffix.lower() == ".xlsx":
         import openpyxl
 
+        source = io.BytesIO(workbook_data) if workbook_data is not None else path
         book = openpyxl.load_workbook(
-            path, read_only=True, data_only=False, keep_links=False
+            source, read_only=True, data_only=False, keep_links=False
         )
         try:
             for sheet in book:
@@ -162,7 +172,12 @@ def extract(path, work, options=None, *, render_images=True, check=lambda: None)
     elif path.suffix.lower() == ".xls":
         import xlrd
 
-        book = xlrd.open_workbook(str(path), on_demand=True)
+        book = xlrd.open_workbook(
+            filename=str(path) if workbook_data is None else None,
+            file_contents=workbook_data,
+            on_demand=True,
+            logfile=io.StringIO(),
+        )
         try:
             for sheet in book.sheets():
                 tables[sheet.name] = bounded_table(

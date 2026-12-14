@@ -2,12 +2,12 @@ import { discardEdit } from "./edit-recovery";
 import { subscribeWrites, writeSnapshot, dismissWrite, retryWrite } from "./direct-writes";
 import { useRetainedState, clearRetained, retainedSnapshot } from "./retained-state";
 import { ActionFeedback, PendingLabel } from "./pending-actions";
-import { useEffect, useMemo, useRef, useState, type AriaAttributes } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type AriaAttributes } from "react";
 import { BalanceNotice, balanceSource, type BalanceRefusal } from "./balance-refusal";
 import { formatCalendarDate } from "../date-time";
 import { ApiError } from "./api";
 import { dashboard } from "../data";
-import { Dialog, Icon, plural, copyAndAnnounce } from "../ui";
+import { Dialog, Icon, plural, copyAndAnnounce, dayLabel } from "../ui";
 import { accountFieldLabel } from "../account-labels";
 import { ExtensionFields } from "../extensions";
 import { SuggestionBanner } from "../review/suggestion-diff";
@@ -240,6 +240,68 @@ export function LedgerFixNotice({
   );
 }
 
+function ReceiptIdentifiers({
+  value,
+  original,
+  hasEvidence,
+  onChange,
+}: {
+  value: Proposal["entry"]["references"];
+  original: Proposal["entry"]["references"];
+  hasEvidence: boolean;
+  onChange: (value: Proposal["entry"]["references"]) => void;
+}) {
+  const reference = value?.reference ?? "";
+  const orders = value?.["order-id"] ?? [];
+  const changed =
+    reference !== (original?.reference ?? "") ||
+    JSON.stringify(orders) !== JSON.stringify(original?.["order-id"] ?? []);
+  const update = (ref: string, ids: string[]) =>
+    onChange(ref || ids.length ? { reference: ref || null, "order-id": ids } : null);
+  return (
+    <details>
+      <summary>Payment and order numbers</summary>
+      <div className="hand-attachments">
+        <p className="live-hint">
+          Check the printed labels on the receipt. Leave the payment reference blank if only an
+          order or invoice number is shown.
+        </p>
+        <label>
+          Payment reference
+          <input
+            className="field"
+            value={reference}
+            onChange={(e) => update(e.target.value, orders)}
+          />
+        </label>
+        {hasEvidence && reference && original?.reference === reference && (
+          <button
+            type="button"
+            className="button plain"
+            onClick={() => update("", Array.from(new Set([...orders, reference])))}
+          >
+            Move to order or invoice numbers
+          </button>
+        )}
+        <label>
+          Order or invoice numbers (one per line)
+          <textarea
+            className="field"
+            rows={2}
+            value={orders.join("\n")}
+            onChange={(e) => update(reference, e.target.value ? e.target.value.split("\n") : [])}
+          />
+        </label>
+        {changed && (
+          <button type="button" className="button plain" onClick={() => onChange(original)}>
+            Restore saved numbers
+          </button>
+        )}
+      </div>
+    </details>
+  );
+}
+
 export default function HandFinish({
   draft,
   onDone,
@@ -260,6 +322,7 @@ export default function HandFinish({
     .at(-1);
   const maximum = locks.map((l) => l.end).sort()[0];
   const [confirmCancel, setConfirmCancel] = useState(false);
+  const [forecastWarning, setForecastWarning] = useState<HandChecks["forecast_warning"]>();
   const [refusal, setRefusal] = useState<BalanceRefusal | undefined>(undefined);
   const recovery = `hand-${draft.id}`;
   const [sources, setSources] = useRetainedState(recovery + "-sources", correction?.sources || []),
@@ -284,17 +347,23 @@ export default function HandFinish({
   const writePath = correction
     ? `entries/${correction.entry_id}/corrections/${operation.current}`
     : `drafts/${draft.id}/hand-add`;
-  const pendingSave = () =>
-    writeSnapshot().some(
-      (item) => item.path === writePath && ["queued", "saving", "waiting"].includes(item.state),
-    );
-  const unknownSave = () =>
-    writeSnapshot().some(
-      (item) =>
-        item.path === writePath &&
-        ["failed", "interrupted"].includes(item.state) &&
-        item.outcomeUnknown !== false,
-    );
+  const pendingSave = useCallback(
+    () =>
+      writeSnapshot().some(
+        (item) => item.path === writePath && ["queued", "saving", "waiting"].includes(item.state),
+      ),
+    [writePath],
+  );
+  const unknownSave = useCallback(
+    () =>
+      writeSnapshot().some(
+        (item) =>
+          item.path === writePath &&
+          ["failed", "interrupted"].includes(item.state) &&
+          item.outcomeUnknown !== false,
+      ),
+    [writePath],
+  );
   const [directBusy, setDirectBusy] = useState(pendingSave);
   const [unknownWrite, setUnknownWrite] = useState(unknownSave);
   useEffect(
@@ -303,7 +372,7 @@ export default function HandFinish({
         setDirectBusy(pendingSave());
         setUnknownWrite(unknownSave());
       }),
-    [writePath],
+    [pendingSave, unknownSave],
   );
   const [files, setFiles] = useState(draft.files);
   const picker = useRef<HTMLInputElement>(null);
@@ -338,12 +407,15 @@ export default function HandFinish({
     submitting = useRef(false),
     chain = useRef<Promise<unknown>>(Promise.resolve());
   const key = `hand-claim-${dashboard.meta.ledger.id}-${draft.id}`;
-  const ownsGeneration = () =>
-    liveEditors.get(key) === generation.current &&
-    [generation.current, token.current].includes(sessionStorage.getItem(key) || "");
-  const clearClaim = () => {
+  const ownsGeneration = useCallback(
+    () =>
+      liveEditors.get(key) === generation.current &&
+      [generation.current, token.current].includes(sessionStorage.getItem(key) || ""),
+    [key],
+  );
+  const clearClaim = useCallback(() => {
     if (ownsGeneration()) sessionStorage.removeItem(key);
-  };
+  }, [key, ownsGeneration]);
   const persist = (force = false) => {
     if (!ownsGeneration() || !token.current || !latest.current || (departing.current && !force))
       return chain.current;
@@ -363,10 +435,10 @@ export default function HandFinish({
       });
     return chain.current;
   };
-  const stopAutosave = () => {
+  const stopAutosave = useCallback(() => {
     departing.current = true;
     if (autosave.current) clearTimeout(autosave.current);
-  };
+  }, []);
   useEffect(() => {
     active.current = true;
     departing.current = false;
@@ -450,7 +522,7 @@ export default function HandFinish({
           })
           .catch(() => {});
     };
-  }, [draft.id]);
+  }, [draft.id, pendingSave, ownsGeneration, key, clearClaim, initializeForm, stopAutosave]);
   useEffect(() => {
     if (!form || busy || directBusy || unknownWrite || departing.current || saved.current) return;
     autosave.current = setTimeout(() => {
@@ -470,6 +542,7 @@ export default function HandFinish({
     });
   }
   function clearCheck() {
+    setForecastWarning(undefined);
     setIssue(null);
     setRefusal(undefined);
     setError("");
@@ -576,6 +649,13 @@ export default function HandFinish({
         return;
       }
 
+      if (
+        result.forecast_warning &&
+        JSON.stringify(forecastWarning) !== JSON.stringify(result.forecast_warning)
+      ) {
+        setForecastWarning(result.forecast_warning);
+        return;
+      }
       submitting.current = true;
       stopAutosave();
       offeredSave.current = { form: submitted, extras: submittedExtras };
@@ -658,7 +738,7 @@ export default function HandFinish({
     };
     window.addEventListener("direct-write-saved", complete);
     return () => window.removeEventListener("direct-write-saved", complete);
-  }, [draft.id]);
+  }, [draft.id, correction, clearClaim, onCorrected]);
   async function back() {
     clearRetained(["form", "sources", "reason", "version"].map((field) => recovery + "-" + field));
     if (submitting.current || pendingSave()) {
@@ -777,7 +857,7 @@ export default function HandFinish({
   const matchesOfferedSave =
     offeredSave.current?.form === latest.current &&
     offeredSave.current.extras === latestExtras.current;
-  const saveLabel = correction ? "Save" : "Save and add";
+  const saveLabel = forecastWarning ? "Save anyway" : correction ? "Save" : "Save and add";
   const fieldErrorId = `hand-error-${draft.id}`;
   function fieldAttrs(field: string, description?: string) {
     const failed = issue?.field === field;
@@ -1164,6 +1244,14 @@ export default function HandFinish({
                   onChange={(extensions) => change({ ...form, entry: { ...entry, extensions } })}
                 />
               )}
+              {correction?.original_form && (
+                <ReceiptIdentifiers
+                  value={entry.references}
+                  original={correction.original_form.entry.references}
+                  hasEvidence={sources.length > 0}
+                  onChange={(references) => change({ ...form, entry: { ...entry, references } })}
+                />
+              )}
               <label>
                 Notes
                 <textarea
@@ -1410,6 +1498,21 @@ export default function HandFinish({
                     );
                   })}
                 </section>
+              )}
+              {forecastWarning && (
+                <div role="alert" className="hand-form-error">
+                  <strong>
+                    {forecastWarning.status === "dropped"
+                      ? "This will unlink the payment"
+                      : "This will move the next payment earlier"}
+                  </strong>
+                  <p>
+                    {forecastWarning.description} · Next due {dayLabel(forecastWarning.next_due)}
+                    {forecastWarning.previous !== forecastWarning.next_due &&
+                      ` (previously ${dayLabel(forecastWarning.previous)})`}
+                    . This payment may appear in the forecast again. Check the rule before saving.
+                  </p>
+                </div>
               )}
               <footer className="detail-footer">
                 <button

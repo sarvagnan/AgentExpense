@@ -837,6 +837,45 @@ class CorrectionTests(Fixture):
             with self.assertRaisesRegex(ValueError, "filed statement"):
                 enforce_statement(e, after, docs, self.ledger)
 
+    def test_preview_warns_before_unlinking_and_keeps_metadata_edits_linked(self):
+        before = self.seed(rule=True, reference="INVOICE-42", order_ids=("ORDER-1",))
+        with self.client(worker=False) as client:
+            draft = client.post(f"/api/entries/{before['id']}/correction-form").json()
+            url = f"/api/drafts/{draft['id']}"
+            claimed = client.post(url + "/claim", json={}).json()
+            form = claimed["form"]
+
+            def preview():
+                result = client.post(
+                    url + "/hand-form",
+                    json=dict(claim_token=claimed["claim_token"], proposal=form),
+                ).json()
+                self.assertTrue(result["ok"], result)
+                return result
+
+            form["entry"]["references"] = {
+                "reference": None,
+                "order-id": ["ORDER-1", "INVOICE-42"],
+            }
+            self.assertNotIn("forecast_warning", preview())
+            for p in form["entry"]["postings"]:
+                p["amount"] = p["amount"].replace("100", "90")
+            notice = preview()["forecast_warning"]
+            self.assertEqual(notice["status"], "dropped")
+            self.assertEqual(notice["previous"], "2026-11-29")
+            self.assertEqual(entries(load(self.view))[0], before)
+            form["entry"]["postings"] = wire_entry(self.settings, before)["entry"][
+                "postings"
+            ]
+            self.assertNotIn("forecast_warning", preview())
+            body = self.body(before)
+            body["proposal"] = form
+            self.assertEqual(self.save(before, body)["rule"]["status"], "kept")
+            saved = entries(load(self.view))[0]
+            self.assertEqual(
+                saved, {**before, "references": form["entry"]["references"]}
+            )
+
     def test_rule_kept_dropped_and_older_payment_does_not_move_it(self):
         e = self.seed(rule=True)
         body = self.body(e)

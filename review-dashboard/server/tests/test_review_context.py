@@ -128,6 +128,55 @@ class ReviewContextTests(Fixture):
             "question-only",
         )
 
+    def test_legacy_receipt_hint_requires_provenance_and_stops_after_owner_edit(self):
+        from review_decisions import legacy_receipt_references
+
+        def change(before, after):
+            return dict(
+                kind="correction",
+                entry_id="sample",
+                before={"references": {"reference": before}},
+                after={"references": {"reference": after}},
+                receipt={"answer": {"references": ["ORDER-7"]}},
+            )
+
+        older = change(None, "ORDER-7")
+        self.assertEqual(
+            legacy_receipt_references([older, change("ORDER-7", "ORDER-7")]),
+            {"sample": "ORDER-7"},
+        )
+        self.assertEqual(legacy_receipt_references([change("PAY-1", "ORDER-7")]), {})
+        self.assertEqual(
+            legacy_receipt_references(
+                [dict(older, receipt={"answer": {"payment_references": ["ORDER-7"]}})]
+            ),
+            {},
+        )
+        self.assertEqual(
+            legacy_receipt_references([older, change("ORDER-7", "PAY-1")]), {}
+        )
+        for answer in ["legacy text", {"references": "ORDER-77"}, {"references": 7}]:
+            self.assertEqual(
+                legacy_receipt_references([dict(older, receipt={"answer": answer})]), {}
+            )
+
+    def test_action_target_is_read_only(self):
+        from review_decisions import issue_target, entry_issues
+
+        first, second = self.seed()
+        row = dict(
+            kind="review-action", id=token_hex(16), changes=[dict(entry_id=first["id"])]
+        )
+        issue = dict(
+            kind="review", id=token_hex(16), line_id=row["id"], verdict="issue"
+        )
+        self.assertEqual(issue_target(row, QUESTION), ("entry", first["id"]))
+        self.assertEqual(entry_issues([row, issue]), {first["id"]: {issue["id"]}})
+        self.assertFalse(targets(row)[0])
+        row["changes"] = [dict(entry_id=first["id"]), dict(entry_id=second["id"])]
+        self.assertIsNone(issue_target(row, QUESTION))
+        self.assertEqual(entry_issues([row, issue]), {})
+
     def test_resolve_decision_is_visible_from_an_older_issue(self):
         first, _ = self.seed()
         source = audit.event(

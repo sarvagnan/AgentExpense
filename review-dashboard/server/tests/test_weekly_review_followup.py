@@ -538,18 +538,30 @@ class WeeklyReviewFollowupTests(Fixture):
                 self.assertEqual(
                     client.post(f"{url}/retry/{reply}", json={}).status_code, 200
                 )
-                adapter.run.return_value = Result(
+                rejected = Result(
                     dict(
-                        text="I checked the invoice.pdf and the receipt-1.md. The order number is separate from the payment reference.",
-                        suggestion=suggestion,
+                        text="I have prepared the edit.",
+                        suggestion={**suggestion, "target": token_hex(8)},
                     )
                 )
-                for _ in range(4):
+                adapter.run.side_effect = [
+                    rejected,
+                    Result(
+                        dict(
+                            text="I checked the invoice.pdf and the receipt-1.md. The order number is separate from the payment reference.",
+                            suggestion=suggestion,
+                        )
+                    ),
+                ]
+                for _ in range(5):
                     weekly.tick()
                     if finding().get("followup") != "waiting":
                         break
                 self.assertNotIn("followup", finding())
-                self.assertEqual(adapter.run.call_count, 3)
+                self.assertEqual(adapter.run.call_count, 4)
+                self.assertIn(
+                    "outside the source", adapter.run.call_args.args[0].prompt
+                )
                 self.assertIn(message, adapter.run.call_args.args[0].prompt)
             messages = [
                 r for r in audit.records(self.view) if r["kind"] == "review-message"
@@ -568,6 +580,59 @@ class WeeklyReviewFollowupTests(Fixture):
                 ]["order-id"],
                 [],
             )
+
+    def test_twice_refused_edit_explains_limit_without_promising_apply(self):
+        from store import dump
+
+        item = entry(
+            token_hex(8),
+            "2026-11-01",
+            "Willow club",
+            [posting("Expenses:Food", "12.50"), posting("Assets:Cash", "-12.50")],
+        )
+        dump(self.ledger / "data/expenses/2026.json", [item])
+        line = self.add(entry_id=item["id"])
+        issue = self.review_suggestions((line, {"kind": "question-only"}))[line]["id"]
+        bad = dict(
+            kind="entry",
+            target=token_hex(8),
+            answer={**wire_entry(self.settings, item), "billing-period": None},
+        )
+        adapter = Mock(
+            run=Mock(
+                side_effect=[
+                    Result(dict(text="The edit is ready.", suggestion=bad)),
+                    Result(
+                        dict(text="The edit is ready. Click Apply.", suggestion=None)
+                    ),
+                ]
+            )
+        )
+        with (
+            self.client(worker=False, timeout=30) as client,
+            patch("adapters.get_adapter", return_value=adapter),
+        ):
+            weekly = client.app.state.worker.weekly
+            weekly.gate = Mock()
+            response = client.post(
+                f"/api/review/issues/{issue}/answer/{token_hex(16)}",
+                json={"text": "Please fix the number."},
+            )
+            self.assertEqual(response.status_code, 200, response.text)
+            for _ in range(5):
+                weekly.tick()
+                replies = [
+                    r
+                    for r in audit.records(self.view)
+                    if r["kind"] == "review-message" and r["actor"] == "reviewer"
+                ]
+                if replies:
+                    break
+            self.assertEqual(adapter.run.call_count, 2)
+            self.assertEqual(len(replies), 1)
+            self.assertIn("No changes were saved", replies[0]["text"])
+            self.assertNotIn("edit is ready", replies[0]["text"])
+            self.assertEqual(replies[0]["suggestion"]["kind"], "question-only")
 
     def test_review_followup_retry_keeps_reply_identity(self):
         line = self.add()

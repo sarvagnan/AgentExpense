@@ -44,6 +44,12 @@ export type AgentPause = {
   attempt: number;
 };
 export type HandChecks = {
+  forecast_warning?: {
+    status: "kept" | "dropped";
+    description: string;
+    previous: string;
+    next_due: string;
+  };
   refusal?: BalanceRefusal;
   unchanged?: boolean;
   ok: boolean;

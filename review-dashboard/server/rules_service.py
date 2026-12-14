@@ -748,7 +748,8 @@ def wire_proposal(rule, day, filenames, root, body, *, accounts=None):
     estimated = any(
         p["cost"] and p["commodity"] != p["cost"]["commodity"] for p in postings
     )
-    notes = list(rule["notes"])
+    # A rule describes the plan. Only facts about this occurrence go on the entry.
+    notes = []
     if estimated:
         notes.append(
             "Currency estimate: planned conversion; statement reconciliation will correct it."

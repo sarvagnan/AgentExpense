@@ -24,6 +24,7 @@ from ledger_writer import revision as committed_revision
 from review_lookup import (
     ReviewLookup,
     TEXT_EXTENSIONS,
+    WORKBOOK_EXTENSIONS,
     committed_snapshot,
     encode,
     evidence_paths,
@@ -691,7 +692,6 @@ def evidence_passes(review):
     import pypdfium2 as pdfium
     from PIL import Image
     from review_lookup import (
-        WORKBOOK_EXTENSIONS,
         evidence_text,
         receipt_tiles,
     )
@@ -707,8 +707,8 @@ def evidence_passes(review):
             if data and data.startswith(b"%PDF"):
                 with pdfium.PdfDocument(data) as pdf:
                     count = len(pdf) if 0 < len(pdf) <= 100 else 1
-            elif data and suffix in TEXT_EXTENSIONS:
-                text = evidence_text(data)
+            elif data and suffix in TEXT_EXTENSIONS | WORKBOOK_EXTENSIONS:
+                text = evidence_text(data, source["path"])
                 count = max(1, (len(text) + TEXT_PAGE_CHARS - 1) // TEXT_PAGE_CHARS)
             elif data:
                 with Image.open(
@@ -762,7 +762,7 @@ def evidence_turn(
             handle, {**review.grant.evidence[handle], "pages": []}
         )
         source["pages"].append(page)
-        if Path(source["path"]).suffix.lower() in TEXT_EXTENSIONS:
+        if Path(source["path"]).suffix.lower() in TEXT_EXTENSIONS | WORKBOOK_EXTENSIONS:
             source["text_page_chars"] = TEXT_PAGE_CHARS
     with TemporaryDirectory(dir=folder, prefix="work-evidence-") as scratch:
         work = Path(scratch)
@@ -1030,8 +1030,14 @@ def _run_batch(settings, plan_path, batch_number, batch, one_turn, cancel, deadl
         missing = state.get("missing", {}) if error else {}
         progress_path = folder / "progress.json"
         progress: dict = read_json(progress_path) if progress_path.exists() else {}
+        # A previously unsupported workbook can now span several passes.
+        has_workbook = any(
+            Path(s["path"]).suffix.lower() in WORKBOOK_EXTENSIONS
+            and not review.statement_export(s["path"])
+            for s in review.grant.evidence.values()
+        )
         binding = dict(
-            version=1,
+            version=2 if has_workbook else 1,
             signature=signature,
             revision=revision,
             reviewer=reviewer.pause_key(),
@@ -1045,7 +1051,10 @@ def _run_batch(settings, plan_path, batch_number, batch, one_turn, cancel, deadl
         if (
             not slices
             and not state.get("answer")
-            and any(row["kind"] == "statement" for row in review.lines.values())
+            and (
+                has_workbook
+                or any(row["kind"] == "statement" for row in review.lines.values())
+            )
         ):
             slices = evidence_passes(review)
         checkpoint = len(slices) > 1

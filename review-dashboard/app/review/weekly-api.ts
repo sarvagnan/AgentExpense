@@ -110,6 +110,7 @@ export type ReviewItem = {
   target?: string;
   heading?: RecordLink;
   entry?: { date: string; totals: Record<string, string>; accounts: string[] };
+  legacy_receipt_reference?: boolean;
   finding_title?: string;
   points?: string[];
   related_sources?: { id: string; href: string }[];

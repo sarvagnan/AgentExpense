@@ -446,6 +446,62 @@ class CommittedReviewTests(Fixture):
             self.assertEqual(lookup.evidence("receipt")["status"], "oversized")
         self.assertIsNone(lookup.evidence_pages("receipt"))
 
+    def test_unfiled_workbooks_use_cited_cells(self):
+        from cited_statement_fixtures import file_bytes
+        from review_lookup import ReviewLookup, probe_grant
+        from weekly_review_batch import evidence_passes
+
+        for suffix in ("xls", "xlsx"):
+            with self.subTest(suffix=suffix):
+                name = "Bills/ledger." + suffix
+                (self.ledger / name).write_bytes(file_bytes("USD", suffix))
+                grant = replace(
+                    probe_grant(self.ledger),
+                    evidence={"book": {"path": name, "revision": None}},
+                )
+                lookup = ReviewLookup(self.ledger, grant)
+                self.assertEqual(lookup.evidence_pages("book"), {1})
+                self.assertEqual(evidence_passes(lookup), [[["book", 1]]])
+                text = json.loads(lookup.evidence("book")["data"])["text"]
+                self.assertIn("Activity!A1", text)
+                self.assertIn("USD", text)
+                self.assertEqual(lookup.evidence("other")["status"], "outside_grant")
+                self.assertEqual(lookup.evidence("book", 2)["status"], "invalid_page")
+
+    def test_workbook_passes_cover_every_cell_and_refresh_after_source_change(self):
+        import openpyxl
+        from review_lookup import ReviewLookup, probe_grant
+        from weekly_review_batch import evidence_passes, TEXT_PAGE_CHARS
+
+        name = "Bills/sheets.xlsx"
+        book = openpyxl.Workbook()
+        for n in range(900):
+            book.active.append(
+                [f"Subscription renewal {n}", "Checked against fictional receipt"]
+            )
+        book.create_sheet("Last")["B2"] = "Final payment"
+        book.save(self.ledger / name)
+        source = {"path": name, "revision": None, "text_page_chars": TEXT_PAGE_CHARS}
+        lookup = ReviewLookup(
+            self.ledger, replace(probe_grant(self.ledger), evidence={"sheet": source})
+        )
+        slices = evidence_passes(lookup)
+        self.assertGreater(len(slices), 1)
+        chunks = []
+        for group in slices:
+            self.assertLessEqual(len(group), 6)
+            for handle, page in group:
+                result = lookup.evidence(handle, page)
+                self.assertEqual(result["status"], "available")
+                self.assertIsNone(result["next"])
+                chunks.append(json.loads(result["data"])["text"])
+        cells = json.loads("".join(chunks))
+        self.assertEqual(len(cells), 1801)
+        self.assertEqual(cells["Last!B2"], "Final payment")
+        self.assertEqual(cells["Sheet!A900"], "Subscription renewal 899")
+        (self.ledger / name).write_bytes(b"unreadable")
+        self.assertEqual(lookup.evidence("sheet")["status"], "unsupported")
+
     def test_text_evidence_validation_and_filed_workbook_status(self):
         from review_lookup import ReviewLookup, probe_grant
 

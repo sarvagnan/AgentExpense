@@ -139,6 +139,16 @@ def preview(settings, drafts, draft, form, *, submit=False):
             new_accounts=prepared["new_accounts"],
             proposal_hash=prepared["proposal_hash"],
         )
+        if draft.get("correction") and not unchanged:
+            _, before, _, effect = prepared["replacement"]
+            if before.get("rule") and documents is not None:
+                previous = next(
+                    r["date"]
+                    for r in documents[settings.ledger / "data/forecast.json"]
+                    if r["id"] == before["rule"]["id"]
+                )
+                if effect["status"] == "dropped" or effect["next_due"] < previous:
+                    result["forecast_warning"] = dict(**effect, previous=previous)
     except BalanceRefusal as exc:
         result = dict(
             ok=False,

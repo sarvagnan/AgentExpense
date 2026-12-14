@@ -4,7 +4,13 @@ Rules live in the selected ledger's `data/forecast.json`; they are commitments,
 not recorded expenses. Only lifecycle `active` rules forecast or match typed words.
 Missing lifecycle means active. `status` still means confirmed/pending and is
 independent of lifecycle. Paused rules have no resume date.
-Use the rule’s date and schedule for the next occurrence, and keep rule notes for other details.
+Use the rule’s date and schedule for the next occurrence. **Add as usual**
+keeps planning notes on the rule. A payment with an estimated conversion
+still gets its own note about that estimate.
+
+If an edit would unlink a recurring payment or move its next due date earlier,
+**Edit entry** shows the rule and the resulting due date. Check the forecast
+before choosing **Save anyway**. Changing the form resets this confirmation.
 
 The Python logic is `scripts/ledger/recurring.py`. A whole payment is identified by
 its main expense or investment destinations and one paying account with bank/card/cash/wallet metadata.

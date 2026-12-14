@@ -83,6 +83,17 @@ class RuleTests(Fixture):
         drafts.completed(draft, result)
         return drafts, draft, result
 
+    def test_usual_payment_keeps_history_on_rule(self):
+        template = payment_rule()
+        template["notes"] = ["First payment in April", "Check the annual price"]
+        self.seed(template)
+        self.add_direct()
+        docs = load(self.ledger)
+        self.assertEqual(entries(docs)[0]["notes"], [])
+        self.assertEqual(
+            docs[self.ledger / "data/forecast.json"][0]["notes"], template["notes"]
+        )
+
     def test_usual_verified_atomic_advance_audit_retry(self):
         self.seed()
         before = self.jj("log", "-r", "@-", "--no-graph", "-T", "commit_id")

@@ -9,6 +9,7 @@ from jsonschema.exceptions import best_match
 
 from review_decisions import (
     check_owner_prose,
+    context_entries,
     display_evidence,
     open_issues,
     source_title,
@@ -38,7 +39,10 @@ def carry_plan(batches, rows, revision):
     def target_ids(source):
         return {
             (kind, identity)
-            for kind, ids in zip(("entry", "rule"), targets(source))
+            for kind, ids in (
+                ("entry", context_entries(source)),
+                ("rule", targets(source)[1]),
+            )
             for identity in ids
         }
 
@@ -106,6 +110,12 @@ def carry_plan(batches, rows, revision):
         else:
             item["matched_lines"] = [
                 line for line in batch["lines"] if related & target_ids(by_id[line])
+            ]
+            item["confirmations"] = [
+                line
+                for line in item["matched_lines"]
+                if by_id[line]["kind"] == "review-action"
+                or by_id.get(issue["line_id"], {}).get("kind") == "review-action"
             ]
             batch.setdefault("carry", []).append(item)
     return batches + [
@@ -213,7 +223,10 @@ def reject_repeated_finding(verdict, items):
     for item in items:
         if (
             verdict["line"] in item.get("matched_lines", [])
-            and normalized(verdict["note"]) == normalized(item["note"])
+            and (
+                normalized(verdict["note"]) == normalized(item["note"])
+                or verdict["line"] in item.get("confirmations", [])
+            )
             and normalized(verdict["decide"])
             in {normalized(item["original_question"]), normalized(item["question"])}
         ):

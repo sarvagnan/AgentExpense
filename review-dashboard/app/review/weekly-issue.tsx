@@ -615,6 +615,9 @@ function ReviewFinding({
             )}
           </section>
         )}
+        {!waiting && suggestion?.kind === "question-only" && suggestion.reason && (
+          <p className="live-hint">No edit is available. {suggestion.reason}</p>
+        )}
         {waiting && (
           <p className="live-hint" role="status">
             Waiting for the reviewer
@@ -669,6 +672,27 @@ function ReviewFinding({
               ))}
           </section>
         )}
+        {item?.legacy_receipt_reference &&
+          item.heading &&
+          (!item.suggestion || item.suggestion.kind === "question-only") &&
+          !busy &&
+          !bulkBusy &&
+          !replySent &&
+          item.followup !== "waiting" && (
+            <p className="live-hint">
+              An older receipt reading supplied the payment reference. Check the printed label
+              before moving it to order or invoice numbers.{" "}
+              <a
+                href={
+                  import.meta.env.BASE_URL +
+                  "queue/?" +
+                  new URLSearchParams({ correct: item.heading.id, back: issueHref(id) })
+                }
+              >
+                Review saved numbers
+              </a>
+            </p>
+          )}
         {diff && <SuggestionDiff diff={diff} limit={editable?.direct_limit} />}
         {outOfDate && (
           <p role="status">

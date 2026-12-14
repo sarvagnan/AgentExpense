@@ -34,6 +34,11 @@ checks that batch again. Concerns, unavailable sources and omitted evidence must
 remain issues in the final decision. Keep the run's ignored ledger-local
 `drafts/weekly-review/` folder until recovery finishes.
 
+For spreadsheet evidence, the reviewer checks filed statement rows when
+available. Other XLS and XLSX files are read as cells with sheet names and
+addresses. Large workbooks can span several evidence passes. Unreadable files
+still need attention.
+
 ## Needs you
 
 Open an expense in **Queue › Needs you** to see what the reviewer is asking you
@@ -44,7 +49,17 @@ When a run includes a save and later changes to the same expense, the reviewer
 checks them together, records a verdict for each change and combines concerns
 into one finding.
 If earlier runs left several findings for the same expense or rule, they share
-a card. Each finding keeps its own question, evidence, conversation and actions.
+a card. This includes a separate confirmation for one expense. Each finding
+keeps its own question, evidence, conversation and actions.
+
+When a proposed edit in a reply fails the checks, the reviewer gets one
+chance to repair it. Queue explains why a refused edit cannot be applied.
+Use **Explain more** to request a new suggestion.
+
+**Review saved numbers** opens the entry editor when an older receipt reading
+supplied the reference. Check the printed label. If it identifies an order or
+invoice, move it under **Payment and order numbers**. You can restore the saved
+numbers before saving. This manual edit leaves the finding open.
 
 - **Apply** saves the displayed changes and closes the finding. If the entry
   or rule changed since the suggestion, use **Explain more** for a fresh one.

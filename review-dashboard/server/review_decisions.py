@@ -241,7 +241,7 @@ def entry_issues(rows):
             related = (
                 {r["entry_id"]}
                 if r.get("entry_id")
-                else targets(by_id.get(r["line_id"], {}))[0]
+                else context_entries(by_id.get(r["line_id"], {}))
             )
             for entry in related:
                 issues.setdefault(entry, set()).add(r["id"])
@@ -414,8 +414,20 @@ def targets(source):
     return entry_ids - {None}, rule_ids - {None}
 
 
+def context_entries(source):
+    """A single confirmation belongs on its expense card, without granting edits."""
+    entry_ids, _ = targets(source)
+    if source.get("kind") == "review-action" and not entry_ids:
+        nested = {change["entry_id"] for change in source.get("changes", [])}
+        if len(nested) == 1:
+            return nested
+    return entry_ids
+
+
 def issue_target(source, suggestion):
     entry_ids, rule_ids = targets(source)
+    if not entry_ids:
+        entry_ids = context_entries(source)
     for kind, identities in [("entry", entry_ids), ("rule", rule_ids)]:
         if suggestion["kind"] == kind and suggestion["target"] in identities:
             return kind, suggestion["target"]
@@ -533,7 +545,10 @@ def check_suggestion(settings, review, item):
             if not Draft202012Validator(rule_form_schema()).is_valid(form):
                 raise ValueError("Invalid rule form")
         if proposal["target"] not in allowed:
-            raise ValueError("Target outside the source")
+            return dict(
+                QUESTION,
+                reason="The proposed edit is outside the source of this question.",
+            )
         version, baseline = frozen_preview(settings, review, proposal, form)
         if conflicting_suggestion(item, dict(proposal, form=form), baseline):
             return dict(QUESTION, reason=CONFLICT)
@@ -548,8 +563,25 @@ def check_suggestion(settings, review, item):
         reason = "The proposed entry did not pass the correction checks."
         if kind == "rule":
             reason = "The proposed rule did not pass the forecast checks."
+        elif str(exc) == "attachment-names must have one name per attachment":
+            reason = "Keep existing evidence on the entry. Do not include new attachment names."
+        elif str(exc) == "A complete ready entry is required":
+            reason = "Propose a complete entry ready to save."
         elif str(exc).startswith("This entry belongs to a filed statement."):
             reason = "The filed statement locks the proposed financial changes."
+        elif isinstance(path := getattr(exc, "field", None), str):
+            # Only server-defined labels may reach a retry or the saved audit record.
+            labels = {
+                "entry.postings": "amounts, accounts and currencies",
+                "entry.date": "date",
+                "entry.status": "status",
+                "entry.notes": "notes",
+                "entry.references": "payment and order numbers",
+                "entry.extensions": "extra details",
+                "entry.description": "description",
+            }
+            if label := labels.get(".".join(path.split(".")[:2])):
+                reason = f"Check the proposed {label} against the saved entry."
         return dict(QUESTION, reason=reason)
 
 
@@ -599,6 +631,37 @@ def queue(settings, revision):
         return queue_projection(settings, revision, snapshot, None, rows, history)
 
 
+def legacy_receipt_references(rows):
+    """Find old untyped readings that actually supplied the payment reference."""
+
+    def reference(entry):
+        fields = entry.get("references")
+        return fields.get("reference") if isinstance(fields, dict) else None
+
+    untyped = {}
+    for row in rows:
+        if row["kind"] != "correction":
+            continue
+        before = reference(row["before"])
+        after = reference(row["after"])
+        if before == after:
+            continue
+        untyped.pop(row["entry_id"], None)
+        # Older audit rows have a free-form receipt object. Only a list of
+        # exact identifiers can establish where a reference came from.
+        answer = (row.get("receipt") or {}).get("answer")
+        values = answer.get("references") if isinstance(answer, dict) else None
+        if (
+            not before
+            and isinstance(after, str)
+            and after
+            and isinstance(values, list)
+            and after in values
+        ):
+            untyped[row["entry_id"]] = after
+    return untyped
+
+
 def queue_projection(settings, revision, snapshot, documents, rows, history):
     from review_lookup import entry_statements, evidence_paths, statement_matches
     from rules_service import review_proposals
@@ -627,10 +690,12 @@ def queue_projection(settings, revision, snapshot, documents, rows, history):
     else:
         rules, actual, accounts, statements = {}, {}, {}, []
     items = []
+    untyped = legacy_receipt_references(rows)
     for row in open_issues(rows).values():
         source_id = row["line_id"]
         source = by_id.get(source_id, {"kind": "unknown"})
-        entry_ids, rule_ids = targets(source)
+        _, rule_ids = targets(source)
+        entry_ids = context_entries(source)
         links = [
             dict(
                 href=base
@@ -711,6 +776,13 @@ def queue_projection(settings, revision, snapshot, documents, rows, history):
             details["heading"] = primary
             if primary["kind"] == "entry":
                 entry = actual[primary["id"]]
+                if (
+                    entry["id"] in untyped
+                    and untyped[entry["id"]]
+                    == (entry["references"] or {}).get("reference")
+                    and entry["evidence"]
+                ):
+                    details["legacy_receipt_reference"] = True
                 totals, used = payment_details(entry, accounts)
                 details["entry"] = dict(
                     date=entry["date"],
