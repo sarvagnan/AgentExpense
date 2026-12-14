@@ -33,6 +33,18 @@ with its checks passing for every fixture ledger.
 | 8a | Checks and generated data | Saves run only the data checks (`make verify-data`); code tests stay in `make verify` and `make dashboard`; generated dashboard data records the ledger it came from, `DASHBOARD_DATA_DIR` chooses where it goes, and a build refuses to replace another ledger's data without `DASHBOARD_DATA_REPLACE=1` | Saves skip the code tests, and switching ledgers never overwrites another ledger's data | Done |
 | 9 | Setup | `SETUP.md`, ledger template, demo, first-run screens and both paths, deployment examples | A fresh agent session sets up a ledger from nothing using only the docs | Done |
 
+## Backlog
+
+- **Choose agents and models in Settings.** Show available agents and their
+  supported models for Add and weekly review. Show the current choices and
+  sign-in status, validate changes before saving, and explain when a choice
+  needs setup. Let work already in progress finish with its original settings.
+- **Review tasks that require the command line.** Compare the setup and
+  maintenance guides, commands and configuration files with the web client.
+  For each missing action, record who needs it, what access it requires and
+  whether it belongs in the web client. Prioritise routine owner tasks and
+  document why any remaining steps need an administrator or a terminal.
+
 ## Principles
 
 - **Generic products only.** The app never names a real bank, card, card network,
