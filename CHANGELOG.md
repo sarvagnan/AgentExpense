@@ -12,6 +12,8 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+## [0.3.10] - 2026-12-14
+
 ### Fixed
 
 - Large reviews check up to six evidence pages at a time, including groups
