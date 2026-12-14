@@ -6,6 +6,7 @@ from datetime import datetime
 import hashlib
 import os
 from pathlib import Path
+import re
 import secrets
 import shutil
 from tempfile import TemporaryDirectory
@@ -38,6 +39,7 @@ from review_lookup import (
 )
 from review_decisions import (
     CHOICE_LENGTH,
+    ID_PROSE,
     QUESTION,
     OwnerProseError,
     check_owner_prose,
@@ -707,6 +709,7 @@ def validate(
 # before this feature are deliberately detected here, not only in freeze_run().
 EVIDENCE_PASS_PAGES = 6
 TEXT_PAGE_CHARS = 8 * 1024
+EVIDENCE_NOTE_LIMIT = 240
 FINDINGS_SCHEMA = object_schema(
     findings=dict(
         type="array",
@@ -716,10 +719,24 @@ FINDINGS_SCHEMA = object_schema(
             evidence=ID,
             page=dict(type="integer", minimum=1),
             status=dict(type="string", enum=["checked", "concern", "unavailable"]),
-            note=prose(160),
+            note=prose(EVIDENCE_NOTE_LIMIT),
         ),
     )
 )
+
+
+def evidence_note(text, references):
+    """Keep page facts without copying unrecognized codes into a checkpoint."""
+    cleaned = re.sub(
+        ID_PROSE,
+        lambda m: m[0] if m[0].casefold() in references else "[…]",
+        text,
+        flags=re.I,
+    )
+    if cleaned != text and len(re.findall(r"\w+", cleaned)) < 3:
+        raise EvidencePassError("Describe the page without identifiers")
+    check_review_note("note", cleaned, references=references)
+    return cleaned
 
 
 def evidence_passes(review):
@@ -826,7 +843,9 @@ def evidence_turn(
         prompt = (
             "Extract the facts from this slice of evidence for the final reviewer. "
             "Read review_pending and all required evidence calls through the last cursor. "
-            "Return one finding per assigned ID and page. Record the date, payee, amounts, "
+            "Return one finding per assigned ID and page. Aim for fewer than 160 characters per note. "
+            f"Each note must be at most {EVIDENCE_NOTE_LIMIT} characters, including spaces. "
+            "Summarize dense pages instead of listing every row. Record the date, payee, amounts, "
             "currency and relevant details where present. Checked means legible and inspected, "
             "not reconciled. Flag concerns and unavailable or omitted pages. Do not repeat "
             "history lookups here. The final reviewer compares your notes to the ledger. "
@@ -879,10 +898,10 @@ def evidence_turn(
                 ),
                 allow=audit.TEXT,
             )
-            if not Draft202012Validator(FINDINGS_SCHEMA).is_valid(answer):
-                raise EvidencePassError(
-                    "Return a concise finding for each assigned evidence page"
-                )
+            if error := best_match(
+                Draft202012Validator(FINDINGS_SCHEMA).iter_errors(answer)
+            ):
+                raise EvidencePassError(schema_problem(error, answer))
             findings = answer["findings"]
             if sorted([f["evidence"], f["page"]] for f in findings) != sorted(assigned):
                 raise EvidencePassError(
@@ -902,7 +921,7 @@ def evidence_turn(
             for finding in findings:
                 handle, page = finding["evidence"], finding["page"]
                 feedback = "Finding notes must be concise and omit ledger paths and record IDs."
-                check_review_note("note", finding["note"], references=references)
+                finding["note"] = evidence_note(finding["note"], references)
                 if not finding["note"].strip():
                     raise EvidencePassError("Evidence findings need concrete text")
                 call = encode(["evidence", [handle, page]])
@@ -1246,6 +1265,16 @@ def _run_batch(settings, plan_path, batch_number, batch, one_turn, cancel, deadl
                             "Shared entry reads are listed once. Their changes point to the required audit lines. "
                             "Any concern, unavailable or omitted evidence requires an issue "
                             "covering its source line. Cite every affected evidence ID. Never mark the affected line OK or confirm its rule."
+                        )
+                        prompt += (
+                            "\nFinish every required audit and revision cursor, even for an issue. "
+                            "Only a null next cursor completes a read. Revision results contain "
+                            "the full parent diff. Read the linked audit line for the recorded "
+                            "entries, rules and paths. "
+                            "Check every title, point and question for internal terms before returning it. "
+                            "Say balance check, entry line or saved change instead of assertion, posting, "
+                            "revision or commit. Describe documents and fields in words. Omit dotted "
+                            "field names, filenames, domains and web addresses."
                         )
                     if error:
                         prompt += (

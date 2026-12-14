@@ -16,7 +16,11 @@ that fails and keep its output.
 
 - Large reviews check up to six evidence pages at a time, including groups
   of related changes. The final reviewer compares the findings with the ledger
-  history once. Older evidence remains accessible after a snapshot restore.
+  history once. Large history reads now use fewer calls per review.
+  Internal page notes can use up to 240 characters. If a note
+  is too long, the retry identifies the note and its limit. Page notes omit
+  unrecognized ID-like codes and keep known payment references.
+  Older evidence remains accessible after a snapshot restore.
 - Queue accepts older questions without a question mark. If a rewritten question
   or reply still contains internal identifiers, Queue can omit them and keep
   the discussion open without offering a potentially ambiguous edit.

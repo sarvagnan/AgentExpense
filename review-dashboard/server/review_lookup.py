@@ -852,7 +852,10 @@ class ReviewLookup:
             offset, token = self.continuation(tool, args, raw, cursor)
         except ValueError:
             return None
-        end = min(len(raw), offset + PAGE // 2)
+        # A final review can have many pages of audit and revision history.
+        # Use the available wire budget, still checking JSON escaping below.
+        history = self.grant.link_changes and tool in ("audit_line", "revision")
+        end = min(len(raw), offset + (PAGE - 256 if history else PAGE // 2))
         while len(json.dumps(raw[offset:end]).encode()) > PAGE - 256:
             end = offset + (end - offset) * 3 // 4
         if self.receipts and end == len(raw):
@@ -1319,16 +1322,20 @@ class ReviewLookup:
                 archive.diff_files(line),
                 limit=HISTORY_BYTES,
             )
-        raw = encode(
-            dict(
-                info,
-                diff=patch,
+        details = dict(info, diff=patch)
+        if self.grant.link_changes:
+            # The final pass must also read this exact record through audit_line.
+            # Keep the full parent diff here without repeating the recorded changes.
+            details["audit_line"] = line_id
+        else:
+            details.update(
                 paths=line.get("paths"),
                 entries=line.get("entries"),
                 rules=line.get("rules"),
-                moved=bool(line.get("commit") and line["commit"] != info["commit"]),
             )
-        )
+        # Keep the ordinary response byte-identical for checkpoint signatures.
+        details["moved"] = bool(line.get("commit") and line["commit"] != info["commit"])
+        raw = encode(details)
         result = self.serialized_page("revision", [line_id, parent_index], raw, cursor)
         if self.receipts and result.get("next"):
             self._revision_page = (key, raw)

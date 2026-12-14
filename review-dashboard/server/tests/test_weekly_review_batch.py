@@ -229,6 +229,10 @@ class WeeklyReviewBatchTests(Fixture):
             rows = task.lookups.call("review_pending", {})["items"]
             calls.append([c["tool"] for row in rows for c in row["required"]])
             if "review_entry" in calls[-1]:
+                self.assertIn(
+                    "Finish every required audit and revision cursor", task.prompt
+                )
+                self.assertIn("Check every title, point and question", task.prompt)
                 lookup = task.lookups.call
 
                 def checked_lookup(tool, args):
@@ -252,6 +256,55 @@ class WeeklyReviewBatchTests(Fixture):
         self.assertEqual(sum(row.count("review_audit_line") for row in calls), 2)
         self.assertEqual(sum(row.count("review_entry") for row in calls), 1)
         self.assertEqual(sum(row.count("review_evidence") for row in calls), 16)
+
+    def test_evidence_note_omits_only_unrecognized_codes(self):
+        from weekly_review_batch import evidence_note
+
+        code = "a2" * 5
+        reference = "b3" * 5
+        text = f"Receipt for lunch {code} paid with reference {reference.upper()}"
+        self.assertEqual(
+            evidence_note(text, {reference}),
+            text.replace(code, "[…]"),
+        )
+        for invalid in (code, f"Code {code}", f"Paid for lunch Bills/{code}"):
+            with self.assertRaises(ValueError) as rejected:
+                evidence_note(invalid, set())
+            self.assertNotIn(code, str(rejected.exception))
+
+    def test_evidence_retry_names_the_oversized_note_without_quoting_it(self):
+        from weekly_review_batch import freeze_run
+
+        self.large_statement()
+        plan = freeze_run(self.settings)
+        adapter = self.reviewer(None)
+        prompts = []
+
+        def inspect(task):
+            prompts.append(task.prompt)
+            result = self.inspect_pass(task)
+            length = 241 if len(prompts) == 1 else 240
+            result.answer["findings"][0]["note"] = "x" * length
+            result.answer["findings"][1]["note"] = "y" * 161
+            result.answer["findings"][2]["note"] = "Lunch paid today " + "a2" * 5
+            return result
+
+        adapter.run.side_effect = inspect
+        result = self.run_batch(plan, adapter, one_turn=True)
+        self.assertEqual(result["status"], "retry")
+        self.assertIn("findings 1 note must be at most 240 characters", result["error"])
+        self.assertNotIn("xxx", (plan.parent / "1/attempt.json").read_text())
+        self.assertFalse((plan.parent / "1/progress.json").exists())
+        self.assertEqual(
+            self.run_batch(plan, adapter, one_turn=True)["status"], "progress"
+        )
+        progress = json.loads((plan.parent / "1/progress.json").read_text())
+        self.assertEqual(progress["passes"][0]["findings"][1]["note"], "y" * 161)
+        self.assertEqual(
+            progress["passes"][0]["findings"][2]["note"], "Lunch paid today […]"
+        )
+        self.assertIn("240 characters", prompts[0])
+        self.assertIn(result["error"], prompts[1])
 
     def test_statement_checkpoint_validates_cursors_and_resumes_after_timeout(self):
         from adapters.base import AdapterError

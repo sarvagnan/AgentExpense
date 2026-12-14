@@ -70,7 +70,9 @@ class ReviewLookupTests(Fixture):
 
         line = records(self.ledger)[0]["id"]
         receipts = self.work / "cursor-receipts.jsonl"
-        lookup = ReviewLookup(self.ledger, self.revision(line), receipts=receipts)
+        grant = replace(self.revision(line), link_changes=True)
+        lookup = ReviewLookup(self.ledger, grant, receipts=receipts)
+        lookup.lines[line]["entries"] = [{"description": "Fictional lunch"}]
         info = dict(commit="b" * 40, parents=["a" * 40, "c" * 40])
         with (
             patch("review_lookup.recorded_revision", return_value=info),
@@ -81,16 +83,26 @@ class ReviewLookupTests(Fixture):
         ):
             page = lookup.revision(line)
             self.assertTrue(page["next"])
+            self.assertGreater(len(page["data"]), PAGE // 2)
+            self.assertLessEqual(len(json.dumps(page).encode()), PAGE)
             self.assertEqual(
                 lookup.revision(line, cursor=page["next"] + "1")["status"],
                 "invalid_cursor",
             )
             self.assertFalse(receipts.exists())
+            parts = [page["data"]]
             while page["next"]:
                 page = lookup.revision(line, cursor=page["next"])
+                parts.append(page["data"])
+            revision = json.loads("".join(parts))
+            self.assertEqual(revision["diff"], "x" * (PAGE * 3))
+            self.assertEqual(revision["audit_line"], line)
+            self.assertNotIn("entries", revision)
             self.assertEqual(
                 receipts.read_text().splitlines(), [encode(["revision", [line, 0]])]
             )
+            record = json.loads(lookup.audit_line(line)["data"])["record"]
+            self.assertEqual(record["entries"], lookup.lines[line]["entries"])
             diff.assert_called_once_with(self.ledger, line, 0)
             lookup.revision(line, 1)
             diff.assert_called_with(self.ledger, line, 1)
