@@ -497,8 +497,9 @@ export async function runSuite({
           await checkpoint();
           continue;
         }
-        if (process.env.BROWSER_FOCUS === "weekly-review") {
-          await runWeeklyReview({ page, base, persona, theme, expect, record, snap });
+        if (["weekly-review", "prepared"].includes(process.env.BROWSER_FOCUS)) {
+          if (process.env.BROWSER_FOCUS === "weekly-review")
+            await runWeeklyReview({ page, base, persona, theme, expect, record, snap });
           await runWeeklyReviewIssue({
             page,
             base,

@@ -98,9 +98,21 @@ from fixing receipt details and deciding what happens to the next renewal.
 Write decide as one plain question of up to 140 characters that the owner can
 answer from memory or from a document they have. Name the document and where to
 look when it holds the answer. For example, “On the September card statement,
-what is the Value Date on the interest row?” Set choices to null or exactly two
-short choices. Each choice must say what would happen in at most 60 characters,
-such as “Keep 30 Sep” and “Move both payments to 1 Oct.”
+what is the Value Date on the interest row?”
+
+Prepare the outcome while you have the evidence. The owner can always keep
+the saved record. For one change versus keeping it, send the complete edit
+and set choices to null. For two different changes to the same entry, use
+entry-choices with one target and two full ready answers, first and second.
+For two changes to the same recurring rule, use rule-choices with two full
+rule forms. Each must stand alone and preserve unrelated details. Never pair
+a payment change with a renewal change. Set choices to null for prepared
+edits. The app shows the actual differences. This also applies to follow-ups
+when the reply schema supports these options.
+
+Use text choices only for replies that require interpretation. Set choices
+to null or exactly two short replies of at most 60 characters each.
+Do not promise that a text reply saves anything.
 A suggested replacement must implement the decision described in the question
 and choices. Reopening a confirmed payment as pending while leaving its date
 unchanged does not implement a keep-or-move date choice. Use question-only when

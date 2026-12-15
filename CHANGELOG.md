@@ -14,6 +14,13 @@ that fails and keep its output.
 
 ### Changed
 
+- Queue can show two checked alternatives for the same payment or recurring
+  rule. Save one or keep the current details without waiting for another
+  reviewer reply. Changes that need an editor still open there. Older text
+  replies continue to send an answer.
+- When adding a simple purchase, the agent can prepare two possible dates,
+  totals, categories or paying accounts. Choose one to save the checked
+  entry, or send a different answer to the agent.
 - Add gives the agent short descriptions of recent submissions waiting for
   answers, so a repayment can be recorded while its purchase is still in Queue.
   Only saved entries count towards balances.

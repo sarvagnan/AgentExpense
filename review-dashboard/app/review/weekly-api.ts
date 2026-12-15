@@ -102,6 +102,7 @@ export type ReviewItem = {
   first_raised?: string;
   decide?: string;
   choices?: string[];
+  alternative?: ReviewSuggestion;
   evidence?: Evidence[];
   links?: RecordLink[];
   href?: string;

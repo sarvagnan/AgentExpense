@@ -62,6 +62,7 @@ type AgentProposal = Omit<Proposal, "entry"> & { entry: Proposal["entry"] | null
 export type Draft = {
   receipt_passwords_needed?: string[];
   last_proposal?: AgentProposal | null;
+  prepared_choices?: { key: string; proposal: Proposal }[];
   file_choices?: Record<string, import("./add-intake").FileChoice>;
   correction_save?: string;
   hand_form?: Proposal | null;
@@ -878,6 +879,8 @@ export const api = {
   save: (id: string) => request<Draft>(`drafts/${id}/save`, json("POST", clientTime())),
   answer: (id: string, answer: string, rule_choice?: string) =>
     request<Draft>(`drafts/${id}/answer`, json("POST", { answer, rule_choice })),
+  chooseAdd: (id: string, key: string) =>
+    request<Draft>(`drafts/${id}/answer`, json("POST", { prepared_choice: key })),
   currency: (id: string, body: { amount?: string; rate?: string; estimate: boolean }) =>
     request<Draft>(`drafts/${id}/currency`, json("POST", body)),
   claim: (id: string, claim_token?: string, previous_token?: string) =>

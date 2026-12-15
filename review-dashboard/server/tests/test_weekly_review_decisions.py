@@ -37,9 +37,8 @@ class WeeklyReviewDecisionTests(Fixture):
                     )
                     for handle in evidence[line]:
                         task.lookups.call("review_evidence", {"evidence_id": handle})
-            if questions:
-                for r in rules:
-                    task.lookups.call("review_rule", {"rule_id": r["rule"]})
+            for r in rules:
+                task.lookups.call("review_rule", {"rule_id": r["rule"]})
             return Result(
                 dict(
                     lines=[
@@ -159,7 +158,7 @@ class WeeklyReviewDecisionTests(Fixture):
 
     def test_only_related_new_evidence_breaks_a_wait(self):
         from review_followup import evidence_waits, evidence_versions
-        from review_decisions import open_issues
+        from review_decisions import open_issues, changed_evidence
 
         rows = [
             dict(id="purchase", kind="draft", entry_id="one"),
@@ -180,6 +179,18 @@ class WeeklyReviewDecisionTests(Fixture):
             ]
         )
         self.assertEqual(evidence_waits(rows, state), wait)
+        self.assertFalse(changed_evidence(rows, open_issues(rows)))
+        newer = [*rows, dict(id="proof", kind="statement", confirmed_entry_ids=["one"])]
+        self.assertEqual(changed_evidence(newer, open_issues(newer)), {"finding"})
+        newer.append(
+            dict(
+                id="reply",
+                kind="review-message",
+                review_issue_id="finding",
+                actor="reviewer",
+            )
+        )
+        self.assertFalse(changed_evidence(newer, open_issues(newer)))
         for update in [
             dict(kind="statement", confirmed_entry_ids=["one"]),
             dict(
@@ -389,6 +400,201 @@ class WeeklyReviewDecisionTests(Fixture):
         self.assertIn("forecast", findings[rule_id]["reason"])
         self.assertEqual(findings[entry_id]["form"], entry_form)
         self.assertRegex(findings[entry_id]["id"], "^[0-9a-f]{32}$")
+
+    def test_prepared_choices_apply_only_the_checked_alternative_once(self):
+        from review_decisions import current_suggestion, second_choice, prune_choices
+
+        entry = self.purchase()
+        source = self.add(entry_id=entry["id"])
+        first = wire_entry(self.settings, entry)
+        second = deepcopy(first)
+        first["entry"]["description"] = "Willow Hall"
+        second["entry"]["description"] = "Willow Cafe"
+        issue = self.review_suggestions(
+            (
+                source,
+                dict(
+                    kind="entry-choices", target=entry["id"], first=first, second=second
+                ),
+            )
+        )[source]
+        primary = issue["suggestion"]
+        self.assertEqual(primary["form"], first)
+        other = second_choice(self.ledger, primary)
+        self.assertEqual(other["form"], second)
+        link = dict(review_issue_id=issue["id"], review_suggestion_id=other["id"])
+        rows = audit.records(self.view)
+        newer = dict(
+            kind="review-message",
+            actor="user",
+            id=token_hex(16),
+            text="Neither.",
+            review_issue_id=issue["id"],
+        )
+        statement = dict(
+            kind="statement", id=token_hex(16), confirmed_entry_ids=[entry["id"]]
+        )
+        for change in (newer, statement):
+            with self.assertRaisesRegex(ValueError, "out of date"):
+                current_suggestion([*rows, change], link, root=self.ledger)
+        with self.client(worker=False) as client:
+            queue = "/api/drafts?include_added=true&include_review=true"
+            card = next(
+                i
+                for i in client.get(queue).json()["review"]["items"]
+                if i["id"] == issue["id"]
+            )
+            self.assertEqual(card["alternative"]["id"], other["id"])
+            self.assertEqual(
+                card["alternative"]["baseline"], wire_entry(self.settings, entry)
+            )
+            self.assertFalse(card.get("choices"))
+            url = f"/api/review/issues/{issue['id']}/suggestion/{other['id']}"
+            self.assertEqual(client.get(url).json()["form"], second)
+            endpoint = f"/api/entries/{entry['id']}/corrections/"
+            body = dict(
+                link,
+                review_direct=True,
+                proposal=second,
+                version=other["version"],
+                approved_accounts=[],
+            )
+            head = self.head()
+            for wrong in (
+                dict(body, proposal=first),
+                dict(body, review_suggestion_id=primary["id"]),
+            ):
+                response = client.post(endpoint + token_hex(16), json=wrong)
+                self.assertEqual(response.status_code, 409, response.text)
+            path = (
+                self.ledger / "drafts/weekly-review/choices" / (primary["id"] + ".json")
+            )
+            prune_choices(self.ledger, rows)
+            original = path.read_bytes()
+            path.write_text(json.dumps(dict(other, form=first)))
+            self.assertEqual(client.get(url).status_code, 409)
+            self.assertEqual(
+                client.post(endpoint + token_hex(16), json=body).status_code, 409
+            )
+            path.write_bytes(original)
+            self.assertEqual(self.head(), head)
+            request = endpoint + token_hex(16)
+            saved = client.post(request, json=body)
+            self.assertEqual(saved.status_code, 200, saved.text)
+            self.assertTrue(client.post(request, json=body).json()["replayed"])
+            remaining = client.get(queue).json()["review"]["items"]
+            self.assertNotIn(issue["id"], [i["id"] for i in remaining])
+            self.assertEqual(
+                client.post(endpoint + token_hex(16), json=body).status_code, 409
+            )
+        decisions = [
+            r
+            for r in audit.records(self.view)
+            if r.get("review_issue_id") == issue["id"]
+        ]
+        self.assertEqual([r["kind"] for r in decisions], ["correction"])
+        self.assertEqual(decisions[0]["after"]["description"], "Willow Cafe")
+        self.assertFalse(decisions[0]["review_suggestion_edited"])
+        from weekly_review_report import carry_plan
+
+        unrelated = dict(id=token_hex(16), kind="draft", entry_id=token_hex(8))
+        plan = carry_plan(
+            [dict(lines=[decisions[0]["id"], unrelated["id"]], rules={})],
+            [*audit.records(self.view), unrelated],
+            "next",
+        )
+        self.assertFalse(any(batch.get("carry") for batch in plan))
+        prune_choices(self.ledger, audit.records(self.view))
+        self.assertFalse(path.exists())
+
+    def test_prepared_rule_choices_save_only_the_selected_renewal(self):
+        item = self.purchase()
+        renewal = rule("a" * 16, "2026-12-01", "Fictional membership", item["postings"])
+        dump(self.ledger / "data/forecast.json", [renewal])
+        source = self.add(rule_id=renewal["id"])
+        first = {
+            k: renewal[k]
+            for k in (
+                "description",
+                "date",
+                "status",
+                "postings",
+                "schedule",
+                "amount",
+                "notes",
+            )
+        }
+        first["description"] = "Willow membership"
+        second = dict(first, description="Willow annual pass")
+        issue = self.review_suggestions(
+            (
+                source,
+                dict(
+                    kind="rule-choices",
+                    target=renewal["id"],
+                    first=first,
+                    second=second,
+                ),
+            ),
+            rules=[dict(rule=renewal["id"], verdict="confirm", reason="Renewal due")],
+        )[source]
+        with self.client(worker=False) as client:
+            queue = "/api/drafts?include_added=true&include_review=true"
+            card = next(
+                i
+                for i in client.get(queue).json()["review"]["items"]
+                if i["id"] == issue["id"]
+            )
+            self.assertEqual(card["suggestion"]["form"], first)
+            other = card["alternative"]
+            self.assertEqual(other["form"], second)
+            saved = client.post(
+                "/api/rules/operations/" + token_hex(16),
+                json=dict(
+                    action="edited",
+                    rule=second,
+                    rule_id=renewal["id"],
+                    version=other["version"],
+                    review_direct=True,
+                    review_issue_id=issue["id"],
+                    review_suggestion_id=other["id"],
+                ),
+            )
+            self.assertEqual(saved.status_code, 200, saved.text)
+            self.assertNotIn(
+                issue["id"],
+                [i["id"] for i in client.get(queue).json()["review"]["items"]],
+            )
+        self.assertEqual(
+            json.loads((self.view / "data/forecast.json").read_text())[0][
+                "description"
+            ],
+            second["description"],
+        )
+        self.assertEqual(
+            json.loads((self.view / "data/expenses/2026.json").read_text())[0][
+                "description"
+            ],
+            item["description"],
+        )
+
+    def test_prepared_choices_validate_both_before_offering_either(self):
+        entry = self.purchase()
+        source = self.add(entry_id=entry["id"])
+        first = wire_entry(self.settings, entry)
+        first["entry"]["description"] = "Willow Hall"
+        second = deepcopy(first)
+        second["entry"]["postings"][0]["amount"] = "15.50"
+        issue = self.review_suggestions(
+            (
+                source,
+                dict(
+                    kind="entry-choices", target=entry["id"], first=first, second=second
+                ),
+            )
+        )[source]
+        self.assertEqual(issue["suggestion"]["kind"], "question-only")
+        self.assertTrue(issue["suggestion"].get("reason"))
 
     def test_review_suggestion_stale_at_open_or_save(self):
         entry = test_review.ReviewTests.seed(self)[0]

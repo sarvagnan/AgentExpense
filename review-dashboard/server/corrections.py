@@ -220,6 +220,7 @@ def open_form(settings, drafts, entry_id, *, review=None):
                 kind="entry",
                 target=entry_id,
                 export=session.format3,
+                choice_root=settings.ledger,
             )
         documents = (
             session.absolute_documents() if session.format3 else load(settings.ledger)
@@ -492,6 +493,7 @@ def apply(
             entry_hash(before) if before else None,
             body.get("proposal"),
             baseline=wire_entry(settings, before) if linked and before else None,
+            root=root,
             extras=bool(
                 before and body.get("sources", before["evidence"]) != before["evidence"]
             ),

@@ -15,6 +15,7 @@ import {
   suggestionPath,
   type ReviewItem,
   type ReviewLink,
+  type ReviewSuggestion,
   type Suggestion,
 } from "./weekly-api";
 import { findingParts } from "./finding-text";
@@ -40,6 +41,7 @@ export function reviewStep(item: ReviewItem) {
   if (item.evidence_changed) return "New information to check";
   if (s && s.kind !== "question-only") {
     if (s.outdated) return "Entry changed";
+    if (item.alternative) return "Choose a change";
     if (s.kind === "rule") return "Review the forecast";
     return s.direct_limit ? "Review in editor" : "Review the changes";
   }
@@ -403,6 +405,7 @@ function ReviewFinding({
   const finding = current.kind === "review-issue",
     suggestion = current.suggestion;
   const editable = suggestion && suggestion.kind !== "question-only" ? suggestion : undefined;
+  const alternative = current.alternative;
   const owner = useWriteOwner(`finding:${id}:${editable?.id ?? ""}`);
   const writes = useSyncExternalStore(subscribeWrites, writeSnapshot, writeSnapshot);
   const write = writes.findLast(
@@ -411,7 +414,11 @@ function ReviewFinding({
   const applying = !!write && ["queued", "saving", "waiting"].includes(write.state);
   const outOfDate =
     !!editable &&
-    (editable.outdated || stale === editable.id || write?.reason === "Suggestion is out of date");
+    (editable.outdated ||
+      alternative?.outdated ||
+      stale === editable.id ||
+      stale === alternative?.id ||
+      write?.reason === "Suggestion is out of date");
   const blocked = busy || bulkBusy || applying;
   const parked = !!current.waiting_evidence;
   const paymentFirst = checkPayment && !independent && !parked;
@@ -436,7 +443,12 @@ function ReviewFinding({
       ).detail;
       if (!detail?.body || detail.owner?.key !== owner.key) return;
       const body = JSON.parse(detail.body);
-      if (body.review_issue_id === id && body.review_suggestion_id === editable?.id) {
+      if (
+        body.review_issue_id === id &&
+        body.review_suggestion_id &&
+        (body.review_suggestion_id === editable?.id ||
+          body.review_suggestion_id === alternative?.id)
+      ) {
         const other = jointSave.current;
         jointSave.current = "";
         if (other && detail.result?.audit_id) {
@@ -461,7 +473,7 @@ function ReviewFinding({
     };
     window.addEventListener("direct-write-saved", saved);
     return () => window.removeEventListener("direct-write-saved", saved);
-  }, [id, editable?.id, owner.key, onResolved, onPartial, onChange]);
+  }, [id, editable?.id, alternative?.id, owner.key, onResolved, onPartial, onChange]);
   const operation = useRef({ signature: "", id: "" }),
     staged = useRef<{ id: string; token: string; file: File } | undefined>(undefined),
     fileInput = useRef<HTMLInputElement>(null);
@@ -557,23 +569,23 @@ function ReviewFinding({
     }
   }
 
-  function apply() {
-    if (!editable || outOfDate || !canApply || blocked || parked || waiting || paymentFirst) return;
+  function apply(choice: ReviewSuggestion) {
+    if (!active || outOfDate || !canSave(choice) || blocked || write || form) return;
     jointSave.current = jointKey && joint === jointKey ? partner!.id : "";
     actionFocus.current = document.activeElement;
-    const link = { review_issue_id: id, review_suggestion_id: editable.id, review_direct: true },
+    const link = { review_issue_id: id, review_suggestion_id: choice.id, review_direct: true },
       op = requestId(),
-      version = editable.version;
+      version = choice.version;
     const saved =
-      editable.kind === "entry"
+      choice.kind === "entry"
         ? api.correct(
-            editable.target,
+            choice.target,
             op,
             {
               ...link,
               version,
-              proposal: editable.form,
-              approved_accounts: editable.new_accounts ?? [],
+              proposal: choice.form,
+              approved_accounts: choice.new_accounts ?? [],
             },
             { writeOwner: owner },
           )
@@ -587,9 +599,9 @@ function ReviewFinding({
                 ...link,
                 ...clientTime(),
                 action: "edited",
-                rule_id: editable.target,
+                rule_id: choice.target,
                 version,
-                rule: editable.form,
+                rule: choice.form,
               }),
             },
             120000,
@@ -597,17 +609,15 @@ function ReviewFinding({
     void saved.catch(() => {}); // The shared save status owns failures and retries the same request.
   }
 
-  async function editFirst() {
-    const suggestion = current?.suggestion;
-    if (!suggestion || suggestion.kind === "question-only") return;
+  async function editFirst(choice: ReviewSuggestion) {
     actionFocus.current = document.activeElement;
-    const link = { review_issue_id: id, review_suggestion_id: suggestion.id };
-    if (suggestion.kind === "entry") {
+    const link = { review_issue_id: id, review_suggestion_id: choice.id };
+    if (choice.kind === "entry") {
       window.location.assign(
         import.meta.env.BASE_URL +
           "queue/?" +
           new URLSearchParams({
-            correct: suggestion.target,
+            correct: choice.target,
             back: issueHref(id),
             ...link,
             ...(nextId ? { next_review_issue: nextId } : {}),
@@ -635,20 +645,30 @@ function ReviewFinding({
     } catch (e) {
       const message = (e as Error).message;
       setError(message);
-      if (message === "Suggestion is out of date") setStale(suggestion.id);
+      if (message === "Suggestion is out of date") setStale(choice.id);
     } finally {
       setBusy(false);
     }
   }
 
-  const diff =
-    editable?.baseline &&
-    (editable.kind === "entry"
-      ? suggestionDiff(editable.baseline, editable.form, editable.new_accounts)
-      : suggestionDiff(editable.baseline, editable.form));
-  const needsEditor =
-    !!editable?.direct_limit || !diff?.complete || !!write?.reason?.includes("Open Edit first");
-  const canApply = diff?.complete && !needsEditor;
+  function changes(choice: ReviewSuggestion) {
+    return (
+      choice.baseline &&
+      (choice.kind === "entry"
+        ? suggestionDiff(choice.baseline, choice.form, choice.new_accounts)
+        : suggestionDiff(choice.baseline, choice.form))
+    );
+  }
+  function canSave(choice: ReviewSuggestion) {
+    return (
+      !choice.direct_limit &&
+      changes(choice)?.complete &&
+      !write?.reason?.includes("Open Edit first")
+    );
+  }
+  const diff = editable && changes(editable);
+  const canApply = editable && canSave(editable);
+  const needsEditor = !canApply;
   const open = !!item,
     waiting = replySent || current.followup === "waiting",
     capped = current.followup === "capped";
@@ -744,6 +764,13 @@ function ReviewFinding({
                   {answered
                     ? "Your answer is saved. You don’t need to repeat it."
                     : "No change was saved."}
+                </p>
+              ) : alternative && editable ? (
+                <p>
+                  {editable.kind === "entry"
+                    ? "Only this payment changes."
+                    : "Only the recurring rule changes. Past payments stay as recorded."}{" "}
+                  Choose one change below or keep the saved details. No reviewer reply is needed.
                 </p>
               ) : editable ? (
                 <p>
@@ -935,7 +962,44 @@ function ReviewFinding({
                 label="Why this change"
               />
             )}
-            <SuggestionDiff diff={diff} limit={editable?.direct_limit} />
+            {editable && alternative ? (
+              [editable, alternative].map((choice, index) => {
+                const preview = changes(choice);
+                if (!preview) return null;
+                const optionName = choice.kind === "entry" ? "Payment" : "Rule";
+                return (
+                  <div key={choice.id} className="weekly-prepared">
+                    <SuggestionDiff
+                      diff={preview}
+                      limit={choice.direct_limit}
+                      heading={optionName + " option " + (index + 1)}
+                    />
+                    {open && !form && (
+                      <div className="review-action-row">
+                        {canSave(choice) && (
+                          <button
+                            className="button primary"
+                            disabled={blocked || !!write}
+                            onClick={() => apply(choice)}
+                          >
+                            Save option {index + 1} and close
+                          </button>
+                        )}
+                        <button
+                          className="button"
+                          disabled={blocked || !!write}
+                          onClick={() => void editFirst(choice)}
+                        >
+                          Review option {index + 1} in editor
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            ) : (
+              <SuggestionDiff diff={diff} limit={editable?.direct_limit} />
+            )}
           </>
         )}
         {active && !outOfDate && canApply && partner && !!jointKey && (
@@ -1041,8 +1105,12 @@ function ReviewFinding({
       {finding && !form && (open || applying || !!write || !!keepState) && (
         <footer className="weekly-issue-actions">
           <div className="review-action-row">
-            {open && active && !form && !outOfDate && canApply && (
-              <button className="button primary" disabled={blocked || !!write} onClick={apply}>
+            {open && active && !form && !alternative && !outOfDate && editable && canApply && (
+              <button
+                className="button primary"
+                disabled={blocked || !!write}
+                onClick={() => apply(editable)}
+              >
                 {jointKey && joint === jointKey
                   ? "Approve and close both"
                   : editable?.kind === "rule"
@@ -1050,8 +1118,12 @@ function ReviewFinding({
                     : "Approve and save"}
               </button>
             )}
-            {open && active && !form && editable && !outOfDate && (
-              <button className="button" disabled={blocked} onClick={() => void editFirst()}>
+            {open && active && !form && !alternative && editable && !outOfDate && (
+              <button
+                className="button"
+                disabled={blocked}
+                onClick={() => void editFirst(editable)}
+              >
                 Edit first
               </button>
             )}
@@ -1128,7 +1200,7 @@ function ReviewFinding({
             <ActionFeedback
               scope={["entry", "rules"]}
               owner={owner}
-              retryAllowed={!outOfDate && !needsEditor}
+              retryAllowed={!outOfDate && (!needsEditor || !!(alternative && canSave(alternative)))}
             />
           )}
         </footer>

@@ -45,13 +45,17 @@ with its checks passing for every fixture ledger.
   Keep earlier answers visible, show checked edits and retry a rejected
   proposal once. Let the owner edit a payment’s notes or references without
   changing its recurring rule.
+- **Choose a checked change.** See two proposed edits to the same payment
+  or recurring rule. Save one or keep the saved values to close that finding
+  without another reviewer call. Changes requiring an editor still open there.
+  Earlier text choices remain replies. A payment and its renewal are separate
+  decisions.
+- **Choose a purchase.** Add can offer two complete purchases that differ
+  only in date, total, category or payment account. Save one without another
+  agent call or send a different answer.
 
 ### Remaining work
 
-- **Resolve each finding separately.** Show the question, the last answer and
-  the exact changes a decision would save. Offer checked alternatives when the
-  outcome is known. Choosing one saves it and closes that finding without
-  another agent call. Keeping the saved values closes it without an edit.
 - **Ask only for what is missing.** Let the owner complete a prepared edit
   with a date, amount or account when the app can validate the result. Send
   questions and evidence that need interpretation to the agent. Make that
@@ -62,12 +66,10 @@ with its checks passing for every fixture ledger.
   entry, rule and evidence again before saving. A retry must not save twice.
   Recover open findings from their history. Ask again only when something
   relevant changed or a specific fact is still missing.
-- **Separate payments from renewals.** Show what changes on this payment and
-  what affects future payments. Let the owner decide each change separately.
 
-Shipping prepared choices in 0.3.x will require a narrow exception to the
-[patch policy](VERSIONS.md#application-version). Keep the ledger and
-audit formats, settings and interfaces unchanged. Test old and new findings,
+Prepared choices are a narrow exception to the 0.3.x
+[patch policy](VERSIONS.md#application-version). Preserve ledger and audit
+formats, settings and compatibility with earlier clients. Test old and new findings,
 interrupted saves, conflicting edits and a second weekly review on both ledger
 formats. A resolved question must stay closed when unrelated entries change.
 

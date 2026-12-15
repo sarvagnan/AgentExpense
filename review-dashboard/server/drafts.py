@@ -154,7 +154,11 @@ class Drafts:
         if (
             "payment_attachments" in draft
             and draft["state"] != "added"
-            and (draft.get("usual_payment") or draft.get("bill_request"))
+            and (
+                draft.get("usual_payment")
+                or draft.get("bill_request")
+                or draft.get("selected_choice")
+            )
             and self.payment_files(draft) != draft["payment_attachments"]
         ):
             raise ValueError(PAYMENT_FILES_CHANGED)

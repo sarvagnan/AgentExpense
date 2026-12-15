@@ -686,6 +686,25 @@ def add_result(body: dict):
             draft["questions"] = [
                 dict(question="Which account did you pay from?", answer=None)
             ]
+        if body.get("prepared"):
+            accounts = stored(settings.ledger / "data/accounts.json")["accounts"]
+            expense = next(a for a in accounts if a.startswith("Expenses:"))
+            account = next(a for a, m in accounts.items() if m.get("kind") == "bank")
+            code = accounts[account]["currency"]
+            first = answer_entry(
+                "Copper Finch meal",
+                [posting(expense, "18.60", code), posting(account, "-18.60", code)],
+            )
+            draft.update(
+                state="queued",
+                queued_at=now(),
+                proposal=answer_envelope(
+                    "question",
+                    question="Which day was the purchase?",
+                    entry=dict(first=first, second=dict(first, date="2026-11-03")),
+                ),
+            )
+            app.state.worker.wake.set()
         if body.get("pending_question"):
             assert state == "working"
             draft["proposal"] = answer_envelope(
@@ -2927,6 +2946,16 @@ def weekly_review_issue(body: dict | None = None):
                 "notes": ["The payment repeats each month."],
             },
         )
+    if options.get("prepared"):
+        from review_decisions import store_choices
+
+        other = wire_entry(settings, entry)
+        other["entry"]["description"] = "Paper Kite Cafe"
+        suggestion = store_choices(
+            settings.ledger,
+            suggestion,
+            dict(suggestion, id=secrets.token_hex(16), form=other),
+        )
     note = "Confirm the shop on the receipt."
     if options.get("legacy_text"):
         note += (
@@ -2943,6 +2972,8 @@ def weekly_review_issue(body: dict | None = None):
         suggestion=suggestion,
         choices=["Keep the recorded shop", "Use the name on the receipt"],
     )
+    if options.get("prepared"):
+        finding.pop("choices")
     if options.get("confirmation"):
         source = event(
             "review-action",

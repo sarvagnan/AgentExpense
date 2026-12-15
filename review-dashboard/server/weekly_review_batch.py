@@ -160,6 +160,7 @@ def freeze_run(
     settings, *, trigger="manual", slot=None, run=None, started=None, state=None
 ):
     from review_followup import evidence_waits
+    from review_decisions import prune_choices
 
     root, run = settings.ledger, run or secrets.token_hex(16)
     folder = root / "drafts" / "weekly-review" / run
@@ -171,6 +172,7 @@ def freeze_run(
     with TemporaryDirectory(dir=folder, prefix="work-") as scratch:
         snapshot = committed_snapshot(root, Path(scratch), revision)
         records = audit.records(snapshot)
+        prune_choices(root, records)
         pending = sorted(
             audit.unreviewed(records),
             key=lambda r: (datetime.fromisoformat(r["time"]), r["id"]),
@@ -391,6 +393,16 @@ SUGGESTION = dict(
         object_schema(kind={"const": "rule"}, target=TARGET, form={"type": "object"}),
     ]
 )
+# Both alternatives must address one decision on the same record.
+for option in ("entry", "rule"):
+    SUGGESTION["anyOf"].append(
+        object_schema(
+            kind={"const": option + "-choices"},
+            target=TARGET,
+            first={"type": "object"},
+            second={"type": "object"},
+        )
+    )
 LINE = object_schema(line=ID, verdict={"const": "ok"}, note=TEXT)
 CHOICES = dict(type="array", items=prose(CHOICE_LENGTH), minItems=2, maxItems=2)
 CHOICE_VALIDATOR = Draft202012Validator(CHOICES)
@@ -430,12 +442,21 @@ def output_schema(root, line_limit=3):
     issue = issue_schema(schema)
     issue["properties"]["choices"] = {"anyOf": [CHOICES, {"type": "null"}]}
     issue["required"].append("choices")
-    _, entry, rule = issue["properties"]["suggestion"]["anyOf"]
+    _, entry, rule, entries_pair, rules_pair = issue["properties"]["suggestion"][
+        "anyOf"
+    ]
     answer = ledger_models(root).answer_schema(keep_limits=True)
     form = rule_form_schema(keep_limits=True)
     schema["$defs"] = {**answer.pop("$defs", {}), **form.pop("$defs")}
     answer.pop("$schema")
-    entry["properties"]["answer"], rule["properties"]["form"] = answer, form
+    for name, single, field, pair, shape in (
+        ("ReviewEntry", entry, "answer", entries_pair, answer),
+        ("ReviewRule", rule, "form", rules_pair, form),
+    ):
+        schema["$defs"][name] = shape
+        ref = {"$ref": "#/$defs/" + name}
+        single["properties"][field] = ref
+        pair["properties"].update(first=ref, second=ref)
     return schema
 
 
@@ -1419,6 +1440,8 @@ def _run_batch(settings, plan_path, batch_number, batch, one_turn, cancel, deadl
                         for index, item in enumerate(answer["lines"]):
                             if item["verdict"] == "issue":
                                 proposed = item["suggestion"]
+                                if proposed["kind"].endswith("-choices"):
+                                    item.pop("choices", None)
                                 item["suggestion"] = check_suggestion(
                                     settings, lookup, item
                                 )

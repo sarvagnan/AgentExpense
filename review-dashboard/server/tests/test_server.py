@@ -182,6 +182,77 @@ class LifecycleTests(Fixture):
             self.assertEqual(earlier_adds(drafts, drafts.get(repayment)), [])
             self.assertEqual(client.get("/api/review").json()["count"], 0)
 
+    def test_prepared_add_choices_save_without_another_agent_call(self):
+        from copy import deepcopy
+
+        answer = ready(new=False)
+        first = answer["entry"]
+        second = deepcopy(first)
+        second["date"] = "2026-10-28"
+        answer.update(
+            status="question",
+            question="Which day was lunch?",
+            entry=dict(first=first, second=second),
+        )
+        self.set_answers(answer)
+        with self.client() as client:
+            identity = self.create(client)
+            self.save(client, identity)
+            draft = self.wait(client, identity, "question")
+            a, b = draft["prepared_choices"]
+            url = f"/api/drafts/{identity}/answer"
+            body = dict(prepared_choice=b["key"])
+            self.assertEqual(
+                client.post(url, json=dict(body, answer="Something else")).status_code,
+                422,
+            )
+            self.assertEqual(
+                client.post(url, json=dict(body, prepared_choice="0" * 64)).status_code,
+                409,
+            )
+            receipt = next(iter(client.app.state.drafts.payment_paths(draft).values()))
+            original = receipt.read_bytes()
+            receipt.write_bytes(original + b"changed")
+            self.assertEqual(client.post(url, json=body).status_code, 409)
+            receipt.write_bytes(original)
+            response = client.post(url, json=body)
+            self.assertEqual(response.status_code, 200, response.text)
+            added = self.wait(client, identity, "added")
+            self.assertEqual(client.post(url, json=body).status_code, 200)
+            self.assertEqual(
+                client.post(url, json=dict(body, prepared_choice=a["key"])).status_code,
+                409,
+            )
+            self.assertIn(second["date"], added["questions"][-1]["answer"])
+            self.assertEqual(len(self.calls()), 1)
+            self.assertNotIn("prepared_choices", added)
+            self.assertIn(second["date"], self.last_change())
+
+    def test_invalid_prepared_add_asks_for_an_answer(self):
+        from copy import deepcopy
+
+        answer = ready(new=False)
+        first = answer["entry"]
+        second = deepcopy(first)
+        second["postings"][1]["amount"] = "-18.50"
+        answer.update(
+            status="question",
+            question="How much was lunch?",
+            entry=dict(first=first, second=second),
+        )
+        self.set_answers(answer, ready(new=False))
+        with self.client() as client:
+            identity = self.create(client)
+            self.save(client, identity)
+            draft = self.wait(client, identity, "question")
+            self.assertNotIn("prepared_choices", draft)
+            response = client.post(
+                f"/api/drafts/{identity}/answer", json=dict(answer="The first amount.")
+            )
+            self.assertEqual(response.status_code, 200)
+            self.wait(client, identity, "added")
+            self.assertEqual(len(self.calls()), 2)
+
     def test_question_answer_then_added(self):
         question = ready()
         question.update(status="question", question="Which account paid?", entry=None)

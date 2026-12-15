@@ -241,6 +241,46 @@ export async function runWeeklyReviewIssue({
 }) {
   await quiesce();
   await control("reset-review", {});
+  const purchase = await control("add-result", { prepared: true });
+  await go("queue/?draft=" + purchase.id);
+  const entries = page.getByRole("region", { name: "Prepared entries" });
+  await expect(entries).toContainText("Copper Finch meal", { timeout: 30000 });
+  const dates = entries.getByRole("button", { name: /Save for/ });
+  await expect(dates).toHaveCount(2);
+  await expect(dates.nth(1)).toContainText(/3 Nov|Nov 3/);
+  await dates.nth(1).click();
+  const purchaseState = async () =>
+    await (await page.request.get(base + "api/drafts/" + purchase.id)).json();
+  await expect.poll(async () => (await purchaseState()).state, { timeout: 30000 }).toBe("added");
+  const savedPurchase = await purchaseState();
+  assert.equal(savedPurchase.runs.length, 0);
+  assert.match(savedPurchase.questions[0].answer, /2026-11-03/);
+  record("queue-prepared-entry-saves-without-an-agent-turn");
+  await quiesce();
+  await control("reset-review", {});
+  const prepared = await control("weekly-review-issue", { prepared: true });
+  await go("queue/?review_issue_id=" + prepared.id);
+  const options = page.getByRole("article", { name: "Review item" });
+  await expect(options.getByRole("region", { name: "Payment option 1" })).toContainText(
+    "Meadow receipt → Paper Kite Workshop",
+  );
+  await expect(options.getByRole("region", { name: "Payment option 2" })).toContainText(
+    "Meadow receipt → Paper Kite Cafe",
+  );
+  await expect(options.getByText(/These replies go/)).toHaveCount(0);
+  const selected = page.waitForResponse((res) =>
+    res.url().includes(`/entries/${prepared.entry_id}/corrections/`),
+  );
+  await options.getByRole("button", { name: "Save option 2 and close" }).click();
+  const savedChoice = await selected;
+  assert.ok(savedChoice.ok(), await savedChoice.text());
+  assert.equal(savedChoice.request().postDataJSON().proposal.entry.description, "Paper Kite Cafe");
+  await expect(options.getByText("1 finding closed", { exact: true })).toBeVisible();
+  await expect(options.getByRole("button", { name: "Save option 2 and close" })).toHaveCount(0);
+  record("weekly-review-prepared-choice-saves-without-a-reply");
+  await quiesce();
+  await control("reset-review", {});
+  if (process.env.BROWSER_FOCUS === "prepared") return;
   const manual = await control("weekly-review-issue", { confirmation: true });
   await go("queue/?review_issue_id=" + manual.id);
   const confirmation = page.getByRole("article", { name: "Review item" });

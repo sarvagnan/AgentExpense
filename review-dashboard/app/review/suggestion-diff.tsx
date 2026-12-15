@@ -242,13 +242,15 @@ function PostingList({ postings }: { postings: Posting[] }) {
 export function SuggestionDiff({
   diff,
   limit,
+  heading = "Suggested fix",
 }: {
   diff: ReturnType<typeof suggestionDiff>;
   limit?: string | null;
+  heading?: string;
 }) {
   return (
-    <section className="weekly-suggestion inset" aria-label="Suggested fix">
-      <h4>Suggested fix</h4>
+    <section className="weekly-suggestion inset" aria-label={heading}>
+      <h4>{heading}</h4>
       {!!diff.fields.length && (
         <dl>
           {diff.fields.map(([label, before, after]) => (

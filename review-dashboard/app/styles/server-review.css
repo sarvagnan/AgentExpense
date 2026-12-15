@@ -548,6 +548,12 @@
   align-items: center;
   min-block-size: 24px;
 }
+.weekly-prepared {
+  display: grid;
+  gap: var(--space-2);
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
 .weekly-suggestion {
   max-inline-size: 65ch;
 }

@@ -985,7 +985,7 @@ class Transaction:
         return prepared
 
     def pin_add_uploads(self):
-        if self.draft.get("usual_payment"):
+        if self.draft.get("usual_payment") or self.draft.get("selected_choice"):
             self.pin_payment_uploads(self.drafts, self.draft)
             return
         self.pin_uploads(

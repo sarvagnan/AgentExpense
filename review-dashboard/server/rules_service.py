@@ -1665,6 +1665,7 @@ def operate(settings, op_id, body, *, clock=None):
             body.get("rule_id"),
             digest(rule) if rule else None,
             body.get("rule"),
+            root=root,
         )
         if link and action != "edited":
             raise ValueError(STALE)

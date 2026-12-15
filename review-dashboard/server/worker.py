@@ -2,6 +2,7 @@
 
 from contextlib import suppress
 from datetime import datetime, timedelta
+from decimal import Decimal
 import fcntl
 import logging
 from pathlib import Path
@@ -103,6 +104,62 @@ def earlier_adds(drafts, current):
             dict(submitted=draft["client_time"][:10], summary=description[:160])
         )
     return hints
+
+
+def prepare_add_choices(
+    transaction: Transaction, answer: dict
+) -> tuple[dict, list[dict]]:
+    """Only simple purchases whose complete differences fit on the card."""
+    pair = answer.get("entry")
+    if not isinstance(pair, dict) or set(pair) != {"first", "second"}:
+        return answer, []
+    question = dict(answer, entry=None)
+    if answer.get("new-accounts") or answer.get("billing-period"):
+        return question, []
+    choices: list[dict] = []
+    for key in ("first", "second"):
+        candidate: dict = dict(answer, status="ready", question=None, entry=pair[key])
+        try:
+            prepared = transaction.prepare(candidate, person=False)
+        except (ValueError, TypeError, ArithmeticError, KeyError):
+            return question, []
+        entry = candidate["entry"]
+        lines = entry["postings"]
+        if (
+            prepared["new_accounts"]
+            or entry["status"] != "confirmed"
+            or len(lines) != 2
+            or any(line["cost"] for line in lines)
+            or lines[0]["commodity"] != lines[1]["commodity"]
+            or not lines[0]["account"].startswith("Expenses:")
+            or not lines[1]["account"].startswith(("Assets:", "Liabilities:"))
+            or Decimal(lines[1]["amount"]) >= 0
+            or entry.get("original-amount")
+            or entry.get("classification")
+            or any((entry.get("extensions") or {}).values())
+        ):
+            return question, []
+        choices.append(candidate)
+    a, b = (choice["entry"] for choice in choices)
+    if any(
+        a.get(k) != b.get(k)
+        for k in a.keys() | b.keys()
+        if k not in ("date", "postings")
+    ):
+        return question, []
+    if a["postings"][0]["commodity"] != b["postings"][0]["commodity"]:
+        return question, []
+    differences = [
+        a["date"] != b["date"],
+        Decimal(a["postings"][0]["amount"]) != Decimal(b["postings"][0]["amount"]),
+        *(
+            left["account"] != right["account"]
+            for left, right in zip(a["postings"], b["postings"], strict=True)
+        ),
+    ]
+    if sum(differences) != 1:
+        return question, []
+    return question, choices
 
 
 def needs_agent(draft):
@@ -1125,6 +1182,11 @@ class Worker:
                         break
             from answers import AnswerError, check as check_answer, person_amounts
 
+            options = []
+            if answer is None:
+                raise ProposalError("No entry was returned.")
+            if from_agent and answer.get("status") == "question":
+                answer, options = prepare_add_choices(transaction, answer)
             try:
                 # Agent output always meets the answer model; only the person's form uses the form model.
                 check_answer(
@@ -1143,6 +1205,7 @@ class Worker:
                 if (
                     draft.get("finished_by")
                     or draft.get("usual_payment")
+                    or draft.get("selected_choice")
                     or len(draft["check_errors"]) > 1
                 ):
                     raise ProposalError(str(exc))
@@ -1156,6 +1219,20 @@ class Worker:
                 )
                 from currency_drafts import currency_request
 
+                draft.pop("prepared_choices", None)
+                if options:
+                    from proposal_consent import proposal_hash
+
+                    files = self.drafts.payment_files(draft)
+                    draft["prepared_choices"] = [
+                        dict(
+                            key=proposal_hash(
+                                [draft["id"], draft["questions"], files, option]
+                            ),
+                            proposal=option,
+                        )
+                        for option in options
+                    ]
                 request = currency_request(answer, self.settings.ledger)
                 if request:
                     draft.update(currency_request=request, currency_proposal=answer)
@@ -1275,7 +1352,11 @@ class Worker:
                 draft["check_errors"].append(str(exc))
                 if draft["runs"]:
                     draft["runs"][-1].update(outcome="check_failed", error=str(exc))
-                if draft.get("finished_by") or draft.get("usual_payment"):
+                if (
+                    draft.get("finished_by")
+                    or draft.get("usual_payment")
+                    or draft.get("selected_choice")
+                ):
                     raise
                 draft["last_proposal"] = answer
                 draft["proposal"] = None

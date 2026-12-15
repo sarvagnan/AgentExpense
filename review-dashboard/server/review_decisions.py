@@ -395,9 +395,86 @@ def conflicting_suggestion(question, suggestion, baseline=None):
     )
 
 
-def current_suggestion(rows, link, *, kind=None, target=None, baseline=None):
+def choice_id(first, second):
+    # The second ID includes a random nonce. Bind both checked forms to the
+    # single suggestion ID retained by the existing audit format.
+    return digest([{k: v for k, v in first.items() if k != "id"}, second])[:32]
+
+
+def store_choices(root, first, second):
+    from weekly_review_batch import save
+
+    key = choice_id(first, second)
+    folder = root / "drafts/weekly-review/choices"
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    save(folder / (key + ".json"), second)
+    return dict(first, id=key)
+
+
+def prune_choices(root, rows):
+    """Drop published alternatives once closed or superseded. Keep in-flight work."""
+    folder = root / "drafts/weekly-review/choices"
+    if not folder.is_dir():
+        return
+    published_ids = {
+        (row.get("suggestion") or {}).get("id")
+        for row in rows
+        if row["kind"] in ("review", "review-message")
+    }
+    live = {
+        (row.get("suggestion") or {}).get("id") for row in open_issues(rows).values()
+    }
+    obsolete = published_ids - live
+    for path in folder.glob("*.json"):
+        if path.stem in obsolete:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                continue
+
+
+def second_choice(root, first):
+    """A missing or changed draft can never authorize an alternative."""
+    if root is None or first["kind"] == "question-only":
+        return None
+    key = first["id"]
+    if not re.fullmatch("[0-9a-f]{32}", key):
+        return None
+    path = root / "drafts/weekly-review/choices" / (key + ".json")
+    try:
+        second = json.loads(path.read_text())
+        if (
+            isinstance(second, dict)
+            and choice_id(first, second) == key
+            and all(second[k] == first[k] for k in ("kind", "version", "target"))
+        ):
+            return second
+    except (OSError, ValueError, KeyError, RecursionError):
+        pass
+    return None
+
+
+def changed_evidence(rows, issues):
+    """Index the audit once for the whole Queue. A reply replaces the proposal."""
+    from review_followup import evidence_state
+
+    positions = {row["id"]: i for i, row in enumerate(rows)}
+    return {
+        key
+        for key, (reply, sources) in evidence_state(rows, issues).items()
+        if any(
+            source and positions[source] > positions[reply or key] for source in sources
+        )
+    }
+
+
+def current_suggestion(rows, link, *, kind=None, target=None, baseline=None, root=None):
     issue = open_issues(rows).get(link.get("review_issue_id"), {})
     suggestion = issue.get("suggestion", QUESTION)
+    if issue and changed_evidence(rows, {issue["id"]: issue}):
+        raise ValueError(STALE)
+    if suggestion.get("id") != link.get("review_suggestion_id"):
+        suggestion = second_choice(root, suggestion) or QUESTION
     if conflicting_suggestion(suggestion_question(rows, issue), suggestion, baseline):
         raise ValueError(STALE)
     if (
@@ -410,7 +487,9 @@ def current_suggestion(rows, link, *, kind=None, target=None, baseline=None):
     return suggestion
 
 
-def open_suggestion(settings, link, *, kind=None, target=None, export=False):
+def open_suggestion(
+    settings, link, *, kind=None, target=None, export=False, choice_root=None
+):
     """`export`: settings name a format 3 committed export, read as it is."""
     root = settings.ledger
     rows = audit.records(root) if export else published(root, main_commit(root))
@@ -419,6 +498,7 @@ def open_suggestion(settings, link, *, kind=None, target=None, export=False):
         link,
         kind=kind,
         target=target,
+        root=choice_root or root,
     )
     try:
         version, baseline = preview(
@@ -434,7 +514,9 @@ def open_suggestion(settings, link, *, kind=None, target=None, export=False):
     return {**suggestion, "baseline": baseline}
 
 
-def save_link(rows, body, kind, target, version, form, *, extras=False, baseline=None):
+def save_link(
+    rows, body, kind, target, version, form, *, extras=False, baseline=None, root=None
+):
     link = {
         key: body[key]
         for key in ("review_issue_id", "review_suggestion_id")
@@ -442,7 +524,7 @@ def save_link(rows, body, kind, target, version, form, *, extras=False, baseline
     }
     if link:
         suggestion = current_suggestion(
-            rows, link, kind=kind, target=target, baseline=baseline
+            rows, link, kind=kind, target=target, baseline=baseline, root=root
         )
         if version != suggestion["version"] or body.get("version") != version:
             raise ValueError(STALE)
@@ -540,7 +622,10 @@ def issue_target(source, suggestion):
     if not entry_ids:
         entry_ids = context_entries(source)
     for kind, identities in [("entry", entry_ids), ("rule", rule_ids)]:
-        if suggestion["kind"] == kind and suggestion["target"] in identities:
+        if (
+            suggestion["kind"].removesuffix("-choices") == kind
+            and suggestion["target"] in identities
+        ):
             return kind, suggestion["target"]
         if len(identities) == 1:
             return kind, next(iter(identities))
@@ -639,6 +724,23 @@ def check_suggestion(settings, review, item):
     kind = proposal["kind"]
     if kind == "question-only":
         return proposal
+    if kind in ("entry-choices", "rule-choices"):
+        kind = kind.removesuffix("-choices")
+        field = "answer" if kind == "entry" else "form"
+        checked = []
+        for key in ("first", "second"):
+            single = {"kind": kind, "target": proposal["target"], field: proposal[key]}
+            choice = check_suggestion(settings, review, dict(item, suggestion=single))
+            if choice["kind"] == "question-only":
+                return choice
+            checked.append(choice)
+        first, second = checked
+        if first["form"] == second["form"]:
+            return first
+        try:
+            return store_choices(settings.ledger, first, second)
+        except OSError:
+            return dict(QUESTION, reason="The proposed choices could not be prepared.")
     try:
         entry_ids, rule_ids = targets(review.lines[item["line"]])
         if kind == "entry":
@@ -702,13 +804,17 @@ def suggestions_current(settings, review, answer):
         if suggestion["kind"] == "question-only":
             continue
         try:
-            version, baseline = frozen_preview(
-                settings, review, suggestion, suggestion["form"]
-            )
-            if conflicting_suggestion(row, suggestion, baseline):
-                return False
-            if version != suggestion["version"]:
-                return False
+            for choice in (suggestion, second_choice(settings.ledger, suggestion)):
+                if choice is None:
+                    continue
+                version, baseline = frozen_preview(
+                    settings, review, choice, choice["form"]
+                )
+                if (
+                    conflicting_suggestion(row, choice, baseline)
+                    or version != choice["version"]
+                ):
+                    return False
         except REFUSALS:
             return False
     return True
@@ -810,9 +916,44 @@ def queue_projection(settings, revision, snapshot, documents, rows, history):
         statements = documents[snapshot / "data/card-statements.json"]
     else:
         rules, actual, accounts, statements = {}, {}, {}, []
+
+    def describe(suggestion, row, stale_evidence):
+        suggested_target = suggestion.get("target")
+        if suggestion["kind"] == "entry" and suggested_target in actual:
+            entry = actual[suggested_target]
+            baseline = wire_entry(settings, entry)
+            if conflicting_suggestion(
+                suggestion_question(rows, row), suggestion, baseline
+            ):
+                return dict(QUESTION, reason=CONFLICT)
+            else:
+                form = suggestion["form"]
+                new_accounts = sorted(set(form["new-accounts"]) - accounts.keys())
+                return dict(
+                    suggestion,
+                    baseline=baseline,
+                    outdated=stale_evidence
+                    or entry_hash(entry) != suggestion["version"],
+                    new_accounts=new_accounts,
+                    direct_limit=entry_card_limit(entry, form, baseline, new_accounts),
+                )
+        elif suggestion["kind"] == "rule" and suggested_target in rules:
+            rule = rules[suggested_target]
+            return dict(
+                suggestion,
+                baseline={key: rule[key] for key in EDIT_FIELDS},
+                outdated=stale_evidence or digest(rule) != suggestion["version"],
+                direct_limit=rule_card_limit(rule, suggestion["form"]),
+            )
+        if suggestion["kind"] != "question-only":
+            return dict(suggestion, outdated=True)
+        return suggestion
+
     items = []
     untyped = legacy_receipt_references(rows)
-    for row in open_issues(rows).values():
+    issues = open_issues(rows)
+    stale_sources = changed_evidence(rows, issues)
+    for row in issues.values():
         source_id = row["line_id"]
         source = by_id.get(source_id, {"kind": "unknown"})
         _, rule_ids = targets(source)
@@ -913,32 +1054,13 @@ def queue_projection(settings, revision, snapshot, documents, rows, history):
                     accounts=used,
                 )
         suggestion = row.get("suggestion", QUESTION)
-        suggested_target = suggestion.get("target")
-        if suggestion["kind"] == "entry" and suggested_target in actual:
-            entry = actual[suggested_target]
-            baseline = wire_entry(settings, entry)
-            if conflicting_suggestion(
-                suggestion_question(rows, row), suggestion, baseline
-            ):
-                suggestion = dict(QUESTION, reason=CONFLICT)
-            else:
-                form = suggestion["form"]
-                new_accounts = sorted(set(form["new-accounts"]) - accounts.keys())
-                suggestion = dict(
-                    suggestion,
-                    baseline=baseline,
-                    outdated=entry_hash(entry) != suggestion["version"],
-                    new_accounts=new_accounts,
-                    direct_limit=entry_card_limit(entry, form, baseline, new_accounts),
-                )
-        elif suggestion["kind"] == "rule" and suggested_target in rules:
-            rule = rules[suggested_target]
-            suggestion = dict(
-                suggestion,
-                baseline={key: rule[key] for key in EDIT_FIELDS},
-                outdated=digest(rule) != suggestion["version"],
-                direct_limit=rule_card_limit(rule, suggestion["form"]),
-            )
+        other = second_choice(settings.ledger, suggestion)
+        stale_evidence = row["id"] in stale_sources
+        suggestion = describe(suggestion, row, stale_evidence)
+        if other:
+            alternative = describe(other, row, stale_evidence)
+            if alternative["kind"] == suggestion["kind"] != "question-only":
+                details["alternative"] = alternative
         items.append(
             dict(
                 id=row["id"],
@@ -1010,6 +1132,7 @@ def queue_projection(settings, revision, snapshot, documents, rows, history):
         proposal = item.get("suggestion")
         if (
             isinstance(proposal, dict)
+            and not item.get("alternative")
             and proposal.get("kind") == "entry"
             and not proposal.get("outdated")
             and not proposal.get("direct_limit")

@@ -30,6 +30,7 @@ import {
   money,
   plural,
   evidenceHref,
+  dayLabel,
 } from "../ui";
 import { formatCalendarDate, formatTimestamp } from "../date-time";
 import { api, ApiError, type Draft } from "./api";
@@ -272,6 +273,7 @@ export function DraftDetail({
       fields.pay = { value: pointsPosting.account, source: "agent" };
   }
   const paymentQuestion =
+    !d.prepared_choices?.length &&
     !!question &&
     !/\b(?:expense|income|category)\s+account\b/i.test(question.question) &&
     /\b(?:pay|paid|payment|paying|card)\b/i.test(question.question) &&
@@ -788,8 +790,72 @@ export function DraftDetail({
                 }, "Answer sent.");
               }}
             >
+              {d.prepared_choices?.length && !d.hand_form ? (
+                <section aria-label="Prepared entries">
+                  <strong>{question?.question}</strong>
+                  <p>
+                    Choose one entry to save without another agent reply. If neither fits, send an
+                    answer below.
+                  </p>
+                  {d.prepared_choices.map(({ key, proposal }, index, choices) => {
+                    const entry = proposal.entry;
+                    const [expense, payer] = entry.postings;
+                    const other = choices[1 - index].proposal.entry;
+                    const different = entry.postings.findIndex(
+                      (line, i) => line.account !== other.postings[i].account,
+                    );
+                    const action =
+                      different < 0
+                        ? entry.date !== other.date
+                          ? "Save for " + dayLabel(entry.date)
+                          : "Save " + expense.amount + " " + expense.commodity
+                        : (different === 0 ? "Save under " : "Record payment from ") +
+                          accountFieldLabel(
+                            entry.postings[different].account,
+                            dashboard.meta.accounts,
+                          );
+                    return (
+                      <div className="inset" key={key}>
+                        <strong>
+                          {entry.description} · {dayLabel(entry.date)}
+                        </strong>
+                        <p>
+                          {expense.amount} {expense.commodity} ·{" "}
+                          {accountFieldLabel(expense.account, dashboard.meta.accounts)} ·{" "}
+                          {accountFieldLabel(payer.account, dashboard.meta.accounts)}
+                        </p>
+                        {entry.references?.reference && (
+                          <p>Payment reference · {entry.references.reference}</p>
+                        )}
+                        {entry.references?.["order-id"]?.length ? (
+                          <p>Order numbers · {entry.references["order-id"].join(", ")}</p>
+                        ) : null}
+                        {!!entry.notes.length && <p>{entry.notes.join(" · ")}</p>}
+                        {!!proposal.doubts.length && <p>Check · {proposal.doubts.join(" · ")}</p>}
+                        <button
+                          className="button primary"
+                          type="button"
+                          disabled={busy || !!answer.text.trim()}
+                          onClick={() =>
+                            void act(async () => {
+                              await api.chooseAdd(d.id, key);
+                              answer.clear();
+                            }, "Entry queued for saving.")
+                          }
+                        >
+                          {action}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </section>
+              ) : null}
               <label>
-                <strong>{question?.question || "The agent needs more information."}</strong>
+                <strong>
+                  {d.prepared_choices?.length && !d.hand_form
+                    ? "Send a different answer to the agent"
+                    : question?.question || "The agent needs more information."}
+                </strong>
                 <>
                   {paymentQuestion ? (
                     <select

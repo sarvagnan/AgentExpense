@@ -195,8 +195,9 @@ class Edit(SaveTime):
 
 class Answer(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    answer: str = Field(min_length=1, max_length=100_000)
+    answer: str = Field(default="", max_length=100_000)
     rule_choice: str | None = None
+    prepared_choice: str | None = Field(default=None, pattern="^[0-9a-f]{64}$")
 
 
 class UnsentAnswer(BaseModel):
@@ -1442,6 +1443,7 @@ def create_app(
 
     def queue(draft, proposal=None):
         draft.pop("refusal", None)
+        draft.pop("prepared_choices", None)
         draft.update(
             state="queued",
             save_attempt=now(),
@@ -1461,6 +1463,9 @@ def create_app(
 
     def public(draft, receipt_lines=None):
         result = dict(draft)
+        # The unprocessed pair is a worker checkpoint, never a displayed entry.
+        if "first" in ((result.get("proposal") or {}).get("entry") or {}):
+            result.pop("proposal", None)
         for key in ("cancel_snapshot", "intake_receipts", "payment_attachments"):
             result.pop(key, None)
         if draft["state"] == "failed" and not draft.get("finished_by"):
@@ -2420,7 +2425,9 @@ def create_app(
         try:
             if active_sqlite:
                 with read_settings(settings) as reader:
-                    return open_suggestion(reader, link, export=True)
+                    return open_suggestion(
+                        reader, link, export=True, choice_root=settings.ledger
+                    )
             with ledger_lock(settings.ledger):
                 return open_suggestion(settings, link)
         except ValueError as exc:
@@ -3169,11 +3176,52 @@ def create_app(
 
     @app.post("/api/drafts/{identity}/answer")
     def answer(identity: str, body: Answer):
-        if not body.answer.strip():
+        if body.prepared_choice is None and not body.answer.strip():
             raise HTTPException(422, "Answer must not be blank")
         with drafts.mutex:
             draft = get(identity)
             rule_question = draft.get("rule_question")
+            if body.prepared_choice is not None:
+                from proposal_consent import proposal_hash
+
+                if body.answer or body.rule_choice is not None:
+                    raise HTTPException(422, "Choose one action.")
+                if draft.get("selected_choice") == body.prepared_choice:
+                    return public(draft)
+                require(draft, "question")
+                choice = next(
+                    (
+                        c
+                        for c in draft.get("prepared_choices", [])
+                        if c["key"] == body.prepared_choice
+                    ),
+                    None,
+                )
+                if not choice or rule_question or draft.get("hand_form"):
+                    raise HTTPException(
+                        409, "The options changed. Check this item again."
+                    )
+                proposal = choice["proposal"]
+                try:
+                    files = drafts.payment_files(draft)
+                except ValueError as exc:
+                    raise HTTPException(409, str(exc)) from exc
+                if (
+                    proposal_hash([identity, draft["questions"], files, proposal])
+                    != body.prepared_choice
+                ):
+                    raise HTTPException(
+                        409, "The evidence or question changed. Check this item again."
+                    )
+                entry = proposal["entry"]
+                expense, payer = entry["postings"]
+                selected = f"{entry['date']} · {expense['amount']} {expense['commodity']} · {expense['account']} · {payer['account']}"
+                draft["questions"][-1].update(answer=selected, answered_at=now())
+                draft.pop("unsent_answer", None)
+                draft.update(
+                    selected_choice=body.prepared_choice, payment_attachments=files
+                )
+                return queue(draft, proposal)
             if body.rule_choice is not None:
                 from rules_service import RULE_CHOICES
 

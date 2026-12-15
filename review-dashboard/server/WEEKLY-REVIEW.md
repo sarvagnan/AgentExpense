@@ -87,6 +87,10 @@ numbers before saving. This manual edit leaves the finding open.
   Review a date, account or payment split in the editor. A note or reference
   change on a recurring payment can be approved here when the renewal stays
   unchanged. **Approve rule change** changes the forecast separately.
+- **Choose a change** shows two checked alternatives for one finding. Compare the actual changes and save one, or keep the
+  current record. This closes the finding without an agent call. An option
+  that needs more checks opens in the editor. After a new answer or a change
+  to the evidence, check the latest proposal before saving.
 - **Approve and close both** is optional when two findings propose the same
   checked change on the same version using the same evidence. The app saves
   once, then verifies the match before closing the second finding. If this
@@ -99,7 +103,7 @@ numbers before saving. This manual edit leaves the finding open.
   finding. It is hidden if any finding is waiting for evidence or a reply.
 - **Answer** sends text, a supporting file or both. The finding stays open for
   your decision and moves to **In progress** while the reviewer prepares a reply.
-  You can also send a reviewer’s suggested answer by choosing it on the card.
+  Buttons marked as replies send the suggested text to the reviewer.
   A question without suggested answers still accepts a written reply.
 - **Explain more** asks what the reviewer is unsure about, what evidence it
   checked, what each choice would change and what it recommends. Add an
