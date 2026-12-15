@@ -118,6 +118,70 @@ class LifecycleTests(Fixture):
             app_drafts.purge(datetime.now(timezone.utc) + timedelta(hours=25))
             self.assertEqual(client.get(f"/api/drafts/{identity}").status_code, 404)
 
+    def test_add_sees_earlier_question_until_it_is_saved(self):
+        from store import dump, read_json
+        from worker import earlier_adds
+
+        first = ready(new=False)
+        first.update(status="question", question="Which account paid?", entry=None)
+        second = ready(new=False)
+        second.update(status="question", question="Which person sent this?")
+        second["entry"]["description"] = "Workshop repayment"
+        person = "Assets:People:Willow"
+        path = self.ledger / "data/accounts.json"
+        accounts = read_json(path)
+        accounts["accounts"][person] = metadata(person, kind="person", currency="INR")
+        dump(path, accounts)
+        self.checkpoint("Declare fictional workshop participant")
+        paid, shared = ready(new=False), ready(new=False)
+        for answer in (first, second, paid, shared):
+            answer["attachment-names"] = []
+            answer["doubts"] = []
+        paid["entry"]["description"] = "Workshop repayment"
+        paid["entry"]["postings"][0].update(account="Assets:Cash", amount="8.00")
+        paid["entry"]["postings"][1].update(account=person, amount="-8.00")
+        shared["entry"]["description"] = "Workshop lunch"
+        rows = shared["entry"]["postings"]
+        rows[0]["amount"] = "92.00"
+        rows.append(dict(rows[0], account=person, amount="8.00"))
+        self.set_answers(first, second, paid, shared)
+        section = "# Earlier submissions waiting in Queue"
+        with self.client() as client, self.held_agent() as (started, release, _):
+            purchase = self.create(client, "Shared workshop lunch", upload=False)
+            self.save(client, purchase)
+            self.assertTrue(started.wait(30))
+            repayment = self.create(
+                client, "Repayment for workshop lunch", upload=False
+            )
+            self.save(client, repayment)
+            self.create(client, "Unsubmitted words", upload=False)
+            release.set()
+            self.wait(client, purchase, "question")
+            self.wait(client, repayment, "question")
+            initial, later = (call["stdin"] for call in self.calls())
+            self.assertNotIn(section, initial)
+            self.assertIn(section, later)
+            self.assertIn("Shared workshop lunch", later)
+            self.assertNotIn("Which account paid?", later)
+            self.assertNotIn("Unsubmitted words", later)
+            self.assertNotIn(purchase, later)
+            self.assertNotIn(
+                "Shared workshop lunch",
+                json.dumps(client.app.state.drafts.get(repayment)),
+            )
+            for identity, reply in ((repayment, "Willow"), (purchase, "Cash")):
+                response = client.post(
+                    f"/api/drafts/{identity}/answer", json={"answer": reply}
+                )
+                self.assertEqual(response.status_code, 200)
+                self.wait(client, identity, "added")
+                self.assertEqual(
+                    section in self.calls()[-1]["stdin"], identity == repayment
+                )
+            drafts = client.app.state.drafts
+            self.assertEqual(earlier_adds(drafts, drafts.get(repayment)), [])
+            self.assertEqual(client.get("/api/review").json()["count"], 0)
+
     def test_question_answer_then_added(self):
         question = ready()
         question.update(status="question", question="Which account paid?", entry=None)

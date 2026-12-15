@@ -88,6 +88,20 @@
   margin-top: 12px;
   line-height: 1.55;
 }
+.review-doubt-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+  padding: 0 16px 8px;
+}
+.review-doubt-checks a {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: var(--control-height);
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
 .review-rest-row {
   display: grid;
   grid-template-columns: 92px minmax(0, 1fr) auto;
@@ -248,6 +262,7 @@
   .review-rest-actions {
     grid-column: 1/-1;
   }
+  .review-doubt-checks a,
   .review-rest-actions .button,
   .review-action-row .button,
   .review-select-entry,

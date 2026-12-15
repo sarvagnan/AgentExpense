@@ -1,6 +1,7 @@
 """One durable FIFO worker per ledger, independent of HTTP request lifetimes."""
 
 from contextlib import suppress
+from datetime import datetime, timedelta
 import fcntl
 import logging
 from pathlib import Path
@@ -72,6 +73,36 @@ def draft_kind(draft):
 
 # The page's visible-response limit: a call still waiting then says so.
 ANNOUNCE_AFTER = 0.1
+
+
+def earlier_adds(drafts, current):
+    """Read a bounded hint afresh for each Add attempt, including owner replies."""
+    if not current.get("saved_at") or draft_kind(current) != "add":
+        return []
+    submitted = datetime.fromisoformat(current["saved_at"])
+    waiting = []
+    for draft in drafts.all(release_expired_claim=False):
+        if (
+            draft["state"] != "question"
+            or draft["id"] == current["id"]
+            or draft_kind(draft) != "add"
+            or not draft.get("runs")
+            or not draft.get("saved_at")
+            or draft.get("trashed_at")
+            or draft.get("discard_requested")
+            or draft.get("committed_result")
+        ):
+            continue
+        earlier = datetime.fromisoformat(draft["saved_at"])
+        if submitted - timedelta(days=1) <= earlier < submitted:
+            waiting.append((earlier, draft))
+    hints = []
+    for _, draft in sorted(waiting, key=lambda pair: pair[0], reverse=True)[:5]:
+        description = draft.get("description") or draft.get("text") or ""
+        hints.append(
+            dict(submitted=draft["client_time"][:10], summary=description[:160])
+        )
+    return hints
 
 
 def needs_agent(draft):
@@ -1060,9 +1091,11 @@ class Worker:
                     self.drafts.put(draft)
                     try:
                         with save_timing.step("agent"):
+                            # Never persist another submission on this draft or its audit line.
+                            hints = earlier_adds(self.drafts, draft)
                             answer, record = agent.run(
                                 self.settings,
-                                draft,
+                                {**draft, "_earlier_adds": hints} if hints else draft,
                                 self.drafts.folder(draft["id"]),
                                 cancel=self.stop_event,
                             )

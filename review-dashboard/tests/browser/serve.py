@@ -2751,6 +2751,46 @@ def hold_worker(body: dict):
     return dict(held=True)
 
 
+@app.post("/__test/recent-doubts")
+def recent_doubts():
+    from audit import event
+    from store import entries
+
+    documents = stored()
+    rows = {e["description"]: e for e in entries(documents)}
+    rows["Advance for Dev Sen shared supplies"]["date"] = rows["Dev Sen reimbursement"][
+        "date"
+    ]
+    documents[settings.ledger / "data/expenses/2026.json"].sort(key=lambda e: e["date"])
+    events = []
+    for description, doubt in (
+        ("Dev Sen reimbursement", "I couldn't find the original expense."),
+        ("Moss Cafe lunch", "The receipt total differs by a rounding adjustment."),
+    ):
+        entry = rows[description]
+        line = event(
+            "draft",
+            draft_id=secrets.token_hex(16),
+            outcome="added",
+            entry_id=entry["id"],
+            text=description,
+            saved_at=None,
+            pieces=None,
+            files=[],
+            questions=[],
+            runs=[],
+            proposal=None,
+            doubts=[doubt],
+            check_errors=[],
+            error=None,
+        )
+        line["time"] = "2026-10-31T12:00:00+00:00"
+        events.append(line)
+    return update_settings(
+        settings, lambda: documents, {}, "Fictional recent doubts", events=events
+    )
+
+
 @app.post("/__test/review-action-scenario")
 def review_action_scenario():
     from store import commodities

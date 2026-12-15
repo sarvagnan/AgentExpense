@@ -14,6 +14,15 @@ that fails and keep its output.
 
 ### Changed
 
+- Add gives the agent short descriptions of recent submissions waiting for
+  answers, so a repayment can be recorded while its purchase is still in Queue.
+  Only saved entries count towards balances.
+- Review links a recent doubt to the entries for that day and any supporting
+  files. Confirmed entries can be edited or kept as entered. Only pending
+  entries with a missing category ask you to choose one.
+- Review shows a possible match for a repayment when the same person’s
+  account has one equal and opposite amount in the same currency that day.
+  The original doubt stays open until reviewed.
 - Queue now counts review cards and findings separately. Each finding shows
   the previous answer, the next decision and the checked changes. Owners can
   wait for evidence, request a fresh edit and approve two matching findings

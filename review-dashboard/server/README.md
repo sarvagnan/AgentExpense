@@ -43,6 +43,15 @@ allowed `Tailscale-User-Login`, except in dev mode. A supplied Origin must use a
 allowed host. Only use identity headers behind the trusted local Tailscale proxy;
 other local processes have the same trust as the user. No CORS permission is added.
 
+When another Add is waiting for an answer, the Add agent can see a short
+description of it. Each attempt includes up to five earlier submissions from
+the 24 hours before this submission, newest first. Each hint includes the local
+submission date and up to 160 characters of the proposed description or, if
+absent, the submitted words. Other drafts’ attachments, questions, answers
+and unsent edits stay out of this context. A hint can explain a missing
+purchase or prompt a duplicate check. It cannot establish payment details.
+The worker rebuilds hints for each attempt and does not save them on the new draft.
+
 All endpoints below are relative to the browser base path. Both `/api/…` after a
 proxy strips the prefix and direct `/expenses/api/…` work. Static directories use
 index.html, without an SPA fallback. `/data/` always reads `public/data/`, without

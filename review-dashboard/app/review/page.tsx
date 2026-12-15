@@ -3,8 +3,17 @@ import { useActionGuard } from "../live/interaction";
 import { ActionFeedback, PendingLabel } from "../live/pending-actions";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { dashboard } from "../data";
+import { entryHref } from "../entry-links";
 import { reviewKeys } from "../../scripts/account-metadata.mjs";
-import { Dialog, Icon, PageHeader, dayLabel, evidenceHref, EvidenceName } from "../ui";
+import {
+  Dialog,
+  Icon,
+  PageHeader,
+  dayLabel,
+  evidenceAction,
+  evidenceHref,
+  EvidenceName,
+} from "../ui";
 import { commodityAmount } from "../../scripts/formatting.mjs";
 import { formatTimestamp } from "../date-time";
 import {
@@ -111,6 +120,26 @@ function EntryIdentity({ entry, detail }: { entry: Entry; detail?: string }) {
           (entry.statement ? "Statement" : entry.sources.length ? "Receipt" : "Ledger entry")}
       </p>
     </>
+  );
+}
+function DoubtChecks({ entry }: { entry: Entry }) {
+  const day = new URLSearchParams({
+    month: entry.date.slice(0, 7),
+    day: String(Number(entry.date.slice(8))),
+  });
+  const sources = entry.sources.filter((source) => evidenceHref(source));
+  return (
+    <div className="review-doubt-checks">
+      <a href={`${import.meta.env.BASE_URL}explorer/?${day}`}>
+        View entries for {dayLabel(entry.date)}
+      </a>
+      {sources.map((source, index) => (
+        <a key={source} href={evidenceHref(source)!} target="_blank" rel="noopener">
+          {evidenceAction(source)}
+          {sources.length > 1 ? ` ${index + 1}` : ""}
+        </a>
+      ))}
+    </div>
   );
 }
 /** The saved outcome of a Review action, shown as a success notice rather than a plain line. */
@@ -1133,34 +1162,65 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
                       />
                       {item.doubts?.map((d, i) => (
                         <p key={i}>
-                          <strong>Agent’s doubt:</strong> “{d}”
+                          <strong>At the time of saving</strong> · “{d}”
                         </p>
                       ))}
+                      {item.personOffset && (
+                        <p>
+                          <strong>Possible match</strong> ·{" "}
+                          <a href={entryHref(item.personOffset.id)}>
+                            {item.personOffset.description}
+                          </a>{" "}
+                          shows the same amount owed by this person on the same day. Check whether
+                          this payment settles it.
+                        </p>
+                      )}
                       {item.pendingReason && <p>{item.pendingReason}</p>}
                       {item.pendingReason && !!item.entries[0].notes.length && (
                         <p className="review-entry-notes">{item.entries[0].notes.join("\n")}</p>
                       )}
                     </div>
+                    <DoubtChecks entry={item.entries[0]} />
                     <div className="review-action-row">
-                      <button className="button" onClick={() => open(item.entries[0], item)}>
-                        {item.canConfirm ? "Review" : "Choose a category"}
-                      </button>
-                      {item.pendingReason && pendingButtons(item)}
-                      {item.entries[0].status !== "pending" && (
-                        <button
-                          className="button plain"
-                          disabled={busy}
-                          onClick={() =>
-                            void run({
-                              request_id: requestId(),
-                              action: "acknowledge",
-                              entry_id: item.entries[0].id,
-                              versions: { [item.entries[0].id]: item.entries[0].version },
-                            })
-                          }
-                        >
-                          Looks right
-                        </button>
+                      {item.entries[0].status === "pending" ? (
+                        <>
+                          <button className="button" onClick={() => open(item.entries[0], item)}>
+                            {item.canConfirm === false ? "Choose a category" : "Review"}
+                          </button>
+                          {item.pendingReason && pendingButtons(item)}
+                        </>
+                      ) : (
+                        <>
+                          <a
+                            className="button"
+                            href={`${import.meta.env.BASE_URL}queue/?${new URLSearchParams({
+                              correct: item.entries[0].id,
+                              back: location.pathname + location.search,
+                            })}`}
+                          >
+                            Edit entry
+                          </a>
+                          <button
+                            className="button plain"
+                            disabled={busy}
+                            onClick={() =>
+                              void run({
+                                request_id: requestId(),
+                                action: "acknowledge",
+                                entry_id: item.entries[0].id,
+                                versions: { [item.entries[0].id]: item.entries[0].version },
+                              })
+                            }
+                          >
+                            Keep as entered
+                          </button>
+                          <button
+                            className="button plain"
+                            onClick={() => open(item.entries[0], item)}
+                          >
+                            {drafts[item.id] ? "Resume review edits" : "Notes and follow-up"}
+                          </button>
+                        </>
                       )}
                     </div>
                   </>

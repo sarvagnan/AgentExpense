@@ -45,6 +45,7 @@ export type Item = {
   reviewAccount?: string;
   machineReason?: string;
   doubts?: string[];
+  personOffset?: { id: string; description: string };
   added_at?: string;
   entries: Entry[];
   kept_id?: string;

@@ -734,6 +734,72 @@ class ReviewTests(Fixture):
             self.assertEqual(after.status_code, 200)
             self.assertEqual(after.json()["decisions"][row["id"]]["status"], "followup")
 
+    def test_repayment_doubt_shows_a_later_offset_without_resolving_it(self):
+        person = "Assets:People:Willow"
+        docs = load(self.ledger)
+        accounts = docs[self.ledger / "data/accounts.json"]["accounts"]
+        accounts[person] = metadata(person, kind="person", currency="INR")
+        repayment = store_entry(
+            "0000000000000001",
+            "2026-10-31",
+            "Workshop repayment",
+            [posting("Assets:Cash", "8.00"), posting(person, "-8.00")],
+        )
+        purchase = store_entry(
+            "0000000000000002",
+            repayment["date"],
+            "Shared workshop",
+            [
+                posting("Expenses:Food", "12.00"),
+                posting(person, "8.00"),
+                posting("Assets:Cash", "-20.00"),
+            ],
+        )
+        line = dict(
+            id="first",
+            time=AT.isoformat(),
+            kind="draft",
+            outcome="added",
+            entry_id=repayment["id"],
+            doubts=["Original purchase not found."],
+        )
+
+        def card(*others):
+            docs[self.ledger / "data/expenses/2026.json"] = [repayment, *others]
+            state = snapshot(
+                self.ledger,
+                documents=docs,
+                lines=[line],
+                clock=lambda: AT,
+                full_entries=False,
+            )
+            (doubt,) = [item for item in state["items"] if item["kind"] == "doubt"]
+            self.assertEqual(doubt["id"], repayment["id"])
+            self.assertEqual(doubt["doubts"], line["doubts"])
+            return doubt.get("personOffset")
+
+        self.assertIsNone(card())
+        self.assertEqual(
+            card(purchase), dict(id=purchase["id"], description=purchase["description"])
+        )
+        split = deepcopy(purchase)
+        split["postings"].extend(
+            [posting(person, "2.00"), posting("Assets:Cash", "-2.00")]
+        )
+        self.assertIsNone(card(split))
+        self.assertIsNone(card(dict(purchase, status="pending")))
+        self.assertIsNone(card(dict(purchase, date="2026-10-30")))
+        self.assertIsNone(card(purchase, dict(purchase, id="0000000000000003")))
+        self.assertIsNone(card(purchase, dict(repayment, id="0000000000000004")))
+        for fields in (
+            dict(amount="8.01"),
+            dict(commodity="USD"),
+            dict(account="Assets:People:Other"),
+        ):
+            other = deepcopy(purchase)
+            other["postings"][1].update(fields)
+            self.assertIsNone(card(other))
+
     def test_review_shows_only_the_saved_proposals_doubts(self):
         settled, open_ = self.seed()[:2]
         earlier = "No account is declared for these points"

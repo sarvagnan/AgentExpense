@@ -86,6 +86,50 @@ export async function runReview({
     if (width > 760) assert.ok(boxes[1].x > boxes[0].x);
     else assert.ok(boxes[1].y >= boxes[0].bottom);
     await expect(page.locator(".review-doubt")).toContainText("workshop");
+    const doubts = page.locator('.review-card[data-kind="doubt"]');
+    await expect(doubts.getByRole("button", { name: "Choose a category" })).toBeVisible();
+    await quiesce();
+    await control("recent-doubts", {});
+    await go("review/");
+    await waitCount(26);
+    const repayment = doubts.filter({ hasText: "original expense" });
+    const receipt = doubts.filter({ hasText: "rounding adjustment" });
+    const match = repayment.getByRole("link", { name: "Advance for Dev Sen shared supplies" });
+    await expect(match).toBeVisible();
+    await expect(match).toHaveAttribute("href", /explorer\/\?month=2026-09&entry=/);
+    await expect(receipt.getByText("Possible match")).toHaveCount(0);
+    const withDoubts = await get();
+    const saved = withDoubts.items.find((i) =>
+      i.doubts?.some((d) => d.includes("rounding adjustment")),
+    ).entries[0];
+    for (const card of [repayment, receipt]) {
+      await expect(card.getByRole("button", { name: "Choose a category" })).toHaveCount(0);
+      await expect(card.getByRole("link", { name: "Edit entry" })).toBeVisible();
+      await expect(card.getByRole("button", { name: "Keep as entered" })).toBeVisible();
+    }
+    await page.setViewportSize({ width: 320, height: 915 });
+    await overflow("Recent doubts at 320");
+    await page.setViewportSize({ width, height });
+    await repayment.getByRole("link", { name: /View entries for/ }).click();
+    await expect(page).toHaveURL(/explorer\/\?month=2026-09&day=12/);
+    await go("review/");
+    const attachment = receipt.getByRole("link", { name: "Open confirmation" });
+    await expect(attachment).toHaveAttribute(
+      "href",
+      base.replace(new URL(base).origin, "") + "bills/" + saved.sources[0].slice(6),
+    );
+    await receipt.getByRole("link", { name: "Edit entry" }).click();
+    const editor = page.getByRole("article", { name: "Edit entry" });
+    await expect(editor.getByLabel("Description", { exact: true })).toHaveValue(saved.description);
+    await editor.getByRole("button", { name: "Back", exact: true }).first().click();
+    await expect(page).toHaveURL(base + "review/");
+    await act(receipt.getByRole("button", { name: "Keep as entered" }));
+    await waitCount(25);
+    await expect(receipt).toHaveCount(0);
+    await expect(repayment).toBeVisible();
+    assert.deepEqual((await get()).entries[saved.id].postings, saved.postings);
+    record("Confirmed doubts offer evidence, same-day entries, full editing and acknowledgement");
+    await reset();
     const device = await browser.newContext({ viewport: { width, height }, colorScheme: theme });
     const second = await device.newPage();
     const secondErrors = [];

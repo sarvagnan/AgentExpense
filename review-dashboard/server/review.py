@@ -294,6 +294,59 @@ def statement_members(documents, root):
     }
 
 
+def show_person_offsets(items, actual, accounts, paired):
+    """A draft could be waiting for an answer when its repayment was saved.
+    Show current evidence only. A matching amount cannot settle a doubt by itself.
+    """
+    cards = {
+        item["id"]: item
+        for item in items
+        if item["kind"] == "doubt" and item["entries"][0]["status"] == "confirmed"
+    }
+    days = {item["entries"][0]["date"] for item in cards.values()}
+    if not days:
+        return
+    groups = {}
+    for entry in actual:
+        if entry["date"] not in days:
+            continue
+        for posting in entry["postings"]:
+            account = posting["account"]
+            if accounts.get(account, {}).get("kind") != "person":
+                continue
+            amount = Decimal(posting["amount"])
+            if amount:
+                key = entry["date"], account, posting["commodity"], amount.copy_abs()
+                groups.setdefault(key, []).append((entry, amount))
+    for (_, person, _, _), group in groups.items():
+        if len(group) != 2:
+            continue
+        (payment, credit), (purchase, debit) = sorted(group, key=lambda row: row[1])
+        card = cards.get(payment["id"])
+        if (
+            card is None
+            or credit >= 0
+            or debit <= 0
+            or payment["id"] == purchase["id"]
+            or purchase["status"] != "confirmed"
+            or purchase["id"] in paired
+        ):
+            continue
+        if (
+            sum(
+                accounts.get(p["account"], {}).get("kind") == "person"
+                for p in payment["postings"]
+            )
+            != 1
+        ):
+            continue
+        if sum(p["account"] == person for p in purchase["postings"]) != 1:
+            continue
+        card["personOffset"] = dict(
+            id=purchase["id"], description=purchase["description"]
+        )
+
+
 def saved_doubts(line):
     """Doubts about the saved proposal; the audit also keeps those earlier attempts settled."""
     proposal = line.get("proposal") or line
@@ -480,6 +533,7 @@ def snapshot(
                         ],
                     )
                 )
+    show_person_offsets(items, actual, accounts, paired)
     items.sort(key=lambda item: not item["important"])
     history = [
         {**line, "canUndo": False} for line in lines if line["kind"] == "review-action"

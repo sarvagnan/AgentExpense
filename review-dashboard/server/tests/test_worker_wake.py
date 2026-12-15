@@ -17,6 +17,54 @@ from app import create_app
 
 
 class WorkerWakeTests(Fixture):
+    def test_earlier_adds_only_share_recent_submitted_question_summaries(self):
+        drafts = Drafts(self.ledger)
+        at = datetime.now(timezone.utc)
+        current = drafts.create("Current")
+        current.update(saved_at=at.isoformat(), state="working")
+
+        def waiting(minutes, **changes):
+            draft = drafts.create("Private typed details")
+            draft.update(
+                saved_at=(at - timedelta(minutes=minutes)).isoformat(),
+                state="question",
+                runs=[dict(outcome="question")],
+                description=f"Submission {minutes}",
+                unsent_answer="Unsent reply",
+            )
+            draft.update(changes)
+            drafts.put(draft)
+            return draft
+
+        for changes in (
+            dict(state="editing"),
+            dict(state="added"),
+            dict(state="failed"),
+            dict(trashed_at=at.isoformat()),
+            dict(discard_requested=True),
+            dict(correction=True),
+            dict(ledger_fix=True),
+            dict(bill_request=True),
+            dict(usual_payment=True),
+            dict(finished_by="owner"),
+            dict(runs=[]),
+        ):
+            waiting(1, **changes)
+        waiting(-1)
+        waiting(1441)
+        self.assertEqual(worker_module.earlier_adds(drafts, current), [])
+        for minutes in range(2, 8):
+            waiting(minutes)
+        newest = waiting(1, description="x" * 500)
+        hints = worker_module.earlier_adds(drafts, current)
+        self.assertEqual(
+            hints[0], dict(submitted=newest["client_time"][:10], summary="x" * 160)
+        )
+        self.assertEqual(
+            [hint["summary"] for hint in hints[1:]],
+            [f"Submission {n}" for n in range(2, 6)],
+        )
+
     @format2_only("format2-worker-loop")
     def test_pause_and_claim_expiry_resume_queued_work_when_the_deadline_fires(self):
         for kind, expected in [("pause", 5), ("claim", 3), ("claim-at-inspection", 0)]:
