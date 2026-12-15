@@ -27,6 +27,8 @@ from review_decisions import (
     issue_history,
     latest_published,
     open_issues,
+    recent_exchange,
+    reply_proposal,
     owner_records,
     owner_transaction,
     published,
@@ -403,11 +405,89 @@ def retry(weekly, issue, operation):
     return dict(reply_id=operation)
 
 
+def evidence_versions(rows, issues):
+    """Wake only for a message, a newly linked statement or changed source files.
+    Unrelated saves (including another finding's note fix) must not break a wait.
+    """
+    from review_decisions import context_entries
+    from review_lookup import line_entry_ids
+
+    by_id = {r["id"]: r for r in rows}
+    latest = {}
+    messages_by_issue = {}
+    for row in rows:
+        if row["kind"] == "review-message":
+            messages_by_issue[row["review_issue_id"]] = row["id"]
+        elif row["kind"] in ("statement", "change", "correction"):
+            if row["kind"] == "correction" and (
+                row["before"].get("evidence") == row["after"].get("evidence")
+                and row["before"].get("statement") == row["after"].get("statement")
+            ):
+                continue
+            for entry in line_entry_ids(row) | set(row.get("confirmed_entry_ids", [])):
+                latest[entry] = row["id"]
+    return {
+        key: digest(
+            [
+                messages_by_issue.get(key),
+                sorted(
+                    latest.get(entry, "")
+                    for entry in (
+                        {issue["entry_id"]}
+                        if issue.get("entry_id")
+                        else context_entries(by_id.get(issue["line_id"], {}))
+                    )
+                ),
+            ]
+        )
+        for key, issue in issues.items()
+    }
+
+
+def evidence_waits(rows, state):
+    parked = state.get("evidence_waits", {})
+    if not parked:
+        return {}
+    versions = evidence_versions(rows, open_issues(rows))
+    return {
+        key: version for key, version in parked.items() if versions.get(key) == version
+    }
+
+
+def set_evidence_wait(weekly, issue, operation, action):
+    # Scheduling only. A wait never signs off a finding or changes an entry.
+    if not re.fullmatch("[0-9a-f]{32}", operation):
+        raise ValueError("Supply an operation ID")
+    with weekly.mutex:
+        state = weekly.state()
+        request = [action, issue]
+        if operation in state["requests"]:
+            old, result = state["requests"][operation]
+            if old != request:
+                raise ValueError("This weekly review request changed")
+            return result
+        _, rows = latest_published(weekly.root)
+        issues = open_issues(rows)
+        if issue not in issues or issue in pending(rows):
+            raise ValueError("Refresh this finding before changing its wait.")
+        waits = evidence_waits(rows, state)
+        if action == "wait":
+            waits[issue] = evidence_versions(rows, issues)[issue]
+        else:
+            waits.pop(issue, None)
+        state["evidence_waits"] = waits
+        result = dict(waiting=issue in waits)
+        state["requests"][operation] = [request, result]
+        weekly.write(state)
+        return result
+
+
 def queue(weekly, snapshot, issue, offset, limit, *, rows=None, state=None):
     if rows is None:
         rows = published(weekly.root, snapshot["revision"])
     waiting = pending(rows)
     state = weekly.state() if state is None else state
+    parked = evidence_waits(rows, state)
     counts = weekly_reply_counts(rows, weekly.today())
     items = []
     for item in snapshot["items"]:
@@ -421,6 +501,10 @@ def queue(weekly, snapshot, issue, offset, limit, *, rows=None, state=None):
                 followup="failed" if job.get("error") else "waiting",
                 reason=job.get("error") or weekly.waiting,
             )
+        if item["id"] in parked:
+            item = dict(item, waiting_evidence=True)
+        elif item["id"] in state.get("evidence_waits", {}):
+            item = dict(item, evidence_changed=True)
         items.append(item)
     result = dict(
         snapshot,
@@ -430,6 +514,7 @@ def queue(weekly, snapshot, issue, offset, limit, *, rows=None, state=None):
                 item.get("target") or item["id"]
                 for item in items
                 if item.get("followup") != "waiting"
+                and not item.get("waiting_evidence")
             }
         ),
     )
@@ -511,6 +596,11 @@ def prepare(weekly, revision, issue, exchange, deadline, *, feedback=""):
         owner = next(row for row in reversed(exchange) if row.get("actor") == "user")
         prompt = (
             "The owner wrote the following. " + encode(owner["text"]) + "\n"
+            "Start with what the owner already decided and what, if anything, is still needed. "
+            "Use at most three short paragraphs. Put the mismatch and the supporting fact first. "
+            "Name exactly what would change and what stays the same. If the current entry already "
+            "matches, say so and suggest Keep and close. Never claim a save or approval took place. "
+            "When evidence is missing, identify the one document or fact that would settle it. "
             "Address the owner’s message first. Explain what exactly is wrong or uncertain. "
             "Describe what you checked and name the evidence you opened by type and date. "
             "Use plain words such as invoice, order number and payment reference. "
@@ -661,9 +751,7 @@ def turn(weekly, state, revision, rows, owner):
         deadline = time.monotonic() + min(180, weekly.settings.timeout)
         token = read_deadline.set(deadline)
         try:
-            exchange = messages(rows, issue, include_carry=True)[-6:]
-            if owner not in exchange:
-                exchange = [owner, *exchange[-5:]]
+            exchange = recent_exchange(messages(rows, issue, include_carry=True))
             finding = open_issues(rows)[issue]
             covered = [
                 row["line_id"]
@@ -678,19 +766,9 @@ def turn(weekly, state, revision, rows, owner):
                 deadline,
                 feedback=job.get("validation_error", ""),
             )
-            suggestion = answer.get("suggestion") or {}
-            if (
-                not suggestion or suggestion == {"kind": "question-only"}
-            ) and re.search(
-                r"\b(?:the (?:edit|correction|change|suggestion) is ready|"
-                r"i(?:['’]ve| have)? (?:prepared|staged) (?:a|an|the|this) (?:edit|correction|change|suggestion)|"
-                r"(?:click|press|select) [“\"‘']?apply)\b",
-                answer["text"],
-                re.I,
-            ):
-                suggestion = answer["suggestion"] = dict(
-                    kind="question-only", reason="The reply did not include an edit."
-                )
+            suggestion = reply_proposal(answer)
+            if suggestion.get("reason"):
+                answer["suggestion"] = suggestion
             if suggestion.get("kind") == "question-only" and suggestion.get("reason"):
                 # One repair turn per owner reply. Never publish a rejected edit's
                 # prose: it can promise an Apply action that does not exist.

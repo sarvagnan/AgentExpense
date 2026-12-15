@@ -31,6 +31,21 @@ export const reviewItemTitle = (item: ReviewItem) => item.title || titles[item.k
 export const REVIEW_REPLY_FAILED = "The reviewer's reply couldn't be used.";
 
 export const reviewItemKey = (item: ReviewItem) => item.target || item.id;
+export function reviewStep(item: ReviewItem) {
+  const s = item.suggestion;
+  if (item.waiting_evidence) return "Waiting for evidence";
+  if (item.followup === "waiting") return "Waiting for the reviewer";
+  if (item.followup === "failed") return "Reply failed";
+  if (item.evidence_changed) return "New information to check";
+  if (s && s.kind !== "question-only") {
+    if (s.outdated) return "Entry changed";
+    if (s.kind === "rule") return "Review the forecast";
+    return s.direct_limit ? "Review in editor" : "Review the changes";
+  }
+  if (s?.reason) return "Edit couldn’t be prepared";
+  return item.owner_answer ? "Answer recorded" : "Needs a decision";
+}
+
 export function reviewEntryDetails(item: ReviewItem) {
   if (!item.entry) return "";
   const totals = Object.entries(item.entry.totals).map(([code, value]) => [code, Number(value)]);
@@ -43,7 +58,7 @@ export function reviewEntryDetails(item: ReviewItem) {
     .join(" · ");
 }
 
-function FindingText({
+export function FindingText({
   text,
   item,
   links = true,
@@ -195,7 +210,15 @@ export function ReviewIssue({
   }
 
   const group =
-    ordered.length > 1 && ordered.every((key) => visible.get(key)?.kind === "review-issue");
+    ordered.length > 1 &&
+    ordered.every((key) => {
+      const finding = visible.get(key);
+      return (
+        finding?.kind === "review-issue" &&
+        !finding.waiting_evidence &&
+        finding.followup !== "waiting"
+      );
+    });
   return (
     <article ref={article} className="panel draft-detail weekly-issue" aria-label="Review item">
       <div className="panel-header">
@@ -244,6 +267,16 @@ export function ReviewIssue({
           id={key}
           item={visible.get(key)}
           previous={previous}
+          partner={
+            visible.get(key)?.same_edit ? visible.get(visible.get(key)!.same_edit!) : undefined
+          }
+          checkPayment={
+            visible.get(key)?.suggestion?.kind === "rule" &&
+            !!visible.get(key)?.entry &&
+            ordered.some(
+              (other) => other !== key && visible.get(other)?.suggestion?.kind === "question-only",
+            )
+          }
           revision={revision}
           position={
             ordered.length > 1 && visible.has(key)
@@ -255,6 +288,11 @@ export function ReviewIssue({
           }
           bulkBusy={bulkBusy}
           onWorking={onWorking}
+          onPartial={() =>
+            setBulkError(
+              "Correction saved. The other finding could not be closed. Review it separately.",
+            )
+          }
           onResolved={finish}
           onChange={onChange}
           onClose={onClose}
@@ -274,24 +312,30 @@ function ReviewFinding({
   id,
   item,
   previous,
+  partner,
+  checkPayment,
   revision,
   position,
   nextId,
   bulkBusy,
   onWorking,
   onResolved,
+  onPartial,
   onChange,
   onClose,
 }: {
   id: string;
   item?: ReviewItem;
   previous: ReviewItem;
+  partner?: ReviewItem;
+  checkPayment: boolean;
   revision?: string;
   position?: string;
   nextId?: string;
   bulkBusy: boolean;
   onWorking: (id: string, active: boolean) => void;
   onResolved: (ids: string[], from?: Element | null) => void;
+  onPartial: () => void;
   onChange: () => Promise<void>;
   onClose: () => void;
 }) {
@@ -302,13 +346,17 @@ function ReviewFinding({
     [busy, setBusy] = useState(false),
     [stale, setStale] = useState("");
   const [replySent, setReplySent] = useState(false);
+  const [joint, setJoint] = useState("");
+  const [independent, setIndependent] = useState(false);
+  const jointSave = useRef("");
   const [keepState, setKeepState] = useState<"pending" | "failed">();
   const keepOperation = useRef("");
   const actionFocus = useRef<Element | null>(null);
   const [rule, setRule] = useState<{ rule: Rule; baseline: Rule; form: Rule; link: ReviewLink }>();
-  const last = useRef(previous);
-  if (item && !form && !rule && !busy) last.current = item;
-  const current = form || rule || busy ? last.current : item || last.current;
+  // Keep the exact question on screen while the owner is replying.
+  const [last, setLast] = useState(previous);
+  const current = form || rule || busy ? last : item || last;
+  if (current !== last) setLast(current);
   const finding = current.kind === "review-issue",
     suggestion = current.suggestion;
   const editable = suggestion && suggestion.kind !== "question-only" ? suggestion : undefined;
@@ -322,23 +370,55 @@ function ReviewFinding({
     !!editable &&
     (editable.outdated || stale === editable.id || write?.reason === "Suggestion is out of date");
   const blocked = busy || bulkBusy || applying;
+  const parked = !!current.waiting_evidence;
+  const paymentFirst = checkPayment && !independent && !parked;
+  const rejected = suggestion?.kind === "question-only" && !!suggestion.reason;
+  const answered = current.owner_answer;
+  const jointKey =
+    partner && editable && !partner.waiting_evidence && partner.same_edit === id
+      ? editable.id + partner.id
+      : "";
   useEffect(() => {
     onWorking(id, !!(form || rule || busy || applying));
     return () => onWorking(id, false);
   }, [id, onWorking, form, rule, busy, applying]);
   useEffect(() => {
     const saved = (event: Event) => {
-      const detail = (event as CustomEvent<{ body: string; owner?: { key: string } }>).detail;
+      const detail = (
+        event as CustomEvent<{
+          body: string;
+          owner?: { key: string };
+          result?: { audit_id?: string };
+        }>
+      ).detail;
       if (!detail?.body || detail.owner?.key !== owner.key) return;
       const body = JSON.parse(detail.body);
       if (body.review_issue_id === id && body.review_suggestion_id === editable?.id) {
-        onResolved([id], actionFocus.current);
-        void onChange();
+        const other = jointSave.current;
+        jointSave.current = "";
+        if (other && detail.result?.audit_id) {
+          setBusy(true);
+          void reviewPost("review/issues/" + encodeURIComponent(other) + "/keep/" + requestId(), {
+            covered_by: detail.result.audit_id,
+          })
+            .then(() => onResolved([id, other], actionFocus.current))
+            .catch(() => {
+              onResolved([id], actionFocus.current);
+              onPartial();
+            })
+            .finally(() => {
+              setBusy(false);
+              void onChange();
+            });
+        } else {
+          onResolved([id], actionFocus.current);
+          void onChange();
+        }
       }
     };
     window.addEventListener("direct-write-saved", saved);
     return () => window.removeEventListener("direct-write-saved", saved);
-  }, [id, editable?.id, owner.key, onResolved, onChange]);
+  }, [id, editable?.id, owner.key, onResolved, onPartial, onChange]);
   const operation = useRef({ signature: "", id: "" }),
     staged = useRef<{ id: string; token: string; file: File } | undefined>(undefined),
     fileInput = useRef<HTMLInputElement>(null);
@@ -415,7 +495,7 @@ function ReviewFinding({
           path + (action === "retry" ? current!.reply_id : operation.current.id),
           body,
         );
-      if (action === "answer" || action === "explain" || action === "retry") setReplySent(true);
+      if (["answer", "explain", "retry", "refresh"].includes(action)) setReplySent(true);
       operation.current = { signature: "", id: "" };
       staged.current = undefined;
       setForm(undefined);
@@ -435,7 +515,8 @@ function ReviewFinding({
   }
 
   function apply() {
-    if (!editable || outOfDate || !canApply || blocked) return;
+    if (!editable || outOfDate || !canApply || blocked || parked || waiting || paymentFirst) return;
+    jointSave.current = jointKey && joint === jointKey ? partner!.id : "";
     actionFocus.current = document.activeElement;
     const link = { review_issue_id: id, review_suggestion_id: editable.id, review_direct: true },
       op = requestId(),
@@ -522,7 +603,8 @@ function ReviewFinding({
     (editable.kind === "entry"
       ? suggestionDiff(editable.baseline, editable.form, editable.new_accounts)
       : suggestionDiff(editable.baseline, editable.form));
-  const needsEditor = !!editable?.direct_limit || !!write?.reason?.includes("Open Edit first");
+  const needsEditor =
+    !!editable?.direct_limit || !diff?.complete || !!write?.reason?.includes("Open Edit first");
   const canApply = diff?.complete && !needsEditor;
   const open = !!item,
     waiting = replySent || current.followup === "waiting",
@@ -530,6 +612,13 @@ function ReviewFinding({
   const replyReason = current.reason?.trim();
   const decide = current?.decide?.trim();
   const question = decide === "Review the cited record." ? undefined : decide;
+  const retryEdit = !parked && (rejected || outOfDate || (!!answered && !editable));
+  const active = !waiting && !parked && !paymentFirst && current.followup !== "failed";
+  const editHref =
+    current.heading?.kind === "entry" &&
+    import.meta.env.BASE_URL +
+      "queue/?" +
+      new URLSearchParams({ correct: current.heading.id, back: issueHref(id) });
   const points =
     current.points ||
     Array.from(sentences.segment(current.note), (part) => part.segment.trim()).filter(Boolean);
@@ -565,6 +654,84 @@ function ReviewFinding({
               </h3>
               {position && <span className="live-hint">{position}</span>}
             </header>
+            <section className="weekly-next inset" aria-label="Next step">
+              <h4>
+                {waiting
+                  ? "Answer sent"
+                  : paymentFirst
+                    ? "Check the payment first"
+                    : reviewStep(current)}
+              </h4>
+              {answered && (
+                <p className="weekly-answer">
+                  <strong>Your answer</strong> · {answered}
+                </p>
+              )}
+              {parked ? (
+                <p>
+                  This stays open without asking again each week. Attach a file with Answer, or
+                  resume when you have the evidence.
+                </p>
+              ) : waiting ? (
+                <p>Your message was sent. No changes have been saved.</p>
+              ) : current.followup === "failed" ? (
+                <p>Your last message is here. Retry the reply without sending it again.</p>
+              ) : paymentFirst ? (
+                <>
+                  <p>
+                    Another finding on this payment is unresolved. Settle it first, then check
+                    whether the forecast still needs changing.
+                  </p>
+                  <button type="button" className="button" onClick={() => setIndependent(true)}>
+                    Review the rule separately
+                  </button>
+                </>
+              ) : outOfDate ? (
+                <p>The saved record changed. Request a fresh preview before saving.</p>
+              ) : rejected ? (
+                <p>
+                  {suggestion.reason}{" "}
+                  {answered
+                    ? "Your answer is saved. You don’t need to repeat it."
+                    : "No change was saved."}
+                </p>
+              ) : editable ? (
+                <p>
+                  {editable.kind === "rule"
+                    ? "Check the next payment and schedule. Approving changes the recurring rule and leaves past payments alone."
+                    : needsEditor
+                      ? "Check the changes in the editor before saving."
+                      : "Check the proposed changes below. Approving saves this edit and closes the finding."}
+                </p>
+              ) : answered ? (
+                <p>
+                  If the saved record already matches your answer, keep it and close this finding.
+                  Otherwise ask for an edit or attach the missing evidence.
+                </p>
+              ) : (
+                <p>
+                  Reply to the reviewer or attach a supporting file. A reply alone won’t change the
+                  ledger.
+                </p>
+              )}
+              {active && current.evidence_changed && (
+                <p>
+                  The record or its supporting information changed while you were waiting. Check the
+                  source before closing.
+                </p>
+              )}
+              {active &&
+                current.latest_reply &&
+                !current.remaining_question &&
+                !rejected &&
+                !outOfDate &&
+                !editable && (
+                  <p className="weekly-answer">
+                    <strong>Latest reply</strong> ·{" "}
+                    <FindingText text={current.latest_reply} item={current} />
+                  </p>
+                )}
+            </section>
             {(current.first_raised || details.length > 0) && (
               <div className="weekly-concern">
                 {current.first_raised && (
@@ -591,33 +758,45 @@ function ReviewFinding({
             )}
           </>
         )}
-        {finding && (question || !!current.choices?.length) && (
-          <section className="weekly-question">
-            <h4>What to decide</h4>
-            {question && (
-              <p>
-                <FindingText text={question} item={current} />
-              </p>
-            )}
-            {!!current.choices?.length && (
-              <div className="review-action-row">
-                {current.choices.map((choice, i) => (
-                  <button
-                    key={i}
-                    className="button"
-                    disabled={blocked || waiting || capped || !!form}
-                    onClick={() => void act("answer", undefined, choice)}
-                  >
-                    <FindingText text={choice} item={current} links={false} />
-                  </button>
-                ))}
-              </div>
-            )}
-          </section>
-        )}
-        {!waiting && suggestion?.kind === "question-only" && suggestion.reason && (
-          <p className="live-hint">No edit is available. {suggestion.reason}</p>
-        )}
+        {finding &&
+          active &&
+          (!answered || current.remaining_question) &&
+          !outOfDate &&
+          (question || !!current.choices?.length) && (
+            <section className="weekly-question">
+              <h4>
+                {answered
+                  ? "Still to decide"
+                  : editable
+                    ? "What this edit addresses"
+                    : "What to decide"}
+              </h4>
+              {question && (
+                <p>
+                  <FindingText text={question} item={current} />
+                </p>
+              )}
+              {!!current.choices?.length && (
+                <>
+                  <p className="live-hint">
+                    These replies go to the reviewer. They don’t save an edit.
+                  </p>
+                  <div className="review-action-row">
+                    {current.choices.map((choice, i) => (
+                      <button
+                        key={i}
+                        className="button"
+                        disabled={blocked || waiting || capped || !!form}
+                        onClick={() => void act("answer", undefined, choice)}
+                      >
+                        <FindingText text={choice} item={current} links={false} />
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
+            </section>
+          )}
         {waiting && (
           <p className="live-hint" role="status">
             Waiting for the reviewer
@@ -626,11 +805,11 @@ function ReviewFinding({
         )}
         {capped && (
           <p className="live-hint" role="status">
-            After ten replies this week, this conversation is going round in circles. Choose Keep as
-            is, edit the entry, or wait for next week to continue.
+            This finding has reached ten replies this week. You can still close it or edit the
+            entry. Replies resume next week.
           </p>
         )}
-        {!waiting && current.followup === "failed" && (
+        {!waiting && !parked && current.followup === "failed" && (
           <div role="status">
             <p>
               {REVIEW_REPLY_FAILED}
@@ -675,6 +854,7 @@ function ReviewFinding({
         {item?.legacy_receipt_reference &&
           item.heading &&
           (!item.suggestion || item.suggestion.kind === "question-only") &&
+          active &&
           !busy &&
           !bulkBusy &&
           !replySent &&
@@ -693,11 +873,22 @@ function ReviewFinding({
               </a>
             </p>
           )}
-        {diff && <SuggestionDiff diff={diff} limit={editable?.direct_limit} />}
-        {outOfDate && (
-          <p role="status">
-            The saved record changed. Choose Explain more to request a fresh suggestion.
-          </p>
+        {active && !outOfDate && diff && (
+          <SuggestionDiff diff={diff} limit={editable?.direct_limit} />
+        )}
+        {active && !outOfDate && canApply && partner && !!jointKey && (
+          <label className="weekly-joint">
+            <input
+              type="checkbox"
+              disabled={blocked || !!write}
+              checked={joint === jointKey}
+              onChange={(e) => setJoint(e.target.checked ? jointKey : "")}
+            />
+            <span>
+              Also close “{findingHeading(partner, partner.points?.[0] || partner.note)}”. Both
+              findings propose the same edit using the same evidence.
+            </span>
+          </label>
         )}
         {current?.kind === "rule-removal" && (
           <a className="button" href={current.href}>
@@ -788,23 +979,58 @@ function ReviewFinding({
       {finding && !form && (open || applying || !!write || !!keepState) && (
         <footer className="weekly-issue-actions">
           <div className="review-action-row">
-            {open && !outOfDate && canApply && (
+            {open && active && !form && !outOfDate && canApply && (
               <button className="button primary" disabled={blocked || !!write} onClick={apply}>
-                Apply
+                {jointKey && joint === jointKey
+                  ? "Approve and close both"
+                  : editable?.kind === "rule"
+                    ? "Approve rule change"
+                    : "Approve and save"}
               </button>
             )}
-            {open && editable && !outOfDate && (
+            {open && active && !form && editable && !outOfDate && (
               <button className="button" disabled={blocked} onClick={() => void editFirst()}>
                 Edit first
               </button>
             )}
-            {(open || keepState) && (
+            {open && active && !form && retryEdit && !capped && (
+              <button
+                className="button primary"
+                disabled={blocked || !!form}
+                onClick={() => void act("refresh")}
+              >
+                {outOfDate ? "Refresh proposal" : rejected ? "Retry edit" : "Request edit"}
+              </button>
+            )}
+            {open &&
+              active &&
+              (!editable || outOfDate) &&
+              editHref &&
+              !blocked &&
+              !form &&
+              !current.legacy_receipt_reference && (
+                <a className="button" href={editHref}>
+                  Edit entry
+                </a>
+              )}
+            {open && !form && !waiting && current.followup !== "failed" && (
+              <button
+                className="button"
+                disabled={blocked}
+                onClick={() => void act(parked ? "resume" : "wait")}
+              >
+                {parked ? "Resume review" : "Wait for evidence"}
+              </button>
+            )}
+            {((open && !form && (active || current.followup === "failed")) || keepState) && (
               <button className="button" disabled={blocked} onClick={() => void keep()}>
                 {keepState === "failed"
                   ? "Retry Keep as is"
                   : keepState === "pending"
                     ? "Keeping as is…"
-                    : "Keep as is"}
+                    : answered
+                      ? "Keep and close"
+                      : "Keep as is"}
               </button>
             )}
             {open && (

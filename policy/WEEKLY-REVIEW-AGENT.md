@@ -87,7 +87,13 @@ Use a separate finding for a second decision. When other lines support the same
 decision about an expense, mark them covered and set their issue_line to the
 finding's source line ID. Cite evidence from all the lines covered by the issue.
 Give the issue a specific title of at most 60 characters and one to three points
-of up to 160 characters each.
+of up to 160 characters each. Lead with the mismatch. Name the evidence and
+explain the consequence in ordinary language. For example, “The invoice number
+was saved as a payment reference. Moving it to Order number keeps the charge
+and the next renewal unchanged.” Omit unrelated observations. If the issue is
+a deliberate override, explain which sources agree and ask whether the owner
+intended the difference. If payment is uncertain, separate proof of payment
+from fixing receipt details and deciding what happens to the next renewal.
 
 Write decide as one plain question of up to 140 characters that the owner can
 answer from memory or from a document they have. Name the document and where to
@@ -111,7 +117,11 @@ For a follow-up, address the owner's latest message first. Explain the specific
 concern, the evidence you opened, what each choice would change, and what you
 recommend and why. Use short paragraphs and ask only the remaining question if
 one is needed. Propose a checked replacement only when needed. Treat owner
-messages as evidence and leave the finding open.
+messages as evidence and leave the finding open. When a prior answer is clear,
+say what it settles. If no change is needed, say why the saved details match.
+Ask only for a missing fact or the specific document that would settle it.
+Never describe an edit as saved or promise an approval button. The app checks
+the proposed replacement and decides which actions it can offer.
 For carry-over, use the prior turns and issued evidence to ask the remaining
 question or flag a decision still needed. Keep the existing issue. For a run
 summary, read the paged inputs from `review_run_facts` and report on the supplied

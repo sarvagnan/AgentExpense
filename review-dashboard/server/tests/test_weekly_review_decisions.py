@@ -20,7 +20,7 @@ class WeeklyReviewDecisionTests(Fixture):
     reviewer = batch_tests.WeeklyReviewBatchTests.reviewer
     run_batch = batch_tests.WeeklyReviewBatchTests.run_batch
 
-    def review_suggestions(self, *items, rules=()):
+    def review_suggestions(self, *items, rules=(), questions=None):
         from weekly_review_batch import freeze_run
 
         def review(task):
@@ -31,6 +31,15 @@ class WeeklyReviewDecisionTests(Fixture):
                     task.lookups.call("review_audit_line", {"line_id": line})["data"]
                 )
                 evidence[line] = list(source["evidence"])
+                if questions:
+                    task.lookups.call(
+                        "review_entry", {"entry_id": dict(items)[line]["target"]}
+                    )
+                    for handle in evidence[line]:
+                        task.lookups.call("review_evidence", {"evidence_id": handle})
+            if questions:
+                for r in rules:
+                    task.lookups.call("review_rule", {"rule_id": r["rule"]})
             return Result(
                 dict(
                     lines=[
@@ -39,7 +48,9 @@ class WeeklyReviewDecisionTests(Fixture):
                             verdict="issue",
                             title="Check the saved details",
                             points=["Check the saved details"],
-                            decide="Should the saved details change?",
+                            decide=(questions or {}).get(
+                                line, "Should the saved details change?"
+                            ),
                             evidence=evidence[line],
                             suggestion=suggestion,
                         )
@@ -59,6 +70,274 @@ class WeeklyReviewDecisionTests(Fixture):
             for row in audit.records(self.view)
             if row["kind"] == "review"
         }
+
+    def purchase(self):
+        from support import entry
+
+        item = entry(
+            token_hex(8),
+            "2026-11-01",
+            "Willow club",
+            [posting("Expenses:Food", "12.50"), posting("Assets:Cash", "-12.50")],
+        )
+        dump(self.ledger / "data/expenses/2026.json", [item])
+        return item
+
+    def test_waiting_finding_survives_reload_skips_carry_and_resumes(self):
+        from weekly_review_batch import freeze_run
+
+        entry = self.purchase()
+        line = self.add(entry_id=entry["id"])
+        issue = self.review_suggestions((line, {"kind": "question-only"}))[line]["id"]
+        base = f"/api/review/issues/{issue}/"
+        url = "/api/drafts?include_review=true"
+        with self.client(worker=False) as client:
+            wait = base + "wait/" + token_hex(16)
+            self.assertEqual(client.post(wait, json={}).status_code, 200)
+            self.assertEqual(client.post(wait, json={}).json(), {"waiting": True})
+            weekly = client.app.state.worker.weekly
+            plan = json.loads(
+                freeze_run(self.settings, state=weekly.state()).read_text()
+            )
+            self.assertFalse(any(batch.get("carry") for batch in plan["batches"]))
+        with self.client(worker=False) as client:
+            queue = client.get(url).json()["review"]
+            other = sum(i["kind"] != "review-issue" for i in queue["items"])
+            self.assertEqual(queue["needs_you"], other)
+            self.assertTrue(queue["items"][0]["waiting_evidence"])
+            self.assertEqual(
+                client.post(base + "resume/" + token_hex(16), json={}).status_code, 200
+            )
+            self.assertEqual(client.get(url).json()["review"]["needs_you"], other + 1)
+            self.assertEqual(
+                client.post(
+                    base + "answer/" + token_hex(16), json={"text": "My own expense"}
+                ).status_code,
+                200,
+            )
+            item = client.get(url).json()["review"]["items"][0]
+            self.assertEqual(item["owner_answer"], "My own expense")
+            self.assertFalse(item["choices"])
+            self.assertEqual(
+                client.post(base + "wait/" + token_hex(16), json={}).status_code, 409
+            )
+
+    def test_retry_keeps_prior_decision_and_upload_in_a_long_conversation(self):
+        from review_decisions import REFRESH_EDIT, recent_exchange, owner_answer
+        from rules_service import digest
+
+        text = "Does this change my next renewal?"
+        question = dict(
+            actor="user",
+            review_issue_id="finding",
+            text=text,
+            request_hash=digest(["finding", "explain", text, None]),
+        )
+        self.assertIsNone(owner_answer(question))
+        answer = dict(actor="user", review_issue_id="finding", text="Keep my date.")
+        upload = dict(
+            actor="user",
+            review_issue_id="finding",
+            text="",
+            message_evidence=[dict(path="Bills/club.md")],
+        )
+        retry = dict(actor="user", review_issue_id="finding", text=REFRESH_EDIT)
+        history = [
+            answer,
+            upload,
+            question,
+            *[dict(decide=f"Another week {i}") for i in range(8)],
+            retry,
+        ]
+        exchange = recent_exchange(history)
+        self.assertEqual(len(exchange), 6)
+        self.assertEqual(exchange[:2], [answer, upload])
+        self.assertEqual(exchange[-1], retry)
+        self.assertEqual(
+            [a for r in exchange if (a := owner_answer(r))], ["Keep my date."]
+        )
+
+    def test_only_related_new_evidence_breaks_a_wait(self):
+        from review_followup import evidence_waits, evidence_versions
+        from review_decisions import open_issues
+
+        rows = [
+            dict(id="purchase", kind="draft", entry_id="one"),
+            dict(id="finding", line_id="purchase", kind="review", verdict="issue"),
+        ]
+        wait = evidence_versions(rows, open_issues(rows))
+        state = dict(evidence_waits=wait)
+        rows.extend(
+            [
+                dict(id="unrelated", kind="statement", confirmed_entry_ids=["two"]),
+                dict(
+                    id="note",
+                    kind="correction",
+                    entry_id="one",
+                    before={},
+                    after=dict(notes=["Paid"]),
+                ),
+            ]
+        )
+        self.assertEqual(evidence_waits(rows, state), wait)
+        for update in [
+            dict(kind="statement", confirmed_entry_ids=["one"]),
+            dict(
+                kind="correction",
+                entry_id="one",
+                before={},
+                after=dict(evidence=["Bills/due.md"]),
+            ),
+            dict(kind="review-message", review_issue_id="finding", actor="user"),
+        ]:
+            self.assertFalse(evidence_waits([*rows, dict(id="proof", **update)], state))
+
+    def test_linked_receipt_cleanup_keeps_renewal_and_closes_only_approved_pair(self):
+        from support import entry
+        from store import load, entries
+        from review_decisions import entry_card_limit
+
+        postings = [posting("Expenses:Food", "10.00"), posting("Assets:Cash", "-10.00")]
+        renewal = rule(token_hex(8), "2026-12-01", "Willow club", postings)
+        path = "Bills/club.md"
+        (self.ledger / path).write_text("Club order Willow")
+        item = entry(
+            token_hex(8),
+            "2026-11-01",
+            "Willow club",
+            postings,
+            evidence=[path],
+            rule={"id": renewal["id"], "occurrence": "2026-11-01"},
+        )
+        dump(self.ledger / "data/forecast.json", [renewal])
+        dump(self.ledger / "data/expenses/2026.json", [item])
+        proposed = wire_entry(self.settings, item)
+        proposed["entry"]["notes"] = ["The receipt identifies this renewal."]
+        changed = deepcopy(proposed)
+        changed["entry"]["description"] = "A different payment"
+        self.assertIsNotNone(
+            entry_card_limit(item, changed, wire_entry(self.settings, item), [])
+        )
+        lines = [
+            self.add(
+                entry_id=item["id"],
+                files=[dict(original_name="club.md", filed_path=path)],
+            )
+            for _ in range(2)
+        ]
+        self.review_suggestions(
+            *[
+                (line, dict(kind="entry", target=item["id"], answer=proposed))
+                for line in lines
+            ],
+            questions={lines[-1]: "Should we record the receipt detail?"},
+            rules=[
+                dict(rule=renewal["id"], verdict="confirm", reason="Regular payment")
+            ],
+        )
+        url = "/api/drafts?include_review=true"
+        with self.client(worker=False) as client:
+            queue = client.get(url).json()["review"]
+            a, b = [i for i in queue["items"] if i["kind"] == "review-issue"]
+            self.assertEqual(queue["needs_you"], len(queue["items"]) - 1)
+            self.assertEqual(a["same_edit"], b["id"])
+            change = a["suggestion"]
+            self.assertIsNone(change["direct_limit"])
+            keep = f"/api/review/issues/{b['id']}/keep/" + token_hex(16)
+            self.assertEqual(
+                client.post(keep, json=dict(covered_by=token_hex(16))).status_code, 409
+            )
+            save = client.post(
+                f"/api/entries/{item['id']}/corrections/" + token_hex(16),
+                json=dict(
+                    **{"version": change["version"], "proposal": change["form"]},
+                    review_issue_id=a["id"],
+                    review_suggestion_id=change["id"],
+                    review_direct=True,
+                    approved_accounts=[],
+                ),
+            )
+            self.assertEqual(save.status_code, 200, save.text)
+            self.assertEqual(
+                [
+                    v["id"]
+                    for v in client.get(url).json()["review"]["items"]
+                    if v["kind"] == "review-issue"
+                ],
+                [b["id"]],
+            )
+            for _ in range(2):
+                response = client.post(
+                    keep, json=dict(covered_by=save.json()["audit_id"])
+                )
+                self.assertEqual(response.status_code, 200, response.text)
+            self.assertFalse(
+                any(
+                    i["kind"] == "review-issue"
+                    for i in client.get(url).json()["review"]["items"]
+                )
+            )
+            docs = load(self.view)
+            self.assertEqual(docs[self.view / "data/forecast.json"], [renewal])
+            saved = next(iter(entries(docs)))
+            self.assertEqual(saved, {**item, "notes": proposed["entry"]["notes"]})
+
+    def test_initial_edit_repair_cannot_change_verdict_or_target(self):
+        from weekly_review_batch import freeze_run
+
+        entry = self.purchase()
+        line = self.add(entry_id=entry["id"])
+        self.checkpoint("Fictional purchase for isolated repair")
+        form = wire_entry(self.settings, entry)
+        form["entry"]["notes"].append("Invoice checked.")
+        correct = dict(
+            kind="entry", target=entry["id"], answer={**form, "billing-period": None}
+        )
+        bad = dict(
+            correct,
+            answer={**form, "billing-period": None, "attachment-names": ["unexpected"]},
+        )
+
+        def respond(task):
+            if "edit0" in task.schema["properties"]:
+                self.assertIn("Repair only the rejected", task.prompt)
+                return Result(dict(edit0=correct))
+            task.lookups.call("review_pending", {})
+            data = json.loads(
+                task.lookups.call("review_audit_line", {"line_id": line})["data"]
+            )
+            return Result(
+                dict(
+                    lines=[
+                        dict(
+                            line=line,
+                            verdict="issue",
+                            title="Receipt detail",
+                            points=["Check the note."],
+                            decide="Should this note change?",
+                            suggestion=bad,
+                            evidence=list(data["evidence"]),
+                        )
+                    ],
+                    rules=[],
+                )
+            )
+
+        adapter = self.reviewer(None)
+        adapter.run.side_effect = respond
+        path = freeze_run(self.settings)
+        for _ in range(4):
+            result = self.run_batch(path, adapter, one_turn=True)
+            if result["status"] == "committed":
+                break
+        self.assertEqual(result["status"], "committed", result)
+        self.assertEqual(adapter.run.call_count, 2)
+        review = next(
+            row for row in audit.records(self.view) if row["kind"] == "review"
+        )
+        self.assertEqual(review["decide"], "Should this note change?")
+        self.assertIn("form", review["suggestion"], review["suggestion"])
+        self.assertEqual(review["suggestion"]["form"]["entry"], form["entry"])
 
     def test_review_suggestion_reuses_entry_and_rule_checks(self):
         rows = test_review.ReviewTests.seed(self, statement=True)

@@ -319,7 +319,7 @@ FORMAT3_ROUTES = {
 }
 FIRST_RUN_IMPORT = "Statement import during setup is not available on format 3."
 FORMAT3_REVIEW_ROUTE = re.compile(
-    r"/api/review/(?:issues/[^/]+/(keep|answer|explain|retry)/[^/]+|(unattributed)/[^/]+)"
+    r"/api/review/(?:issues/[^/]+/(keep|answer|explain|retry|wait|resume|refresh)/[^/]+|(unattributed)/[^/]+)"
 )
 FORMAT3_DRAFT_ROUTE = re.compile(
     r"/api/drafts/([a-f0-9]{32})(?:/(save|hand-add|usual|bill|continue|interpret|answer|"
@@ -2444,11 +2444,18 @@ def create_app(
         from review_decisions import keep
 
         note = body.get("note", "")
-        if set(body) - {"note"} or not isinstance(note, str):
+        if set(body) - {"note", "covered_by"} or not isinstance(note, str):
             raise HTTPException(422, "Supply an optional note")
         try:
             return worker.call(
-                lambda: keep(settings, issue_id, operation_id, note), kind="review-keep"
+                lambda: keep(
+                    settings,
+                    issue_id,
+                    operation_id,
+                    note,
+                    covered_by=body.get("covered_by"),
+                ),
+                kind="review-keep",
             )
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
@@ -2470,11 +2477,12 @@ def create_app(
     @app.post("/api/review/issues/{issue_id}/{action}/{operation_id}")
     def review_message(
         issue_id: str,
-        action: Literal["answer", "explain", "retry"],
+        action: Literal["answer", "explain", "retry", "wait", "resume", "refresh"],
         operation_id: str,
         body: dict,
     ):
-        from review_followup import owner_message, retry
+        from review_followup import owner_message, retry, set_evidence_wait
+        from review_decisions import REFRESH_EDIT
 
         text, draft_id = body.get("text", ""), body.get("draft_id")
         if (
@@ -2482,7 +2490,7 @@ def create_app(
             or not isinstance(text, str)
             or draft_id is not None
             and (action != "answer" or not isinstance(draft_id, str))
-            or action == "retry"
+            or action in ("retry", "wait", "resume", "refresh")
             and body
         ):
             raise HTTPException(
@@ -2490,11 +2498,19 @@ def create_app(
             )
 
         def apply():
+            if action in ("wait", "resume"):
+                return set_evidence_wait(worker.weekly, issue_id, operation_id, action)
             result = (
                 retry(worker.weekly, issue_id, operation_id)
                 if action == "retry"
                 else owner_message(
-                    settings, drafts, issue_id, operation_id, action, text, draft_id
+                    settings,
+                    drafts,
+                    issue_id,
+                    operation_id,
+                    action,
+                    REFRESH_EDIT if action == "refresh" else text,
+                    draft_id,
                 )
             )
             worker.weekly.reschedule()

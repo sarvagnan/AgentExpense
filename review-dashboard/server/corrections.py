@@ -581,6 +581,19 @@ def apply(
                 before, form, wire_entry(settings, before), new_accounts
             ):
                 raise ValueError(limit + " Open Edit first to review the changes.")
+            if before.get("rule") and (
+                before["rule"] != after.get("rule")
+                or documents[root / "data/forecast.json"]
+                != docs[root / "data/forecast.json"]
+                or any(
+                    before.get(k) != after.get(k)
+                    for k in before.keys() | after.keys()
+                    if k not in {"notes", "references", "original-amount"}
+                )
+            ):
+                raise ValueError(
+                    "The payment or its renewal would change. Open Edit first to review the changes."
+                )
             shown = to_form(person_amounts(form), root)["entry"]
             shown["notes"] = [
                 line for note in shown["notes"] for line in note.split("\n")

@@ -111,6 +111,12 @@ export type ReviewItem = {
   heading?: RecordLink;
   entry?: { date: string; totals: Record<string, string>; accounts: string[] };
   legacy_receipt_reference?: boolean;
+  remaining_question?: boolean;
+  owner_answer?: string | null;
+  latest_reply?: string | null;
+  same_edit?: string;
+  waiting_evidence?: boolean;
+  evidence_changed?: boolean;
   finding_title?: string;
   points?: string[];
   related_sources?: { id: string; href: string }[];

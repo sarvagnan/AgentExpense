@@ -29,6 +29,7 @@ import audit
 
 
 QUESTION = {"kind": "question-only"}
+REFRESH_EDIT = "Prepare a checked edit from the existing evidence and my previous answers. Ask only if a fact is missing."
 STALE = "Suggestion is out of date"
 REFUSALS = (ValueError, TypeError, KeyError, OSError, ArithmeticError, StopIteration)
 CHOICE_LENGTH = 60
@@ -205,16 +206,70 @@ def latest_published(root):
     return at_latest(read)
 
 
+def owner_answer(row):
+    """A request to explain or retry does not replace a decision."""
+    if row.get("actor") != "user":
+        return None
+    text = row.get("text", "")
+    if text in (REFRESH_EDIT, "Please explain this finding.") or (
+        row.get("request_hash")
+        == digest([row["review_issue_id"], "explain", text, None])
+    ):
+        return None
+    return text
+
+
+def recent_exchange(rows):
+    """Keep the last answer and its evidence available across retries and carry-overs."""
+    if len(rows) <= 6:
+        return rows
+    protected = set()
+    for select in (
+        lambda r: r.get("actor") == "user",
+        owner_answer,
+        lambda r: r.get("actor") == "user" and r.get("message_evidence"),
+    ):
+        for index in reversed(range(len(rows))):
+            if select(rows[index]):
+                protected.add(index)
+                break
+    for index in reversed(range(len(rows))):
+        if len(protected) == 6:
+            break
+        protected.add(index)
+    return [rows[index] for index in sorted(protected)]
+
+
+def reply_proposal(row):
+    """Treat old and new promises of a missing edit as a recoverable refusal."""
+    suggestion = row.get("suggestion") or QUESTION
+    if (
+        suggestion == QUESTION
+        and row.get("actor") != "user"
+        and re.search(
+            r"\b(?:(?:edit|correction|change|suggestion) is ready|"
+            r"i(?:['’]ve| have)? (?:prepared|staged) (?:a|an|the|this) (?:edit|correction|change|suggestion)|"
+            r"(?:click|press|select|tap|choose) [“\"‘']?(?:apply|approve))\b",
+            row.get("text", ""),
+            re.I,
+        )
+    ):
+        return dict(QUESTION, reason="The reply did not include an edit.")
+    return suggestion
+
+
 def open_issues(rows):
     closed = {
         row.get("review_issue_id")
         for row in rows
         if row["kind"] in ("review-resolution", "correction", "rule")
     }
+    # A new conversation turn supersedes the previous proposal, even when
+    # the latest reviewer reply has no edit. Never save an older answer.
     updated = {
-        row["review_issue_id"]: row["suggestion"]
+        row["review_issue_id"]: reply_proposal(row)
         for row in rows
-        if row["kind"] == "review-message" and "suggestion" in row
+        if row["kind"] == "review-message"
     }
     return {
         row["id"]: {**row, "suggestion": updated[row["id"]]}
@@ -409,8 +464,21 @@ def entry_card_limit(entry, form, baseline, new_accounts):
         Path(path).parent == Path("Bills", entry["date"]) for path in entry["evidence"]
     ):
         return "Changing the date can move filed evidence."
-    if entry["rule"]:
-        return "Saving can also change the linked rule."
+    if entry["date"] != proposed["date"]:
+        return "Check the payment date and statement period in the editor."
+    if [p["account"] for p in proposed["postings"]] != [
+        p["account"] for p in baseline["entry"]["postings"]
+    ]:
+        return "Review the accounts and payment split in the editor."
+    if entry["rule"] and (
+        new_accounts
+        or any(
+            proposed.get(k) != baseline["entry"].get(k)
+            for k in proposed.keys() | baseline["entry"].keys()
+            if k not in {"notes", "references", "original-amount"}
+        )
+    ):
+        return "Check how this change affects the next payment in the editor."
     if proposed["postings"] != baseline["entry"]["postings"] and any(
         p["assert"] or p["notes"] or (p["cost"] or {}).get("per") == "unit"
         for p in entry["postings"]
@@ -708,12 +776,22 @@ def queue_projection(settings, revision, snapshot, documents, rows, history):
     base = settings.base_path
     by_id = {row["id"]: row for row in rows}
     questions, carried, covered = {}, set(), {}
+    answers, replies = {}, {}
     for row in rows:
         if row["kind"] == "review-carry-over":
             questions[row["review_issue_id"]] = row["decide"]
             carried.add(row["review_issue_id"])
-        elif row["kind"] == "review-message" and row["actor"] == "reviewer":
-            questions.pop(row["review_issue_id"], None)
+        elif row["kind"] == "review-message":
+            issue_id = row["review_issue_id"]
+            questions.pop(issue_id, None)
+            if row["actor"] == "user":
+                replies.pop(issue_id, None)
+                if answer := owner_answer(row):
+                    answers[issue_id] = answer
+                elif row.get("message_evidence"):
+                    answers.setdefault(issue_id, "Supporting file attached")
+            else:
+                replies[issue_id] = row["text"]
         elif row.get("verdict") == "covered":
             covered.setdefault(row["review_issue_id"], []).append(row["line_id"])
     if documents is not None:
@@ -868,7 +946,15 @@ def queue_projection(settings, revision, snapshot, documents, rows, history):
                 decide=questions.get(
                     row["id"], row.get("decide", "Review the cited record.")
                 ),
-                choices=None if row["id"] in questions else row.get("choices"),
+                choices=None
+                if row["id"] in questions or row["id"] in answers
+                else row.get("choices"),
+                remaining_question=bool(
+                    questions.get(row["id"], "").endswith("?")
+                    and questions[row["id"]] != row.get("decide")
+                ),
+                owner_answer=answers.get(row["id"]),
+                latest_reply=replies.get(row["id"]),
                 suggestion=suggestion,
                 evidence=display_evidence(evidence, base),
                 links=links,
@@ -910,7 +996,29 @@ def queue_projection(settings, revision, snapshot, documents, rows, history):
                     actors=["user", "agent"],
                 )
             )
-    return dict(revision=revision, items=items, needs_you=len(items))
+    # Similar wording is not evidence of the same fix. Offer a joint
+    # decision only for identical edits to the same version and sources.
+    matches = {}
+    for item in items:
+        proposal = item.get("suggestion")
+        if (
+            isinstance(proposal, dict)
+            and proposal.get("kind") == "entry"
+            and not proposal.get("outdated")
+            and not proposal.get("direct_limit")
+            and item.get("evidence")
+        ):
+            matches.setdefault(match_key(proposal, item["evidence"]), []).append(item)
+    for group in matches.values():
+        if len(group) == 2:
+            a, b = group
+            a["same_edit"] = b["id"]
+            b["same_edit"] = a["id"]
+    return dict(
+        revision=revision,
+        items=items,
+        needs_you=len({i.get("target") or i["id"] for i in items}),
+    )
 
 
 def owner_transaction(settings):
@@ -944,17 +1052,84 @@ def owner_records(tx):
     return audit.records(root)
 
 
-def keep(settings, issue_id, operation_id, note):
+def match_key(proposal, evidence):
+    return digest(
+        [
+            proposal["target"],
+            proposal["version"],
+            proposal["form"],
+            sorted((file["path"], file.get("revision") or "") for file in evidence),
+        ]
+    )
+
+
+def check_covered_edit(rows, issue_id, audit_id):
+    """Verify the other half of an owner-selected joint approval under lock."""
+    if not audit_id:
+        return
+    by_id = {row["id"]: row for row in rows}
+    saved = by_id.get(audit_id, {})
+    original = saved.get("review_issue_id")
+    if (
+        saved.get("kind") != "correction"
+        or not original
+        or original == issue_id
+        or saved.get("review_suggestion_edited") is not False
+    ):
+        raise ValueError(STALE)
+    first = open_issues(rows[: rows.index(saved)]).get(original, {})
+    second = open_issues(rows).get(issue_id, {})
+    a, b = first.get("suggestion") or {}, second.get("suggestion") or {}
+
+    def sources(issue):
+        from review_lookup import evidence_paths
+
+        return issue.get(
+            "evidence_refs",
+            [dict(path=p) for p in evidence_paths(by_id[issue["line_id"]])],
+        )
+
+    if (
+        a.get("kind") != "entry"
+        or b.get("kind") != "entry"
+        or a["id"] != saved.get("review_suggestion_id")
+        or a["target"] != saved.get("entry_id")
+        or not sources(first)
+        or match_key(a, sources(first)) != match_key(b, sources(second))
+        or any(
+            saved["entry_id"] in context_entries(r)
+            for r in rows[rows.index(saved) + 1 :]
+            if r["kind"] in ("change", "correction", "retention", "statement")
+        )
+    ):
+        raise ValueError(STALE)
+
+
+def keep(settings, issue_id, operation_id, note, *, covered_by=None):
     if not re.fullmatch("[0-9a-f]{32}", operation_id) or len(note) > 2000:
         raise ValueError("Supply an operation ID and a note of up to 2,000 characters")
     reject_invisible(note, allow="\n")
     note = note.strip()
+    if covered_by is not None:
+        if (
+            not isinstance(covered_by, str)
+            or not re.fullmatch("[0-9a-f]{32}", covered_by)
+            or note
+        ):
+            raise ValueError("Supply the saved correction for this decision")
+        note = "The same correction was approved for both findings."
     from review_write import audit_key, plan_review, save_format3
 
     writer = review_writer(settings)
     if writer.format3:
         with writer.session() as session:
             rows = audit.records(session.export())
+            if not any(
+                r["kind"] == "review-resolution"
+                and r.get("operation_id") == operation_id
+                for r in rows
+            ):
+                check_covered_edit(rows, issue_id, covered_by)
             return save_format3(
                 session,
                 dict(action="keep", issue=issue_id, note=note),
@@ -985,6 +1160,7 @@ def keep(settings, issue_id, operation_id, note):
                         "This operation id was used for a different payload"
                     )
                 return dict(audit_id=row["id"], replayed=True)
+        check_covered_edit(rows, issue_id, covered_by)
         opened = issue_id in open_issues(rows)
         row = audit.event(
             "review-resolution",

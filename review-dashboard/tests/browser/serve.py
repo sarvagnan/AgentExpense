@@ -2920,6 +2920,15 @@ def weekly_review_issue(body: dict | None = None):
             decide=f"Which date should be recorded for {entry_id}?",
             suggestion={"kind": "question-only"},
         )
+        if options.get("same_edit"):
+            source["files"] = later["files"] = [
+                dict(original_name="receipt.md", filed_path="Bills/receipt.md")
+            ]
+            duplicate.update(
+                note="The order confirms the shop name.",
+                decide="Use the shop from the order?",
+                suggestion=dict(suggestion, id=secrets.token_hex(16)),
+            )
         rows.extend([later, duplicate])
     if (body or {}).get("carried"):
         rows.append(

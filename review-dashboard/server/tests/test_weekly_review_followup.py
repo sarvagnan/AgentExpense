@@ -633,6 +633,43 @@ class WeeklyReviewFollowupTests(Fixture):
             self.assertIn("No changes were saved", replies[0]["text"])
             self.assertNotIn("edit is ready", replies[0]["text"])
             self.assertEqual(replies[0]["suggestion"]["kind"], "question-only")
+            # An explicit repair uses the recorded answer. It never asks the
+            # owner to retype the decision or silently applies a correction.
+            proposal = wire_entry(self.settings, item)
+            proposal["entry"]["notes"].append("Checked the number against the receipt.")
+            adapter.run.side_effect = [
+                Result(
+                    dict(
+                        text="Check the note against the receipt.",
+                        suggestion=dict(
+                            kind="entry",
+                            target=item["id"],
+                            answer={**proposal, "billing-period": None},
+                        ),
+                    )
+                )
+            ]
+            refresh = f"/api/review/issues/{issue}/refresh/{token_hex(16)}"
+            for _ in range(2):
+                response = client.post(refresh, json={})
+                self.assertEqual(response.status_code, 200, response.text)
+            for _ in range(4):
+                weekly.tick()
+                card = next(
+                    row
+                    for row in client.get("/api/drafts?include_review=true").json()[
+                        "review"
+                    ]["items"]
+                    if row["id"] == issue
+                )
+                if card.get("followup") != "waiting":
+                    break
+            self.assertEqual(card["owner_answer"], "Please fix the number.")
+            self.assertEqual(card["suggestion"]["form"], proposal)
+            self.assertEqual(adapter.run.call_count, 3)
+            self.assertIn(
+                "Please fix the number.", adapter.run.call_args.args[0].prompt
+            )
 
     def test_review_followup_retry_keeps_reply_identity(self):
         line = self.add()

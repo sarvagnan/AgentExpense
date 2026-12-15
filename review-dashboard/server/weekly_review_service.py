@@ -568,7 +568,7 @@ class WeeklyReview:
         return again
 
     def advance(self, state):
-        from review_followup import capped, job_for, pending, turn
+        from review_followup import capped, evidence_waits, job_for, pending, turn
         from review_decisions import published
 
         run = state["active"]
@@ -674,6 +674,7 @@ class WeeklyReview:
                 trigger=run["trigger"],
                 slot=run["slot"],
                 started=run["started"],
+                state=state,
             )
             return True
         if "batches" not in run:
@@ -682,11 +683,17 @@ class WeeklyReview:
             return True
 
         batch = run["batches"][run["index"]]
+        # The owner may park a finding after this run was planned. The
+        # selected batch signature also invalidates any prepared answer.
+        if batch.get("carry") and (waiting := evidence_waits(rows, state)):
+            batch = dict(
+                batch, carry=[i for i in batch["carry"] if i["id"] not in waiting]
+            )
         attempt = self.transaction(run).journal.with_name("attempt.json")
+        prepared = read_json(attempt) if attempt.exists() else {}
         if (
-            not (attempt.exists() and read_json(attempt).get("answer"))
-            and not self.can_call()
-        ):
+            not prepared.get("answer") or prepared.get("repairs")
+        ) and not self.can_call():
             return False
         self.waiting = None
         try:

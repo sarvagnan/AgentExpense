@@ -457,6 +457,29 @@
 .weekly-group-actions [role="status"]:empty {
   display: none;
 }
+.weekly-next {
+  display: grid;
+  gap: var(--space-2);
+  justify-items: start;
+  padding: var(--space-3);
+  overflow-wrap: anywhere;
+}
+.weekly-next p {
+  margin: 0;
+  max-inline-size: 65ch;
+}
+.weekly-next h4 {
+  color: var(--accent);
+}
+.weekly-answer {
+  white-space: pre-wrap;
+}
+.weekly-joint {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  max-inline-size: 65ch;
+}
 .weekly-question button {
   white-space: normal;
   overflow-wrap: anywhere;

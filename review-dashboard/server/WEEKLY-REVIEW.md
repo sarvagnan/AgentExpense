@@ -53,21 +53,43 @@ If earlier runs left several findings for the same expense or rule, they share
 a card. This includes a separate confirmation for one expense. Each finding
 keeps its own question, evidence, conversation and actions.
 
-When a proposed edit in a reply fails the checks, the reviewer gets one
-chance to repair it. Queue explains why a refused edit cannot be applied.
-Use **Explain more** to request a new suggestion.
+Queue counts review cards and findings separately. One card can hold a date
+question, a receipt correction and a decision about the next renewal. The
+attention count includes other Queue work and counts each card at most once.
+
+A finding shows the latest answer, what still needs deciding and whether a
+checked change is available. Sending a message retires the previous proposal.
+If an edit fails validation, the reviewer gets one repair attempt. If the edit
+still fails, **Retry edit** asks for a new proposal with the prior answer and
+evidence. **Edit entry** opens the normal editor with the finding for context.
+After a manual edit, check the result and close the finding separately.
+
+Use **Wait for evidence** when a document is missing. The finding stays open.
+The reviewer skips it in subsequent carry-overs. When every finding on a card
+is waiting, the card moves to **Waiting for evidence**. Send a file with
+**Answer** or choose **Resume review**. A newly linked statement or updated
+evidence can also bring the finding back. Verify the source before closing it.
+Waiting is saved with the weekly review state in the ledger’s drafts folder.
 
 **Review saved numbers** opens the entry editor when an older receipt reading
 supplied the reference. Check the printed label. If it identifies an order or
 invoice, move it under **Payment and order numbers**. You can restore the saved
 numbers before saving. This manual edit leaves the finding open.
 
-- **Apply** saves the displayed changes and closes the finding. If the entry
-  or rule changed since the suggestion, use **Explain more** for a fresh one.
+- **Approve and save** saves the displayed changes and closes that finding.
+  Review a date, account or payment split in the editor. A note or reference
+  change on a recurring payment can be approved here when the renewal stays
+  unchanged. **Approve rule change** changes the forecast separately.
+- **Approve and close both** is optional when two findings propose the same
+  checked change on the same version using the same evidence. The app saves
+  once, then verifies the match before closing the second finding. If this
+  last step fails, the saved correction stands and the other finding stays open.
+- **Refresh proposal** asks for an updated preview if the record changed.
 - **Edit first** opens the normal editor with the suggestion filled in. Save to
   apply your edits and close the finding. Leaving the editor keeps it open.
-- **Keep as is** closes one finding immediately. **Keep all as is** closes every
-  open finding on the card and records a separate verdict for each.
+- **Keep as is** or **Keep and close** closes just this finding and preserves
+  the saved values. **Keep all as is** records a separate verdict for each
+  finding. It is hidden if any finding is waiting for evidence or a reply.
 - **Answer** sends text, a supporting file or both. The finding stays open for
   your decision and moves to **In progress** while the reviewer prepares a reply.
   You can also send a reviewer’s suggested answer by choosing it on the card.

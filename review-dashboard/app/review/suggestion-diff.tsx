@@ -192,7 +192,7 @@ export function suggestionDiff(before: Form, after: Form, newAccounts?: string[]
   );
   const summary = [
     ...fields.map(([label]) => `Changes ${label.toLowerCase()}`),
-    postings && "Changes postings",
+    postings && "Changes amounts or accounts",
     added.length > 0 && `Adds ${plural(added.length, "note")}`,
     removed.length > 0 && `Removes ${plural(removed.length, "note")}`,
     reordered && "Reorders notes",
@@ -264,11 +264,11 @@ export function SuggestionDiff({
       {!!diff.postings.length && (
         <>
           <p>
-            <strong>Saved postings</strong>
+            <strong>Current amounts and accounts</strong>
           </p>
           <PostingList postings={diff.postings[0]} />
           <p>
-            <strong>Suggested postings</strong>
+            <strong>Proposed amounts and accounts</strong>
           </p>
           <PostingList postings={diff.postings[1]} />
         </>

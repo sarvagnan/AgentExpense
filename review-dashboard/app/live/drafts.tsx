@@ -1,11 +1,14 @@
 import "../styles/live.css";
 import {
+  FindingText,
   REVIEW_REPLY_FAILED,
   ReviewIssue,
   reviewEntryDetails,
   reviewItemKey,
+  reviewStep,
   reviewItemTitle,
 } from "../review/weekly-issue";
+import { ReviewEvidence } from "../review/weekly-history";
 import { issueHref, type ReviewItem, type ReviewLink } from "../review/weekly-api";
 import { discardEdit, editSaveReason, prepareFixRetry, runFixRetry } from "./edit-recovery";
 import { subscribeWrites } from "./direct-writes";
@@ -1104,11 +1107,20 @@ export default function Drafts({ live }: { live: LiveDrafts }) {
   const reviewItemsForDetail =
     live.review?.items.filter((item) => reviewItemKey(item) === selectedReview.current.key) || [];
   const groups = queueGroups(snapshot.drafts.filter((d) => !isRemoved(d.id))),
+    findingCount = [...reviewGroups.values()].reduce((sum, items) => sum + items.length, 0),
+    reviewGroup = (findings: ReviewItem[]) =>
+      findings.every((f) => f.waiting_evidence)
+        ? "Waiting for evidence"
+        : findings.every((f) => f.waiting_evidence || f.followup === "waiting")
+          ? "In progress"
+          : "Needs you",
     drafts = groups.flatMap((g) => g.items),
     statements = snapshot.statements
       .filter((s) => !isRemoved(s.id) && !finishedStatements.has(s.id))
       .filter((s) => !s.duplicate_of),
     count = drafts.length + statements.length + (ledgerItem ? 1 : 0) + reviewGroups.size;
+  if ([...reviewGroups.values()].some((items) => reviewGroup(items) === "Waiting for evidence"))
+    groups.splice(2, 0, { name: "Waiting for evidence", items: [] });
   function statementChanged(statement?: StatementSession) {
     if (statement?.state === "applied" || statement?.state === "already_filed") {
       setFinishedStatements((ids) =>
@@ -1174,6 +1186,10 @@ export default function Drafts({ live }: { live: LiveDrafts }) {
   if (isCorrectionId(correct)) {
     const fallback = `${import.meta.env.BASE_URL}queue/`,
       target = new URL(back || fallback, location.origin);
+    const fromReview = target.searchParams.get("review_issue_id");
+    const context = live.review?.items.find(
+      (finding) => finding.id === fromReview && finding.heading?.id === correct,
+    );
     function returnToQueue(saved?: boolean) {
       if (
         target.origin !== location.origin ||
@@ -1197,11 +1213,34 @@ export default function Drafts({ live }: { live: LiveDrafts }) {
     return (
       <section className="page live-page drafts-page">
         <PageHeader title="Edit entry" />
+        {context && !reviewLink && (
+          <aside className="panel panel-body weekly-next" aria-label="Review context">
+            <h3>{context.finding_title || reviewItemTitle(context)}</h3>
+            <p>
+              <FindingText item={context} text={context.note} />
+            </p>
+            {context.owner_answer && (
+              <p>
+                <strong>Your answer</strong> · {context.owner_answer}
+              </p>
+            )}
+            {context.suggestion?.kind === "question-only" && context.suggestion.reason && (
+              <p>{context.suggestion.reason}</p>
+            )}
+            <ReviewEvidence files={context.evidence} descriptive />
+            <p>
+              Saving updates the entry. Return to the finding to check the result and close it
+              separately.
+            </p>
+          </aside>
+        )}
         <Correction
           key={correct + suggestionId}
           entryId={correct}
           review={reviewLink}
-          backLabel={reviewLink ? "Back to review item" : back ? "Back" : "Back to Queue"}
+          backLabel={
+            reviewLink || context ? "Back to review item" : back ? "Back" : "Back to Queue"
+          }
           onBack={returnToQueue}
         />
       </section>
@@ -1232,9 +1271,11 @@ export default function Drafts({ live }: { live: LiveDrafts }) {
       <PageHeader
         title="Queue"
         subtitle={
-          live.attention
-            ? `${live.attention} ${live.attention === 1 ? "needs" : "need"} your attention`
-            : "Expenses and statements the agent is helping with."
+          reviewGroups.size
+            ? `${plural(reviewGroups.size, "review card")} · ${plural(findingCount, "finding")} · ${live.attention} need${live.attention === 1 ? "s" : ""} your attention`
+            : live.attention
+              ? `${live.attention} ${live.attention === 1 ? "needs" : "need"} your attention`
+              : "Expenses and statements the agent is helping with."
         }
       >
         <div className="draft-toolbar">
@@ -1313,11 +1354,7 @@ export default function Drafts({ live }: { live: LiveDrafts }) {
                 if (a) totals[a.currency] = (totals[a.currency] || 0) + a.amount;
               }
               const reviewItems = [...reviewGroups].filter(
-                ([, findings]) =>
-                  group.name ===
-                  (findings.every((finding) => finding.followup === "waiting")
-                    ? "In progress"
-                    : "Needs you"),
+                ([, findings]) => group.name === reviewGroup(findings),
               );
               const checkRow = group.name === "Needs you" && ledgerItem,
                 n = group.items.length + sessions.length + reviewItems.length + (checkRow ? 1 : 0);
@@ -1351,16 +1388,13 @@ export default function Drafts({ live }: { live: LiveDrafts }) {
                                   ? REVIEW_REPLY_FAILED
                                   : findings.length > 1
                                     ? plural(findings.length, "finding")
-                                    : item.followup === "waiting"
-                                      ? "Waiting for the reviewer"
-                                      : item.first_raised
-                                        ? "Raised before"
-                                        : item.finding_title ||
-                                          (item.kind === "review-issue"
-                                            ? "Weekly review"
-                                            : item.title
-                                              ? null
-                                              : item.note)}
+                                    : item.kind === "review-issue"
+                                      ? [item.finding_title, reviewStep(item)]
+                                          .filter(Boolean)
+                                          .join(" · ")
+                                      : item.title
+                                        ? null
+                                        : item.note}
                               </span>
                             </span>
                           </a>

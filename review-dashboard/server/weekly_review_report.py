@@ -13,6 +13,7 @@ from review_decisions import (
     context_entries,
     display_evidence,
     open_issues,
+    recent_exchange,
     source_title,
     targets,
 )
@@ -36,7 +37,7 @@ CARRY_SCHEMA = dict(
 )
 
 
-def carry_plan(batches, rows, revision):
+def carry_plan(batches, rows, revision, *, waiting=()):
     def target_ids(source):
         return {
             (kind, identity)
@@ -61,13 +62,10 @@ def carry_plan(batches, rows, revision):
     ]
     unmatched = []
     for issue in open_issues(rows).values():
+        if issue["id"] in waiting:
+            continue
         exchange = exchanges.get(issue["id"], [])
-        owner = next(
-            (row for row in reversed(exchange) if row.get("actor") == "user"), None
-        )
-        turns = exchange[-6:]
-        if owner and owner not in turns:
-            turns = [owner, *turns[-5:]]
+        turns = recent_exchange(exchange)
         question = next(
             (
                 row.get("decide", row.get("text"))

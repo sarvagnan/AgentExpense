@@ -12,6 +12,20 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+### Changed
+
+- Queue now counts review cards and findings separately. Each finding shows
+  the previous answer, the next decision and the checked changes. Owners can
+  wait for evidence, request a fresh edit and approve two matching findings
+  together. Corrections to receipt details can leave a linked renewal alone.
+- Weekly review can retry a rejected proposal once without redoing the batch.
+  A later answer retires older proposals and keeps the conversation available.
+
+### Upgrade notes
+
+1. Restart the server and reload the dashboard. No ledger migration is needed.
+   Existing failed edits can be retried from Queue.
+
 ## [0.3.10] - 2026-12-14
 
 ### Fixed
