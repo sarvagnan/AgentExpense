@@ -33,6 +33,59 @@ with its checks passing for every fixture ledger.
 | 8a | Checks and generated data | Saves run only the data checks (`make verify-data`); code tests stay in `make verify` and `make dashboard`; generated dashboard data records the ledger it came from, `DASHBOARD_DATA_DIR` chooses where it goes, and a build refuses to replace another ledger's data without `DASHBOARD_DATA_REPLACE=1` | Saves skip the code tests, and switching ledgers never overwrites another ledger's data | Done |
 | 9 | Setup | `SETUP.md`, ledger template, demo, first-run screens and both paths, deployment examples | A fresh agent session sets up a ledger from nothing using only the docs | Done |
 
+## Queue and Review in the 0.3 series
+
+### Implemented locally, awaiting release
+
+- **Give Add and Review the right context.** Distinguish an earlier submission
+  waiting in Queue from a saved expense. Offer checks relevant to the warning,
+  such as opening a receipt or comparing a possible repayment. Ask for a
+  category only when one is missing.
+- **Show each finding and its history.** Count cards and findings separately.
+  Keep earlier answers visible, show checked edits and retry a rejected
+  proposal once. Let the owner edit a payment’s notes or references without
+  changing its recurring rule.
+
+### Remaining work
+
+- **Resolve each finding separately.** Show the question, the last answer and
+  the exact changes a decision would save. Offer checked alternatives when the
+  outcome is known. Choosing one saves it and closes that finding without
+  another agent call. Keeping the saved values closes it without an edit.
+- **Ask only for what is missing.** Let the owner complete a prepared edit
+  with a date, amount or account when the app can validate the result. Send
+  questions and evidence that need interpretation to the agent. Make that
+  distinction clear before the owner chooses. Treat older text choices as
+  replies unless a checked action is available separately.
+- **Keep decisions across retries.** Preserve the answer if preparation or
+  saving fails. Show an edit as ready only after validation. Check the current
+  entry, rule and evidence again before saving. A retry must not save twice.
+  Recover open findings from their history. Ask again only when something
+  relevant changed or a specific fact is still missing.
+- **Separate payments from renewals.** Show what changes on this payment and
+  what affects future payments. Let the owner decide each change separately.
+
+Shipping prepared choices in 0.3.x will require a narrow exception to the
+[patch policy](VERSIONS.md#application-version). Keep the ledger and
+audit formats, settings and interfaces unchanged. Test old and new findings,
+interrupted saves, conflicting edits and a second weekly review on both ledger
+formats. A resolved question must stay closed when unrelated entries change.
+
+## Planned for 0.4.0
+
+- **Start new ledgers in SQLite.** Create a format 3 ledger directly from the
+  owner's name and main currency, without a Jujutsu repository, JSON ledger
+  files or a later conversion. Test both opening balances and first statement
+  import on an empty database, then verify saves, history, backup and restore.
+  Keep existing ledgers working when the application updates.
+- **Simplify installation.** Walk through a fresh install on macOS and Linux
+  before choosing how to package the app. Show someone who wants to host it
+  exactly what to download for their computer, how to install it and how to
+  open the dashboard. Someone connecting to an existing server should only
+  need its URL. Test the instructions on clean machines, including what happens
+  if a prerequisite is missing, how to update and how to keep the ledger safe
+  when reinstalling.
+
 ## Backlog
 
 - **Choose agents and models in Settings.** Show available agents and their
