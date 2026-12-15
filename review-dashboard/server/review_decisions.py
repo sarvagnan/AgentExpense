@@ -520,6 +520,11 @@ def targets(source):
     return entry_ids - {None}, rule_ids - {None}
 
 
+def manual_edit_only(source):
+    """Nested confirmations give context, never permission to propose a change."""
+    return source.get("kind") == "review-action" and not any(targets(source))
+
+
 def context_entries(source):
     """A single confirmation belongs on its expense card, without granting edits."""
     entry_ids, _ = targets(source)
@@ -888,6 +893,8 @@ def queue_projection(settings, revision, snapshot, documents, rows, history):
             (link for link in links if (link["kind"], link["id"]) == target), None
         )
         details = {}
+        if manual_edit_only(source):
+            details["manual_edit_only"] = True
         if primary:
             details["heading"] = primary
             if primary["kind"] == "entry":

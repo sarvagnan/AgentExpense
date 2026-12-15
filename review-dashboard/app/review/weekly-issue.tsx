@@ -18,6 +18,7 @@ import {
   type Suggestion,
 } from "./weekly-api";
 import { findingParts } from "./finding-text";
+import "../styles/server-review.css";
 
 const sentences = new Intl.Segmenter(undefined, { granularity: "sentence" });
 
@@ -42,6 +43,7 @@ export function reviewStep(item: ReviewItem) {
     if (s.kind === "rule") return "Review the forecast";
     return s.direct_limit ? "Review in editor" : "Review the changes";
   }
+  if (item.manual_edit_only && (s?.reason || item.owner_answer)) return "Check the entry";
   if (s?.reason) return "Edit couldn’t be prepared";
   return item.owner_answer ? "Answer recorded" : "Needs a decision";
 }
@@ -75,6 +77,47 @@ export function FindingText({
     ) : (
       text
     ),
+  );
+}
+
+function ReviewerReply({ item, text, label }: { item: ReviewItem; text: string; label: string }) {
+  const [expanded, setExpanded] = useState(false);
+  // Prefer complete sentences. Keep the full reply available even on older findings.
+  let excerpt = "";
+  for (const { segment } of sentences.segment(text)) {
+    const next = excerpt + segment;
+    if (next.length > 420 || next.trim().split(/\s+/u).length > 60) break;
+    excerpt = next;
+  }
+  if (!excerpt) {
+    const words = text.match(/\S+\s*/gu) ?? [];
+    for (const word of words.slice(0, 60)) {
+      if (excerpt.length + word.length > 420) break;
+      excerpt += word;
+    }
+  }
+  const longer = excerpt.length < text.length;
+  return (
+    <section className="weekly-reply">
+      <h4>{label}</h4>
+      <p>
+        {expanded || !longer || excerpt ? (
+          <FindingText text={expanded || !longer ? text : excerpt.trimEnd() + "…"} item={item} />
+        ) : (
+          "The reviewer left a longer explanation."
+        )}
+      </p>
+      {longer && (
+        <button
+          type="button"
+          className="button"
+          aria-expanded={expanded}
+          onClick={() => setExpanded(!expanded)}
+        >
+          {expanded ? "Show less" : "Show full reply"}
+        </button>
+      )}
+    </section>
   );
 }
 
@@ -612,7 +655,8 @@ function ReviewFinding({
   const replyReason = current.reason?.trim();
   const decide = current?.decide?.trim();
   const question = decide === "Review the cited record." ? undefined : decide;
-  const retryEdit = !parked && (rejected || outOfDate || (!!answered && !editable));
+  const manual = current.manual_edit_only;
+  const retryEdit = !manual && !parked && (rejected || outOfDate || (!!answered && !editable));
   const active = !waiting && !parked && !paymentFirst && current.followup !== "failed";
   const editHref =
     current.heading?.kind === "entry" &&
@@ -688,6 +732,12 @@ function ReviewFinding({
                 </>
               ) : outOfDate ? (
                 <p>The saved record changed. Request a fresh preview before saving.</p>
+              ) : manual ? (
+                <p>
+                  This finding comes from an earlier review decision. The reviewer can explain it
+                  but can’t change the entry. If it needs correcting, edit the entry directly, then
+                  return here to close the finding.
+                </p>
               ) : rejected ? (
                 <p>
                   {suggestion.reason}{" "}
@@ -726,10 +776,12 @@ function ReviewFinding({
                 !rejected &&
                 !outOfDate &&
                 !editable && (
-                  <p className="weekly-answer">
-                    <strong>Latest reply</strong> ·{" "}
-                    <FindingText text={current.latest_reply} item={current} />
-                  </p>
+                  <ReviewerReply
+                    key={current.latest_reply}
+                    item={current}
+                    text={current.latest_reply}
+                    label="Latest reply"
+                  />
                 )}
             </section>
             {(current.first_raised || details.length > 0) && (
@@ -869,12 +921,22 @@ function ReviewFinding({
                   new URLSearchParams({ correct: item.heading.id, back: issueHref(id) })
                 }
               >
-                Review saved numbers
+                {manual ? "Edit entry" : "Review saved numbers"}
               </a>
             </p>
           )}
         {active && !outOfDate && diff && (
-          <SuggestionDiff diff={diff} limit={editable?.direct_limit} />
+          <>
+            {current.latest_reply && (
+              <ReviewerReply
+                key={current.latest_reply}
+                item={current}
+                text={current.latest_reply}
+                label="Why this change"
+              />
+            )}
+            <SuggestionDiff diff={diff} limit={editable?.direct_limit} />
+          </>
         )}
         {active && !outOfDate && canApply && partner && !!jointKey && (
           <label className="weekly-joint">
@@ -1009,7 +1071,7 @@ function ReviewFinding({
               !blocked &&
               !form &&
               !current.legacy_receipt_reference && (
-                <a className="button" href={editHref}>
+                <a className={manual ? "button primary" : "button"} href={editHref}>
                   Edit entry
                 </a>
               )}

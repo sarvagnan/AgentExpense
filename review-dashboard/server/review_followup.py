@@ -26,6 +26,7 @@ from review_decisions import (
     check_suggestion,
     issue_history,
     latest_published,
+    manual_edit_only,
     open_issues,
     recent_exchange,
     reply_proposal,
@@ -149,6 +150,19 @@ def messages(rows, issue_id, *, include_carry=False):
     ]
 
 
+def message_thread(rows, issue_id, action):
+    issue = open_issues(rows).get(issue_id)
+    if not issue:
+        raise ValueError("This review issue is already closed or unavailable")
+    if action == "refresh":
+        source = next((r for r in rows if r["id"] == issue["line_id"]), {})
+        if manual_edit_only(source):
+            raise ValueError(
+                "This earlier review decision is read-only. Edit the entry directly."
+            )
+    return messages(rows, issue_id, include_carry=True)
+
+
 def owner_message(settings, drafts, issue_id, operation, action, text, draft_id):
     if not re.fullmatch("[0-9a-f]{32}", operation) or len(text) > 2000:
         raise ValueError("Supply an operation ID and at most 2,000 characters")
@@ -161,7 +175,7 @@ def owner_message(settings, drafts, issue_id, operation, action, text, draft_id)
     writer = review_writer(settings)
     if writer.format3:
         return owner_message_format3(
-            writer, drafts, issue_id, operation, text, draft_id, request
+            writer, drafts, issue_id, operation, action, text, draft_id, request
         )
     tx = owner_transaction(settings)
     with ledger_lock(tx.root) as fd, drafts.mutex:
@@ -189,9 +203,7 @@ def owner_message(settings, drafts, issue_id, operation, action, text, draft_id)
                 if draft and draft["state"] == "editing":
                     drafts.completed(draft, dict(audit_id=previous["id"]))
             return dict(audit_id=previous["id"], replayed=True)
-        if issue_id not in open_issues(rows):
-            raise ValueError("This review issue is already closed or unavailable")
-        thread = messages(rows, issue_id, include_carry=True)
+        thread = message_thread(rows, issue_id, action)
         row = audit.event(
             "review-message",
             review_issue_id=issue_id,
@@ -274,7 +286,9 @@ def owner_message(settings, drafts, issue_id, operation, action, text, draft_id)
         )
 
 
-def owner_message_format3(writer, drafts, issue_id, operation, text, draft_id, request):
+def owner_message_format3(
+    writer, drafts, issue_id, operation, action, text, draft_id, request
+):
     """Format 3: the attachment draft is reserved (`reserved_op`) while the message saves."""
 
     def copy(
@@ -301,9 +315,7 @@ def owner_message_format3(writer, drafts, issue_id, operation, text, draft_id, r
         if prior := session.prior(operation, request, mismatch=mismatch):
             return settle(dict(session.committed(prior), replayed=True))
         rows = audit.records(session.export())
-        if issue_id not in open_issues(rows):
-            raise ValueError("This review issue is already closed or unavailable")
-        thread = messages(rows, issue_id, include_carry=True)
+        thread = message_thread(rows, issue_id, action)
         files = []
         if draft_id:
             with drafts.mutex:
@@ -575,7 +587,8 @@ def prepare(weekly, revision, issue, exchange, deadline, *, feedback=""):
         review = ReviewLookup(weekly.root, grant)
         from review_decisions import targets
 
-        _, rule_ids = targets(review.lines[issue["line_id"]])
+        source = review.lines[issue["line_id"]]
+        _, rule_ids = targets(source)
         linked = [
             r
             for r in review.documents[review.ledger / "data/forecast.json"]
@@ -596,17 +609,12 @@ def prepare(weekly, revision, issue, exchange, deadline, *, feedback=""):
         owner = next(row for row in reversed(exchange) if row.get("actor") == "user")
         prompt = (
             "The owner wrote the following. " + encode(owner["text"]) + "\n"
-            "Start with what the owner already decided and what, if anything, is still needed. "
-            "Use at most three short paragraphs. Put the mismatch and the supporting fact first. "
-            "Name exactly what would change and what stays the same. If the current entry already "
-            "matches, say so and suggest Keep and close. Never claim a save or approval took place. "
-            "When evidence is missing, identify the one document or fact that would settle it. "
-            "Address the owner’s message first. Explain what exactly is wrong or uncertain. "
-            "Describe what you checked and name the evidence you opened by type and date. "
-            "Use plain words such as invoice, order number and payment reference. "
-            "Do not quote filenames, links or field paths. "
-            "Explain what each choice would change in the ledger, "
-            "and say which choice you recommend and why. If no choice remains, say what is now clear. "
+            "Answer in at most 60 words and three short sentences. "
+            "Lead with what the owner decided or what remains uncertain. "
+            "Cite the one decisive fact from the evidence you checked. "
+            "Say what the proposed edit changes and why, or why the saved details match. "
+            "Ask only for a missing fact or document. Skip the investigation history, "
+            "filenames, field paths and button instructions. Never claim a save. "
             "Read review_entry for the affected expense, including all pages of owner decisions, "
             "resolutions, recurring cycles and statement cutoffs. Respect the latest scoped owner "
             "decision unless new evidence contradicts it. Do not repeat a question already answered. "
@@ -642,6 +650,12 @@ def prepare(weekly, revision, issue, exchange, deadline, *, feedback=""):
                 )
             )
         )
+        manual = manual_edit_only(source)
+        if manual:
+            prompt += (
+                "\nThis earlier review decision is read-only. Set suggestion to null. "
+                "If a correction is needed, explain how to edit the entry directly."
+            )
         if feedback:
             prompt += "\nThe previous reply could not be used. " + review_feedback(
                 feedback
@@ -653,11 +667,14 @@ def prepare(weekly, revision, issue, exchange, deadline, *, feedback=""):
         schema = object_schema(
             text=dict(
                 type="string",
-                description=f"Plain text, 1 to {REPLY_LENGTH} characters.",
+                description="Use at most 60 words and three short sentences.",
             ),
-            suggestion={"anyOf": [proposal, {"type": "null"}]},
+            suggestion={"type": "null"}
+            if manual
+            else {"anyOf": [proposal, {"type": "null"}]},
         )
-        schema["$defs"] = output["$defs"]
+        if not manual:
+            schema["$defs"] = output["$defs"]
         task = review_task(
             weekly.settings, work, grant, prompt, schema, deadline, cancel=weekly.stop
         )

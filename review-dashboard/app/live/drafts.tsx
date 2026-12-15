@@ -1224,9 +1224,9 @@ export default function Drafts({ live }: { live: LiveDrafts }) {
                 <strong>Your answer</strong> · {context.owner_answer}
               </p>
             )}
-            {context.suggestion?.kind === "question-only" && context.suggestion.reason && (
-              <p>{context.suggestion.reason}</p>
-            )}
+            {!context.manual_edit_only &&
+              context.suggestion?.kind === "question-only" &&
+              context.suggestion.reason && <p>{context.suggestion.reason}</p>}
             <ReviewEvidence files={context.evidence} descriptive />
             <p>
               Saving updates the entry. Return to the finding to check the result and close it

@@ -62,7 +62,14 @@ checked change is available. Sending a message retires the previous proposal.
 If an edit fails validation, the reviewer gets one repair attempt. If the edit
 still fails, **Retry edit** asks for a new proposal with the prior answer and
 evidence. **Edit entry** opens the normal editor with the finding for context.
-After a manual edit, check the result and close the finding separately.
+A finding about an earlier review decision can show a payment for context.
+The reviewer can explain that decision but cannot use it to change the payment.
+Choose **Edit entry** if the payment needs correcting. After a manual edit,
+check the result and close the finding separately.
+
+**Why this change** shows the reviewer's explanation next to a proposed edit.
+Use **Show full reply** for a longer explanation. Conversation retains the
+original messages.
 
 Use **Wait for evidence** when a document is missing. The finding stays open.
 The reviewer skips it in subsequent carry-overs. When every finding on a card

@@ -241,6 +241,33 @@ export async function runWeeklyReviewIssue({
 }) {
   await quiesce();
   await control("reset-review", {});
+  const manual = await control("weekly-review-issue", { confirmation: true });
+  await go("queue/?review_issue_id=" + manual.id);
+  const confirmation = page.getByRole("article", { name: "Review item" });
+  await expect(confirmation.getByText(/earlier review decision/)).toBeVisible();
+  await expect(
+    confirmation.getByRole("button", { name: /Retry edit|Request edit|Approve/ }),
+  ).toHaveCount(0);
+  const longChoice = confirmation.getByRole("button", { name: /Keep the shop name printed/ });
+  await expect(longChoice).toBeVisible();
+  await expect(longChoice).toHaveCSS("white-space", "normal");
+  assert.ok(
+    await longChoice.evaluate(
+      (el) =>
+        el.scrollWidth <= el.clientWidth + 1 &&
+        document.documentElement.scrollWidth <= innerWidth + 1,
+    ),
+  );
+  await confirmation.getByRole("link", { name: "Edit entry" }).click();
+  await expect(page.getByRole("complementary", { name: "Review context" })).toContainText(
+    "close it separately",
+  );
+  await expect(
+    page.getByRole("article", { name: "Edit entry" }).getByLabel("Description", { exact: true }),
+  ).toHaveValue(manual.saved);
+  record("weekly-review-manual-confirmation-wraps-choices-and-opens-entry");
+  await quiesce();
+  await control("reset-review", {});
   const direct = await control("weekly-review-issue", { with_notes: true, legacy_text: true });
   await go("queue/?review_issue_id=" + direct.id);
   const directCard = page.getByRole("article", { name: "Review item" });
@@ -637,6 +664,10 @@ export async function runWeeklyReviewIssue({
       const item = payload.review.items.find((row) => row.id === seed.id);
       if (item) {
         item.followup = "capped";
+        item.latest_reply =
+          "The receipt shows the workshop name. " +
+          "The invoice confirms the same shop and date. ".repeat(10) +
+          "The payment stays unchanged.";
         item.finding_title = "Shop name needs confirmation";
         item.points = ["The shop name on the receipt is unclear."];
         item.evidence = [
@@ -676,6 +707,14 @@ export async function runWeeklyReviewIssue({
       await expect(issue.getByRole("button", { name: "Explain more", exact: true })).toBeDisabled();
       await expect(issue.getByRole("button", { name: "Keep as is", exact: true })).toBeEnabled();
       await expect(issue.getByRole("button", { name: "Retry", exact: true })).toHaveCount(0);
+      const explanation = issue.locator(".weekly-reply");
+      await expect(explanation.getByRole("heading", { name: "Why this change" })).toBeVisible();
+      await expect(explanation).toContainText("The receipt shows the workshop name.");
+      await expect(explanation).not.toContainText("The payment stays unchanged.");
+      await explanation.getByRole("button", { name: "Show full reply" }).click();
+      await expect(explanation).toContainText("The payment stays unchanged.");
+      await explanation.getByRole("button", { name: "Show less" }).click();
+      await expect(explanation).not.toContainText("The payment stays unchanged.");
       await snap("weekly-review-reply-cap");
       record("weekly reply cap explains the choices and leaves Keep as is available");
     } finally {

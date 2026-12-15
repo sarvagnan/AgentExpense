@@ -20,11 +20,14 @@ that fails and keep its output.
   together. Corrections to receipt details can leave a linked renewal alone.
 - Weekly review can retry a rejected proposal once without redoing the batch.
   A later answer retires older proposals and keeps the conversation available.
+- Queue opens the entry editor for earlier review decisions that the reviewer
+  can only read. A short explanation appears beside a proposed change, with
+  the full reply available on demand. Long reply choices wrap on phones.
 
 ### Upgrade notes
 
 1. Restart the server and reload the dashboard. No ledger migration is needed.
-   Existing failed edits can be retried from Queue.
+   Queue shows which failed edits can be retried and which need a manual edit.
 
 ## [0.3.10] - 2026-12-14
 

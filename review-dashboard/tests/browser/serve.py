@@ -2903,6 +2903,22 @@ def weekly_review_issue(body: dict | None = None):
         suggestion=suggestion,
         choices=["Keep the recorded shop", "Use the name on the receipt"],
     )
+    if options.get("confirmation"):
+        source = event(
+            "review-action",
+            action="confirm-pending",
+            request_id=secrets.token_hex(16),
+            request_hash=secrets.token_hex(32),
+            changes=[dict(entry_id=entry_id, before_version="a", after_version="b")],
+        )
+        finding.update(
+            line_id=source["id"],
+            suggestion=dict(kind="question-only", reason="The proposed edit failed."),
+            choices=[
+                "Keep the shop name printed on the original workshop receipt",
+                "Check again",
+            ],
+        )
     rows = [source, finding]
     duplicate = None
     if (body or {}).get("duplicate"):

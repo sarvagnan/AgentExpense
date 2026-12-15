@@ -480,13 +480,19 @@
   gap: var(--space-2);
   max-inline-size: 65ch;
 }
-.weekly-question button {
+.weekly-reply {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-2);
+  max-inline-size: 65ch;
+  overflow-wrap: anywhere;
+}
+.weekly-question .review-action-row .button {
+  max-inline-size: 100%;
+  min-inline-size: 0;
   white-space: normal;
   overflow-wrap: anywhere;
   text-align: start;
-}
-/* A choice can run to two lines: the button grows with its text instead of keeping one line's height. */
-.weekly-question .button {
   block-size: auto;
   min-block-size: var(--control-height);
   padding-block: var(--space-1);

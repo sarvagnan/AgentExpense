@@ -716,11 +716,10 @@ class WeeklyReviewFollowupTests(Fixture):
                     call.args[0].prompt for call in adapter.run.call_args_list
                 ]
                 for instruction in (
-                    "what exactly is wrong or uncertain",
-                    "what you checked",
-                    "name the evidence you opened",
-                    "what each choice would change in the ledger",
-                    "which choice you recommend and why",
+                    "at most 60 words",
+                    "what the owner decided",
+                    "decisive fact from the evidence",
+                    "what the proposed edit changes and why",
                 ):
                     self.assertIn(instruction, first)
                     self.assertLess(first.index(owner_text), first.index(instruction))

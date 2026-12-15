@@ -177,6 +177,72 @@ class ReviewContextTests(Fixture):
         self.assertIsNone(issue_target(row, QUESTION))
         self.assertEqual(entry_issues([row, issue]), {})
 
+    def test_confirmation_offers_manual_edit_without_spending_a_retry(self):
+        from unittest.mock import Mock
+        from adapters.base import Result
+
+        first, _ = self.seed()
+        source = audit.event(
+            "review-action",
+            action="confirm-pending",
+            request_id=token_hex(16),
+            request_hash=token_hex(32),
+            changes=[dict(entry_id=first["id"], before_version="a", after_version="b")],
+        )
+        issue = audit.event(
+            "review",
+            line_id=source["id"],
+            verdict="issue",
+            reviewer="Offline reviewer",
+            note="Check the saved date.",
+            decide="Does the date match the receipt?",
+            suggestion=dict(QUESTION, reason="The proposed edit failed."),
+        )
+        for row in (source, issue):
+            audit.append(self.ledger, row)
+        self.checkpoint("Fictional confirmation and rejected edit")
+        base = f"/api/review/issues/{issue['id']}"
+        adapter = Mock()
+        adapter.run.return_value = Result(
+            dict(text="The dates match.", suggestion=None)
+        )
+        with (
+            self.client(worker=False) as client,
+            patch("adapters.get_adapter", return_value=adapter),
+        ):
+
+            def card():
+                return client.get("/api/drafts?include_review=true").json()["review"][
+                    "items"
+                ][0]
+
+            self.assertTrue(card()["manual_edit_only"])
+            self.assertEqual(card()["heading"]["id"], first["id"])
+            before = self.head()
+            refused = client.post(f"{base}/refresh/{token_hex(16)}", json={})
+            self.assertEqual(refused.status_code, 409, refused.text)
+            self.assertIn("Edit the entry directly", refused.text)
+            self.assertEqual(self.head(), before)
+            self.assertFalse(card().get("followup"))
+            adapter.run.assert_not_called()
+            answer = client.post(
+                f"{base}/answer/{token_hex(16)}", json={"text": "I checked the date."}
+            )
+            self.assertEqual(answer.status_code, 200, answer.text)
+            weekly = client.app.state.worker.weekly
+            weekly.gate = Mock()
+            for _ in range(4):
+                weekly.tick()
+                if not card().get("followup"):
+                    break
+            self.assertEqual(adapter.run.call_count, 1)
+            task = adapter.run.call_args.args[0]
+            self.assertEqual(task.schema["properties"]["suggestion"], {"type": "null"})
+            self.assertIn("read-only", task.prompt)
+            self.assertTrue(card()["manual_edit_only"])
+            self.assertEqual(card()["latest_reply"], "The dates match.")
+            self.assertEqual(card()["owner_answer"], "I checked the date.")
+
     def test_resolve_decision_is_visible_from_an_older_issue(self):
         first, _ = self.seed()
         source = audit.event(
