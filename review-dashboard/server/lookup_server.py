@@ -38,7 +38,12 @@ if args.review_grant or args.review_probe:
     else:
         review = ReviewLookup(args.ledger, probe_grant(args.ledger))
 store = LookupStore(
-    args.ledger, args.old_ledger, args.cutoff, args.exclude, review=review
+    args.ledger,
+    args.old_ledger,
+    args.cutoff,
+    args.exclude,
+    review=review,
+    resolve_history=False,
 )
 
 

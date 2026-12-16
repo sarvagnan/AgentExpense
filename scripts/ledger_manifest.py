@@ -388,6 +388,8 @@ def old_ledger_path(root, *, fallback=None, manifest_root=None):
     """Only advertise readable history, resolving ledger-relative and home paths."""
     import os
 
+    if (Path(root) / "drafts/history-disabled").exists():
+        return None
     if manifest_root is None and activated(root):
         from agentexpense_core import format3_committed_read
 

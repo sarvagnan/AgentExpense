@@ -298,9 +298,12 @@ export async function runWeeklyReviewIssue({
         document.documentElement.scrollWidth <= innerWidth + 1,
     ),
   );
-  await confirmation.getByRole("link", { name: "Edit entry" }).click();
+  await expect(confirmation.getByRole("link", { name: "Edit entry" })).toBeVisible();
+  await confirmation.getByText("Fill in a payment detail", { exact: true }).click();
+  await confirmation.getByRole("link", { name: "Date", exact: true }).click();
+  await expect(page.locator('[data-check-field="entry.date"]')).toBeFocused();
   await expect(page.getByRole("complementary", { name: "Review context" })).toContainText(
-    "close it separately",
+    "After saving you can close the findings this change resolves.",
   );
   await expect(
     page.getByRole("article", { name: "Edit entry" }).getByLabel("Description", { exact: true }),
@@ -712,6 +715,7 @@ export async function runWeeklyReviewIssue({
         item.points = ["The shop name on the receipt is unclear."];
         item.evidence = [
           { path: "Bills/workshop-receipt.jpg", href: base + "bills/workshop-receipt.jpg" },
+          { path: "Bills/missing.csv", href: base + "bills/missing.csv" },
           {
             path: "Bills/CardStatement-2026-10-31.pdf",
             href: base + "bills/CardStatement-2026-10-31.pdf#page=2",
@@ -727,12 +731,23 @@ export async function runWeeklyReviewIssue({
     { fetch: (request) => ({ headers: fullBodyRequestHeaders(request.headers()) }) },
   );
   try {
+    // This queue response invents its own evidence. Supply the matching HEAD
+    // responses too, and let the real missing file go through to the server.
+    const present =
+      /\/bills\/(workshop-receipt\.jpg|CardStatement-2026-10-31\.pdf)\?availability=1$/;
+    await page.route(present, (route) =>
+      route.request().method() === "HEAD"
+        ? route.fulfill({ status: 204, headers: { "X-Evidence-Available": "yes" } })
+        : route.continue(),
+    );
     await page.route(queue, cappedQueue);
     try {
       await go(url);
       await expect(
         issue.getByRole("heading", { name: "Shop name needs confirmation", exact: true }),
       ).toBeVisible();
+      await expect(issue.getByText(/Evidence unavailable/)).toBeVisible();
+      await expect(issue.getByRole("link", { name: "Download spreadsheet" })).toHaveCount(0);
       await expect(issue.getByRole("link", { name: "Receipt photo", exact: true })).toHaveAttribute(
         "href",
         base + "bills/workshop-receipt.jpg",
@@ -759,6 +774,7 @@ export async function runWeeklyReviewIssue({
       record("weekly reply cap explains the choices and leaves Keep as is available");
     } finally {
       await page.unroute(queue, cappedQueue);
+      await page.unroute(present);
     }
     await go(url);
     await issue.getByRole("button", { name: "Edit first", exact: true }).click();
@@ -790,6 +806,18 @@ export async function runWeeklyReviewIssue({
       ),
     });
     await expect(send).toBeEnabled();
+    await answer.fill(
+      "Could you check this invoice before using the suggested change? ".repeat(12),
+    );
+    const textBox = await answer.boundingBox(),
+      buttonBox = await send.boundingBox();
+    assert.ok(
+      buttonBox.y >= textBox.y + textBox.height &&
+        buttonBox.x + buttonBox.width <= textBox.x + textBox.width + 2,
+    );
+    assert.ok(await issue.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+    await snap("weekly-review-long-answer-attachment");
+    await answer.fill("");
     const submitted = page.waitForRequest(
       (request) => request.url().includes("/answer/") && request.method() === "POST",
     );

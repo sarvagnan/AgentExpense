@@ -30,7 +30,17 @@ export function refreshUpdateStatus() {
 export const knownUpdateStatus = () => known;
 
 export function UpdateNotice({ status }: { status: UpdateStatus | null }) {
-  if (!status?.enabled) return null;
+  if (!status) return null;
+  if (!status.enabled)
+    return (
+      <section className="settings-section update-notice">
+        <h3>Updates</h3>
+        <p className="live-hint">
+          AgentExpense {status.current}. Daily release checks are off. The operator can enable them
+          to contact the configured release source.
+        </p>
+      </section>
+    );
   const command = status.command || "make update";
   return (
     <section

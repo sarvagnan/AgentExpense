@@ -279,8 +279,9 @@ function ReceiptIdentifiers({
         {notes
           .map((note) => /^Receipt identifier: (.+)$/.exec(note)?.[1]?.trim())
           .filter((id): id is string => !!id && id !== reference && !orders.includes(id))
-          .map((id, i) => (
-            <div key={i}>
+          .filter((id, i, ids) => ids.indexOf(id) === i)
+          .map((id) => (
+            <div key={id}>
               <p>
                 Unclassified receipt number · {id}. Check the receipt before choosing. The note
                 stays until you edit it.
@@ -920,6 +921,14 @@ export default function HandFinish({
         details.open = true;
         details.querySelector("input")?.focus();
       }
+    } else if (focus === "date" || focus === "amount" || focus === "account") {
+      const selector =
+        focus === "date"
+          ? '[data-check-field="entry.date"]'
+          : `[data-check-field^="entry.postings."][data-check-field$=".${focus}"]`;
+      editor.current
+        ?.querySelector<HTMLElement>(selector + ":not([readonly]):not(:disabled)")
+        ?.focus();
     } else if (focus === "notes")
       editor.current?.querySelector<HTMLTextAreaElement>('textarea[aria-label="Notes"]')?.focus();
   }, [readyToFocus]);

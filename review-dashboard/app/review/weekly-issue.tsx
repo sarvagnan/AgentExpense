@@ -609,7 +609,7 @@ function ReviewFinding({
     void saved.catch(() => {}); // The shared save status owns failures and retries the same request.
   }
 
-  async function editFirst(choice: ReviewSuggestion) {
+  async function editFirst(choice: ReviewSuggestion, focus?: "date" | "amount" | "account") {
     actionFocus.current = document.activeElement;
     const link = { review_issue_id: id, review_suggestion_id: choice.id };
     if (choice.kind === "entry") {
@@ -618,6 +618,7 @@ function ReviewFinding({
           "queue/?" +
           new URLSearchParams({
             correct: choice.target,
+            ...(focus ? { focus } : {}),
             back: issueHref(id),
             ...link,
             ...(nextId ? { next_review_issue: nextId } : {}),
@@ -755,8 +756,8 @@ function ReviewFinding({
               ) : manual ? (
                 <p>
                   This finding comes from an earlier review decision. The reviewer can explain it
-                  but can’t change the entry. If it needs correcting, edit the entry directly, then
-                  return here to close the finding.
+                  but can’t change the entry. Edit the entry directly. After saving, choose which
+                  findings it resolves.
                 </p>
               ) : rejected ? (
                 <p>
@@ -993,6 +994,43 @@ function ReviewFinding({
             )}
           </>
         )}
+        {finding &&
+          open &&
+          active &&
+          editHref &&
+          !blocked &&
+          !form &&
+          !alternative &&
+          !outOfDate &&
+          (!editable || editable.kind === "entry") && (
+            <details>
+              <summary>Fill in a payment detail</summary>
+              <p>
+                {editable ? "Start from the proposed edit." : "Start from the saved payment."}{" "}
+                Review the whole entry before saving. Statement locks still apply. To have the
+                reviewer interpret evidence, send an answer instead.
+              </p>
+              <div className="review-action-row">
+                {(["date", "amount", "account"] as const).map((field) => {
+                  const label = { date: "Date", amount: "Amount", account: "Account" }[field];
+                  return editable ? (
+                    <button
+                      key={field}
+                      className="button"
+                      disabled={!!write}
+                      onClick={() => void editFirst(editable, field)}
+                    >
+                      {label}
+                    </button>
+                  ) : (
+                    <a key={field} className="button" href={editHref + "&focus=" + field}>
+                      {label}
+                    </a>
+                  );
+                })}
+              </div>
+            </details>
+          )}
         {active && !outOfDate && canApply && partner && !!jointKey && (
           <label className="weekly-joint">
             <input

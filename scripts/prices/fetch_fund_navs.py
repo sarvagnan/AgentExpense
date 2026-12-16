@@ -202,11 +202,11 @@ def publish_prices(root, data, publish, inputs):
         raise
 
 
-def merge(root, identity, previous, fetched, *, publish=None):
+def merge(root, identity, previous, fetched, *, publish=None, manual=False):
     path = root / PRICE_PATH
     paths = [root / "ledger.json", path]
     inputs = WriteInputs(lambda: file_versions(paths))
-    configured = price_source(read_manifest(root))
+    configured = price_identity(root, manual)
     if configured == identity:
         text = path.read_text() if path.exists() else ""
         prices = parse_directives(text)
@@ -280,7 +280,18 @@ def merge(root, identity, previous, fetched, *, publish=None):
     return write("\n".join(body) + "\n")
 
 
-def merge_format3(root, identity, previous, fetched, *, post_commit=None):
+def price_identity(root, manual):
+    manifest = read_manifest(root)
+    if not manual:
+        return price_source(manifest)
+    from ledger_manifest import module_settings
+
+    if module_settings(manifest)["investments"] is False:
+        raise ValueError("Enable investments before adding prices.")
+    return "manual"
+
+
+def merge_format3(root, identity, previous, fetched, *, post_commit=None, manual=False):
     """One save through the seam. Every change commits, as a scheduled run does on format 2.
 
     The key is the download: a rerun after a stop between the commit and its follow-up finds
@@ -292,7 +303,7 @@ def merge_format3(root, identity, previous, fetched, *, post_commit=None):
     writer = LedgerWriter(root, post_commit=(post_commit,) if post_commit else ())
     with writer.session() as session:
         export = session.export()
-        configured = price_source(read_manifest(export))
+        configured = price_identity(export, manual)
         path = export / PRICE_PATH
         text = path.read_text() if path.exists() else ""
         prices = parse_directives(text)
@@ -334,8 +345,12 @@ def update(root, start=None, end=None, *, scheduled=False):
     downloaded = download(root, start, end)
     if downloaded is None or not downloaded[2]:
         return False
+    return publish_download(root, downloaded, scheduled=scheduled)
+
+
+def publish_download(root, downloaded, *, scheduled, manual=False, post_commit=None):
     if activated(root):
-        saved = merge_format3(root, *downloaded)
+        saved = merge_format3(root, *downloaded, manual=manual, post_commit=post_commit)
         if saved and scheduled:
             print("Verified the ledger with the new prices and committed them.")
         return bool(saved)
@@ -344,6 +359,7 @@ def update(root, start=None, end=None, *, scheduled=False):
         def publish(message):
             env = {
                 **os.environ,
+                "LEDGER_DIR": str(root),
                 LOCK_FD_ENV: str(lock_fd),
                 "EXPENSES_PRICE_COMMIT_MESSAGE": message or "",
             }
@@ -358,7 +374,9 @@ def update(root, start=None, end=None, *, scheduled=False):
                 check=True,
             )
 
-        return merge(root, *downloaded, publish=publish if scheduled else None)
+        return merge(
+            root, *downloaded, publish=publish if scheduled else None, manual=manual
+        )
 
 
 def main():

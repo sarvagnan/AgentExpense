@@ -59,6 +59,7 @@ class Settings:
     )
     role: str = "add"
     review_profile: tuple | None = field(default=None, compare=False, repr=False)
+    available_profiles: tuple = field(default=(), compare=False, repr=False)
     update_notice: bool = False  # local.json updates.notice; off unless turned on.
     update_remote: str = "origin"
     # local.json snapshots: a format 3 sync folder and the quiet time before each snapshot.
@@ -155,6 +156,31 @@ class Settings:
         updates = update_settings(local)
         snapshots = snapshot_settings(local) or (None, cls.snapshot_delay)
         review = parse_profile(local["reviewAgent"]) if "reviewAgent" in local else None
+        add = parse_profile(agent, environ=os.environ)
+        choices = local.get("availableAgents", [])
+        if not isinstance(choices, list):
+            raise ValueError("availableAgents must be a list of agent profiles")
+        profiles = tuple(
+            tuple(p.items())
+            for p in [add, review or add, *(parse_profile(item) for item in choices)]
+        )
+        if choices and not any(
+            os.getenv(k)
+            for k in (
+                "ADAPTER",
+                "EXPENSES_AGENT",
+                "EXPENSES_AGENT_BINARY",
+                "EXPENSES_AGENT_MODEL",
+                "EXPENSES_AGENT_EFFORT",
+            )
+        ):
+            # Only an exact operator-approved profile can be selected. Never read
+            # a binary, credential or endpoint from the ledger.
+            selected = selected_profiles(ledger_root(), profiles)
+            if selected:
+                add, review = (dict(profiles[i]) for i in selected)
+        else:
+            profiles = ()
         port = int(os.getenv("EXPENSES_PORT", "8701"))
         timeout = float(os.getenv("EXPENSES_AGENT_TIMEOUT", AGENT_TIMEOUT_SECONDS))
         if not 1 <= port <= 65535 or not math.isfinite(timeout) or timeout <= 0:
@@ -175,7 +201,8 @@ class Settings:
             timeout=timeout,
             agent_binary=os.getenv("EXPENSES_AGENT_BINARY"),
             review_profile=tuple(review.items()) if review else None,
-            **parse_profile(agent, environ=os.environ),
+            available_profiles=profiles,
+            **add,
             update_notice=updates["notice"],
             update_remote=updates["remote"],
             snapshot_folder=snapshots[0],
@@ -238,6 +265,25 @@ def parse_profile(agent, *, environ=None):
         custom_adapter=agent.get("module"),
         api_options=json.dumps(api, sort_keys=True),
     )
+
+
+def profile_ids(profiles):
+    return [
+        hashlib.sha256(json.dumps(p, sort_keys=True).encode()).hexdigest()
+        for p in profiles
+    ]
+
+
+def selected_profiles(root, profiles):
+    path = root / "drafts/agent-selection.json"
+    if profiles and path.is_file() and not path.is_symlink():
+        ids = profile_ids(profiles)
+        try:
+            selected = json.loads(path.read_text())
+            return [ids.index(selected[k]) for k in ("add", "review")]
+        except (ValueError, KeyError, TypeError, OSError):
+            return None
+    return None
 
 
 def command_settings():

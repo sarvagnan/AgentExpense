@@ -30,6 +30,7 @@ def evidence_progress(stage):
 # before any side effect, and its queued items stay pending (`supported`).
 ACTIONS = frozenset(
     {
+        "owner-settings",
         "rename",
         "time-limits",
         "first-run",

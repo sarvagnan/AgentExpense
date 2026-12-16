@@ -1155,7 +1155,8 @@ export default function Drafts({ live }: { live: LiveDrafts }) {
   const ledgerItem = snapshot.ledgerCheck?.item || null,
     showCheck = check === "ledger" && !!snapshot.ledgerCheck;
   const pause = live.agent.reviewer?.agent_pause;
-  const waitingCount = live.review?.items.filter((item) => item.followup === "waiting").length ?? 0;
+  const waitingCount =
+    live.review?.items.filter((finding) => finding.followup === "waiting").length ?? 0;
   const reviewGroups = new Map<string, ReviewItem[]>();
   for (const finding of snapshot.review?.items || []) {
     if (closedFindings.has(finding.id)) continue;

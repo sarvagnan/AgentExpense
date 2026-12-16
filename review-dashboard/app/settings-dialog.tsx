@@ -1,3 +1,4 @@
+import { OwnerSettings } from "./owner-settings";
 import { useCommittedError } from "./live/write-completion";
 import { useActionGuard } from "./live/interaction";
 import { retryWrite, writeSnapshot, type WriteOwner } from "./live/direct-writes";
@@ -333,6 +334,18 @@ export function SettingsDialog({ onClose, agent }: { onClose: () => void; agent:
       setBusy(false);
     }
   }
+  const [more, setMore] = useState(false);
+  if (more)
+    return (
+      <Dialog
+        title="Ledger settings"
+        labelId="settings-title"
+        onClose={() => setMore(false)}
+        initialFocus="#owner-area"
+      >
+        <OwnerSettings agent={agent} back={() => setMore(false)} />
+      </Dialog>
+    );
   const close = () => {
     clearRetained(["settings-name", "settings-currency", "settings-dirty", "settings-limits"]);
     onClose();
@@ -413,8 +426,8 @@ export function SettingsDialog({ onClose, agent }: { onClose: () => void; agent:
               </span>
             </div>
             <p className="live-hint">
-              To change agents, edit <code>agent</code> or <code>reviewAgent</code> in the server’s{" "}
-              <code>local.json</code> and restart AgentExpense.
+              Choose approved profiles under Manage ledger settings → Agents and models. The
+              operator manages sign-in and restarts the server to activate changes.
             </p>
             {!!agent.profile_overrides?.length && (
               <p className="live-hint">
@@ -490,6 +503,21 @@ export function SettingsDialog({ onClose, agent }: { onClose: () => void; agent:
               </p>
             )}
             <p className="live-hint">Time limits are shared by every device using this ledger.</p>
+          </section>
+          <section className="settings-section">
+            <h3>Ledger settings</h3>
+            <p className="live-hint">
+              Accounts, agents, rules, investments, backups and exports. Changes there save
+              separately.
+            </p>
+            <button
+              type="button"
+              className="button"
+              disabled={busy || confirming}
+              onClick={() => setMore(true)}
+            >
+              Manage ledger settings
+            </button>
           </section>
           <section className="settings-section">
             <button

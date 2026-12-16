@@ -320,6 +320,7 @@ test("Settings submits every edited field into the FIFO before a later action ca
     sent = [],
     limits = { delete_days: 7, trash_days: 7, saved_hours: 24 };
   const h = component("../app/settings-dialog.tsx", "SettingsDialog", {
+    "./owner-settings": { OwnerSettings: () => null },
     "./data": {
       dashboard: {
         meta: {

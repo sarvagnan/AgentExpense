@@ -135,6 +135,12 @@ class Format3ToolsTests(Fixture):
             raise KeyboardInterrupt  # The job stops after its commit, before its follow-up.
 
         merge = price_job.merge_format3
+
+        def interrupt_after_commit(*args, **options):
+            self.assertFalse(options.get("manual"))
+            self.assertIsNone(options.get("post_commit"))
+            return merge(*args, **{**options, "post_commit": stopped})
+
         with self.client(worker=False) as client, self.recorded():
             refresh = client.app.state.data_refresh
             self.assertTrue(refresh.wait_idle(60))
@@ -142,7 +148,7 @@ class Format3ToolsTests(Fixture):
                 patch.object(
                     price_job,
                     "merge_format3",
-                    lambda *a: merge(*a, post_commit=stopped),
+                    interrupt_after_commit,
                 ),
                 self.assertRaises(KeyboardInterrupt),
             ):

@@ -88,6 +88,12 @@ def stage_snapshot(root, work, *, release=False, recovery=True):
             shutil.copytree(source, target, symlinks=True)
         elif source.is_file():
             shutil.copy2(source, target, follow_symlinks=False)
+    # Preserve a withdrawal of consent on fresh restores. Never include other
+    # drafts, operator credentials or the host's selected agent profiles.
+    disabled = Path("drafts/history-disabled")
+    if (root / disabled).exists():
+        (generation / disabled).parent.mkdir(exist_ok=True)
+        (generation / disabled).write_text("disabled\n")
     configuration = read_manifest(generation, check_format=False)
     reference = module_settings(configuration)["history"]["oldLedger"]
     older = (

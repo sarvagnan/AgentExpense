@@ -1,0 +1,1087 @@
+import { useState, useEffect, useRef } from "react";
+import { request } from "./live/api";
+import type { AgentStatus } from "./live/agent-status";
+import { requestId } from "./review/api";
+import { reloadData } from "./data";
+import { today, formatTimestamp } from "./date-time";
+import currencies from "../../schema/currencies.json";
+
+type Profile = { adapter: string; model: string; effort: string };
+type Reading = {
+  id: string;
+  date: string;
+  ledgerStatus: string;
+  payment: string;
+  litres: number;
+  cost: number;
+  tripKm: number;
+};
+type Statement = {
+  reader: string;
+  identifier: string;
+  columns?: Record<string, string | number>;
+  header_row?: number;
+  date_format?: string;
+};
+type Account = {
+  kind?: string;
+  label?: string;
+  aliases?: string[];
+  currency?: string;
+  statement?: Statement;
+  category?: string;
+};
+type LedgerSettings = {
+  version: string;
+  currency: string;
+  accounts: Record<string, Account>;
+  readers: { id: string; name: string; kinds: string[]; extensions: string[] }[];
+  instructions: string | null;
+  start?: string;
+  excluded: string[];
+  locale: string;
+  extensions: Record<string, boolean>;
+  investments: false | { prices?: string };
+  commodities: string[];
+  funds: Record<string, string[]>;
+  readings: Reading[] | null;
+  choices: (Profile & { index: number; reviewAllowed: boolean })[];
+  agents: Profile[];
+  selected: number[] | null;
+  profileVersion: string;
+  history: string;
+  format: number;
+  appVersion: string;
+  lastSnapshot: string | null;
+  snapshot: boolean;
+  currentSnapshot: boolean;
+  updates: boolean;
+  fuelReady: boolean;
+  latest: Record<string, { date: string; amount: string; currency: string }>;
+  priceStatus: string | null;
+};
+type Candidate = {
+  key: string;
+  description: string;
+  before: string | null;
+  after: string;
+  schedule: { every: string; interval?: number };
+  postings: { account: string; amount: string; commodity: string }[];
+};
+type Sample = {
+  number: number;
+  date: string;
+  description: string;
+  direction: string;
+  amount: string;
+};
+type Body = Record<string, unknown>;
+const send = <T,>(body: Body) =>
+  request<T>(
+    "settings/owner",
+    { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) },
+    180000,
+  );
+const columns = [
+  "date",
+  "description",
+  "amount",
+  "debit",
+  "credit",
+  "reference",
+  "direction",
+  "identifier",
+  "foreign_amount",
+  "foreign_currency",
+  "balance",
+  "currency",
+];
+const groups = {
+  Bookkeeping: {
+    instructions: "Personal instructions",
+    agents: "Agents and models",
+    locale: "Numbers and dates",
+    history: "Older records",
+  },
+  Accounts: {
+    account: "Names and aliases",
+    reader: "Statement readers and columns",
+    create: "New account or category",
+    category: "Category groups",
+    opening: "Starting balances",
+  },
+  "Recurring payments": {
+    exclude: "Automatic rules",
+    backfill: "Find recurring payments",
+    "catch-up": "Catch up schedules",
+  },
+  Investments: {
+    investments: "Views and price source",
+    fund: "Fund mappings",
+    price: "Enter a price",
+    refresh: "Check prices",
+  },
+  "Extra fields": { extension: "Fields for Add", fuel: "Fuel readings" },
+  Maintenance: { diagnostics: "Installation and backups", journal: "Export journal" },
+};
+const profile = (p: Profile) => [p.adapter, p.model, p.effort].join(" · ");
+function field(
+  name: string,
+  label: string,
+  value: string | number = "",
+  type = "text",
+  required = false,
+) {
+  return (
+    <label key={name}>
+      {label}
+      <input
+        className="field"
+        name={name}
+        type={type}
+        defaultValue={value}
+        required={required}
+        maxLength={140}
+      />
+    </label>
+  );
+}
+const option = (v: string) => (
+  <option value={v} key={v}>
+    {v}
+  </option>
+);
+function check(name: string, title: string, checked = false, value = "yes") {
+  return (
+    <label className="owner-check" key={value}>
+      <input type="checkbox" name={name} value={value} defaultChecked={checked} />
+      {title}
+    </label>
+  );
+}
+function localePreview(locale: string) {
+  try {
+    return (
+      new Intl.NumberFormat(locale || undefined).format(1234567.89) +
+      " · " +
+      new Intl.DateTimeFormat(locale || undefined, { dateStyle: "long" }).format(new Date())
+    );
+  } catch {
+    return "Check the language and region.";
+  }
+}
+function AccountFields({ data: d, area }: { data: LedgerSettings; area: string }) {
+  const names = Object.keys(d.accounts).filter((n) =>
+    area === "category"
+      ? n.startsWith("Expenses:")
+      : d.accounts[n].kind &&
+        (area !== "reader" || d.readers.some((r) => r.kinds.includes(d.accounts[n].kind!))),
+  );
+  const [name, setName] = useState(names[0] || "");
+  const a = d.accounts[name];
+  if (!a) return <p>Create a compatible account first.</p>;
+  return (
+    <>
+      <label>
+        {area === "category" ? "Expense category" : "Account"}
+        <select
+          className="field"
+          name="account"
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+        >
+          {names.map(option)}
+        </select>
+      </label>
+      <div key={name} className="settings-section">
+        {area === "account" && (
+          <>
+            {field("label", "Display name", a.label || "")}
+            {field(
+              "aliases",
+              "Words the agent can recognise, separated by commas",
+              a.aliases?.join(", "),
+            )}
+            <p>The account path stays the same on every payment.</p>
+          </>
+        )}
+        {area === "category" && (
+          <>
+            {field("category", "Report group", a.category || "")}
+            <p>Past and future reports use this group. Leave blank to inherit the parent group.</p>
+            <ul>
+              {names
+                .filter(
+                  (n) =>
+                    n === name ||
+                    (n.startsWith(name + ":") &&
+                      !names.some(
+                        (p) =>
+                          p.startsWith(name + ":") &&
+                          (n === p || n.startsWith(p + ":")) &&
+                          d.accounts[p].category,
+                      )),
+                )
+                .map((n) => (
+                  <li key={n}>{n}</li>
+                ))}
+            </ul>
+          </>
+        )}
+        {area === "reader" && <ReaderFields data={d} account={a} />}
+        {area === "opening" && (
+          <>
+            <label>
+              Opening date
+              <input
+                type="date"
+                className="field"
+                name="start"
+                readOnly={!!d.start}
+                defaultValue={d.start || today()}
+                max={today()}
+                required
+              />
+            </label>
+            {field("amount", "Opening balance in " + a.currency, "", "text", true)}
+            <p>
+              Use a positive amount for money owed on cards and loans. Earlier statement rows are
+              reflected in this balance. Existing openings cannot be replaced here.
+            </p>
+          </>
+        )}
+      </div>
+    </>
+  );
+}
+function ReaderFields({ data, account }: { data: LedgerSettings; account: Account }) {
+  const statement = account.statement;
+  const [reader, setReader] = useState(statement?.reader || "");
+  const old = reader === statement?.reader ? statement : null;
+  const [reset, setReset] = useState(false);
+  const installed = data.readers.filter((r) => r.kinds.includes(account.kind || ""));
+  return (
+    <>
+      <label>
+        Statement reader
+        <select
+          className="field"
+          name="reader"
+          value={reader}
+          onChange={(e) => {
+            setReader(e.target.value);
+            setReset(false);
+          }}
+        >
+          <option value="">No reader</option>
+          {installed.map((r) => (
+            <option key={r.id} value={r.id}>
+              {r.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      {reader ? (
+        <div key={reader} className="settings-section">
+          {field(
+            "identifier",
+            old?.identifier
+              ? "New printed identifier, blank keeps " + old.identifier
+              : "Printed identifier, if present",
+          )}
+          {old?.identifier && check("forget", "Forget the saved identifier")}
+          {["generic-csv", "generic-sheet"].includes(reader) && (
+            <>
+              <p>
+                Match the header names exactly. Choose either a single amount or separate debit and
+                credit columns.
+              </p>
+              <label className="owner-check">
+                <input
+                  type="checkbox"
+                  name="reset"
+                  checked={reset}
+                  onChange={(e) => setReset(e.target.checked)}
+                />
+                Forget saved mapping for future imports
+              </label>
+              {!reset && (
+                <div className="owner-grid">
+                  {columns.map((k) =>
+                    field(
+                      "column-" + k,
+                      k[0].toUpperCase() + k.slice(1).replaceAll("_", " "),
+                      old?.columns?.[k] ?? "",
+                    ),
+                  )}
+                  {field("date_format", "Date pattern", old?.date_format || "%Y-%m-%d")}
+                  {field("header_row", "Header row", old?.header_row || 1, "number")}
+                </div>
+              )}
+            </>
+          )}
+          <label>
+            Optional sample, up to 2 MB
+            <input
+              className="field"
+              type="file"
+              name="sample"
+              accept={installed.find((r) => r.id === reader)?.extensions.join(",")}
+            />
+          </label>
+          <p>
+            Preview reads up to five transactions. The server discards the sample without importing
+            it.
+          </p>
+        </div>
+      ) : (
+        <p>Saving removes the reader and saved mapping. Filed statements stay in the ledger.</p>
+      )}
+    </>
+  );
+}
+function CreateAccount({ currency }: { currency: string }) {
+  const [kind, setKind] = useState("bank");
+  return (
+    <>
+      <label>
+        Kind
+        <select
+          className="field"
+          name="kind"
+          value={kind}
+          onChange={(e) => setKind(e.target.value)}
+        >
+          {["bank", "card", "cash", "wallet", "loan", "investment", "person", "points"].map(option)}
+          <option value="">Category</option>
+        </select>
+      </label>
+      {kind && (
+        <>
+          {field("label", "Display name", "", "text", true)}
+          {kind === "points" ? (
+            field("currency", "Points programme code, such as CLUBPTS", "", "text", true)
+          ) : (
+            <label>
+              Currency
+              <select className="field" name="currency" defaultValue={currency}>
+                {currencies.map(option)}
+              </select>
+            </label>
+          )}
+          {field("aliases", "Aliases, separated by commas")}
+        </>
+      )}
+      {field(
+        "account",
+        kind ? "Custom account path, optional" : "Category path, such as Expenses:Meals",
+        "",
+        "text",
+        !kind,
+      )}
+    </>
+  );
+}
+
+function InvestmentFields({ data: d, area }: { data: LedgerSettings; area: string }) {
+  const [item, setItem] = useState(
+    d.commodities.find((c) => !currencies.includes(c)) || d.commodities[0] || "",
+  );
+  const mapped = d.funds[item] || [];
+  const current = d.investments ? d.investments.prices || "manual" : "off";
+  if (area === "investments")
+    return (
+      <>
+        <label>
+          Investment views
+          <select className="field" defaultValue={current} name="source">
+            <option value="off">Hidden · stop price processing</option>
+            <option value="manual">Show · manual prices</option>
+            <option value="mutual-fund-nav">Show · mutual fund prices</option>
+          </select>
+        </label>
+        <p>
+          Hiding investments preserves transactions and recorded prices. The operator controls
+          scheduled updates.
+        </p>
+      </>
+    );
+  return (
+    <>
+      {area === "refresh" ? (
+        <p>
+          {current === "mutual-fund-nav"
+            ? "Checking now contacts the configured source for the mapped holdings."
+            : "Select the mutual fund price source to check automatically."}{" "}
+          {d.priceStatus}
+        </p>
+      ) : (
+        <>
+          <label>
+            Holding
+            <select
+              className="field"
+              name="commodity"
+              value={item}
+              onChange={(e) => setItem(e.target.value)}
+            >
+              {d.commodities.map(option)}
+            </select>
+          </label>
+          <div key={item} className="settings-section">
+            {area === "fund" ? (
+              <>
+                {field("house", "Fund house code", mapped[0])}
+                {field("scheme", "Scheme code", mapped[1])}
+                {field("isin", "Security identifier", mapped[2])}
+                {mapped.length > 0 && check("remove", "Remove this mapping")}
+              </>
+            ) : (
+              <>
+                {field("day", "Price date", today(), "date", true)}
+                {field("amount", "Price per unit", "", "text", true)}
+                <label>
+                  Currency
+                  <select className="field" name="currency" defaultValue={d.currency}>
+                    {d.commodities.filter((c) => currencies.includes(c) && c !== item).map(option)}
+                  </select>
+                </label>
+              </>
+            )}
+          </div>
+        </>
+      )}
+      <h4>Latest prices</h4>
+      <ul>
+        {d.commodities
+          .filter((c) => !currencies.includes(c) || d.latest[c] || d.funds[c])
+          .map((c) => (
+            <li key={c}>
+              {c} ·{" "}
+              {d.latest[c]
+                ? [d.latest[c].date, d.latest[c].amount, d.latest[c].currency].join(" · ")
+                : "No price"}{" "}
+              {!d.funds[c] && " · No mapping"}
+            </li>
+          ))}
+      </ul>
+    </>
+  );
+}
+function FuelFields({ data: d }: { data: LedgerSettings }) {
+  const [id, setId] = useState("");
+  const row = d.readings?.find((r) => r.id === id);
+  return (
+    <>
+      <label>
+        Reading
+        <select className="field" name="id" value={id} onChange={(e) => setId(e.target.value)}>
+          <option value="">New reading</option>
+          {d.readings
+            ?.filter((r) => r.ledgerStatus === "Unlinked")
+            .map((r) => (
+              <option key={r.id} value={r.id}>
+                {r.date} · {r.litres} L · {r.payment}
+              </option>
+            ))}
+        </select>
+      </label>
+      <p>Change linked readings from the expense to keep both records together.</p>
+      <div className="owner-grid" key={id}>
+        {field("date", "Date", row?.date || today(), "date", true)}
+        {field("payment", "Payment description", row?.payment)}
+        {field("litres", "Litres", row?.litres, "text", true)}
+        {field("tripKm", "Trip in km", row?.tripKm, "text", true)}
+        {field("cost", "Cost", row?.cost, "text", true)}
+      </div>
+    </>
+  );
+}
+function FuelSetup() {
+  const [info, setInfo] = useState<{
+    fields: string[];
+    listed: boolean;
+    log: boolean;
+    affected: number;
+  }>();
+  const [message, setMessage] = useState("");
+  async function inspect() {
+    setMessage("Checking saved entries…");
+    try {
+      setInfo(await send({ action: "fuel-setup" }));
+      setMessage("");
+    } catch {
+      setMessage("Could not check the ledger. Ask the operator to verify it.");
+    }
+  }
+  return (
+    <div>
+      <button className="button" type="button" onClick={() => void inspect()}>
+        Preview fuel setup
+      </button>
+      <div role="status">
+        {message ||
+          (info && (
+            <>
+              <p>
+                Built-in fields include {info.fields.join(", ")}. The definition is{" "}
+                {info.listed ? "enabled" : "disabled"} and the fuel log is{" "}
+                {info.log ? "present" : "missing"}.
+              </p>
+              <p>
+                Entries needing an empty fuel group · {info.affected}. The operator must apply and
+                verify the setup. This preview changes nothing.
+              </p>
+            </>
+          ))}
+      </div>
+    </div>
+  );
+}
+
+function Fields({ data: d, area }: { data: LedgerSettings; area: string }) {
+  const [locale, setLocale] = useState(d.locale);
+  const [extra, setExtra] = useState(Object.keys(d.extensions)[0]);
+  const categories = Object.keys(d.accounts).filter((n) => n.startsWith("Expenses:"));
+  switch (area) {
+    case "instructions":
+      return d.instructions === null ? (
+        <p>
+          This older ledger can send the entire instructions file to Add. Ask the operator to split
+          out a Rules for entries section first.
+        </p>
+      ) : (
+        <>
+          <p>
+            Add and weekly review use these personal rules alongside the general bookkeeping policy.
+            Leave passwords and sign-in details out.
+          </p>
+          <label>
+            Rules for entries
+            <textarea
+              className="field"
+              rows={8}
+              name="text"
+              maxLength={12000}
+              defaultValue={d.instructions}
+            />
+          </label>
+        </>
+      );
+    case "agents":
+      return (
+        <>
+          {["Add", "Weekly review"].map((label, i) => (
+            <div key={label}>
+              <strong>{label}</strong>
+              <p>Running with {profile(d.agents[i])}</p>
+              {d.choices.length > 0 && (
+                <label>
+                  Use after restart
+                  <select
+                    name={i ? "review" : "add"}
+                    className="field"
+                    defaultValue={d.selected?.[i] ?? i}
+                  >
+                    {d.choices
+                      .filter((p) => !i || p.reviewAllowed)
+                      .map((p) => (
+                        <option key={p.index} value={p.index}>
+                          {profile(p)}
+                        </option>
+                      ))}
+                  </select>
+                </label>
+              )}
+            </div>
+          ))}
+          <p>
+            {d.choices.length
+              ? "The operator must restart the service to activate these choices. Work in progress keeps its original profile."
+              : "Ask the operator to configure availableAgents on this server. Sign-in and credentials stay on the host."}
+          </p>
+        </>
+      );
+    case "locale":
+      return (
+        <>
+          <label>
+            Language and region
+            <input
+              className="field"
+              name="locale"
+              placeholder="Browser default"
+              value={locale}
+              onChange={(e) => setLocale(e.target.value)}
+            />
+          </label>
+          <p>{localePreview(locale)}</p>
+          <p>
+            Use a language tag such as en-GB or leave blank for browser defaults. Times remain local
+            to each viewer.
+          </p>
+        </>
+      );
+    case "history":
+      return (
+        <p>
+          {d.history === "missing"
+            ? "No readable older journal is configured. The operator chooses this file."
+            : d.history === "on"
+              ? "Agents can search the older journal. Withdraw access for future runs."
+              : "Older history is disabled. Allowing access lets future runs send matching records from the operator’s journal to the configured provider."}
+        </p>
+      );
+    case "account":
+    case "reader":
+    case "category":
+    case "opening":
+      return <AccountFields data={d} area={area} />;
+    case "create":
+      return <CreateAccount currency={d.currency} />;
+    case "exclude":
+      return (
+        <>
+          <p>
+            Prevent automatic matches for the categories you select and their subcategories.
+            Existing rules stay unchanged.
+          </p>
+          {Array.from(new Set([...categories, ...d.excluded])).map((n) =>
+            check("excluded", n, d.excluded.includes(n), n),
+          )}
+        </>
+      );
+    case "backfill":
+      return (
+        <p>
+          Find schedules in confirmed payments. Review the proposed recurring payments and choose
+          which rules to create.
+        </p>
+      );
+    case "catch-up":
+      return (
+        <p>Advance due dates past payments already recorded. This creates no new transactions.</p>
+      );
+    case "extension":
+      return (
+        <>
+          {extra && (
+            <>
+              <label>
+                Installed field
+                <select
+                  className="field"
+                  name="name"
+                  value={extra}
+                  onChange={(e) => setExtra(e.target.value)}
+                >
+                  {Object.keys(d.extensions).map(option)}
+                </select>
+              </label>
+              <div key={extra}>
+                {check("ask", "Ask Add to fill this field", d.extensions[extra])}
+              </div>
+            </>
+          )}
+          <p>
+            Existing values are kept. The operator installs custom definitions and updates existing
+            entries.
+          </p>
+          <p>
+            {d.fuelReady
+              ? "Fuel tracking is ready."
+              : "Check what the operator needs to set up before recording fuel."}
+          </p>
+          <FuelSetup />
+        </>
+      );
+    case "fuel":
+      return d.fuelReady ? (
+        <FuelFields data={d} />
+      ) : (
+        <p>See Fields for Add for setup requirements.</p>
+      );
+    case "diagnostics":
+      return (
+        <>
+          <h3>AgentExpense {d.appVersion}</h3>
+          <p>
+            Ledger format {d.format} · Settings readable · {d.readers.length} statement readers
+            installed
+          </p>
+          <p>
+            Daily update checks are {d.updates ? "on" : "off"}. Check Queue for ledger errors. Ask
+            the operator to run make doctor for system checks and make verify-data for a full ledger
+            check.
+          </p>
+          <h3>Backups</h3>
+          <p>
+            {d.snapshot
+              ? d.lastSnapshot
+                ? "Last local snapshot " +
+                  formatTimestamp(d.lastSnapshot) +
+                  (d.currentSnapshot
+                    ? " · matches the latest ledger revision"
+                    : " · newer changes pending")
+                : "No local snapshot recorded."
+              : d.format === 3
+                ? "Ask the operator to configure a snapshot folder."
+                : "Managed snapshots require ledger format 3."}
+          </p>
+          <p>A local snapshot cannot confirm that an external backup finished.</p>
+        </>
+      );
+    case "journal":
+      return (
+        <p>
+          Download the full accounting journal with private transaction history. Keep it somewhere
+          safe. This export cannot restore the ledger or its evidence.
+        </p>
+      );
+    default:
+      return <InvestmentFields area={area} data={d} />;
+  }
+}
+function changes(area: string, d: LedgerSettings, f: FormData) {
+  const b: Body = Object.fromEntries(f.entries());
+  delete b.sample;
+  if (area === "instructions") b.previous = d.instructions;
+  if (area === "opening") b.localDay = today();
+  if (area === "exclude") b.excluded = f.getAll("excluded");
+  if (area === "agents")
+    Object.assign(b, {
+      add: Number(b.add),
+      review: Number(b.review),
+      profileVersion: d.profileVersion,
+    });
+  if (area === "history")
+    Object.assign(b, { allow: d.history === "off", previouslyDisabled: d.history === "off" });
+  if (area === "extension") b.ask = f.has("ask");
+  if (area === "fund") b.remove = f.has("remove");
+  if (area === "reader") {
+    b.forget = f.has("forget");
+    if (["generic-csv", "generic-sheet"].includes(String(b.reader))) {
+      const original = d.accounts[String(b.account)].statement;
+      b.columns = f.has("reset")
+        ? {}
+        : Object.fromEntries(
+            columns
+              .map((k) => {
+                const v = String(f.get("column-" + k) || "").trim();
+                delete b["column-" + k];
+                const prev = original?.columns?.[k];
+                return [k, typeof prev === "number" && String(prev) === v ? prev : v];
+              })
+              .filter(([, v]) => v),
+          );
+    }
+  }
+  return {
+    ...b,
+    action: area === "diagnostics" ? "snapshot" : area,
+    request_id: requestId(),
+    version: d.version,
+    confirm: true,
+  } as Body;
+}
+function confirmation(area: string, b: Body, d: LedgerSettings, previous: string | null) {
+  if (area === "instructions")
+    return (
+      <>
+        <h4>Before</h4>
+        <pre>{d.instructions || "No personal rules"}</pre>
+        <h4>After</h4>
+        <pre>{String(b.text) || "No personal rules"}</pre>
+      </>
+    );
+  if (area === "price")
+    return (
+      <p>
+        Price on {String(b.day)} · {previous || "None"} → {String(b.amount)} {String(b.currency)}{" "}
+        per {String(b.commodity)}
+      </p>
+    );
+  if (area === "reader")
+    return <p>Save these settings for future imports? The sample will not be filed.</p>;
+  if (area === "category")
+    return (
+      <p>
+        Recalculate reports using {String(b.category || "the inherited group")} for the categories
+        shown above?
+      </p>
+    );
+  if (area === "journal") return <p>Download private history on this device?</p>;
+  if (area === "agents") return <p>Save the two profiles for the next server start?</p>;
+  if (area === "diagnostics") return <p>Request a snapshot at the configured destination?</p>;
+  if (area === "refresh") return <p>Contact the price source now?</p>;
+  if (area === "history")
+    return (
+      <p>{b.allow ? "Allow searches of older records?" : "Withdraw access to older records?"}</p>
+    );
+  return <p>Apply the details shown above to this ledger?</p>;
+}
+
+export function OwnerSettings({ back, agent }: { back: () => void; agent: AgentStatus }) {
+  const [area, setArea] = useState("instructions"),
+    [data, setData] = useState<LedgerSettings>(),
+    [busy, setBusy] = useState(true);
+  const [message, setMessage] = useState(""),
+    [error, setError] = useState("");
+  const [preview, setPreview] = useState<Body>(),
+    [previous, setPrevious] = useState<string | null>(null),
+    [rows, setRows] = useState<Sample[]>([]),
+    [rules, setRules] = useState<Candidate[]>([]);
+  const [generation, setGeneration] = useState(0);
+  const status = useRef<HTMLDivElement>(null);
+  const bulk = ["backfill", "catch-up"].includes(area);
+  function clear() {
+    setPreview(undefined);
+    setMessage("");
+    setError("");
+    setRows([]);
+    setRules([]);
+  }
+  async function refresh() {
+    const result = await send<LedgerSettings>({ action: "view" });
+    setData(result);
+    setGeneration((g) => g + 1);
+  }
+  function run(fn: () => Promise<void>) {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    setMessage("");
+    void fn()
+      .catch((e) => setError(e.message || "Could not finish. Reload and check the saved values."))
+      .finally(() => setBusy(false));
+  }
+  useEffect(() => {
+    let active = true;
+    void send<LedgerSettings>({ action: "view" })
+      .then((d) => {
+        if (active) setData(d);
+      })
+      .catch((e) => {
+        if (active) setError(e.message);
+      })
+      .finally(() => {
+        if (active) setBusy(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+  useEffect(() => {
+    if (preview || error || message) status.current?.scrollIntoView({ block: "nearest" });
+  }, [preview, error, message]);
+  async function prepare(f: FormData) {
+    if (!data) return;
+    const b = changes(area, data, f);
+    if (bulk) {
+      const result = await send<{ rules: Candidate[] }>({ action: "preview", operation: area });
+      setRules(result.rules);
+      if (!result.rules.length) {
+        setMessage("All caught up. No changes to make.");
+        return;
+      }
+      b.action = "bulk";
+      b.operation = area;
+    } else if (area === "price") {
+      const result = await send<{ previous: string | null }>({ ...b, action: "preview-price" });
+      setPrevious(result.previous);
+      b.previous = result.previous;
+    } else if (area === "reader") {
+      const file = f.get("sample");
+      if (file instanceof File && file.size) {
+        if (file.size > 2000000) throw Error("Choose a sample smaller than 2 MB.");
+        const url = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.addEventListener("load", () => resolve(String(reader.result)));
+          reader.addEventListener("error", () => reject(Error("Could not open this sample.")));
+          reader.readAsDataURL(file);
+        });
+        setRows(
+          (
+            await send<{ rows: Sample[] }>({
+              ...b,
+              action: "sample",
+              suffix: file.name.slice(file.name.lastIndexOf(".")).toLowerCase(),
+              content: url.split(",")[1],
+            })
+          ).rows,
+        );
+      }
+    }
+    setPreview(b);
+  }
+  async function apply(f: FormData) {
+    if (!preview) return;
+    if (area === "journal") {
+      const { journal } = await send<{ journal: string }>(preview);
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([journal], { type: "text/plain" }));
+      a.download = "journal.ledger";
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+      clear();
+      setMessage("Journal download requested.");
+      return;
+    }
+    const body = bulk ? { ...preview, selected: f.getAll("selected") } : preview;
+    await send(body);
+    clear();
+    setMessage(
+      ["diagnostics", "refresh"].includes(area)
+        ? "Request sent. Reload for the latest status."
+        : area === "agents"
+          ? "Saved. Restart the service to activate these choices."
+          : "Saved. Dashboard totals may take a moment to refresh.",
+    );
+    void reloadData().catch(() => {});
+    await refresh();
+  }
+  const disabled =
+    !data ||
+    (area === "agents" && !data.choices.length) ||
+    (area === "instructions" && data.instructions === null) ||
+    (area === "history" && data.history === "missing") ||
+    (area === "fuel" && !data.fuelReady) ||
+    (area === "extension" && !Object.keys(data.extensions).length) ||
+    (area === "refresh" && (!data.investments || data.investments.prices !== "mutual-fund-nav")) ||
+    (area === "diagnostics" && !data.snapshot);
+  return (
+    <form
+      className="settings-form owner-settings"
+      onSubmit={(e) => {
+        e.preventDefault();
+        const f = new FormData(e.currentTarget);
+        run(() => (preview ? apply(f) : prepare(f)));
+      }}
+    >
+      <div className="settings-body">
+        <label>
+          Manage
+          <select
+            className="field"
+            id="owner-area"
+            value={area}
+            disabled={busy}
+            onChange={(e) => {
+              clear();
+              setArea(e.target.value);
+            }}
+          >
+            {Object.entries(groups).map(([group, items]) => (
+              <optgroup key={group} label={group}>
+                {Object.entries(items).map(([value, label]) => (
+                  <option key={value} value={value}>
+                    {label}
+                  </option>
+                ))}
+              </optgroup>
+            ))}
+          </select>
+        </label>
+        {data && (
+          <fieldset
+            className="settings-section"
+            key={area + generation}
+            disabled={busy || !!preview}
+          >
+            {area === "agents" && (
+              <p>
+                Add is {agent.state}. Weekly review is {agent.reviewer?.state ?? agent.state}. Other
+                profiles are checked only after activation.
+              </p>
+            )}
+            <Fields area={area} data={data} />
+          </fieldset>
+        )}
+        <div ref={status} className="settings-section" aria-live="polite">
+          {preview && data && (
+            <div className="settings-inset">
+              {rows.map((r) => (
+                <p key={r.number}>
+                  {r.date} · {r.description} · {r.direction} {r.amount}
+                </p>
+              ))}
+              {bulk ? (
+                <>
+                  <h4>Choose rules to apply</h4>
+                  {rules.map((r) => (
+                    <div key={r.key}>
+                      {check(
+                        "selected",
+                        r.description + " · " + (r.before ? r.before + " → " : "") + r.after,
+                        true,
+                        r.key,
+                      )}
+                      <p>
+                        Every {r.schedule.interval || 1} {r.schedule.every} ·{" "}
+                        {r.postings
+                          .map((p) => [p.account, p.amount, p.commodity].join(" "))
+                          .join(", ")}
+                      </p>
+                    </div>
+                  ))}
+                </>
+              ) : (
+                confirmation(area, preview, data, previous)
+              )}
+            </div>
+          )}
+          {error && (
+            <p role="alert" className="live-error">
+              {error}
+            </p>
+          )}
+          {message && <p>{message}</p>}
+        </div>
+      </div>
+      <footer className="dialog-footer">
+        <button
+          type="button"
+          className="button"
+          disabled={busy}
+          onClick={() => (preview ? clear() : back())}
+        >
+          {preview ? "Edit" : "Back"}
+        </button>
+        {!preview && (
+          <button
+            type="button"
+            className="button"
+            disabled={busy}
+            onClick={() => {
+              clear();
+              run(refresh);
+            }}
+          >
+            Reload
+          </button>
+        )}
+        {!disabled && (
+          <button type="submit" className="button primary" disabled={busy}>
+            {busy
+              ? "Working…"
+              : preview
+                ? area === "journal"
+                  ? "Download journal"
+                  : area === "diagnostics"
+                    ? "Request snapshot"
+                    : area === "refresh"
+                      ? "Check prices"
+                      : "Confirm changes"
+                : area === "journal"
+                  ? "Export…"
+                  : area === "diagnostics"
+                    ? "Snapshot…"
+                    : area === "refresh"
+                      ? "Check now…"
+                      : "Preview"}
+          </button>
+        )}
+      </footer>
+    </form>
+  );
+}

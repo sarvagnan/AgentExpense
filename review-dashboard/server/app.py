@@ -305,6 +305,7 @@ def sniff(data, filename=None):
 RESERVED = "This attachment is being saved with a review message"
 # Format 3: routes that save one user action, and routes that change no ledger data.
 FORMAT3_ROUTES = {
+    "/api/settings/owner": "owner-settings",
     "/api/settings/name": "rename",
     "/api/settings/weekly-review": "weekly-schedule",
     "/api/settings/default-currency": "currency",
@@ -2014,6 +2015,10 @@ def create_app(
                 },
             },
         )
+
+    from owner_settings import install as install_owner_settings
+
+    install_owner_settings(app, settings, committed_reader, settings_write)
 
     @app.get("/api/settings")
     def committed_settings(account: str | None = None):
@@ -4338,6 +4343,9 @@ def create_app(
         parts = Path(path).parts
         if any(part.startswith(".") for part in parts):
             raise HTTPException(404)
+        probe = (
+            request.method == "HEAD" and request.query_params.get("availability") == "1"
+        )
         is_bill = False
         is_statement = False
         if path.startswith("data/"):
@@ -4358,8 +4366,11 @@ def create_app(
                         settings.ledger, settings.ledger / "Bills" / Path(*parts[1:])
                     )
                 except (OSError, ValueError):
-                    raise HTTPException(404) from None
-                allowed = True
+                    if not probe:
+                        raise HTTPException(404) from None
+                    allowed = False
+                else:
+                    allowed = True
             elif path.startswith("statements/") and Path(path).suffix.lower() in (
                 ".xls",
                 ".xlsx",
@@ -4376,6 +4387,16 @@ def create_app(
                 )
             else:
                 allowed = target.resolve().is_relative_to(base.resolve())
+        if probe and (is_bill or is_statement):
+            return Response(
+                status_code=204,
+                headers={
+                    "Cache-Control": "private, no-store",
+                    "X-Evidence-Available": "yes"
+                    if allowed and target.is_file()
+                    else "no",
+                },
+            )
         if target.is_dir():
             target = target / "index.html"
             allowed = allowed and target.resolve().is_relative_to(base.resolve())

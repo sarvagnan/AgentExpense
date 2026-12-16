@@ -138,6 +138,8 @@ export function hookHarness(file, dependencies = {}, globals = {}) {
     ).outputText;
   vm.runInNewContext(source, {
     exports,
+    URLSearchParams,
+    location: { search: "" },
     AbortController,
     Headers,
     DOMException,

@@ -1,10 +1,10 @@
-# Tasks outside the web client
+# Web client inventory
 
-This inventory records the gaps found in the 0.3 development tree.
-**Items 1–23 are planned for the web client.** The proposed locations and
-priorities can change. No release has been assigned. **Items 24–30 are in
-the investigation backlog.** Choosing the Add and weekly review agents and
-models has its own [roadmap item](ROADMAP.md#planned-web-client-work).
+The tables preserve the original gaps and proposed locations from the 0.3
+development tree. **Items 1–23 and agent selection are available locally**
+under [Settings → Manage ledger settings](WEB-SETTINGS.md). The guide lists
+the actual controls and the work an operator still needs to do. A release
+has yet to be assigned. **Items 24–30 remain in the investigation backlog.**
 
 An **owner** makes bookkeeping decisions. An **operator** manages the computer
 running the app. One person can do both. Today the server checks who may

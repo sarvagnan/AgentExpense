@@ -2420,3 +2420,45 @@ body:has(.dialog-layer) .data-refresh-notice {
     border-color: Highlight;
   }
 }
+
+.owner-settings .settings-body {
+  grid-template-columns: minmax(0, 1fr);
+}
+.owner-settings fieldset {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  margin: 0;
+}
+.owner-settings .field {
+  width: 100%;
+  min-width: 0;
+  margin-top: 5px;
+}
+.owner-settings .owner-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(190px, 100%), 1fr));
+  gap: 12px;
+}
+.owner-settings .owner-check {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  overflow-wrap: anywhere;
+}
+.owner-settings p,
+.owner-settings li,
+.owner-settings pre {
+  font: inherit;
+  line-height: 1.5;
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.owner-settings .settings-inset {
+  display: grid;
+  gap: 10px;
+}
+.owner-settings .dialog-footer {
+  flex-wrap: wrap;
+}

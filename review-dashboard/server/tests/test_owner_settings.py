@@ -1,0 +1,388 @@
+"""Exercise settings through the authenticated routes in both ledger formats."""
+
+import secrets
+from support import Fixture
+
+
+class OwnerTests(Fixture):
+    def view_settings(self, client):
+        r = client.post("/api/settings/owner", json={"action": "view"})
+        self.assertEqual(r.status_code, 200, r.text)
+        return r.json()
+
+    def save_setting(self, c, action, **kw):
+        b = dict(
+            action=action,
+            request_id=secrets.token_hex(16),
+            version=self.view_settings(c)["version"],
+            **kw,
+        )
+        r = c.post("/api/settings/owner", json=b)
+        self.assertEqual(r.status_code, 200, r.text)
+        return b
+
+    def test_owner_metadata(self):
+        with self.client() as c:
+            old = self.save_setting(
+                c,
+                "account",
+                account="Assets:Cash",
+                label="Pocket",
+                aliases="coins, Coins",
+            )
+            self.assertEqual(c.post("/api/settings/owner", json=old).status_code, 200)
+            old["request_id"] = secrets.token_hex(16)
+            self.assertEqual(c.post("/api/settings/owner", json=old).status_code, 409)
+            self.save_setting(c, "category", account="Expenses:Food", category="Lunch")
+            self.save_setting(c, "locale", locale="en-GB")
+            self.save_setting(c, "extension", name="fuel", ask=False)
+            self.save_setting(c, "exclude", excluded=["Expenses:Food"])
+            v = self.view_settings(c)
+            self.assertEqual(v["accounts"]["Assets:Cash"]["aliases"], ["coins"])
+            self.assertEqual(v["accounts"]["Expenses:Food"]["category"], "Lunch")
+            self.assertFalse(v["extensions"]["fuel"])
+            self.assertEqual(v["excluded"], ["Expenses:Food"])
+            self.assertEqual(v["locale"], "en-GB")
+
+    def test_accounts(self):
+        with self.client() as c:
+            self.save_setting(c, "create", kind="bank", label="Willow", currency="INR")
+            self.save_setting(c, "create", kind="", account="Expenses:Meals")
+            self.save_setting(
+                c,
+                "create",
+                kind="points",
+                account="Assets:Points:Local",
+                label="Local",
+                currency="CLUBPTS",
+            )
+            added = self.view_settings(c)["accounts"]
+            self.assertIn("Expenses:Meals", added)
+            self.assertEqual(added["Assets:Points:Local"]["currency"], "CLUBPTS")
+            account = "Assets:Bank:Willow"
+            self.save_setting(
+                c,
+                "reader",
+                account=account,
+                reader="generic-csv",
+                identifier="sample-id",
+                columns=dict(date="Day", description="What", amount="Value"),
+            )
+            v = self.view_settings(c)
+            self.assertNotIn("sample-id", str(v))
+            self.assertEqual(
+                v["accounts"][account]["statement"]["columns"]["amount"], "Value"
+            )
+            self.save_setting(
+                c, "opening", start="2024-01-01", amount="24", account=account
+            )
+            self.assertEqual(self.view_settings(c)["start"], "2024-01-01")
+
+    def test_fuel(self):
+        with self.client() as c:
+            plan = c.post("/api/settings/owner", json={"action": "fuel-setup"}).json()
+            self.assertTrue(plan["listed"] and plan["log"])
+            self.assertIn("litres", plan["fields"])
+            self.assertEqual(plan["affected"], 0)
+            self.save_setting(
+                c,
+                "fuel",
+                date="2026-01-01",
+                payment="Cash",
+                cost=100,
+                litres=2,
+                tripKm=30,
+            )
+            self.assertEqual(self.view_settings(c)["readings"][0]["tripKm"], 30)
+
+    def test_prices(self):
+        with self.client() as c:
+            self.save_setting(c, "investments", source="manual")
+            self.save_setting(
+                c, "fund", commodity="USD", house="X", scheme="A", isin="FUND"
+            )
+            self.assertEqual(self.view_settings(c)["funds"]["USD"][2], "FUND")
+            from unittest.mock import patch
+
+            with patch(
+                "owner_settings.request_refresh", return_value={"requested": True}
+            ) as job:
+                request = {"action": "refresh", "confirm": True}
+                self.assertEqual(
+                    c.post("/api/settings/owner", json=request).status_code, 409
+                )
+                self.save_setting(c, "investments", source="mutual-fund-nav")
+                self.assertEqual(
+                    c.post(
+                        "/api/settings/owner", json={"action": "refresh"}
+                    ).status_code,
+                    409,
+                )
+                job.assert_not_called()
+                self.assertEqual(
+                    c.post("/api/settings/owner", json=request).status_code, 200
+                )
+                job.assert_called_once()
+
+    def test_instructions_history_journal(self):
+        from ledger_manifest import old_ledger_path
+
+        with self.client() as c:
+            v = self.view_settings(c)
+            self.save_setting(
+                c,
+                "instructions",
+                text="Ask about shared lunches.",
+                previous=v["instructions"],
+            )
+            self.assertIn(
+                "## Rebuild and verify", (self.ledger / "AGENTS.md").read_text()
+            )
+            self.assertEqual(
+                self.view_settings(c)["instructions"], "Ask about shared lunches."
+            )
+            withdraw = self.save_setting(
+                c, "history", allow=False, previouslyDisabled=False
+            )
+            self.assertEqual(
+                c.post(
+                    "/api/settings/owner", json={**withdraw, "allow": True}
+                ).status_code,
+                409,
+            )
+            self.assertIsNone(old_ledger_path(self.ledger, fallback=self.old))
+            from adapters.base import LookupTools
+            from ledger_manifest import activated
+
+            tools = LookupTools.for_settings(self.settings, probe=True)
+            self.assertNotIn("--old-ledger", tools.command)
+            self.assertNotIn(
+                "search_old_ledger", {t["name"] for t in tools.definitions}
+            )
+            if activated(self.ledger):
+                from format3_snapshot import publish_snapshot, verify_snapshot
+
+                snapshot = publish_snapshot(self.ledger, self.base / "snapshots")
+                verify_snapshot(snapshot)
+                self.assertEqual(
+                    [p.name for p in (snapshot / "drafts").iterdir()],
+                    ["history-disabled"],
+                )
+                self.assertIsNone(old_ledger_path(snapshot, fallback=self.old))
+            self.save_setting(c, "history", allow=True, previouslyDisabled=True)
+            self.assertEqual(old_ledger_path(self.ledger, fallback=self.old), self.old)
+            self.assertEqual(
+                c.post("/api/settings/owner", json=dict(action="journal")).status_code,
+                409,
+            )
+            result = c.post(
+                "/api/settings/owner", json=dict(action="journal", confirm=True)
+            )
+            self.assertIn("account Assets:Cash", result.json()["journal"])
+            for action in ("catch-up", "backfill"):
+                self.assertEqual(
+                    c.post(
+                        "/api/settings/owner",
+                        json=dict(action="preview", operation=action),
+                    ).json()["rules"],
+                    [],
+                )
+
+    def test_manual_price(self):
+        with self.client() as c:
+            self.save_setting(c, "investments", source="manual")
+            self.save_setting(
+                c,
+                "price",
+                day="2026-01-01",
+                commodity="USD",
+                currency="INR",
+                amount="81.25",
+                previous=None,
+            )
+            self.assertEqual(self.view_settings(c)["latest"]["USD"]["amount"], "81.25")
+
+    def test_read_sample_and_reset(self):
+        import base64
+
+        with self.client() as c:
+            self.save_setting(c, "create", kind="bank", label="Willow", currency="INR")
+            body = dict(
+                account="Assets:Bank:Willow",
+                reader="generic-csv",
+                columns=dict(date="Day", description="Name", amount="Paid"),
+            )
+            sample = base64.b64encode(
+                b"Day,Name,Paid\n2026-11-01,Lunch,-25.25\n"
+            ).decode()
+            r = c.post(
+                "/api/settings/owner",
+                json=dict(action="sample", suffix=".csv", content=sample, **body),
+            )
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertEqual(r.json()["rows"][0]["amount"], "25.25")
+            self.assertIsNone(
+                self.view_settings(c)["accounts"][body["account"]]["statement"]
+            )
+            self.save_setting(c, "reader", **body)
+            body["columns"] = {}
+            self.save_setting(c, "reader", **body)
+            self.assertEqual(
+                self.view_settings(c)["accounts"][body["account"]]["statement"][
+                    "columns"
+                ],
+                {},
+            )
+
+    def test_approved_profiles_and_access(self):
+        from settings import parse_profile, selected_profiles
+
+        choices = tuple(
+            tuple(parse_profile(dict(model=model)).items())
+            for model in ("first", "second")
+        )
+        with self.client(available_profiles=choices) as c:
+            v = self.view_settings(c)
+            self.assertNotIn("api_options", str(v))
+            b = self.save_setting(
+                c, "agents", add=1, review=0, profileVersion=v["profileVersion"]
+            )
+            self.assertEqual(selected_profiles(self.ledger, choices), [1, 0])
+            self.assertIsNone(selected_profiles(self.ledger, choices[:1]))
+            self.assertEqual(
+                c.post("/api/settings/owner", json={**b, "add": 0}).status_code, 409
+            )
+            b.update(add=-1, profileVersion=self.view_settings(c)["profileVersion"])
+            self.assertEqual(c.post("/api/settings/owner", json=b).status_code, 409)
+            self.assertEqual(
+                c.post(
+                    "/api/settings/owner",
+                    json={"action": "view"},
+                    headers={"Origin": "https://other.invalid"},
+                ).status_code,
+                403,
+            )
+
+    def test_next_start_uses_only_installed_choices(self):
+        import json, os
+        from unittest.mock import patch
+        from settings import Settings
+
+        config = self.base / "local.json"
+        config.write_text(
+            json.dumps(
+                dict(agent={"model": "basic"}, availableAgents=[{"model": "extended"}])
+            )
+        )
+        with (
+            patch("settings.APPLICATION", self.base),
+            patch.dict(
+                os.environ,
+                {
+                    "LEDGER_DIR": str(self.ledger),
+                    **{
+                        k: ""
+                        for k in (
+                            "EXPENSES_AGENT",
+                            "ADAPTER",
+                            "EXPENSES_AGENT_BINARY",
+                            "EXPENSES_AGENT_EFFORT",
+                            "EXPENSES_AGENT_MODEL",
+                        )
+                    },
+                    "EXPENSES_STATE_DIR": str(self.base / "scratch-state"),
+                },
+                clear=False,
+            ),
+        ):
+            initial = Settings.from_env()
+            with self.client(available_profiles=initial.available_profiles) as c:
+                version = self.view_settings(c)["profileVersion"]
+                self.save_setting(c, "agents", add=2, review=0, profileVersion=version)
+            self.assertEqual(initial.model, "basic")
+            restarted = Settings.from_env()
+            self.assertEqual(restarted.model, "extended")
+            self.assertEqual(restarted.for_role("review").model, "basic")
+            with patch.dict(os.environ, {"EXPENSES_AGENT_MODEL": "operator"}):
+                self.assertEqual(Settings.from_env().model, "operator")
+            config.write_text(
+                json.dumps(
+                    dict(agent={"model": "basic"}, availableAgents=[{"model": "other"}])
+                )
+            )
+            self.assertEqual(Settings.from_env().model, "basic")
+
+    def test_backfill_only_selected(self):
+        from test_rules import payment_rule, as_entry
+        from store import dump, read_json
+        from unittest.mock import patch
+
+        path = self.ledger / "data/accounts.json"
+        accounts = read_json(path)
+        accounts["accounts"]["Expenses:Music"] = {"category": None}
+        dump(path, accounts)
+        actual = []
+        for index, (expense, name) in enumerate(
+            [("Food", "Willow club"), ("Music", "River lessons")]
+        ):
+            rule = payment_rule()
+            rule["description"] = name
+            rule["postings"][0]["account"] = "Expenses:" + expense
+            actual.extend(
+                as_entry(
+                    rule, id=f"{index * 10 + month:016x}", date=f"2026-{month:02d}-15"
+                )
+                for month in range(7, 11)
+            )
+        dump(
+            self.ledger / "data/expenses/2026.json",
+            sorted(actual, key=lambda entry: entry["date"]),
+        )
+        self.checkpoint("Two fictional monthly series")
+        with (
+            self.client() as c,
+            patch("rules_service.today", return_value="2026-11-02"),
+        ):
+            view = dict(action="preview", operation="backfill")
+            result = c.post("/api/settings/owner", json=view)
+            self.assertEqual(result.status_code, 200, result.text)
+            rows = result.json()["rules"]
+            self.assertEqual(len(rows), 2)
+            b = self.save_setting(
+                c, "bulk", operation="backfill", selected=[rows[1]["key"]]
+            )
+            self.assertEqual(c.post("/api/settings/owner", json=b).status_code, 200)
+            remaining = c.post("/api/settings/owner", json=view).json()["rules"]
+            self.assertEqual(remaining, [rows[0]])
+
+    def test_checked_bulk(self):
+        from test_rules import payment_rule, as_entry
+        from store import dump
+
+        rule = payment_rule(day="2026-10-15")
+        other = payment_rule(day="2026-10-15", amount="25.00")
+        other.update(id="e" * 16, description="River lessons")
+        dump(self.ledger / "data/forecast.json", [rule, other])
+        dump(
+            self.ledger / "data/expenses/2026.json",
+            [
+                as_entry(rule, id="1" * 16, date="2026-10-15"),
+                as_entry(other, id="2" * 16, date="2026-10-15"),
+            ],
+        )
+        self.checkpoint("Fictional paid rule")
+        with self.client() as c:
+            view = dict(action="preview", operation="catch-up")
+            result = c.post("/api/settings/owner", json=view)
+            self.assertEqual(result.status_code, 200, result.text)
+            rows = result.json()["rules"]
+            self.assertEqual(len(rows), 2)
+            body = self.save_setting(
+                c, "bulk", operation="catch-up", selected=[rows[0]["key"]]
+            )
+            self.assertEqual(c.post("/api/settings/owner", json=body).status_code, 200)
+            body["request_id"] = secrets.token_hex(16)
+            self.assertEqual(c.post("/api/settings/owner", json=body).status_code, 409)
+            self.assertEqual(
+                c.post("/api/settings/owner", json=view).json()["rules"], [rows[1]]
+            )

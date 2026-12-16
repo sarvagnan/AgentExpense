@@ -1522,6 +1522,71 @@ def publish_operation(tx, documents, record, result, message, copies, lock_fd):
     return result
 
 
+def bulk_candidates(action, documents, root, actual, rules, accounts, day):
+    if action == "backfill":
+        made, _ = detect(
+            actual,
+            rules,
+            accounts,
+            documents.get(root / "data/recurring-settings.json", {}),
+            day,
+        )
+        for rule in made:
+            rule["origin"]["kind"] = "history-pass"
+            yield None, rule
+    elif action == "catch-up":
+        for old, last in stale_rules(actual, rules, accounts):
+            occurrence = (
+                last["rule"]["occurrence"]
+                if (last["rule"] or {}).get("id") == old["id"]
+                else last["date"]
+            )
+            yield old, advance(old, max(last["date"], occurrence))
+    else:
+        raise ValueError("Select a rule operation.")
+
+
+def bulk_key(old, new):
+    return digest([old, {k: v for k, v in new.items() if k != "id"}])
+
+
+def preview_bulk(root, action):
+    docs = load(root)
+    ignored = ignored_entries(records(root))
+    actual = [e for e in entries(docs) if e["id"] not in ignored]
+    pairs = bulk_candidates(
+        action,
+        docs,
+        root,
+        actual,
+        docs[root / "data/forecast.json"],
+        docs[root / "data/accounts.json"]["accounts"],
+        today(),
+    )
+    if action == "backfill":
+        from rules_commands import core_enabled, effect, ledger_facts
+
+        if core_enabled():
+            facts = ledger_facts(root, docs, actual)
+            detection = effect({"detect": today()}, facts)
+            if detection:
+                pairs = (
+                    (None, new)
+                    for new in detection["result"]["rules"][len(facts["rules"]) :]
+                )
+    return [
+        dict(
+            key=bulk_key(old, new),
+            description=new["description"],
+            before=old["date"] if old else None,
+            after=new["date"],
+            schedule=new["schedule"],
+            postings=new["postings"],
+        )
+        for old, new in pairs
+    ]
+
+
 def operate(settings, op_id, body, *, clock=None):
     if not re.fullmatch(r"[0-9a-f]{32}", op_id):
         raise ValueError("Use a unique 32-hex operation id")
@@ -1545,7 +1610,19 @@ def operate(settings, op_id, body, *, clock=None):
         "text",
         "draft_id",
         "amount_anyway",
+        "selected",
     }
+    if "selected" in body and (
+        body.get("action") not in ("backfill", "catch-up")
+        or set(body) != {"action", "selected"}
+        or not isinstance(body["selected"], list)
+        or not body["selected"]
+        or not all(
+            isinstance(k, str) and re.fullmatch("[0-9a-f]{64}", k)
+            for k in body["selected"]
+        )
+    ):
+        raise ValueError("Choose rules from a current preview.")
     if set(body) - allowed - review_fields:
         raise ValueError("Unknown rule operation field")
     if "amount_anyway" in body and type(body["amount_anyway"]) is not bool:
@@ -1735,30 +1812,27 @@ def operate(settings, op_id, body, *, clock=None):
                 rules.append(proposed)
                 recompute_estimate(proposed, actual, accounts)
             elif action in ("backfill", "catch-up"):
-                if action == "backfill":
-                    made, _ = detect(
-                        actual,
-                        rules,
-                        accounts,
-                        documents.get(root / "data/recurring-settings.json", {}),
-                        today(clock),
+                selected = body.get("selected")
+                if body.get("rule_id") and not rule:
+                    raise ValueError("Unknown rule")
+                wanted = set(selected or [])
+                for old, new in list(
+                    bulk_candidates(
+                        action, documents, root, actual, rules, accounts, today(clock)
                     )
-                    for made_rule in made:
-                        made_rule["origin"]["kind"] = "history-pass"
-                    rules.extend(made)
-                else:
-                    if body.get("rule_id") and not rule:
-                        raise ValueError("Unknown rule")
-                    for old, last in stale_rules(actual, rules, accounts):
-                        if not body.get("rule_id") or old["id"] == body["rule_id"]:
-                            paid_occurrence = (
-                                last["rule"]["occurrence"]
-                                if (last["rule"] or {}).get("id") == old["id"]
-                                else last["date"]
-                            )
-                            rules[rules.index(old)] = advance(
-                                old, max(last["date"], paid_occurrence)
-                            )
+                ):
+                    if old and body.get("rule_id") and old["id"] != body["rule_id"]:
+                        continue
+                    key = bulk_key(old, new)
+                    if selected is not None and key not in wanted:
+                        continue
+                    wanted.discard(key)
+                    if old:
+                        rules[rules.index(old)] = new
+                    else:
+                        rules.append(new)
+                if wanted:
+                    raise ValueError("The proposed rules changed. Preview them again.")
                 if rules == before:
                     result = dict(changed=0, changes=[])
                     store.put(

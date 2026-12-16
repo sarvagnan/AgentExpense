@@ -223,6 +223,8 @@ def operate(
     from draft_time import client_context, saved_local
     from rules_service import (
         AmountCheck,
+        bulk_candidates,
+        bulk_key,
         digest,
         from_entry,
         prepare_bill,
@@ -264,6 +266,23 @@ def operate(
         and not form.get("id")
         else []
     )
+    selected = body.get("selected")
+    wanted = set(selected or ())
+    selected_ids = None
+    changed_preview = "The proposed rules changed. Preview them again."
+    if selected and action == "catch-up":
+        pairs = bulk_candidates(
+            action,
+            documents,
+            root,
+            actual,
+            facts["rules"],
+            facts["accounts"],
+            action_day,
+        )
+        selected_ids = [old["id"] for old, new in pairs if bulk_key(old, new) in wanted]
+        if len(selected_ids) != len(wanted):
+            raise ValueError(changed_preview)
     suggestion = backfilled = None
     if not stale and (
         action == "backfill"
@@ -287,6 +306,16 @@ def operate(
             return None
         if action == "backfill":
             backfilled = detected["result"]["rules"]
+            if selected:
+                existing = facts["rules"]
+                chosen = [
+                    r
+                    for r in backfilled[len(existing) :]
+                    if bulk_key(None, r) in wanted
+                ]
+                if len(chosen) != len(wanted):
+                    raise ValueError(changed_preview)
+                backfilled = existing + chosen
         else:
             suggestion = next(
                 (
@@ -359,11 +388,21 @@ def operate(
         )
 
     def save_no_op(plan):
+        if selected:
+            raise ValueError(changed_preview)
         result = plan["receipt"]["result"]
         store.put(dict(id=op_id, request_hash=request_hash, committed_result=result))
         return result
 
     def checked_documents(plan):
+        if selected:
+            # Check the actual native plan too, including when an older wheel
+            # ignores a selection field. Never commit unpreviewed changes.
+            changes = plan["receipt"]["result"]["changes"]
+            if {
+                bulk_key(row["before"], row["after"]) for row in changes
+            } != wanted or len(changes) != len(wanted):
+                raise ValueError(changed_preview)
         updated = {root / path: value for path, value in plan["documents"].items()}
         if session.format3:
             tx.check_inputs()
@@ -402,6 +441,7 @@ def operate(
         operate=dict(
             action=action or "",
             rule_id=rule_id,
+            selected_ids=selected_ids,
             request_hash=request_hash,
             day=action_day,
             stale=stale,

@@ -127,7 +127,7 @@ class Mirror:
 _mirrors, _mirrors_mutex = {}, threading.Lock()
 
 
-def sync_snapshot(settings, revision=None):
+def sync_snapshot(settings, revision=None, *, retry=False):
     """After a commit, or on the worker's maintenance tick for commits made outside the server."""
     from format3_store import revision as current
 
@@ -144,7 +144,7 @@ def sync_snapshot(settings, revision=None):
             job = _mirrors[key] = Mirror(
                 settings.ledger, settings.snapshot_folder, settings.snapshot_delay
             )
-    job.request(revision)
+    job.request(revision, retry=retry)
 
 
 def settle_correction(drafts, draft_id, result, fields):

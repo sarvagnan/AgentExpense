@@ -410,7 +410,7 @@ function Start({ title, onChoose }: { title: ReactNode; onChoose: (step: Step) =
           <Icon name="accounts" />
           <div>
             <h2>Start from today</h2>
-            <p>List your accounts and today’s balances. There will be little to review.</p>
+            <p>Enter balances for today or choose an earlier start date.</p>
           </div>
           <span className="setup-choice-arrow">
             <Icon name="chevron-right" />
@@ -504,7 +504,7 @@ export function Today({
   onDone: (result: FirstRunDone) => void;
 }) {
   const guard = useActionGuard();
-  const start = today();
+  const [start, setStart] = useState(today());
   const [busy, setBusy] = useState(false),
     [error, setError] = useCommittedError(
       (write) =>
@@ -628,12 +628,26 @@ export function Today({
   }
   return (
     <>
-      <p className="setup-step">Step 3 of 3 · Start from today</p>
+      <p className="setup-step">Step 3 of 3 · Starting balances</p>
       {title}
       <p className="setup-intro">
         Add each account and its balance on {dayLabel(start)}. New accounts start in {main}.
       </p>
       <fieldset {...guard.interaction} className="setup-fieldset" aria-busy={busy}>
+        <label>
+          Start date
+          <input
+            className="field"
+            type="date"
+            value={start}
+            max={today()}
+            disabled={busy || committed}
+            onChange={(e) => setStart(e.target.value || today())}
+          />
+        </label>
+        <p className="live-hint">
+          Earlier statement rows are already reflected in the opening balances.
+        </p>
         <section className="panel" id="setup-accounts" aria-label="Accounts">
           {checked.map(({ row, amount }) => (
             <div className="setup-account" key={row.key} data-row={row.key}>

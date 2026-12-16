@@ -28,9 +28,14 @@ function EvidenceLink({ href, path, children }: Evidence & { children: React.Rea
   useEffect(() => {
     if (!href) return;
     const c = new AbortController();
-    void fetch(href, { method: "HEAD", signal: c.signal })
+    const url = new URL(href, location.href);
+    url.searchParams.set("availability", "1");
+    void fetch(url, { method: "HEAD", signal: c.signal })
       .then((r) => {
-        if (!c.signal.aborted) setMissing([403, 404, 410].includes(r.status));
+        if (!c.signal.aborted)
+          setMissing(
+            r.headers.get("X-Evidence-Available") === "no" || [403, 404, 410].includes(r.status),
+          );
       })
       .catch(() => {
         /* A network interruption does not mean the file is missing. */
@@ -84,10 +89,10 @@ function EvidenceLink({ href, path, children }: Evidence & { children: React.Rea
               </caption>
               <tbody>
                 {s.rows.map((row, i) => (
-                  <tr key={i}>
+                  <tr key={s.name + "!" + (i + 1)}>
                     <th scope="row">{i + 1}</th>
                     {row.map((cell, j) => (
-                      <td key={j}>{cell}</td>
+                      <td key={String.fromCharCode(65 + j)}>{cell}</td>
                     ))}
                   </tr>
                 ))}

@@ -23,6 +23,7 @@ pub enum Command {
 pub struct Operation {
     action: Action,
     rule_id: Option<String>,
+    selected_ids: Option<BTreeSet<String>>,
     request_hash: String,
     day: String,
     stale: bool,
@@ -276,6 +277,7 @@ pub(super) fn plan(
             state.ledger.catch_up(
                 &mut rules,
                 op.rule_id.as_deref().filter(|id| !id.is_empty()),
+                op.selected_ids.as_ref(),
             )?;
             "catch-up"
         }

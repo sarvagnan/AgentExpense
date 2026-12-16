@@ -14,6 +14,12 @@ that fails and keep its output.
 
 ### Changed
 
+- [Manage ledger settings](docs/WEB-SETTINGS.md) brings personal instructions,
+  account and statement details, regional preferences, opening balances,
+  recurring rules, investments, fuel readings and maintenance into Settings.
+  Owners can preview individual rules before applying a batch.
+- Choose operator-approved agent and model profiles separately for Add and
+  weekly review. The server applies them on its next start.
 - Queue shows when the reviewer is paused, how many answers are waiting
   and when the server will retry. Saved answers need no resubmission.
 - Open an entry or its notes directly from a finding. Check the before and
@@ -60,6 +66,9 @@ that fails and keep its output.
 
 1. Restart the server and reload the dashboard. No ledger migration is needed.
    Queue shows which failed edits can be retried and which need a manual edit.
+2. To offer additional profiles, configure `availableAgents` as described in
+   [the settings guide](docs/WEB-SETTINGS.md#agents-and-models). Existing
+   installations can keep their current profiles without configuration changes.
 
 ## [0.3.10] - 2026-12-14
 

@@ -18,13 +18,22 @@ def read(path):
 
 class LookupStore:
     def __init__(
-        self, ledger, old=None, cutoff="9999-12-31", exclude=(), *, review=None
+        self,
+        ledger,
+        old=None,
+        cutoff="9999-12-31",
+        exclude=(),
+        *,
+        review=None,
+        resolve_history=True,
     ):
         self.review = review
         self.ledger = review.ledger if review else ledger
         self.manifest = read_manifest(self.ledger)
         # A path given here is already resolved; an export can't resolve one relative to the ledger.
-        self.old_path = old if review or old else old_ledger_path(ledger)
+        self.old_path = (
+            old if review or old or not resolve_history else old_ledger_path(ledger)
+        )
         self.cutoff, self.excluded = cutoff, tuple(exclude)
         if review is None or not review.uses_sqlite():
             # Add and the format 2 reader capture the scope at construction.

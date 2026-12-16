@@ -606,6 +606,69 @@ export async function runSuite({
           await checkpoint();
           continue;
         }
+        if (process.env.BROWSER_FOCUS === "owner-settings") {
+          await go("explorer/");
+          await page.locator(".identity:visible").click();
+          await page.getByRole("button", { name: "Manage ledger settings" }).click();
+          const form = page.locator(".owner-settings"),
+            select = form.locator("#owner-area");
+          await expect(select).toBeEnabled();
+          await expect(form.locator('[role="alert"]')).toHaveCount(0);
+          const choices = await select
+            .locator("option")
+            .evaluateAll((items) => items.map((el) => el.value));
+          assert.equal(choices.length, 20);
+          for (const area of choices) {
+            await select.selectOption(area);
+            await expect(form.locator("fieldset")).toBeVisible();
+            assert.ok(
+              await form.evaluate(
+                (el) =>
+                  el.scrollWidth <= el.clientWidth + 1 &&
+                  el.querySelector(".settings-body").scrollWidth <=
+                    el.querySelector(".settings-body").clientWidth + 1,
+              ),
+              area + " overflows Settings",
+            );
+            await snap("owner-" + area);
+          }
+          await select.selectOption("locale");
+          const field = form.locator('input[name="locale"]');
+          const before = await field.inputValue();
+          const next = before === "en-GB" ? "en-US" : "en-GB";
+          await field.fill(next);
+          await form.getByRole("button", { name: "Preview" }).click();
+          await expect(field).toBeDisabled();
+          await form.getByRole("button", { name: "Edit", exact: true }).click();
+          await expect(field).toHaveValue(next);
+          for (const value of [next, before]) {
+            await field.fill(value);
+            await form.getByRole("button", { name: "Preview" }).click();
+            const saved = page.waitForResponse(
+              (res) =>
+                res.url().endsWith("/api/settings/owner") &&
+                res.request().postDataJSON()?.action === "locale",
+            );
+            await form.getByRole("button", { name: "Confirm changes" }).click();
+            const result = await saved;
+            assert.ok(result.ok(), await result.text());
+            await expect(field).toBeEnabled();
+            await form.getByRole("button", { name: "Reload", exact: true }).click();
+            await expect(field).toBeEnabled();
+            await expect(field).toHaveValue(value);
+          }
+          await select.selectOption("extension");
+          await form.getByRole("button", { name: "Preview fuel setup" }).click();
+          await expect(form.getByText(/Entries needing an empty fuel group/)).toBeVisible();
+          await form.getByRole("button", { name: "Back", exact: true }).click();
+          await expect(page.locator("#settings-name")).toBeVisible();
+          record("Owner settings and reversible preview");
+          assert.deepEqual(errors, []);
+          await context.tracing.stop();
+          await context.close();
+          await checkpoint();
+          continue;
+        }
         if (stage.format3) {
           const api = async (path) => {
             const response = await fetch(base + "api/" + path);

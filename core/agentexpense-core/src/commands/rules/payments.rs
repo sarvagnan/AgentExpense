@@ -627,11 +627,17 @@ impl Ledger {
         Ok((rules, suggestions))
     }
 
-    pub(super) fn catch_up(&self, rules: &mut [Value], id: Option<&str>) -> Result<(), Refusal> {
-        for rule in rules
-            .iter_mut()
-            .filter(|r| r["lifecycle"] == "active" && id.is_none_or(|id| r["id"] == id))
-        {
+    pub(super) fn catch_up(
+        &self,
+        rules: &mut [Value],
+        id: Option<&str>,
+        selected: Option<&BTreeSet<String>>,
+    ) -> Result<(), Refusal> {
+        for rule in rules.iter_mut().filter(|r| {
+            r["lifecycle"] == "active"
+                && id.is_none_or(|id| r["id"] == id)
+                && selected.is_none_or(|ids| ids.contains(string(&r["id"])))
+        }) {
             let through = |e: &Value| {
                 let date = Day::parse(&e["date"])?;
                 if e["rule"]["id"] == rule["id"] {

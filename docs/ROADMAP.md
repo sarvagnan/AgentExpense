@@ -59,51 +59,28 @@ with its checks passing for every fixture ledger.
   directly. Separate the attachment and action rows, space the buttons and
   align the conversation with the finding.
 
-### Remaining work
+### Additional fixes in the local build
 
-- **Restore evidence links.** Serve filed evidence from the permanent ledger
-  with the existing access checks. A temporary SQLite export can disappear
-  after a dashboard build. Test that links still work after its removal and
-  after deployment. Offer **Download spreadsheet** for workbooks and a table
-  preview where practical. Show **Evidence unavailable** for missing files.
-- **Make manual corrections easy to find.** Offer **Edit entry** on every
-  applicable finding, replacing **Review saved numbers**. Open the relevant
-  field and offer **Edit notes** for note corrections. Keep the owner’s place
-  in Queue and leave an unrelated recurring rule unchanged.
-- **Offer to close findings when saving an edit.** Check which findings the
-  correction actually resolves. Let the owner confirm those in the same save.
-  Leave unrelated questions open, including ones on the same payment.
-- **Separate invoice and payment references on older entries.** Show a
-  checked before-and-after correction when the evidence identifies each
-  number. Preserve valid payment references and existing order numbers.
-  Ask when a label is ambiguous.
-- **Explain reviewer pauses in Queue.** Show why the reviewer paused and how
-  many answers are waiting. Confirm that answers are saved and need no further
-  action. Show the next automatic retry in the viewer’s local time. A retry
-  does not guarantee that a usage limit has reset. Update the notice after
-  each retry and clear it when work resumes.
-- **Ask only for what is missing.** Let the owner complete a prepared edit
-  with a date, amount or account when the app can validate the result. Send
-  questions and evidence that need interpretation to the agent. Make that
-  distinction clear before the owner chooses. Treat older text choices as
-  replies unless a checked action is available separately.
-- **Keep decisions across retries.** Preserve the answer if preparation or
-  saving fails. Show an edit as ready only after validation. Check the current
-  entry, rule and evidence again before saving. A retry must not save twice.
-  Recover open findings from their history. Ask again only when something
-  relevant changed or a specific fact is still missing.
-- **Avoid unnecessary rounding questions.** When the printed total and the
-  actual payment agree, suppress a warning solely about a difference of one
-  minor currency unit in the component sum. Still flag a mismatched payment,
-  an unexplained split or a larger discrepancy.
-- **Check for stale notes on recurring payments.** Trace older templates,
-  receipt readings and new payments. Keep reusable instructions on the rule.
-  Verify that a previous payment's date, receipt or conversion estimate cannot
-  become a fact about the next payment. Cover the existing **Add as usual**
-  behaviour with regression tests.
-- **Finish checking the reply layout.** Check the remaining conversation
-  indentation with borders, long replies and attachments on desktop and
-  mobile in both themes.
+- **Evidence.** Open files from the permanent ledger after temporary dashboard
+  exports expire. Missing evidence has a label. Spreadsheets offer a download
+  and a limited preview when the reader can open them.
+- **Correct a payment.** Jump to notes, references, date, amount or account.
+  Start with the checked proposal when one is available. Review an older
+  receipt number before moving it to the order list. The owner decides what
+  a number means if the receipt is ambiguous.
+- **Close only the findings the edit resolves.** After a manual save, choose
+  each finding on that entry to close. These confirmations have separate
+  audit records. An interruption leaves the correction saved and any
+  unconfirmed findings open. A linked proposal can still close in one save.
+- **Queue and replies.** Show why work paused, how many answers are waiting
+  and the next retry when known. Preserve the answer and recheck proposals
+  before applying them. Keep conversation text, attached files and actions
+  aligned on narrow screens.
+- **Rounding and recurring payments.** Instruct the agents to accept a
+  difference of one minor unit in the components when the total and payment
+  agree, and to distinguish template instructions from historical facts.
+  Test that recording a usual payment leaves historical notes on its rule.
+  These instructions leave earlier warnings available for the owner to review.
 
 Prepared choices are a narrow exception to the 0.3.x
 [patch policy](VERSIONS.md#application-version). Preserve ledger and audit
@@ -128,14 +105,15 @@ formats. A resolved question must stay closed when unrelated entries change.
 
 ## Planned web client work
 
-The [web client inventory](WEB-CLIENT-GAPS.md) lists the current gaps and
-proposed controls. Items 1–23 are in scope. Their release and implementation
-order remain open. Agent and model selection is a separate feature.
+The local build covers items 1–23 of the [web client inventory](WEB-CLIENT-GAPS.md)
+and agent selection in [Manage ledger settings](WEB-SETTINGS.md). A release
+has yet to be assigned. The operator still controls installation, sign-in,
+data migrations, service restarts and the approved sources and destinations.
 
-- **Choose agents and models in Settings.** Show available agents and their
-  supported models for Add and weekly review. Show the current choices and
-  sign-in status, validate changes before saving, and explain when a choice
-  needs setup. Let work already in progress finish with its original settings.
+- **Choose agents and models in Settings.** Show active profiles and their
+  status. Choose separate approved profiles for Add and weekly review.
+  Recheck the list at save and at startup. The operator restarts the service
+  to activate a change.
 - **[1–6. Everyday preferences](WEB-CLIENT-GAPS.md#first-priority-for-owners).**
   Personal instructions, account names and aliases, statement readers,
   column mappings, automatic rule exclusions and regional formatting.

@@ -60,7 +60,7 @@ class LookupTools:
             *(["--old-ledger", str(old)] if old else []),
         )
         if settings.role != "review":
-            store = LookupStore(view or settings.ledger, old)
+            store = LookupStore(view or settings.ledger, old, resolve_history=False)
             return cls(command, tuple(store.definitions()), store.call)
         from review_lookup import ReviewLookup, probe_grant
 

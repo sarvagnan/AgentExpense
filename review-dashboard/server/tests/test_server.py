@@ -1045,6 +1045,14 @@ class ApiTests(Fixture):
             (self.ledger / "Bills/rows.csv").write_text("day,total\nMon,12\n")
             preview = client.get("/bills/rows.csv?preview=table")
             self.assertEqual(preview.json()["sheets"][0]["rows"][1], ["Mon", "12"])
+            for name, expected in [
+                ("receipt.png", "yes"),
+                ("missing.png", "no"),
+                ("leak", "no"),
+            ]:
+                probe = client.head(f"/bills/{name}?availability=1")
+                self.assertEqual(probe.status_code, 204)
+                self.assertEqual(probe.headers["X-Evidence-Available"], expected)
             self.assertEqual(client.head("/bills/missing.png").status_code, 404)
             self.assertEqual(client.get("/bills/leak?preview=table").status_code, 404)
             self.assertEqual(client.get("/statements/Bank.xlsx").content, b"workbook")
