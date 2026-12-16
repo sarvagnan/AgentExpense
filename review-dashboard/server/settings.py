@@ -58,6 +58,7 @@ class Settings:
         "{}"  # Canonical JSON keeps Settings hashable; never contains a key.
     )
     role: str = "add"
+    probe_format: str | None = field(default=None, repr=False)
     review_profile: tuple | None = field(default=None, compare=False, repr=False)
     available_profiles: tuple = field(default=(), compare=False, repr=False)
     update_notice: bool = False  # local.json updates.notice; off unless turned on.

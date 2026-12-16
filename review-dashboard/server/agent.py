@@ -41,6 +41,16 @@ def schema_for(settings, view=None, *, choices=True):
     return schema
 
 
+def history_guidance(lookups):
+    if "search_old_ledger" in lookups:
+        return " Older history is searchable. Use search_old_ledger when current history has no precedent."
+    return (
+        " Only current ledger history is available. Older history search is disabled or unconfigured. "
+        "Skip instructions requiring that search. Its absence alone is not a doubt or finding. "
+        "Ask only if a specific missing fact could change the decision. Never infer that an earlier payment did not occur."
+    )
+
+
 def lookup_names(settings, view=None):
     names = {"search_entries", "entries_near", "list_accounts"}
     if old_ledger_path(
@@ -437,10 +447,7 @@ def prompt_for(settings, draft, folder, work, *, check=lambda: None, view=None):
     else:
         lookups = lookup_names(settings, view)
         instructions = PREFACE.format(lookup_names=", ".join(sorted(lookups)))
-        if "search_old_ledger" in lookups:
-            instructions += (
-                " Use search_old_ledger when current history has no precedent."
-            )
+        instructions += history_guidance(lookups)
         fuel = any(item.name == "fuel" for item in asked_extensions(settings, view))
         personal = personal_rules(settings, fuel=fuel)
         payments = account_context(settings, PAYMENT_KINDS, view)
@@ -597,6 +604,18 @@ def codex_environment(settings):
     return environment
 
 
+def catalog_flags(settings):
+    # The pinned CLI advertises asynchronous user messaging on Astra even
+    # when the feature is disabled. Restrict its catalog before rendering
+    # the isolation check and use exactly that catalog for every real call.
+    if settings.model != "gpt-6.3-astra":
+        return []
+    from agent_check import restricted_catalog
+
+    path = restricted_catalog(settings.codex, settings.codex_home, settings.state_dir)
+    return ["-c", "model_catalog_json=" + json.dumps(str(path))]
+
+
 def command_for(settings, prompt, images, *, lookups=None):
     old = old_ledger_path(settings.ledger, fallback=settings.old_ledger)
     lookup_args = [
@@ -625,6 +644,7 @@ def command_for(settings, prompt, images, *, lookups=None):
         "unified_exec",  # Remove shell/PTY execution tools.
         "--json",
         *ISOLATION_FLAGS,
+        *catalog_flags(settings),
         "-m",
         settings.model,
         "-c",

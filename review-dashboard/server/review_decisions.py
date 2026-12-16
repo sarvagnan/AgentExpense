@@ -215,6 +215,13 @@ def owner_answer(row):
     return text
 
 
+def explicit_answer(row):
+    """Only a saved Answer request may authorize a no-change resolution."""
+    return bool(owner_answer(row)) and row.get("request_hash") == digest(
+        [row["review_issue_id"], "answer", row["text"], row.get("draft_id")]
+    )
+
+
 def recent_exchange(rows):
     """Keep the last answer and its evidence available across retries and carry-overs."""
     if len(rows) <= 6:
@@ -254,12 +261,39 @@ def reply_proposal(row):
     return suggestion
 
 
-def open_issues(rows):
+def review_resolutions(rows):
+    """Map findings and proposals to the audit row that settled each one."""
     closed = {
-        row.get("review_issue_id")
+        identity: row["id"]
         for row in rows
         if row["kind"] in ("review-resolution", "correction", "rule")
+        for identity in (row.get("review_issue_id"), row.get("review_proposal_id"))
+        if identity
     }
+    # A verified reviewer reply is itself the audit record. It is never a
+    # user Keep operation. Legacy messages, explanations and detached replies
+    # cannot close a finding.
+    latest = {}
+    for row in rows:
+        if row["kind"] != "review-message":
+            continue
+        issue = row["review_issue_id"]
+        previous = latest.get(issue)
+        if (
+            row.get("actor") == "reviewer"
+            and row.get("suggestion")
+            == {"kind": "question-only", "outcome": "confirmed"}
+            and previous
+            and row.get("reply_to") == previous["id"]
+            and explicit_answer(previous)
+        ):
+            closed[issue] = row["id"]
+        latest[issue] = row
+    return closed
+
+
+def open_issues(rows):
+    closed = review_resolutions(rows)
     # A new conversation turn supersedes the previous proposal, even when
     # the latest reviewer reply has no edit. Never save an older answer.
     updated = {
@@ -1057,6 +1091,9 @@ def queue_projection(settings, revision, snapshot, documents, rows, history):
             alternative = describe(other, row, stale_evidence)
             if alternative["kind"] == suggestion["kind"] != "question-only":
                 details["alternative"] = alternative
+        followup_question = (
+            suggestion.get("outcome") == "question" and row["id"] not in questions
+        )
         items.append(
             dict(
                 id=row["id"],
@@ -1068,13 +1105,16 @@ def queue_projection(settings, revision, snapshot, documents, rows, history):
                 points=row.get("points"),
                 target=":".join(target) if target else None,
                 first_raised=row["time"] if row["id"] in carried else None,
-                decide=questions.get(
+                decide=replies[row["id"]]
+                if followup_question
+                else questions.get(
                     row["id"], row.get("decide", "Review the cited record.")
                 ),
                 choices=None
                 if row["id"] in questions or row["id"] in answers
                 else row.get("choices"),
-                remaining_question=bool(
+                remaining_question=followup_question
+                or bool(
                     questions.get(row["id"], "").endswith("?")
                     and questions[row["id"]] != row.get("decide")
                 ),

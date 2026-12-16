@@ -1223,7 +1223,7 @@ class CLI:
         from agent_check import (
             probe_prompt,
             check_review_calls,
-            PROBE_SCHEMA,
+            probe_schema,
             DiagnosticUnavailable,
         )
 
@@ -1231,7 +1231,7 @@ class CLI:
             probe_prompt(self.settings),
             (),
             LookupTools.for_settings(self.settings, probe=True),
-            PROBE_SCHEMA,
+            probe_schema(self.settings),
             time.monotonic()
             + (
                 min(self.settings.timeout, 180)
@@ -1241,7 +1241,11 @@ class CLI:
             stop or threading.Event(),
             work,
         )
-        result = CLI(replace(self.settings, effort="low")).run(task)
+        result = CLI(
+            self.settings
+            if self.settings.probe_format
+            else replace(self.settings, effort="low")
+        ).run(task)
         check_review_calls(self.settings, result.lookups)
         if result.answer != {"account": account, "shell_unavailable": True} or not any(
             c["tool"] == "list_accounts" and account in json.dumps(c.get("result"))

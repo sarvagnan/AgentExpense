@@ -2,6 +2,7 @@
 
 from contextlib import nullcontext
 from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import os
@@ -326,13 +327,12 @@ def service_view(settings, root, ledger):
         except (OSError, ValueError):
             pass
     profiles = settings.available_profiles
-    from adapters import PACKAGES
-
     chosen = selected_profiles(settings.ledger, profiles)
     choices = [
         dict(
             index=i,
-            reviewAllowed=dict(p)["adapter"] in (*PACKAGES, "openai", "anthropic"),
+            addAllowed=profile_allowed(dict(p), "add"),
+            reviewAllowed=profile_allowed(dict(p), "review"),
             **{k: dict(p)[k] for k in ("adapter", "model", "effort")},
         )
         for i, p in enumerate(profiles)
@@ -372,6 +372,64 @@ def service_view(settings, root, ledger):
         updates=settings.update_notice,
         fuelReady="fuel" in ledger.get("extensions", {}) and (root / FUEL).is_file(),
     )
+
+
+def profile_allowed(profile, role):
+    from adapters import PACKAGES
+
+    adapter = profile["adapter"]
+    if adapter == "opencode":
+        return role == "add" and profile["allow_unisolated"]
+    return adapter in (*PACKAGES, "openai", "anthropic")
+
+
+def approved_selection(settings, body):
+    profiles = settings.available_profiles
+    ids = profile_ids(profiles)
+    if not ids or fingerprint(
+        [ids, selected_profiles(settings.ledger, profiles)]
+    ) != body.get("profileVersion"):
+        raise ValueError("Reload the list of approved profiles.")
+    selection = {}
+    for role in ("add", "review"):
+        index = body.get(role)
+        if (
+            type(index) is not int
+            or not 0 <= index < len(ids)
+            or not profile_allowed(dict(profiles[index]), role)
+        ):
+            raise ValueError("Choose an approved profile with the required isolation.")
+        selection[role] = ids[index]
+    return selection
+
+
+def check_profiles(settings, body, reader):
+    """No model runs under a ledger lock or on the FIFO writer."""
+    from agent_gate import AgentGate
+    from agent_check import compatibility_schema
+
+    approved_selection(settings, body)
+    for role in ("add", "review"):
+        profile = dict(settings.available_profiles[body[role]])
+        candidate = replace(settings, role=role, **profile)
+        if candidate.pause_key() == settings.for_role(role).pause_key():
+            continue
+        with reader() as current:
+            schema = compatibility_schema(candidate, current.ledger)
+        gate = AgentGate(replace(candidate, probe_format=json.dumps(schema)))
+        # Never overwrite the active agent's readiness result, even on failure.
+        settings.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=settings.state_dir) as scratch:
+            gate.cache_path = Path(scratch) / "check.json"
+            try:
+                gate.require_ready()
+            except ValueError:
+                label = "Add" if role == "add" else "Weekly review"
+                raise ValueError(
+                    f"{label} profile check failed. Check sign-in, model access, isolation and response format support. The previous selection is unchanged."
+                ) from None
+            finally:
+                gate.close()
 
 
 def preferences(settings, b):
@@ -430,26 +488,10 @@ def preferences(settings, b):
             else:
                 raise ValueError("Choose whether to allow older history.")
         elif b["action"] == "agents":
-            from adapters import PACKAGES
-
-            ids = profile_ids(settings.available_profiles)
-            if (
-                not ids
-                or fingerprint(
-                    [ids, selected_profiles(root, settings.available_profiles)]
-                )
-                != b.get("profileVersion")
-                or any(
-                    type(b[k]) is not int or not 0 <= b[k] < len(ids)
-                    for k in ("add", "review")
-                )
-                or dict(settings.available_profiles[b["review"]])["adapter"]
-                not in (*PACKAGES, "openai", "anthropic")
-            ):
-                raise ValueError("Reload the list of approved profiles.")
+            # Recheck the selection under the writer lock after the probe.
             write_text(
                 safe(root, "drafts/agent-selection.json"),
-                json.dumps({k: ids[b[k]] for k in ("add", "review")}),
+                json.dumps(approved_selection(settings, b)),
             )
     if activated(root) and b["action"] in ("history", "instructions"):
         from format3_server import sync_snapshot
@@ -665,6 +707,8 @@ def install(app, settings, reader, write):
 
                 sync_snapshot(settings, retry=True)
                 return {"requested": True}
+            if action == "agents":
+                check_profiles(settings, body, reader)
             if action in ("instructions", "history", "agents"):
                 return write(preferences, body)
             if action == "price":

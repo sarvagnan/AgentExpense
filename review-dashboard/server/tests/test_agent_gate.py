@@ -64,6 +64,38 @@ class GateTests(unittest.TestCase):
         )
         return [c for c in calls if c["argv"][: len(command)] == command]
 
+    def test_astra_uses_the_same_restricted_catalog_for_check_and_run(self):
+        import agent_check
+        from agent import command_for
+        from dataclasses import replace
+        from unittest.mock import patch
+
+        settings = replace(self.settings, model="gpt-6.3-astra")
+        model = dict(
+            slug=settings.model,
+            experimental_supported_tools=[
+                "clock",
+                "send_message_to_user_async",
+                "future_tool",
+            ],
+        )
+        with patch(
+            "agent_check.invoke",
+            return_value=json.dumps(dict(models=[model, dict(slug="other")])),
+        ):
+            command = command_for(settings, "fictional", [])
+            flag = next(a for a in command if a.startswith("model_catalog_json="))
+            self.assertIn(flag, agent_check.debug_command(command))
+            path = Path(json.loads(flag.split("=", 1)[1]))
+            self.assertEqual(path.parent, settings.state_dir)
+            self.assertEqual(
+                json.loads(path.read_text()),
+                dict(models=[dict(model, experimental_supported_tools=["clock"])]),
+            )
+            path.write_text("{}")
+            with self.assertRaises(agent_check.PolicyFailure):
+                command_for(settings, "fictional", [])
+
     def test_pass_persists_and_skips_both_checks_including_after_restart(self):
         self.gate.require_ready()
         self.assertEqual(self.gate.status(), {"state": "ready", "reason": None})

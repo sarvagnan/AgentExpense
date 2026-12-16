@@ -280,6 +280,9 @@ def read(worker, draft):
                 draft["audit_pending"] = snapshot["audit_pending"]
             else:
                 reading["state"] = "queued"
+        elif exc.kind == "invalid_schema":
+            agent_timeouts.reset(reading)
+            reading.update(state="unreadable", message=str(exc))
         elif exc.kind != "bad_answer":
             agent_timeouts.reset(reading)
             worker.pause.fail(exc.kind, exc.reset_at)

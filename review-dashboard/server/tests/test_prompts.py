@@ -60,6 +60,8 @@ class PromptTests(unittest.TestCase):
                     prompt, _ = prompt_for(settings, draft, folder, work)
                     expected = {
                         "search_old_ledger": name == "older-ledger",
+                        "Only current ledger history is available": name
+                        != "older-ledger",
                         "<<<TEXT OF ATTACHMENT": name == "pdf",
                         "## Fuel log": name != "fuel-off",
                         "# Earlier questions and answers": name == "answered",

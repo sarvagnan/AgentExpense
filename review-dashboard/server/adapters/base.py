@@ -151,10 +151,12 @@ class AdapterError(ValueError):
         errors=None,
         stderr_tail="",
     ):
-        from .failures import KINDS, diagnostic
+        from .failures import KINDS, SCHEMA_ERROR, diagnostic
 
         if kind not in KINDS:
             raise ValueError("Unknown adapter failure kind")
+        if kind == "invalid_schema":
+            message, errors, stderr_tail = SCHEMA_ERROR, [], ""
         self.kind, self.reset_at = kind, reset_at
         self.errors = errors or []
         self.stderr_tail = diagnostic(stderr_tail)

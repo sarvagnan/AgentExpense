@@ -1039,7 +1039,9 @@ class Statements:
                     self.put(session)
                     return
                 agent_timeouts.reset(session)
-                if exc.kind != "bad_answer" and getattr(self, "agent_pause", None):
+                if exc.kind not in ("bad_answer", "invalid_schema") and getattr(
+                    self, "agent_pause", None
+                ):
                     self.agent_pause.fail(exc.kind, exc.reset_at)
                     session.update(state="agent_waiting")
                     self.put(session)

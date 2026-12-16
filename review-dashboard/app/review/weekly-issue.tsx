@@ -45,6 +45,10 @@ export function reviewStep(item: ReviewItem) {
     if (s.kind === "rule") return "Review the forecast";
     return s.direct_limit ? "Review in editor" : "Review the changes";
   }
+  if (s?.outcome === "question") return "One more detail needed";
+  if (s?.outcome === "evidence") return "Supporting file needed";
+  if (s?.outcome === "manual") return "Edit the record directly";
+  if (s?.outcome === "undecided") return "Needs your decision";
   if (item.manual_edit_only && (s?.reason || item.owner_answer)) return "Check the entry";
   if (s?.reason) return "Edit couldn’t be prepared";
   return item.owner_answer ? "Answer recorded" : "Needs a decision";
@@ -533,7 +537,7 @@ function ReviewFinding({
     try {
       const path = `review/issues/${encodeURIComponent(id)}/${action}/`;
       let body: Record<string, string> =
-        action === "answer" || action === "explain" ? { text: message ?? text } : {};
+        action === "answer" || action === "explain" ? { text: (message ?? text).trim() } : {};
       if (action === "answer" && message === undefined && file) {
         await clearUpload(file);
         staged.current ??= { id: (await api.create("", null)).id, token: requestId(), file };
@@ -676,8 +680,10 @@ function ReviewFinding({
   const replyReason = current.reason?.trim();
   const decide = current?.decide?.trim();
   const question = decide === "Review the cited record." ? undefined : decide;
-  const manual = current.manual_edit_only;
-  const retryEdit = !manual && !parked && (rejected || outOfDate || (!!answered && !editable));
+  const outcome = suggestion?.kind === "question-only" ? suggestion.outcome : undefined;
+  const manual = current.manual_edit_only || outcome === "manual";
+  const retryEdit =
+    !outcome && !manual && !parked && (rejected || outOfDate || (!!answered && !editable));
   const active = !waiting && !parked && !paymentFirst && current.followup !== "failed";
   const editHref =
     current.heading?.kind === "entry" &&
@@ -753,6 +759,21 @@ function ReviewFinding({
                 </>
               ) : outOfDate ? (
                 <p>The saved record changed. Request a fresh preview before saving.</p>
+              ) : outcome === "manual" ? (
+                <p>
+                  Edit the record directly. After saving, choose which findings the change resolves.
+                </p>
+              ) : outcome === "evidence" ? (
+                <p>
+                  Attach the missing file with your reply, or wait for evidence and return later.
+                </p>
+              ) : outcome === "question" ? (
+                <p>Reply with the missing detail below. Your earlier answer is saved.</p>
+              ) : outcome === "undecided" ? (
+                <p>
+                  Check the saved details and decide whether to keep them, edit them or send more
+                  information.
+                </p>
               ) : manual ? (
                 <p>
                   This finding comes from an earlier review decision. The reviewer can explain it

@@ -2,7 +2,7 @@
 
 ## Before adding
 
-Search the full history for this payee or kind of payment, including entries saved
+Search the available history for this payee or kind of payment, including entries saved
 after the draft. Follow the account names, descriptions, posting structure and notes
 used for similar payments. Never invent an amount, date, item, account or exchange rate.
 

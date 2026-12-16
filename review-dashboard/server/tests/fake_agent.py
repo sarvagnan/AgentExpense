@@ -39,7 +39,8 @@ def diagnostic():
         schema = json.loads(Path("schema.json").read_text())
         if schema.get("required") != ["account", "shell_unavailable"]:
             return False
-        assert 'model_reasoning_effort="low"' in args
+        if "anyOf" not in schema["properties"]["account"]:
+            assert 'model_reasoning_effort="low"' in args
         mcp = json.loads(
             next(
                 a.split("=", 1)[1]
@@ -94,6 +95,19 @@ def diagnostic():
             item = {"type": "future_item"}
         if mode != "missing_lookup":
             print(json.dumps({"type": "item.completed", "item": item}))
+        if "--review-probe" in mcp and not mode:
+            for tool, result in (
+                ("review_pending", {"items": []}),
+                ("review_evidence", {"status": "outside_grant"}),
+            ):
+                print(
+                    json.dumps(
+                        {
+                            "type": "item.completed",
+                            "item": dict(item, tool=tool, result=result),
+                        }
+                    )
+                )
         if mode == "malformed_log":
             print("PRIVATE INVALID JSON")
         if mode in ("network_error", "rate_limit"):

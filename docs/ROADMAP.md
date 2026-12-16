@@ -112,7 +112,8 @@ data migrations, service restarts and the approved sources and destinations.
 
 - **Choose agents and models in Settings.** Show active profiles and their
   status. Choose separate approved profiles for Add and weekly review.
-  Recheck the list at save and at startup. The operator restarts the service
+  Test changed profiles on fictional data and recheck the approved list
+  at save and at startup. The operator restarts the service
   to activate a change.
 - **[1–6. Everyday preferences](WEB-CLIENT-GAPS.md#first-priority-for-owners).**
   Personal instructions, account names and aliases, statement readers,

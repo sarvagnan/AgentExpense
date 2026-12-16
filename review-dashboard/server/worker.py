@@ -866,7 +866,10 @@ class Worker:
                         draft["ledger_fix"].update(state="failed", message=str(exc))
                 elif isinstance(exc, agent.AgentFailure):
                     agent_timeouts.reset(draft)
-                if isinstance(exc, agent.AgentFailure) and exc.kind != "bad_answer":
+                if isinstance(exc, agent.AgentFailure) and exc.kind not in (
+                    "bad_answer",
+                    "invalid_schema",
+                ):
                     self.pause.fail(exc.kind, exc.reset_at)
                     draft.update(state="queued", error=None, waiting=None)
                     self.drafts.put(draft)

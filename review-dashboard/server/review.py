@@ -540,18 +540,23 @@ def snapshot(
     ]
     weekly_history = []
     if base:
-        from review_decisions import display_event, source_title
+        from review_decisions import display_event, review_resolutions, source_title
 
         by_line_id = {line["id"]: line for line in lines}
+        resolved = review_resolutions(lines)
         for line in reversed(lines):
-            if line.get("review_issue_id") and line["kind"] in (
-                "review-resolution",
-                "correction",
-                "rule",
+            if (
+                line.get("review_issue_id")
+                and resolved.get(line["review_issue_id"]) == line["id"]
             ):
                 issue = by_line_id.get(line["review_issue_id"], {})
                 history_item = display_event(line, base)
-                history_item["title"] = history_item["title"] or source_title(
+                if line["kind"] == "review-message":
+                    history_item.update(
+                        verified=True,
+                        source_href=base + "api/review/sources/" + line["id"],
+                    )
+                history_item["title"] = history_item.get("title") or source_title(
                     by_line_id.get(issue.get("line_id"), {})
                 )
                 weekly_history.append(history_item)

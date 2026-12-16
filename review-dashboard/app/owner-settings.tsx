@@ -45,7 +45,7 @@ type LedgerSettings = {
   commodities: string[];
   funds: Record<string, string[]>;
   readings: Reading[] | null;
-  choices: (Profile & { index: number; reviewAllowed: boolean })[];
+  choices: (Profile & { index: number; addAllowed: boolean; reviewAllowed: boolean })[];
   agents: Profile[];
   selected: number[] | null;
   profileVersion: string;
@@ -584,7 +584,7 @@ function Fields({ data: d, area }: { data: LedgerSettings; area: string }) {
                     defaultValue={d.selected?.[i] ?? i}
                   >
                     {d.choices
-                      .filter((p) => !i || p.reviewAllowed)
+                      .filter((p) => (i ? p.reviewAllowed : p.addAllowed))
                       .map((p) => (
                         <option key={p.index} value={p.index}>
                           {profile(p)}
@@ -811,7 +811,13 @@ function confirmation(area: string, b: Body, d: LedgerSettings, previous: string
       </p>
     );
   if (area === "journal") return <p>Download private history on this device?</p>;
-  if (area === "agents") return <p>Save the two profiles for the next server start?</p>;
+  if (area === "agents")
+    return (
+      <p>
+        Check changed profiles with fictional data and save them for the next server start? Each
+        check uses a model call.
+      </p>
+    );
   if (area === "diagnostics") return <p>Request a snapshot at the configured destination?</p>;
   if (area === "refresh") return <p>Contact the price source now?</p>;
   if (area === "history")
@@ -990,8 +996,8 @@ export function OwnerSettings({ back, agent }: { back: () => void; agent: AgentS
           >
             {area === "agents" && (
               <p>
-                Add is {agent.state}. Weekly review is {agent.reviewer?.state ?? agent.state}. Other
-                profiles are checked only after activation.
+                Add is {agent.state}. Weekly review is {agent.reviewer?.state ?? agent.state}. If a
+                profile fails its check, your current selection stays in place.
               </p>
             )}
             <Fields area={area} data={data} />

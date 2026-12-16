@@ -234,6 +234,53 @@ class OwnerTests(Fixture):
                 {},
             )
 
+    def test_profile_checks_exclude_unisolated_review_and_keep_previous_choice(self):
+        from unittest.mock import patch
+        from settings import parse_profile, selected_profiles
+
+        choices = tuple(
+            tuple(parse_profile(p).items())
+            for p in (
+                dict(model="first"),
+                dict(model="second"),
+                dict(adapter="opencode"),
+                dict(adapter="opencode", allowUnisolated=True),
+            )
+        )
+        with self.client(available_profiles=choices) as c:
+            view = self.view_settings(c)
+            self.assertEqual(
+                [(p["addAllowed"], p["reviewAllowed"]) for p in view["choices"]][-2:],
+                [(False, False), (True, False)],
+            )
+            with patch("agent_gate.AgentGate.require_ready") as gate:
+                self.save_setting(
+                    c, "agents", add=0, review=1, profileVersion=view["profileVersion"]
+                )
+                version = self.view_settings(c)["profileVersion"]
+                gate.reset_mock()
+
+                def change(add, review):
+                    return c.post(
+                        "/api/settings/owner",
+                        json=dict(
+                            action="agents",
+                            add=add,
+                            review=review,
+                            profileVersion=version,
+                        ),
+                    )
+
+                self.assertEqual(change(2, 1).status_code, 409)
+                self.assertEqual(change(1, 3).status_code, 409)
+                gate.assert_not_called()
+                gate.side_effect = [None, ValueError("private diagnostic")]
+                response = change(1, 0)
+                self.assertEqual(response.status_code, 409)
+                self.assertNotIn("private diagnostic", response.text)
+                self.assertEqual(gate.call_count, 2)
+                self.assertEqual(selected_profiles(self.ledger, choices), [0, 1])
+
     def test_approved_profiles_and_access(self):
         from settings import parse_profile, selected_profiles
 

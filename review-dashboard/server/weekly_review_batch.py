@@ -784,7 +784,9 @@ def evidence_passes(review):
             continue  # The mandatory filed-statement lookup checks this export.
         count = 1
         try:
-            data = review.source(source["path"], source["revision"])
+            data = review.source(
+                source["path"], source.get("revision", review.grant.revision)
+            )
             if data and data.startswith(b"%PDF"):
                 with pdfium.PdfDocument(data) as pdf:
                     count = len(pdf) if 0 < len(pdf) <= 100 else 1

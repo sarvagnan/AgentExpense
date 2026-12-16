@@ -8,7 +8,7 @@ import signal
 import subprocess
 import time
 from .base import AdapterError, Description, Result, REVIEW_ANSWER_BYTES, review_json
-from .failures import event_failure, diagnostic
+from .failures import event_failure, diagnostic, classify
 from run_events import codex_reconnect
 
 
@@ -107,6 +107,8 @@ class Codex:
             if events:
                 raise event_failure(events, usage=usage, lookups=calls)
             if process.returncode:
+                if classify(err) == "invalid_schema":
+                    raise AdapterError("", kind="invalid_schema")
                 raise AdapterError(
                     f"Agent exited {process.returncode}; output withheld",
                     usage=usage,
@@ -132,7 +134,8 @@ class Codex:
                 stderr_tail=diagnostic(exc.stderr or ""),
             ) from None
         except AdapterError as exc:
-            exc.stderr_tail = diagnostic(locals().get("err", ""))
+            if exc.kind != "invalid_schema":
+                exc.stderr_tail = diagnostic(locals().get("err", ""))
             raise
         except (ValueError, TypeError, KeyError, OSError):
             raise AdapterError(

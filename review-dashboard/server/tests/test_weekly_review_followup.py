@@ -671,6 +671,142 @@ class WeeklyReviewFollowupTests(Fixture):
                 "Please fix the number.", adapter.run.call_args.args[0].prompt
             )
 
+    def test_verified_outcome_needs_owner_answer_and_complete_lookup(self):
+        from review_decisions import open_issues
+        from review_followup import turn
+
+        from store import dump
+
+        item = entry(
+            token_hex(8),
+            "2026-10-14",
+            "Willow club",
+            [posting("Expenses:Food", "12.50"), posting("Assets:Cash", "-12.50")],
+        )
+        financial = "data/expenses/2026.json"
+        dump(self.ledger / financial, [item])
+        saved = (self.ledger / financial).read_bytes()
+        line = self.add(entry_id=item["id"])
+        issue = self.review_suggestions((line, {"kind": "question-only"}))[line]["id"]
+        with self.client(worker=False, timeout=15) as client:
+            weekly = client.app.state.worker.weekly
+            weekly.ready = True
+
+            def send(action):
+                reply = client.post(
+                    f"/api/review/issues/{issue}/{action}/{token_hex(16)}",
+                    json={
+                        "text": "  The saved payment is correct.  "
+                        if action == "explain"
+                        else "The saved payment is correct.",
+                        **(
+                            {"draft_id": self.create(client, text="")}
+                            if action == "answer"
+                            else {}
+                        ),
+                    },
+                )
+                self.assertEqual(reply.status_code, 200, reply.text)
+                return audit.records(self.view)[-1]
+
+            def advance(owner):
+                revision, _, rows = weekly.published()
+                turn(weekly, weekly.state(), revision, rows, owner)
+
+            read = True
+
+            def reply(task):
+                data = task.lookups.call("review_entry", {"entry_id": item["id"]})
+                while data.get("next"):
+                    data = task.lookups.call(
+                        "review_entry", {"entry_id": item["id"], "cursor": data["next"]}
+                    )
+                if read:
+                    for source in task.lookups.call("review_pending", {})["items"]:
+                        for handle in source["evidence_ids"]:
+                            task.lookups.call(
+                                "review_evidence", {"evidence_id": handle}
+                            )
+                return Result(
+                    dict(
+                        text="The saved payment matches your answer.",
+                        suggestion=None,
+                        outcome="confirmed",
+                    )
+                )
+
+            explain = send("explain")
+            with patch("adapters.get_adapter", return_value=Mock(run=reply)):
+                advance(explain)
+                self.assertEqual(weekly.state()["followups"][issue]["invalid"], 1)
+                advance(explain)
+            answer = send("answer")
+            with patch("adapters.get_adapter", return_value=Mock(run=reply)):
+                read = False
+                advance(answer)
+                self.assertIn(issue, open_issues(audit.records(self.view)))
+                self.assertEqual(weekly.state()["followups"][issue]["invalid"], 1)
+                read = True
+                advance(answer)
+                advance(answer)
+            rows = audit.records(self.view)
+            self.assertNotIn(issue, open_issues(rows))
+            self.assertEqual(rows[-1]["actor"], "reviewer")
+            self.assertEqual(rows[-1]["suggestion"]["outcome"], "confirmed")
+            from weekly_review_report import display_report
+
+            report = display_report(
+                dict(decisions=[issue], fine=[], patterns=[]),
+                rows,
+                weekly.settings.base_path,
+            )
+            (decision,) = report["decisions"]
+            self.assertEqual(decision["status"], "resolved")
+            self.assertEqual(decision["resolution_id"], rows[-1]["id"])
+            (event,) = client.get("/api/review/details").json()["weekly_history"]
+            self.assertTrue(event["verified"])
+            self.assertEqual(event["source_href"], decision["resolution_href"])
+            self.assertEqual(
+                client.get(event["source_href"]).json()["id"], rows[-1]["id"]
+            )
+            self.assertEqual(rows[-1]["reply_to"], answer["id"])
+            self.assertEqual((self.view / financial).read_bytes(), saved)
+            self.assertIn(
+                issue, open_issues([*rows[:-1], dict(rows[-1], reply_to=explain["id"])])
+            )
+
+    def test_provider_refusal_leaves_reply_available_for_retry(self):
+        from adapters.failures import SCHEMA_ERROR, event_failure
+        from review_followup import turn
+
+        line = self.add()
+        issue = self.review_suggestions((line, {"kind": "question-only"}))[line]["id"]
+        with self.client(worker=False, timeout=15) as client:
+            weekly = client.app.state.worker.weekly
+            weekly.ready = True
+            self.assertEqual(
+                client.post(
+                    f"/api/review/issues/{issue}/answer/{token_hex(16)}",
+                    json={"text": "Check the same payment."},
+                ).status_code,
+                200,
+            )
+            error = event_failure(
+                [{"message": "Invalid schema for response_format: private-value"}]
+            )
+            self.assertEqual(error.kind, "invalid_schema")
+            self.assertEqual(error.errors, [])
+            revision, _, rows = weekly.published()
+            adapter = Mock(run=Mock(side_effect=error))
+            with patch("adapters.get_adapter", return_value=adapter):
+                turn(weekly, weekly.state(), revision, rows, rows[-1])
+                weekly.advance(weekly.state())
+            self.assertEqual(adapter.run.call_count, 1)
+            job = weekly.state()["followups"][issue]
+            self.assertEqual(job["error"], SCHEMA_ERROR)
+            self.assertNotIn("invalid", job)
+            self.assertIsNone(weekly.pause.status())
+
     def test_review_followup_retry_keeps_reply_identity(self):
         line = self.add()
         issue = self.review_suggestions((line, {"kind": "question-only"}))[line]["id"]

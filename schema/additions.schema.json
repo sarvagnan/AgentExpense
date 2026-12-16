@@ -83,7 +83,9 @@
     "choices": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"$ref": "#/$defs/reviewText"}},
     "suggestion": {"oneOf": [
       {"type": "object", "required": ["kind"], "additionalProperties": false,
-       "properties": {"kind": {"const": "question-only"}, "reason": {"$ref": "#/$defs/reviewText"}}},
+       "properties": {"kind": {"const": "question-only"}, "reason": {"$ref": "#/$defs/reviewText"},
+                      "outcome": {"enum": ["confirmed", "question", "evidence", "manual", "undecided"]}},
+       "not": {"required": ["reason", "outcome"]}},
       {"type": "object", "required": ["kind", "id", "target", "version", "form"], "additionalProperties": false,
        "properties": {"kind": {"enum": ["entry", "rule"]}, "id": {"$ref": "#/properties/id"},
                       "target": {"$ref": "#/properties/rule_id"}, "version": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
@@ -252,6 +254,7 @@
               "auth",
               "transient",
               "timeout",
+              "invalid_schema",
               "bad_answer"
             ]
           },

@@ -7,6 +7,7 @@ export type ReviewEvent = {
   kind: string;
   time: string;
   actor?: string;
+  verified?: boolean;
   text?: string;
   note?: string;
   reason?: string;
@@ -122,7 +123,13 @@ export type ReviewItem = {
   finding_title?: string;
   points?: string[];
   related_sources?: { id: string; href: string }[];
-  suggestion?: { kind: "question-only"; reason?: string } | ReviewSuggestion;
+  suggestion?:
+    | {
+        kind: "question-only";
+        reason?: string;
+        outcome?: "manual" | "question" | "evidence" | "undecided";
+      }
+    | ReviewSuggestion;
   followup?: "waiting" | "failed" | "capped";
   reply_id?: string;
   reason?: string;

@@ -19,7 +19,15 @@ that fails and keep its output.
   recurring rules, investments, fuel readings and maintenance into Settings.
   Owners can preview individual rules before applying a batch.
 - Choose operator-approved agent and model profiles separately for Add and
-  weekly review. The server applies them on its next start.
+  weekly review. Before saving either choice, the server checks changed
+  profiles with a fictional ledger. It applies them on its next start.
+- A reply can close a finding when the reviewer checks the entry and its
+  evidence and confirms the saved details match the owner's answer. The
+  conversation remains in the audit history. Financial edits still need approval.
+- Agents know which history they can search. Disabled older history alone
+  no longer warrants a warning.
+- Review sends explicitly typed response formats. If a provider refuses
+  the format, the app explains how to recover and stops retrying that request.
 - Queue shows when the reviewer is paused, how many answers are waiting
   and when the server will retry. Saved answers need no resubmission.
 - Open an entry or its notes directly from a finding. Check the before and
@@ -69,6 +77,9 @@ that fails and keep its output.
 2. To offer additional profiles, configure `availableAgents` as described in
    [the settings guide](docs/WEB-SETTINGS.md#agents-and-models). Existing
    installations can keep their current profiles without configuration changes.
+3. Retry any review stopped by a response format error after updating. Keep
+   a matching ledger checkpoint if rolling back. Older builds may reject new
+   reviewer outcomes and provider error categories in the audit history.
 
 ## [0.3.10] - 2026-12-14
 

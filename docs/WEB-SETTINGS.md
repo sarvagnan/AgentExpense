@@ -31,10 +31,14 @@ adapter. Explicit operator overrides for adapter, model, effort or binary
 disable web selection.
 
 Under **Agents and models**, check the running profiles and their status.
-Choose an approved profile for each job. Confirming records the choices for
-this ledger. Finish active work before the operator restarts the service.
-Only active profiles get a sign-in check. Removing or changing a selected
-profile invalidates the saved pair and restores the operator defaults.
+Choose an approved profile for each job. Confirming tests each changed
+profile with a fictional ledger and the response formats for its job. Each
+test uses a model call. The server checks sign-in, available tools and access
+to the model before saving either choice. A failed check leaves both previous
+choices in place. OpenCode requires operator opt-in for Add and is unavailable
+for weekly review. Finish active work before the operator restarts the service.
+Removing or changing a selected profile invalidates the saved pair and restores
+the operator defaults.
 
 ## Bookkeeping and accounts
 

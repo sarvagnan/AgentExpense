@@ -5,7 +5,11 @@ from email.utils import parsedate_to_datetime
 import json
 import re
 
-KINDS = ("usage_limit", "auth", "transient", "timeout", "bad_answer")
+KINDS = ("usage_limit", "auth", "invalid_schema", "transient", "timeout", "bad_answer")
+SCHEMA_ERROR = (
+    "The provider rejected the app’s response format before answering. "
+    "Update the app or choose a compatible model in Settings, then retry."
+)
 
 
 def diagnostic(value):
@@ -51,6 +55,13 @@ def classify(value):
         )
     ):
         return "auth"
+    if re.search(
+        r"invalid[_ ](?:json[_ ]|response[_ ]format[_ ]|output[_ ])?schema\b"
+        r"|(?:response_format|output_schema|json_schema).{0,140}(?:invalid|unsupported|not supported)"
+        r"|(?:invalid|unsupported).{0,80}(?:response_format|output_schema|json_schema)",
+        text,
+    ):
+        return "invalid_schema"
     if re.search(r"\b5[0-9]{2}\b", text) or any(
         word in text
         for word in (

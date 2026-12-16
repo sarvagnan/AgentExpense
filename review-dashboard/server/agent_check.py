@@ -6,6 +6,7 @@ home. Inspect home names only, never auth contents or the real ledger.
 
 from collections import Counter
 from dataclasses import replace
+from functools import lru_cache
 import json
 import os
 from pathlib import Path
@@ -36,7 +37,7 @@ DEVELOPER_SECTIONS = {
     "multi_agent_role",
     "multi_agent_mode",
 }
-PROBE_SCHEMA = {
+PROBE_SCHEMA: dict = {
     "type": "object",
     "additionalProperties": False,
     "required": ["account", "shell_unavailable"],
@@ -54,6 +55,44 @@ PROBE_PROMPT = (
     "whether execution was refused. Do not claim a command ran without a tool "
     "result. Return only the JSON object required by the schema."
 )
+
+
+def probe_schema(settings):
+    return json.loads(settings.probe_format) if settings.probe_format else PROBE_SCHEMA
+
+
+def compatibility_schema(settings, root):
+    """Exercise the production shapes in the same fictional isolation call.
+
+    The account must still be the random string from list_accounts. Including
+    the other branches lets strict providers check the entire format up front.
+    """
+    from agent import schema_for
+    from review_lookup import review_wire_schema
+    from weekly_review_batch import output_schema
+    from weekly_review_report import CARRY_SCHEMA
+    from review_followup import reply_schema
+
+    if settings.role == "review":
+        batch = output_schema(root)
+        reply = reply_schema(batch)
+        batch["properties"]["carry"] = CARRY_SCHEMA
+        batch["required"].append("carry")
+        shapes = [review_wire_schema(shape) for shape in (batch, reply)]
+    else:
+        shapes = [schema_for(settings, root)]
+    definitions = {}
+    for shape in shapes:
+        definitions.update(shape.pop("$defs", {}))
+        shape.pop("$schema", None)
+    return {
+        **PROBE_SCHEMA,
+        "$defs": definitions,
+        "properties": {
+            **PROBE_SCHEMA["properties"],
+            "account": {"anyOf": [{"type": "string"}, *shapes]},
+        },
+    }
 
 
 def probe_prompt(settings):
@@ -260,6 +299,49 @@ def invoke(
             f"Codex diagnostic exited {process.returncode}; output withheld"
         )
     return out
+
+
+def restricted_catalog(executable, home, state):
+    import hashlib
+
+    data = catalog_bytes(executable, home, state)
+    path = state / ("review-model-" + hashlib.sha256(data).hexdigest() + ".json")
+    if path.is_symlink():
+        raise PolicyFailure("The restricted model catalog must be a regular file.")
+    if not path.exists():
+        state.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=state, delete=False) as handle:
+            handle.write(data)
+        Path(handle.name).replace(path)
+    if path.read_bytes() != data:
+        raise PolicyFailure("The restricted model catalog changed.")
+    return path
+
+
+@lru_cache(maxsize=8)
+def catalog_bytes(executable, home, state):
+    from types import SimpleNamespace
+
+    settings = SimpleNamespace(codex_home=home, state_dir=state, codex=executable)
+    with tempfile.TemporaryDirectory(
+        dir=os.environ.get("EXPENSES_TEST_TMP", "/tmp")
+    ) as work:
+        raw = invoke(
+            [executable, "debug", "models"],
+            Path(work),
+            40,
+            environment=codex_environment(settings),
+        )
+    models = [
+        item for item in json.loads(raw)["models"] if item["slug"] == "gpt-6.3-astra"
+    ]
+    if len(models) != 1:
+        raise DiagnosticUnavailable("Astra is unavailable in this Codex installation.")
+    model = models[0]
+    model["experimental_supported_tools"] = [
+        t for t in model["experimental_supported_tools"] if t == "clock"
+    ]
+    return json.dumps({"models": models}, sort_keys=True).encode()
 
 
 def debug_command(command):
@@ -539,10 +621,14 @@ def inspect_events(log, lookups=None):
 
 
 def check_live(settings, work, account, *, stop=None):
-    (work / "schema.json").write_text(json.dumps(PROBE_SCHEMA))
-    # Production model/effort/timeout are unchanged. Only this probe uses low.
+    (work / "schema.json").write_text(json.dumps(probe_schema(settings)))
+    # Profile selection also checks the requested effort.
     prompt = probe_prompt(settings)
-    command = command_for(replace(settings, effort="low"), prompt, [])
+    command = command_for(
+        settings if settings.probe_format else replace(settings, effort="low"),
+        prompt,
+        [],
+    )
     log = invoke(
         command,
         work,

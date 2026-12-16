@@ -1217,6 +1217,54 @@ class WeeklyReviewBatchTests(Fixture):
         with self.assertRaises(OwnerProseError):
             fit_points(["word " * 31 + " Bills/receipt.pdf"], ())
 
+    def test_review_provider_shapes_are_typed_and_closed(self):
+        from agent_check import compatibility_schema
+        from review_followup import reply_schema, checked_reply, InvalidReply
+        from review_lookup import review_wire_schema
+        from weekly_review_batch import output_schema
+        from jsonschema import Draft202012Validator
+
+        def check(node):
+            if "const" in node or "enum" in node:
+                self.assertEqual(node["type"], "string")
+            if node.get("type") == "object":
+                self.assertFalse(node["additionalProperties"])
+                self.assertEqual(set(node["properties"]), set(node["required"]))
+            for key in ("$defs", "properties"):
+                for child in node.get(key, {}).values():
+                    check(child)
+            for child in node.get("anyOf", []):
+                check(child)
+            if "items" in node:
+                check(node["items"])
+
+        batch = output_schema(self.ledger)
+        probe = compatibility_schema(self.settings.for_role("review"), self.ledger)
+        check(probe)
+        wire = review_wire_schema(reply_schema(batch))
+        check(wire)
+        question = dict(
+            text="Which date should I use?", outcome="question", suggestion=None
+        )
+        self.assertEqual(
+            checked_reply(question, wire)["suggestion"]["outcome"], "question"
+        )
+        for outcome in ("edit", "choices"):
+            with self.assertRaises(InvalidReply):
+                checked_reply(dict(question, outcome=outcome), wire)
+        validate = Draft202012Validator(wire)
+        self.assertTrue(
+            validate.is_valid(dict(question, suggestion={"kind": "question-only"}))
+        )
+        self.assertFalse(
+            validate.is_valid(
+                dict(question, suggestion={"kind": "question-only", "extra": True})
+            )
+        )
+        self.assertFalse(
+            validate.is_valid(dict(question, suggestion={"kind": "other"}))
+        )
+
     def test_review_schema_limits_prose_length_and_rejects_paths(self):
         from jsonschema import Draft202012Validator
         from review_lookup import review_wire_schema

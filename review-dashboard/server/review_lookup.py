@@ -1842,6 +1842,20 @@ def review_wire_schema(schema):
             node = {**definition, **{k: v for k, v in node.items() if k != "$ref"}}
         dropped = WIRE_DROPPED | {"not", "maxItems"}
         result = {key: value for key, value in node.items() if key not in dropped}
+        # Structured output providers require an explicit scalar type. A
+        # constant object must also declare its closed set of properties.
+        if isinstance(result.get("const"), dict):
+            fields = result.pop("const")
+            result.update(
+                type="object",
+                additionalProperties=False,
+                required=list(fields),
+                properties={k: {"const": v} for k, v in fields.items()},
+            )
+        if isinstance(result.get("const"), str) or (
+            result.get("enum") and all(isinstance(v, str) for v in result["enum"])
+        ):
+            result.setdefault("type", "string")
         limits = [
             review_schema_limit(key, value)
             for key, value in node.items()
@@ -1892,8 +1906,11 @@ def review_task(
         replace(reviewer, ledger=snapshot),
         fuel="fuel" in read_manifest(snapshot).get("extensions", {}),
     )
+    from agent import history_guidance
+
+    history = history_guidance({tool["name"] for tool in lookups.definitions})
     return Task(
-        "\n\n".join((prompt, *policy)),
+        "\n\n".join((prompt, *policy, history)),
         lookups.images,
         lookups,
         review_wire_schema(schema),

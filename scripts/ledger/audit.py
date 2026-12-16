@@ -233,7 +233,7 @@ _RETENTION_ACTIONS = frozenset(
     }
 )
 _FAILURE_KINDS = frozenset(
-    {"usage_limit", "auth", "transient", "timeout", "bad_answer"}
+    {"usage_limit", "auth", "transient", "timeout", "invalid_schema", "bad_answer"}
 )
 _REASONS = frozenset(
     {
@@ -941,6 +941,14 @@ def _valid_suggestion(value):
         return False
     k = value["kind"]
     if k == "question-only":
+        if "outcome" in value:
+            return value.keys() == {"kind", "outcome"} and value["outcome"] in (
+                "confirmed",
+                "question",
+                "evidence",
+                "manual",
+                "undecided",
+            )
         return value.keys() <= {"kind", "reason"} and (
             "reason" not in value or _is_review_text(value["reason"])
         )

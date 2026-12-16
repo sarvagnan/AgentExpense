@@ -10,7 +10,7 @@ import time
 from urllib.parse import urlparse
 import httpx
 from jsonschema import validate
-from .failures import http_reset, diagnostic
+from .failures import http_reset, diagnostic, classify
 from .base import (
     AdapterError,
     AdapterPolicyError,
@@ -214,6 +214,8 @@ class DirectAPI:
                     errors=self.response_errors(response, headers),
                 )
             if response.status_code >= 400:
+                if classify(response.text) == "invalid_schema":
+                    raise AdapterError("", kind="invalid_schema")
                 raise AdapterError(
                     "API request refused (HTTP "
                     + str(response.status_code)
@@ -485,7 +487,7 @@ class DirectAPI:
         from agent_check import (
             probe_prompt,
             check_review_calls,
-            PROBE_SCHEMA,
+            probe_schema,
             DiagnosticUnavailable,
         )
 
@@ -493,7 +495,7 @@ class DirectAPI:
             probe_prompt(self.settings),
             (),
             LookupTools.for_settings(self.settings, probe=True),
-            PROBE_SCHEMA,
+            probe_schema(self.settings),
             time.monotonic()
             + (
                 min(self.settings.timeout, 180)

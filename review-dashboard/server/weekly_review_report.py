@@ -13,6 +13,7 @@ from review_decisions import (
     context_entries,
     display_evidence,
     open_issues,
+    review_resolutions,
     recent_exchange,
     source_title,
     targets,
@@ -406,13 +407,7 @@ def summarize(weekly, revision, counts, verdicts, decisions):
 
 def display_report(report, rows, base):
     by_id = {r["id"]: r for r in rows}
-    resolutions = {
-        identity: r["id"]
-        for r in rows
-        if r["kind"] in ("review-resolution", "correction", "rule")
-        for identity in (r.get("review_issue_id"), r.get("review_proposal_id"))
-        if identity
-    }
+    resolutions = review_resolutions(rows)
     decisions = []
     for reference in report["decisions"]:
         row = by_id[reference]

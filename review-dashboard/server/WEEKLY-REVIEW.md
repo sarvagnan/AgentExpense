@@ -101,8 +101,13 @@ numbers before saving. This manual edit leaves the finding open.
 - **Keep as is** or **Keep and close** closes just this finding and preserves
   the saved values. **Keep all as is** records a separate verdict for each
   finding. It is hidden if any finding is waiting for evidence or a reply.
-- **Answer** sends text, a supporting file or both. The finding stays open for
-  your decision and moves to **In progress** while the reviewer prepares a reply.
+- **Answer** sends text, a supporting file or both. The finding moves to
+  **In progress** while the reviewer checks your answer. If it confirms that
+  the existing entry already matches your answer after reading the entry and
+  its evidence, the finding closes. The conversation stays in the audit
+  history and the saved payment stays unchanged. Requests for explanation
+  cannot close a finding. Otherwise the reply identifies the missing fact
+  or file, offers a change for approval, or leaves the decision with you.
   Buttons marked as replies send the suggested text to the reviewer.
   A question without suggested answers still accepts a written reply.
 - **Explain more** asks what the reviewer is unsure about, what evidence it

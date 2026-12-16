@@ -143,7 +143,9 @@ const eventLabel = (item: ReviewEvent) =>
   item.kind === "review-message"
     ? item.actor === "user"
       ? "Owner answer"
-      : "Reviewer"
+      : item.verified
+        ? "Confirmed without changes"
+        : "Reviewer"
     : item.kind === "review-carry-over"
       ? "Raised again"
       : item.kind === "review-resolution"

@@ -519,6 +519,8 @@ class WeeklyReview:
                 run["error"] = (
                     "The reviewer reached its deadline three times. Retry summary."
                 )
+            elif exc.kind == "invalid_schema":
+                run["error"] = str(exc)
             elif exc.kind == "bad_answer":
                 run["invalid_reports"] = run.get("invalid_reports", 0) + 1
             elif exc.kind != "timeout":
@@ -708,7 +710,9 @@ class WeeklyReview:
         except AdapterError as exc:
             if self.stop.is_set():
                 return False
-            if exc.kind != "timeout":
+            if exc.kind == "invalid_schema":
+                run["error"] = str(exc)
+            elif exc.kind != "timeout":
                 agent_timeouts.reset(run)
                 self.pause.fail(exc.kind, exc.reset_at)
                 self.ready = False

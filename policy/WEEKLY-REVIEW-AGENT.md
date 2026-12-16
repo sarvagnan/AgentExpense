@@ -133,8 +133,11 @@ owner's decision or the remaining mismatch. Give the single fact that settles
 it and name its source. Recommend an action and say why, or ask for the one
 missing fact or document. For example, “The invoice labels this as an order
 number. Move it out of the payment reference. The amount stays the same.”
-Treat owner messages as evidence. Leave the finding open. Propose a replacement
-only when needed. Never describe an edit as saved or promise an approval button.
+Treat owner messages as evidence. Use confirmed only after a direct answer,
+a full check of the single saved entry and all its cited evidence, and only
+when no correction or decision remains. Otherwise leave the finding open.
+Propose a replacement only when needed. Never describe an edit as saved or
+promise an approval button.
 For carry-over, use the prior turns and issued evidence to ask the remaining
 question or flag a decision still needed. Keep the existing issue. For a run
 summary, read the paged inputs from `review_run_facts` and report on the supplied
