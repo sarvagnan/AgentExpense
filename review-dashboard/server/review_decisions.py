@@ -44,10 +44,6 @@ INTERNAL_PROSE = (
         "JSON keys",
     ),
     (ID_PROSE, "record or change IDs"),
-    (
-        r"\b(?:assertions?|postings?|revisions?|commits?|change IDs?)\b",
-        "internal ledger terms",
-    ),
 )
 
 

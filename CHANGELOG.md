@@ -40,6 +40,11 @@ that fails and keep its output.
   can only read. A short explanation appears beside a proposed change, with
   the full reply available on demand. Long reply choices wrap on phones.
 
+### Fixed
+
+- Weekly review now accepts wording such as “posting date” in findings and
+  replies without rejecting the question or its proposed edit.
+
 ### Upgrade notes
 
 1. Restart the server and reload the dashboard. No ledger migration is needed.

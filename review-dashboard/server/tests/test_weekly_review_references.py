@@ -242,6 +242,17 @@ class ReviewReferenceTests(TestCase):
             with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
                 validate(reply, self.batch, self.review, {}, receipts, set())
 
+    def test_carry_accepts_posting_date_but_still_rejects_internal_ids(self):
+        question = "Should I use the posting date on the statement?"
+        carry = carry_answers(
+            dict(carry=[dict(issue=self.issue["id"], question=question)]),
+            [dict(id=self.issue["id"], turns=[])],
+            review=self.review,
+        )
+        self.assertEqual(carry[0]["question"], question)
+        with self.assertRaisesRegex(ValueError, "record or change IDs"):
+            check_owner_prose("decide", f"Use the posting date from {self.line}?")
+
     def test_retry_omits_internal_words_but_preserves_scoped_numbers(self):
         feedback = "decide must use owner language without field paths (character 5)"
         question = f"Does references.order-id match {self.outside} or {self.reference}?"
@@ -287,7 +298,6 @@ class ReviewReferenceTests(TestCase):
         for bad in [
             "Can I open data/file.json?",
             "Was it paid? Is it correct?",
-            "Is the posting wrong?",
         ]:
             with self.assertRaises(ValueError):
                 checked_reply(

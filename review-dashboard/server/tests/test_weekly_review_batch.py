@@ -1211,8 +1211,9 @@ class WeeklyReviewBatchTests(Fixture):
         self.assertEqual(" ".join(wrapped), " ".join(third).strip())
         self.assertLessEqual(len(wrapped), 3)
         self.assertTrue(all(len(p) <= 160 for p in wrapped))
-        with self.assertRaises(OwnerProseError):
-            fit_points(["A" * 153 + " change IDs here"], ())
+        # A line break between the quoted key and colon must not hide a JSON key.
+        with self.assertRaisesRegex(OwnerProseError, "JSON keys"):
+            fit_points(["A" * 153 + ' "date" : tomorrow'], ())
         with self.assertRaises(OwnerProseError):
             fit_points(["word " * 31 + " Bills/receipt.pdf"], ())
 
@@ -1265,7 +1266,7 @@ class WeeklyReviewBatchTests(Fixture):
         self.assertNotIn("uniqueItems", orders)
         self.assertIn("unique", orders["description"])
 
-    def test_owner_questions_reject_internal_language_and_multiple_decisions(self):
+    def test_owner_questions_reject_internal_data_and_multiple_decisions(self):
         from review_decisions import check_owner_prose
 
         for field, text, constraint in (
@@ -1274,7 +1275,6 @@ class WeeklyReviewBatchTests(Fixture):
             ("decide", "Should the order-id change?", "JSON keys"),
             ("decide", "Was DA19A88F the payment reference?", "IDs"),
             ("decide", "Does ledger.json have the date?", "file names"),
-            ("decide", "Is the assertion from your last edit?", "ledger terms"),
             ("decide", "Was it paid? What date?", "one question"),
             (
                 "choices",
@@ -1292,6 +1292,8 @@ class WeeklyReviewBatchTests(Fixture):
             "On the September card statement, what is the Value Date on the interest row?",
         )
         check_owner_prose("choices", "Move both payments to 1 Oct")
+        check_owner_prose("decide", "Is the assertion from your last edit?")
+        check_owner_prose("choices", "Use the posting date")
 
     def test_review_only_accepts_references_from_expenses_in_the_batch(self):
         from weekly_review_batch import freeze_run

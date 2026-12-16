@@ -148,7 +148,7 @@ class WeeklyReviewFollowupTests(Fixture):
             proposal["entry"]["description"] = "Willow Workshop pottery"
             explanation = "\n\n".join(
                 [
-                    "The receipt shows the booking date. The card statement shows the payment date. "
+                    "The receipt shows the booking date. The card statement shows the posting date. "
                     * 11
                 ]
                 * 3
