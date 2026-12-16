@@ -56,6 +56,11 @@ with its checks passing for every fixture ledger.
 
 ### Remaining work
 
+- **Explain reviewer pauses in Queue.** Show why the reviewer paused and how
+  many answers are waiting. Confirm that answers are saved and need no further
+  action. Show the next automatic retry in the viewer’s local time. A retry
+  does not guarantee that a usage limit has reset. Update the notice after
+  each retry and clear it when work resumes.
 - **Ask only for what is missing.** Let the owner complete a prepared edit
   with a date, amount or account when the app can validate the result. Send
   questions and evidence that need interpretation to the agent. Make that
