@@ -1,8 +1,10 @@
 # Tasks outside the web client
 
-This inventory covers owner and operator work in the 0.3 development tree.
-The locations and priorities below are proposals. Choosing the Add and weekly
-review agents and models has its own [roadmap item](ROADMAP.md).
+This inventory records the gaps found in the 0.3 development tree.
+**Items 1–23 are planned for the web client.** The proposed locations and
+priorities can change. No release has been assigned. **Items 24–30 are in
+the investigation backlog.** Choosing the Add and weekly review agents and
+models has its own [roadmap item](ROADMAP.md#planned-web-client-work).
 
 An **owner** makes bookkeeping decisions. An **operator** manages the computer
 running the app. One person can do both. Today the server checks who may
@@ -62,10 +64,12 @@ support even where a command already exists.
 | 22. Diagnose installation or data problems | The [Queue ledger check](../review-dashboard/app/live/ledger-check.tsx) already supports rechecking a save and requesting help. `make doctor`, `make verify-data` and `make private-checks` have wider scope. | **Help → Diagnostics** could show safe summaries and next steps. Keep raw output, expensive verification and execution of private scripts on the host. |
 | 23. Obtain the full accounting journal | Review exports decisions. The [generated journal](SAVES.md) comes from `make ledger` on format 2 or a consistent store export on format 3. | **Export** could offer an explicitly authorised journal download. It contains private history and cannot restore the ledger and its evidence. |
 
-## Keep with the operator
+## Backlog for investigation
 
-These tasks affect the host, execute code or can replace history. The web
-client can explain who needs to act and show the outcome.
+These tasks currently require the operator. They affect the host, execute
+code or can replace history. The [roadmap](ROADMAP.md#backlog) lists the
+questions to investigate before deciding how much of each task belongs in
+the web client, installer or terminal.
 
 | Task | Access and reason |
 | --- | --- |

@@ -53,9 +53,30 @@ with its checks passing for every fixture ledger.
 - **Choose a purchase.** Add can offer two complete purchases that differ
   only in date, total, category or payment account. Save one without another
   agent call or send a different answer.
+- **Keep ordinary financial language.** Accept terms such as “posting date”
+  in findings and replies. Keep checks for internal identifiers and paths.
+- **Fix the Queue reply layout.** Load the review styles when Queue opens
+  directly. Separate the attachment and action rows, space the buttons and
+  align the conversation with the finding.
 
 ### Remaining work
 
+- **Restore evidence links.** Serve filed evidence from the permanent ledger
+  with the existing access checks. A temporary SQLite export can disappear
+  after a dashboard build. Test that links still work after its removal and
+  after deployment. Offer **Download spreadsheet** for workbooks and a table
+  preview where practical. Show **Evidence unavailable** for missing files.
+- **Make manual corrections easy to find.** Offer **Edit entry** on every
+  applicable finding, replacing **Review saved numbers**. Open the relevant
+  field and offer **Edit notes** for note corrections. Keep the owner’s place
+  in Queue and leave an unrelated recurring rule unchanged.
+- **Offer to close findings when saving an edit.** Check which findings the
+  correction actually resolves. Let the owner confirm those in the same save.
+  Leave unrelated questions open, including ones on the same payment.
+- **Separate invoice and payment references on older entries.** Show a
+  checked before-and-after correction when the evidence identifies each
+  number. Preserve valid payment references and existing order numbers.
+  Ask when a label is ambiguous.
 - **Explain reviewer pauses in Queue.** Show why the reviewer paused and how
   many answers are waiting. Confirm that answers are saved and need no further
   action. Show the next automatic retry in the viewer’s local time. A retry
@@ -71,6 +92,18 @@ with its checks passing for every fixture ledger.
   entry, rule and evidence again before saving. A retry must not save twice.
   Recover open findings from their history. Ask again only when something
   relevant changed or a specific fact is still missing.
+- **Avoid unnecessary rounding questions.** When the printed total and the
+  actual payment agree, suppress a warning solely about a difference of one
+  minor currency unit in the component sum. Still flag a mismatched payment,
+  an unexplained split or a larger discrepancy.
+- **Check for stale notes on recurring payments.** Trace older templates,
+  receipt readings and new payments. Keep reusable instructions on the rule.
+  Verify that a previous payment's date, receipt or conversion estimate cannot
+  become a fact about the next payment. Cover the existing **Add as usual**
+  behaviour with regression tests.
+- **Finish checking the reply layout.** Check the remaining conversation
+  indentation with borders, long replies and attachments on desktop and
+  mobile in both themes.
 
 Prepared choices are a narrow exception to the 0.3.x
 [patch policy](VERSIONS.md#application-version). Preserve ledger and audit
@@ -93,16 +126,48 @@ formats. A resolved question must stay closed when unrelated entries change.
   if a prerequisite is missing, how to update and how to keep the ledger safe
   when reinstalling.
 
-## Backlog
+## Planned web client work
+
+The [web client inventory](WEB-CLIENT-GAPS.md) lists the current gaps and
+proposed controls. Items 1–23 are in scope. Their release and implementation
+order remain open. Agent and model selection is a separate feature.
 
 - **Choose agents and models in Settings.** Show available agents and their
   supported models for Add and weekly review. Show the current choices and
   sign-in status, validate changes before saving, and explain when a choice
   needs setup. Let work already in progress finish with its original settings.
-- **Bring routine owner tasks into the web client.** The
-  [inventory of tasks outside the web client](WEB-CLIENT-GAPS.md) records
-  existing coverage, access requirements and proposed locations. Choose
-  which controls to build first. Implementation and scheduling remain open.
+- **[1–6. Everyday preferences](WEB-CLIENT-GAPS.md#first-priority-for-owners).**
+  Personal instructions, account names and aliases, statement readers,
+  column mappings, automatic rule exclusions and regional formatting.
+- **[7–16. Owner workflows](WEB-CLIENT-GAPS.md#other-owner-workflows).**
+  Standalone accounts and categories, category grouping, historical openings,
+  bulk rule creation and catch-up, investment views, price sources and manual
+  prices, extra field preferences and fuel readings.
+- **[17–23. Tasks shared with the operator](WEB-CLIENT-GAPS.md#tasks-shared-with-the-operator).**
+  Older ledger access, extension setup, price refresh, snapshot status and
+  requests, update notices, diagnostics and journal export. Use approved
+  sources and destinations. Keep credentials and arbitrary paths off the page.
+
+## Backlog
+
+Investigate [items 24–30](WEB-CLIENT-GAPS.md#backlog-for-investigation)
+individually. Decide which steps a web client or installer could safely
+support and which require the operator. No implementation is scheduled.
+
+- **24. Installation and ledger selection.** How should an existing setup
+  open or switch ledgers without exposing unrelated folders?
+- **25. Network and access management.** How can owners check who can read or
+  write without risking a lockout?
+- **26. Agent sign-in and permissions.** Which sign-in and recovery steps can
+  the app guide without handling credentials?
+- **27. Custom integrations.** How can owners inspect installed readers,
+  price sources, adapters and checks and understand what they can access?
+- **28. Release installation and restart.** What recovery path works if the
+  dashboard fails to restart?
+- **29. Storage migration, restore and rollback.** How can someone rehearse a
+  restore and verify the result before switching?
+- **30. Audit repair and exceptional edits.** Which problems can the app
+  diagnose and guide an owner through while preserving the audit history?
 
 ## Principles
 
