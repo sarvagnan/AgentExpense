@@ -1231,11 +1231,38 @@ def check_covered_edit(rows, issue_id, audit_id):
         raise ValueError(STALE)
 
 
-def keep(settings, issue_id, operation_id, note, *, covered_by=None):
+def check_manual_edit(rows, issue_id, corrected_by):
+    if corrected_by is None:
+        return
+    saved = next((r for r in reversed(rows) if r["id"] == corrected_by), None)
+    if not saved or saved["kind"] != "correction" or saved.get("review_issue_id"):
+        raise ValueError(STALE)
+    index = rows.index(saved)
+    entry = saved["entry_id"]
+    earlier = rows[:index]
+    if issue_id not in entry_issues(earlier).get(
+        entry, set()
+    ) or issue_id not in open_issues(earlier):
+        raise ValueError(STALE)
+    for r in rows[index + 1 :]:
+        if r.get("review_issue_id") == issue_id or entry in context_entries(r):
+            raise ValueError(STALE)
+
+
+def keep(settings, issue_id, operation_id, note, *, covered_by=None, corrected_by=None):
     if not re.fullmatch("[0-9a-f]{32}", operation_id) or len(note) > 2000:
         raise ValueError("Supply an operation ID and a note of up to 2,000 characters")
     reject_invisible(note, allow="\n")
     note = note.strip()
+    if corrected_by is not None:
+        if (
+            note
+            or covered_by is not None
+            or not isinstance(corrected_by, str)
+            or not re.fullmatch("[0-9a-f]{32}", corrected_by)
+        ):
+            raise ValueError(STALE)
+        note = "I checked the corrected entry and this resolves the finding."
     if covered_by is not None:
         if (
             not isinstance(covered_by, str)
@@ -1256,6 +1283,7 @@ def keep(settings, issue_id, operation_id, note, *, covered_by=None):
                 for r in rows
             ):
                 check_covered_edit(rows, issue_id, covered_by)
+                check_manual_edit(rows, issue_id, corrected_by)
             return save_format3(
                 session,
                 dict(action="keep", issue=issue_id, note=note),
@@ -1287,6 +1315,7 @@ def keep(settings, issue_id, operation_id, note, *, covered_by=None):
                     )
                 return dict(audit_id=row["id"], replayed=True)
         check_covered_edit(rows, issue_id, covered_by)
+        check_manual_edit(rows, issue_id, corrected_by)
         opened = issue_id in open_issues(rows)
         row = audit.event(
             "review-resolution",

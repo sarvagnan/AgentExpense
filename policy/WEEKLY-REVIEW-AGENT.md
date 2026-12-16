@@ -32,6 +32,9 @@ checks below to the final reviewer.
   entry pending and a later owner Review action may resolve or confirm it. Judge
   that sequence and respect its latest scoped decision; do not repeat a resolved
   question without new contradictory evidence.
+- If the payment matches the printed total and the split balances, do not
+  raise a finding solely because the printed components add up to one minor
+  currency unit more or less. Check conflicting totals and larger differences.
 - For recurring payments, compare entry notes with the recurring template before
   flagging an old date. Flag contradictions with the filed evidence. Template
   text alone does not establish an error, and a clear invoice answers the

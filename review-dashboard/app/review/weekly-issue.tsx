@@ -940,16 +940,7 @@ function ReviewFinding({
           item.followup !== "waiting" && (
             <p className="live-hint">
               An older receipt reading supplied the payment reference. Check the printed label
-              before moving it to order or invoice numbers.{" "}
-              <a
-                href={
-                  import.meta.env.BASE_URL +
-                  "queue/?" +
-                  new URLSearchParams({ correct: item.heading.id, back: issueHref(id) })
-                }
-              >
-                {manual ? "Edit entry" : "Review saved numbers"}
-              </a>
+              before moving it to order or invoice numbers.
             </p>
           )}
         {active && !outOfDate && diff && (
@@ -1136,17 +1127,24 @@ function ReviewFinding({
                 {outOfDate ? "Refresh proposal" : rejected ? "Retry edit" : "Request edit"}
               </button>
             )}
-            {open &&
-              active &&
-              (!editable || outOfDate) &&
-              editHref &&
-              !blocked &&
-              !form &&
-              !current.legacy_receipt_reference && (
-                <a className={manual ? "button primary" : "button"} href={editHref}>
+            {open && active && editHref && !blocked && !form && (
+              <>
+                <a
+                  className={manual ? "button primary" : "button"}
+                  href={editHref + (current.legacy_receipt_reference ? "&focus=references" : "")}
+                >
                   Edit entry
                 </a>
-              )}
+                <a className="button" href={editHref + "&focus=notes"}>
+                  Edit notes
+                </a>
+                {current.legacy_receipt_reference && (
+                  <a className="button" href={editHref + "&focus=references"}>
+                    Check references
+                  </a>
+                )}
+              </>
+            )}
             {open && !form && !waiting && current.followup !== "failed" && (
               <button
                 className="button"

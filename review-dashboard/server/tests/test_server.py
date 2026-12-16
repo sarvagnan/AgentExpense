@@ -1038,6 +1038,15 @@ class ApiTests(Fixture):
                 "content-encoding", client.get("/data/dashboard.json.gz").headers
             )
             self.assertEqual(client.get("/bills/receipt.png").content, png())
+            # Simulate removing a temporary format 3 build export.
+            (dist / "bills").unlink()
+            (dist / "bills").symlink_to(self.base / "gone" / "Bills")
+            self.assertEqual(client.get("/expenses/bills/receipt.png").content, png())
+            (self.ledger / "Bills/rows.csv").write_text("day,total\nMon,12\n")
+            preview = client.get("/bills/rows.csv?preview=table")
+            self.assertEqual(preview.json()["sheets"][0]["rows"][1], ["Mon", "12"])
+            self.assertEqual(client.head("/bills/missing.png").status_code, 404)
+            self.assertEqual(client.get("/bills/leak?preview=table").status_code, 404)
             self.assertEqual(client.get("/statements/Bank.xlsx").content, b"workbook")
             for path in (
                 "/leak",

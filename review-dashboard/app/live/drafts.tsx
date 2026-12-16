@@ -1154,6 +1154,8 @@ export default function Drafts({ live }: { live: LiveDrafts }) {
   // still follows live progress, so a held pointer cannot hide the agent's answer.
   const ledgerItem = snapshot.ledgerCheck?.item || null,
     showCheck = check === "ledger" && !!snapshot.ledgerCheck;
+  const pause = live.agent.reviewer?.agent_pause;
+  const waitingCount = live.review?.items.filter((item) => item.followup === "waiting").length ?? 0;
   const reviewGroups = new Map<string, ReviewItem[]>();
   for (const finding of snapshot.review?.items || []) {
     if (closedFindings.has(finding.id)) continue;
@@ -1294,15 +1296,25 @@ export default function Drafts({ live }: { live: LiveDrafts }) {
               context.suggestion?.kind === "question-only" &&
               context.suggestion.reason && <p>{context.suggestion.reason}</p>}
             <ReviewEvidence files={context.evidence} descriptive />
-            <p>
-              Saving updates the entry. Return to the finding to check the result and close it
-              separately.
-            </p>
+            <p>After saving you can close the findings this change resolves.</p>
           </aside>
         )}
         <Correction
           key={correct + suggestionId}
           entryId={correct}
+          findings={
+            context && !reviewLink
+              ? live.review?.items.filter(
+                  (f) =>
+                    f.kind === "review-issue" &&
+                    f.heading?.kind === "entry" &&
+                    f.heading.id === correct &&
+                    !f.waiting_evidence &&
+                    f.followup !== "waiting" &&
+                    !f.evidence_changed,
+                )
+              : undefined
+          }
           review={reviewLink}
           backLabel={
             reviewLink || context ? "Back to review item" : back ? "Back" : "Back to Queue"
@@ -1362,7 +1374,30 @@ export default function Drafts({ live }: { live: LiveDrafts }) {
           </button>
         </div>
       </PageHeader>
-      {live.online !== false && <AgentNotice status={live.agent} />}{" "}
+      {live.online !== false && <AgentNotice status={live.agent} />}
+      {live.online && pause && waitingCount > 0 && (
+        <aside className="live-notice" role="status">
+          <strong>
+            Reviewer paused ·{" "}
+            {pause.kind === "usage_limit"
+              ? "usage limit reached"
+              : pause.kind === "auth"
+                ? "sign-in required"
+                : "service temporarily unavailable"}
+          </strong>
+          <p>
+            {waitingCount === 1
+              ? "Your answer is saved. One answer is waiting."
+              : `Your answers are saved. ${waitingCount} answers are waiting.`}{" "}
+            You don’t need to send anything again.
+          </p>
+          <p>
+            {pause.kind === "auth" ? "Sign in to the reviewer on the server. " : ""}Next automatic
+            retry · {formatTimestamp(pause.resumes_at)}.{" "}
+            {pause.kind === "usage_limit" ? "The limit may still apply then." : ""}
+          </p>
+        </aside>
+      )}
       {live.error && (
         <div className="live-notice" role="status">
           {live.online === false && <strong>Queue needs the live server</strong>}

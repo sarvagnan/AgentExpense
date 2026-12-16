@@ -2451,7 +2451,9 @@ def create_app(
         from review_decisions import keep
 
         note = body.get("note", "")
-        if set(body) - {"note", "covered_by"} or not isinstance(note, str):
+        if set(body) - {"note", "covered_by", "corrected_by"} or not isinstance(
+            note, str
+        ):
             raise HTTPException(422, "Supply an optional note")
         try:
             return worker.call(
@@ -2461,6 +2463,7 @@ def create_app(
                     operation_id,
                     note,
                     covered_by=body.get("covered_by"),
+                    corrected_by=body.get("corrected_by"),
                 ),
                 kind="review-keep",
             )
@@ -4346,17 +4349,17 @@ def create_app(
             target = base / path
             if path == "bills" or path.startswith("bills/"):
                 is_bill = True
-                link = base / "bills"
-                allowed = (
-                    (settings.ledger / "Bills")
-                    .resolve()
-                    .is_relative_to(settings.ledger.resolve())
-                    and link.is_symlink()
-                    and link.resolve() == (settings.ledger / "Bills").resolve()
-                    and target.resolve().is_relative_to(
-                        (settings.ledger / "Bills").resolve()
+                # Dashboard builds can use short-lived exports. Resolve evidence
+                # against the selected ledger, independently of the build.
+                from statement_reading import safe_source
+
+                try:
+                    target = safe_source(
+                        settings.ledger, settings.ledger / "Bills" / Path(*parts[1:])
                     )
-                )
+                except (OSError, ValueError):
+                    raise HTTPException(404) from None
+                allowed = True
             elif path.startswith("statements/") and Path(path).suffix.lower() in (
                 ".xls",
                 ".xlsx",
@@ -4409,6 +4412,37 @@ def create_app(
                 headers=headers,
             )
         if is_bill or is_statement:
+            if request.query_params.get("preview") == "table":
+                if (
+                    target.suffix.lower() not in (".xls", ".xlsx", ".csv")
+                    or target.stat().st_size > 25_000_000
+                ):
+                    raise HTTPException(422, "Preview unavailable")
+                from statement_reading import extract
+
+                try:
+                    tables = extract(target, None, render_images=False)["tables"]
+                    sheets = [
+                        dict(
+                            name=name,
+                            rows=[
+                                [
+                                    str(c)[:200] if c is not None else ""
+                                    for c in row[:16]
+                                ]
+                                for row in table[:50]
+                            ],
+                            total=len(table),
+                            columns=max(map(len, table), default=0),
+                        )
+                        for name, table in list(tables.items())[:4]
+                    ]
+                except Exception:
+                    raise HTTPException(422, "Preview unavailable") from None
+                return JSONResponse(
+                    {"sheets": sheets, "total": len(tables)},
+                    headers={"Cache-Control": "private, no-store"},
+                )
             if is_bill and request.query_params.get("thumb", "").lower() in TRUE_QUERY:
                 resolved_media_type = (
                     mimetypes.guess_type(target.name)[0] or "application/octet-stream"

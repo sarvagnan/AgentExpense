@@ -17,6 +17,89 @@ export function reviewEvidenceLabel({ path, href }: Evidence) {
   return page ? `${label}, page ${page}` : label;
 }
 
+type SheetPreview = {
+  total: number;
+  sheets: { name: string; rows: string[][]; total: number; columns: number }[];
+};
+function EvidenceLink({ href, path, children }: Evidence & { children: React.ReactNode }) {
+  const [missing, setMissing] = useState(false);
+  const [preview, setPreview] = useState<SheetPreview | "loading" | "failed" | null>(null);
+  const spreadsheet = /\.(xlsx?|csv)$/i.test(path);
+  useEffect(() => {
+    if (!href) return;
+    const c = new AbortController();
+    void fetch(href, { method: "HEAD", signal: c.signal })
+      .then((r) => {
+        if (!c.signal.aborted) setMissing([403, 404, 410].includes(r.status));
+      })
+      .catch(() => {
+        /* A network interruption does not mean the file is missing. */
+      });
+    return () => c.abort();
+  }, [href]);
+  if (!href || missing) return <>{children} · Evidence unavailable</>;
+  if (!spreadsheet) return <a href={href}>{children}</a>;
+  async function load(url: string) {
+    if (preview && preview !== "failed") {
+      setPreview(null);
+      return;
+    }
+    setPreview("loading");
+    try {
+      const target = new URL(url, location.href);
+      target.searchParams.set("preview", "table");
+      const response = await fetch(target);
+      if (!response.ok) throw Error();
+      setPreview(await response.json());
+    } catch {
+      setPreview("failed");
+    }
+  }
+  return (
+    <>
+      {children} ·{" "}
+      <a href={href} download>
+        Download spreadsheet
+      </a>{" "}
+      <button className="button" disabled={preview === "loading"} onClick={() => void load(href)}>
+        {preview === "loading"
+          ? "Loading…"
+          : preview && preview !== "failed"
+            ? "Hide preview"
+            : "Preview"}
+      </button>
+      {preview === "failed" && (
+        <p role="status">Preview unavailable. Download the spreadsheet to read it.</p>
+      )}
+      {typeof preview === "object" && preview && (
+        <div className="sheet-preview" tabIndex={0}>
+          <p>
+            Showing up to 50 rows and 16 columns per sheet · {preview.sheets.length} of{" "}
+            {preview.total} sheets
+          </p>
+          {preview.sheets.map((s) => (
+            <table key={s.name}>
+              <caption>
+                {s.name} · {s.total} rows · {s.columns} columns
+              </caption>
+              <tbody>
+                {s.rows.map((row, i) => (
+                  <tr key={i}>
+                    <th scope="row">{i + 1}</th>
+                    {row.map((cell, j) => (
+                      <td key={j}>{cell}</td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ))}
+        </div>
+      )}
+    </>
+  );
+}
+
 export function ReviewEvidence({
   files = [],
   descriptive = false,
@@ -38,7 +121,13 @@ export function ReviewEvidence({
             ) : (
               <EvidenceName path={path} />
             );
-          return <li key={key}>{href ? <a href={href}>{name}</a> : name}</li>;
+          return (
+            <li key={key}>
+              <EvidenceLink key={href} href={href} path={path}>
+                {name}
+              </EvidenceLink>
+            </li>
+          );
         })}
       </ul>
     )

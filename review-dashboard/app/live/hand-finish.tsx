@@ -243,11 +243,13 @@ export function LedgerFixNotice({
 function ReceiptIdentifiers({
   value,
   original,
+  notes,
   hasEvidence,
   onChange,
 }: {
   value: Proposal["entry"]["references"];
   original: Proposal["entry"]["references"];
+  notes: string[];
   hasEvidence: boolean;
   onChange: (value: Proposal["entry"]["references"]) => void;
 }) {
@@ -259,7 +261,7 @@ function ReceiptIdentifiers({
   const update = (ref: string, ids: string[]) =>
     onChange(ref || ids.length ? { reference: ref || null, "order-id": ids } : null);
   return (
-    <details>
+    <details data-references>
       <summary>Payment and order numbers</summary>
       <div className="hand-attachments">
         <p className="live-hint">
@@ -274,6 +276,29 @@ function ReceiptIdentifiers({
             onChange={(e) => update(e.target.value, orders)}
           />
         </label>
+        {notes
+          .map((note) => /^Receipt identifier: (.+)$/.exec(note)?.[1]?.trim())
+          .filter((id): id is string => !!id && id !== reference && !orders.includes(id))
+          .map((id, i) => (
+            <div key={i}>
+              <p>
+                Unclassified receipt number · {id}. Check the receipt before choosing. The note
+                stays until you edit it.
+              </p>
+              <button
+                className="button"
+                type="button"
+                onClick={() => update(reference, [...orders, id])}
+              >
+                Add as order or invoice number
+              </button>
+              {!reference && (
+                <button className="button" type="button" onClick={() => update(id, orders)}>
+                  Use as payment reference
+                </button>
+              )}
+            </div>
+          ))}
         {hasEvidence && reference && original?.reference === reference && (
           <button
             type="button"
@@ -292,6 +317,14 @@ function ReceiptIdentifiers({
             onChange={(e) => update(reference, e.target.value ? e.target.value.split("\n") : [])}
           />
         </label>
+        {changed && (
+          <p className="live-hint" role="status">
+            Payment reference · {original?.reference || "None"} → {reference || "None"}
+            <br />
+            Order or invoice numbers · {original?.["order-id"]?.join(", ") || "None"} →{" "}
+            {orders.join(", ") || "None"}
+          </p>
+        )}
         {changed && (
           <button type="button" className="button plain" onClick={() => onChange(original)}>
             Restore saved numbers
@@ -877,6 +910,19 @@ export default function HandFinish({
   const unknownSaveText =
     "Save’s result is unknown. Check the saved entry or retry Save before cancelling.";
   const entry = form?.entry;
+  const readyToFocus = !!entry && !!correction;
+  useEffect(() => {
+    if (!readyToFocus) return;
+    const focus = new URLSearchParams(location.search).get("focus");
+    if (focus === "references") {
+      const details = editor.current?.querySelector<HTMLDetailsElement>("[data-references]");
+      if (details) {
+        details.open = true;
+        details.querySelector("input")?.focus();
+      }
+    } else if (focus === "notes")
+      editor.current?.querySelector<HTMLTextAreaElement>('textarea[aria-label="Notes"]')?.focus();
+  }, [readyToFocus]);
   return (
     <article
       className="panel draft-detail hand-finish"
@@ -1247,6 +1293,7 @@ export default function HandFinish({
               {correction?.original_form && (
                 <ReceiptIdentifiers
                   value={entry.references}
+                  notes={entry.notes}
                   original={correction.original_form.entry.references}
                   hasEvidence={sources.length > 0}
                   onChange={(references) => change({ ...form, entry: { ...entry, references } })}

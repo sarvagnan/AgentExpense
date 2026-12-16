@@ -575,8 +575,24 @@
 .weekly-suggestion dt > small {
   display: block;
 }
+.sheet-preview {
+  overflow: auto;
+  max-height: 26rem;
+  max-width: 100%;
+}
+.sheet-preview td,
+.sheet-preview th {
+  padding: var(--space-2);
+  white-space: pre;
+}
 .weekly-conversation:not(:empty) {
   padding: 0 var(--space-4) var(--space-4);
+}
+@media (max-width: 760px) {
+  .weekly-conversation:not(:empty),
+  .weekly-issue .weekly-issue-actions {
+    padding-inline: 14px;
+  }
 }
 .weekly-activity textarea {
   display: block;

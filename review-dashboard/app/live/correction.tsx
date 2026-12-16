@@ -2,7 +2,8 @@ import { useEffect, useState } from "react";
 import { dashboard, reloadData } from "../data";
 import { dayLabel, Icon } from "../ui";
 import { api, type Draft, type CorrectionResult } from "./api";
-import type { ReviewLink } from "../review/weekly-api";
+import { reviewPost, type ReviewItem, type ReviewLink } from "../review/weekly-api";
+import { requestId } from "../review/api";
 import HandFinish from "./hand-finish";
 import { draftsChanged } from "./use-drafts";
 
@@ -12,13 +13,33 @@ export default function Correction({
   backLabel = "Back",
   initialDraft,
   review,
+  findings,
 }: {
+  findings?: ReviewItem[];
   entryId: string;
   onBack: (saved?: boolean) => void;
   backLabel?: string;
   initialDraft?: Draft;
   review?: ReviewLink;
 }) {
+  const [atSave, setAtSave] = useState<ReviewItem[]>([]);
+  const [closed, setClosed] = useState<string[]>([]);
+  const [closing, setClosing] = useState("");
+  async function resolve(id: string, audit: string) {
+    setClosing(id);
+    setError("");
+    try {
+      await reviewPost("review/issues/" + encodeURIComponent(id) + "/keep/" + requestId(), {
+        corrected_by: audit,
+      });
+      setClosed((c) => [...c, id]);
+      draftsChanged();
+    } catch {
+      setError("The edit is saved. Recheck the finding in Queue before closing it.");
+    } finally {
+      setClosing("");
+    }
+  }
   const [draft, setDraft] = useState<Draft | null>(null),
     [error, setError] = useState(""),
     [result, setResult] = useState<CorrectionResult | null>(null);
@@ -69,6 +90,7 @@ export default function Correction({
           backLabel={backLabel}
           onDone={async () => onBack(!!result)}
           onCorrected={(r) => {
+            setAtSave(findings ?? []);
             setResult(r);
             void reloadData().catch(() => setError("Saved. Dashboard refresh is still needed."));
             draftsChanged();
@@ -118,6 +140,29 @@ export default function Correction({
             {result.data_stale && !result.data_pending && (
               <p role="status">Saved. Dashboard refresh is still needed.</p>
             )}
+            {result.audit_id && atSave.some((f) => !closed.includes(f.id)) && (
+              <>
+                <h3>Which findings did this edit resolve?</h3>
+                <p>Check the saved changes. Leave any unanswered questions open.</p>
+                {atSave
+                  .filter((f) => !closed.includes(f.id))
+                  .map((f) => (
+                    <div className="settings-inset" key={f.id}>
+                      <strong>{f.finding_title || f.title || f.note}</strong>
+                      <p>{f.decide}</p>
+                      <button
+                        className="button"
+                        disabled={!!closing}
+                        onClick={() => void resolve(f.id, result.audit_id!)}
+                      >
+                        Close as corrected
+                      </button>
+                    </div>
+                  ))}
+              </>
+            )}
+            {!!closed.length && <p>Closed {closed.length} after this correction.</p>}
+            {error && <p role="alert">{error}</p>}
             <p className="live-hint">To change it again, open Edit entry from the entry.</p>
           </div>
         </article>

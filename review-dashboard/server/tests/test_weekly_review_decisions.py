@@ -31,7 +31,7 @@ class WeeklyReviewDecisionTests(Fixture):
                     task.lookups.call("review_audit_line", {"line_id": line})["data"]
                 )
                 evidence[line] = list(source["evidence"])
-                if questions:
+                if questions and "target" in dict(items)[line]:
                     task.lookups.call(
                         "review_entry", {"entry_id": dict(items)[line]["target"]}
                     )
@@ -81,6 +81,50 @@ class WeeklyReviewDecisionTests(Fixture):
         )
         dump(self.ledger / "data/expenses/2026.json", [item])
         return item
+
+    def test_manual_edit_only_closes_selected_finding_on_same_entry(self):
+        from replacements import entry_hash
+
+        item = self.purchase()
+        lines = [self.add(entry_id=item["id"]) for _ in range(2)]
+        issues = self.review_suggestions(
+            *[(line, {"kind": "question-only"}) for line in lines],
+            questions={lines[1]: "Is the amount correct?"},
+        )
+        first, second = [issues[line]["id"] for line in lines]
+        form = wire_entry(self.settings, item)
+        form["entry"]["notes"] = ["Receipt checked"]
+        with self.client(worker=False) as client:
+            close = f"/api/review/issues/{first}/keep/" + token_hex(16)
+            self.assertEqual(
+                client.post(close, json=dict(corrected_by=token_hex(16))).status_code,
+                409,
+            )
+            saved = client.post(
+                f"/api/entries/{item['id']}/corrections/" + token_hex(16),
+                json=dict(
+                    version=entry_hash(item),
+                    proposal=form,
+                    sources=[],
+                    approved_accounts=[],
+                ),
+            )
+            self.assertEqual(saved.status_code, 200, saved.text)
+            for _ in range(2):
+                reply = client.post(
+                    close, json=dict(corrected_by=saved.json()["audit_id"])
+                )
+                self.assertEqual(reply.status_code, 200, reply.text)
+            self.assertEqual(
+                [
+                    r["id"]
+                    for r in client.get("/api/drafts?include_review=true").json()[
+                        "review"
+                    ]["items"]
+                    if r["kind"] == "review-issue"
+                ],
+                [second],
+            )
 
     def test_waiting_finding_survives_reload_skips_carry_and_resumes(self):
         from weekly_review_batch import freeze_run

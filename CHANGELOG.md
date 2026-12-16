@@ -14,6 +14,15 @@ that fails and keep its output.
 
 ### Changed
 
+- Queue shows when the reviewer is paused, how many answers are waiting
+  and when the server will retry. Saved answers need no resubmission.
+- Open an entry or its notes directly from a finding. Check the before and
+  after values when moving receipt numbers. After a manual save, choose
+  which findings on that entry to close without leaving the editor.
+- Review offers spreadsheet downloads and a bounded table preview.
+- Add and weekly review receive guidance on one-unit rounding differences
+  and keeping historical notes separate from new payments.
+
 - Queue can show two checked alternatives for the same payment or recurring
   rule. Save one or keep the current details without waiting for another
   reviewer reply. Changes that need an editor still open there. Older text
@@ -41,6 +50,8 @@ that fails and keep its output.
   the full reply available on demand. Long reply choices wrap on phones.
 
 ### Fixed
+
+- Filed evidence stays accessible when a temporary dashboard export expires.
 
 - Weekly review now accepts wording such as “posting date” in findings and
   replies without rejecting the question or its proposed edit.

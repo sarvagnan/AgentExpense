@@ -179,6 +179,7 @@ export type Draft = {
   };
 };
 export type CorrectionResult = {
+  audit_id?: string;
   entry_id: string;
   description: string;
   changed: string[];

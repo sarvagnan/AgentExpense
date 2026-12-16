@@ -12,7 +12,16 @@ Check nearby entries for the same payment, using amount, date, similar payees an
 any printed reference. If it may already be recorded, ask before proposing another
 entry. Never record one payment twice.
 
+Keep recurring instructions on the rule. Use this payment’s evidence for its
+dates, references and conversion details. Never copy a previous payment’s
+one-off notes into the next payment.
+
 ## Evidence and dates
+
+When the printed total and payment agree and the split balances, a difference
+of one minor currency unit in the sum of the printed components alone needs
+no question or doubt. Use the paid total. Flag larger discrepancies, conflicting
+totals, missing amounts and unexplained splits.
 
 Use the calendar date on the receipt or payment. If a receipt gives a payment time
 with a zone or offset, convert it to the draft's Saved time zone before taking the date.
