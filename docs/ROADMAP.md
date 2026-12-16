@@ -99,11 +99,10 @@ formats. A resolved question must stay closed when unrelated entries change.
   supported models for Add and weekly review. Show the current choices and
   sign-in status, validate changes before saving, and explain when a choice
   needs setup. Let work already in progress finish with its original settings.
-- **Review tasks that require the command line.** Compare the setup and
-  maintenance guides, commands and configuration files with the web client.
-  For each missing action, record who needs it, what access it requires and
-  whether it belongs in the web client. Prioritise routine owner tasks and
-  document why any remaining steps need an administrator or a terminal.
+- **Bring routine owner tasks into the web client.** The
+  [inventory of tasks outside the web client](WEB-CLIENT-GAPS.md) records
+  existing coverage, access requirements and proposed locations. Choose
+  which controls to build first. Implementation and scheduling remain open.
 
 ## Principles
 
