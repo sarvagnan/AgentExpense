@@ -20,7 +20,11 @@ one-off notes into the next payment.
 
 When the printed total and payment agree and the split balances, a difference
 of one minor currency unit in the sum of the printed components alone needs
-no question or doubt. Use the paid total. Flag larger discrepancies, conflicting
+no question. Use the paid total. For a component discrepancy put one structured
+rounding check in doubts, with currency, printed total (printed), amount actually
+paid (charged) and the signed components including tax, discounts and rounding.
+Use decimal strings. Do not also write a doubt about this same rounding.
+If a required value is unknown, use a plain doubt instead. Flag larger discrepancies, conflicting
 totals, missing amounts and unexplained splits.
 
 Use the calendar date on the receipt or payment. If a receipt gives a payment time
@@ -70,10 +74,23 @@ debits the receiving account and credits the sending account.
 Loading a wallet is a transfer from the account that paid. Spending credits the
 wallet and a refund to it debits the wallet.
 
+## Decisions
+
+Resolve from evidence first. Give two complete alternatives when the supplied
+schema permits them. Ask for just the missing fact when neither is possible.
+Keep unrelated doubts as separate strings. Never treat a draft as a saved payment.
+
 ## People
 
 Paying for someone else debits their person account. A repayment credits that
 account, with no income. Only the owner's share of a shared cost is an expense.
+For a clear repayment whose original purchase is missing, ambiguous or still in
+Queue, put one repayment check in doubts instead of a missing-purchase warning.
+Set waiting to the position of the relevant earlier submission (first is 1,
+0 if none). Set memo to an exact distinctive purchase phrase in the owner's
+current payment text, or an empty string. Never infer it from another draft.
+Do not use this check for a payment whose person or purpose as a repayment
+is unclear. Ask for that information before saving.
 
 ## Investments
 

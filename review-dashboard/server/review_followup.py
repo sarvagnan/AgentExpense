@@ -145,13 +145,17 @@ def checked_reply(raw, schema, *, references=(), evidence=(), feedback=""):
     if outcome := answer.get("outcome"):
         kind = (result["suggestion"] or {}).get("kind", "question-only")
         expected = (
-            "choices"
+            "confirmation"
+            if kind == "confirmation"
+            else "choices"
             if kind.endswith("-choices")
             else "edit"
             if kind != "question-only"
             else None
         )
-        if expected != (outcome if outcome in ("edit", "choices") else None) or (
+        if expected != (
+            outcome if outcome in ("edit", "choices", "confirmation") else None
+        ) or (
             outcome == "confirmed"
             and (reply != text or answer["suggestion"] is not None)
         ):
@@ -418,11 +422,53 @@ def pending(rows):
     for row in rows:
         if row["kind"] == "review-message" and row["review_issue_id"] in issues:
             latest[row["review_issue_id"]] = row
-    return {issue: row for issue, row in latest.items() if row["actor"] == "user"}
+    work = {issue: row for issue, row in latest.items() if row["actor"] == "user"}
+    # Refresh an existing preview once when a later correction touched unrelated
+    # fields. Never manufacture an owner message or replay an old approval.
+    positions = {row["id"]: i for i, row in enumerate(rows)}
+    changes = {row["entry_id"]: row for row in rows if row["kind"] == "correction"}
+    for issue, finding in issues.items():
+        proposal = finding.get("suggestion") or {}
+        if issue in work or proposal.get("kind") != "entry":
+            continue
+        change = changes.get(proposal["target"])
+        previous = latest.get(issue, finding)
+        if not change or positions[change["id"]] <= positions[previous["id"]]:
+            continue
+        from replacements import entry_hash
+
+        before, after = change["before"], change["after"]
+        if (
+            entry_hash(before) != proposal["version"]
+            or entry_hash(after) == proposal["version"]
+        ):
+            continue
+        changed = {
+            k for k in before.keys() | after.keys() if before.get(k) != after.get(k)
+        }
+        desired = proposal["form"]["entry"]
+        # Reconsider only an unrelated note or description correction.
+        if not changed <= {"description", "notes"} or any(
+            desired.get(k) != before.get(k) for k in changed
+        ):
+            continue
+        work[issue] = dict(
+            id=previous["id"],
+            review_issue_id=issue,
+            time=change["time"],
+            refresh=change["id"],
+        )
+    return work
 
 
 def reply_id(owner):
-    return digest(["weekly-review-reply", owner["id"]])[:32]
+    return digest(
+        [
+            "weekly-review-reply",
+            owner["id"],
+            *([owner["refresh"]] if "refresh" in owner else []),
+        ]
+    )[:32]
 
 
 def job_for(state, owner):
@@ -516,7 +562,7 @@ def set_evidence_wait(weekly, issue, operation, action):
             return result
         _, rows = latest_published(weekly.root)
         issues = open_issues(rows)
-        if issue not in issues or issue in pending(rows):
+        if issue not in issues or (issue in pending(rows) and action != "resume"):
             raise ValueError("Refresh this finding before changing its wait.")
         waits = evidence_waits(rows, state)
         if action == "wait":
@@ -541,11 +587,12 @@ def queue(weekly, snapshot, issue, offset, limit, *, rows=None, state=None):
     for item in snapshot["items"]:
         if counts[item["id"]] >= WEEKLY_REPLIES:
             item = dict(item, followup="capped")
-        elif owner := waiting.get(item["id"]):
+        elif item["id"] not in parked and (owner := waiting.get(item["id"])):
             job = job_for(state, owner)
             item = dict(
                 item,
                 reply_id=job["id"],
+                **({"refreshing": True} if "refresh" in owner else {}),
                 followup="failed" if job.get("error") else "waiting",
                 reason=job.get("error") or weekly.waiting,
             )
@@ -561,7 +608,7 @@ def queue(weekly, snapshot, issue, offset, limit, *, rows=None, state=None):
             {
                 item.get("target") or item["id"]
                 for item in items
-                if item.get("followup") != "waiting"
+                if item.get("followup") not in ("waiting", "failed")
                 and not item.get("waiting_evidence")
             }
         ),
@@ -600,7 +647,7 @@ def reply_schema(output, manual=False):
         outcome=dict(
             type="string",
             enum=["confirmed", "question", "evidence", "manual", "undecided"]
-            + ([] if manual else ["edit", "choices"]),
+            + ([] if manual else ["edit", "choices", "confirmation"]),
         ),
         suggestion={"type": "null"}
         if manual
@@ -686,9 +733,22 @@ def prepare(weekly, revision, issue, exchange, deadline, *, feedback=""):
                     grant.evidence[digest(path)[:32]] = dict(
                         path=path, line=issue["line_id"]
                     )
-        owner = next(row for row in reversed(exchange) if row.get("actor") == "user")
+        owner = next(
+            (row for row in reversed(exchange) if row.get("actor") == "user"), None
+        )
+        automatic = issue.get("refresh")
+        if automatic:
+            lead = (
+                "The saved entry changed after the preview. Read it again and prepare the still-applicable correction against the current entry. "
+                "Preserve the newer change. No new answer was received. Never use confirmed. "
+                "The earlier proposal was " + encode(issue["suggestion"]["form"])
+            )
+        elif owner:
+            lead = "The owner wrote the following. " + encode(owner["text"])
+        else:
+            raise InvalidReply("Missing the owner's original question.")
         prompt = (
-            "The owner wrote the following. " + encode(owner["text"]) + "\n"
+            lead + "\n"
             "Answer in at most 60 words and three short sentences. "
             "Lead with what the owner decided or what remains uncertain. "
             "Cite the one decisive fact from the evidence you checked. "
@@ -707,6 +767,7 @@ def prepare(weekly, revision, issue, exchange, deadline, *, feedback=""):
             "or rule-choices with two complete alternatives, first and second. Do not invent an "
             "alternative or mix a payment with its renewal. Ask for missing facts instead. "
             "Choose outcome edit for one checked change or choices for two complete changes. "
+            "Use outcome confirmation with a confirmation suggestion when the owner can confirm a specific saved fact without changing it. This still requires a click. "
             "Otherwise set suggestion to null. Use question for a specific unanswered fact, "
             "evidence for a missing document, manual for an edit requiring the owner, "
             "or undecided if you cannot determine what to do. Use confirmed ONLY when the "
@@ -737,7 +798,7 @@ def prepare(weekly, revision, issue, exchange, deadline, *, feedback=""):
                             text=row.get("text", row.get("decide")),
                         )
                         for row in exchange
-                        if row is not owner
+                        if automatic or row is not owner
                     ],
                 )
             )
@@ -772,14 +833,51 @@ def prepare(weekly, revision, issue, exchange, deadline, *, feedback=""):
             feedback=feedback,
         )
         outcome = (answer["suggestion"] or {}).get("outcome")
-        if outcome == "confirmed" and not verified_answer(review, lines, owner):
+        if outcome == "confirmed" and (
+            automatic or not owner or not verified_answer(review, lines, owner)
+        ):
             raise InvalidReply(
                 "Confirmation needs a direct answer, one saved entry and complete entry and evidence lookups. Otherwise choose undecided."
             )
         if answer["suggestion"] is not None and not outcome:
+            incomplete = []
             answer["suggestion"] = check_suggestion(
-                weekly.settings, review, dict(line=issue["line_id"], **answer)
+                weekly.settings,
+                review,
+                dict(line=issue["line_id"], **answer),
+                incomplete=incomplete,
             )
+            if incomplete:
+                if not feedback:
+                    raise InvalidReply(incomplete[0])
+                if answer["suggestion"]["kind"] != "question-only":
+                    answer["text"] = (
+                        "Only one change passed the checks. Review the preview before saving."
+                    )
+        if automatic and answer["suggestion"] and not outcome:
+            # A refresh may only rebase the original change. Reject a new edit
+            # that would drop the owner's more recent notes or change its scope.
+            from copy import deepcopy
+            from corrections import wire_entry
+
+            original = issue["suggestion"]
+            proposed = answer["suggestion"]
+            change = next(r for r in review.audit_rows if r["id"] == automatic)
+            expected = deepcopy(original["form"])
+            current = wire_entry(
+                weekly.settings, review.entries_by_id[original["target"]]
+            )
+            for name in ("notes", "description"):
+                if change["before"][name] != change["after"][name]:
+                    expected["entry"][name] = current["entry"][name]
+            if (
+                proposed.get("kind") != "entry"
+                or proposed.get("target") != original["target"]
+                or proposed.get("form") != expected
+            ):
+                raise InvalidReply(
+                    "Keep the newer entry details and refresh only the original correction."
+                )
         task.remaining()
         return answer
 
@@ -868,7 +966,7 @@ def turn(weekly, state, revision, rows, owner):
             answer = prepare(
                 weekly,
                 revision,
-                dict(finding, covered_lines=covered),
+                dict(finding, covered_lines=covered, refresh=owner.get("refresh")),
                 exchange,
                 deadline,
                 feedback=job.get("validation_error", ""),

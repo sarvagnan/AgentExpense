@@ -1182,7 +1182,11 @@ export default function Drafts({ live }: { live: LiveDrafts }) {
         ? "Waiting for evidence"
         : findings.every((f) => f.waiting_evidence || f.followup === "waiting")
           ? "In progress"
-          : "Needs you",
+          : findings.every(
+                (f) => f.waiting_evidence || f.followup === "waiting" || f.followup === "failed",
+              )
+            ? "Couldn’t finish"
+            : "Needs you",
     drafts = groups.flatMap((g) => g.items),
     statements = snapshot.statements
       .filter((s) => !isRemoved(s.id) && !finishedStatements.has(s.id))
@@ -1190,6 +1194,8 @@ export default function Drafts({ live }: { live: LiveDrafts }) {
     count = drafts.length + statements.length + (ledgerItem ? 1 : 0) + reviewGroups.size;
   if ([...reviewGroups.values()].some((items) => reviewGroup(items) === "Waiting for evidence"))
     groups.splice(2, 0, { name: "Waiting for evidence", items: [] });
+  if ([...reviewGroups.values()].some((items) => reviewGroup(items) === "Couldn’t finish"))
+    groups.push({ name: "Couldn’t finish", items: [] });
   function statementChanged(statement?: StatementSession) {
     if (statement?.state === "applied" || statement?.state === "already_filed") {
       setFinishedStatements((ids) =>

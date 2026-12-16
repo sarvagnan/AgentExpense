@@ -144,6 +144,7 @@ class LifecycleTests(Fixture):
         rows = shared["entry"]["postings"]
         rows[0]["amount"] = "92.00"
         rows.append(dict(rows[0], account=person, amount="8.00"))
+        paid["doubts"] = [dict(kind="repayment", memo="workshop lunch", waiting=1)]
         self.set_answers(first, second, paid, shared)
         section = "# Earlier submissions waiting in Queue"
         with self.client() as client, self.held_agent() as (started, release, _):
@@ -175,12 +176,41 @@ class LifecycleTests(Fixture):
                 )
                 self.assertEqual(response.status_code, 200)
                 self.wait(client, identity, "added")
+                self.assertEqual(client.get("/api/review").json()["count"], 0)
                 self.assertEqual(
                     section in self.calls()[-1]["stdin"], identity == repayment
                 )
             drafts = client.app.state.drafts
             self.assertEqual(earlier_adds(drafts, drafts.get(repayment)), [])
             self.assertEqual(client.get("/api/review").json()["count"], 0)
+
+            self.assertIn(
+                "Matched",
+                client.get("/api/review/details").json()["observations"][0]["detail"],
+            )
+
+    def test_rounding_comparison_keeps_independent_doubt(self):
+        answer = ready(new=False)
+        answer["doubts"] = [
+            dict(
+                kind="rounding",
+                currency="INR",
+                printed="100.00",
+                charged="100.00",
+                components=["90.00", "9.99"],
+            ),
+            "Check the receipt date.",
+        ]
+        self.set_answers(answer)
+        with self.client() as client:
+            draft = self.create(client, "Lunch")
+            self.save(client, draft)
+            self.wait(client, draft, "added")
+            snapshot = client.get("/api/review/details").json()
+            self.assertEqual(
+                snapshot["items"][0]["doubts"], ["Check the receipt date."]
+            )
+            self.assertEqual(len(snapshot["observations"]), 1)
 
     def test_prepared_add_choices_save_without_another_agent_call(self):
         from copy import deepcopy

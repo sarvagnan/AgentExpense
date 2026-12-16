@@ -1000,7 +1000,14 @@ class ReviewLookup:
         """
         from review_decisions import entry_issues
 
+        from review_checks import confirmations, still_applies
+
         issues = entry_issues(self.audit_rows).get(entry_id, set())
+        decisions = {
+            r["id"]: (fact, question)
+            for r, fact, question in confirmations(self.audit_rows)
+            if entry_id in (fact["target"], fact["purchase"])
+        }
         result = []
         for row in self.audit_rows:
             kind = row["kind"]
@@ -1009,6 +1016,7 @@ class ReviewLookup:
                 "review-action",
             ) and entry_id in line_entry_ids(row)
             linked = row.get("review_issue_id") in issues
+            direct = direct or row["id"] in decisions
             if not (
                 direct
                 or (
@@ -1041,6 +1049,16 @@ class ReviewLookup:
                 )
                 if key in row
             }
+            if row["id"] in decisions:
+                fact, question = decisions[row["id"]]
+                item["confirmed_fact"] = dict(
+                    field=fact["field"],
+                    payment=fact["target"],
+                    purchase=fact["purchase"],
+                    meaning=fact["note"],
+                    question=question,
+                    still_applies=still_applies(fact, self.entries_by_id),
+                )
             if kind == "review-action":
                 item["changes"] = [
                     {key: value for key, value in change.items() if key != "other_id"}
@@ -1113,10 +1131,12 @@ class ReviewLookup:
         return dict(recurring=recurring, statement_cutoffs=cutoffs)
 
     def entry_context_text(self, raw, entry_id):
+        item = json.loads(raw) if raw else None
         return encode(
             dict(
                 owner_decisions=self.owner_decisions(entry_id),
-                cycle=self.entry_cycle(json.loads(raw) if raw else None),
+                repayment_matches=self.repayment_matches(item),
+                cycle=self.entry_cycle(item),
             )
         )[1:-1]
 
@@ -1155,6 +1175,23 @@ class ReviewLookup:
 
         return self.core.read(query, lambda: None)
 
+    def repayment_matches(self, item):
+        from review_checks import available, possible_duplicates, share
+
+        accounts = self.documents[self.ledger / "data/accounts.json"]["accounts"]
+        if not item or not (person := share(item, accounts)) or person[2] >= 0:
+            return []
+        paired = possible_duplicates(
+            self.entries_by_id.values(),
+            self.documents[self.ledger / "data/card-statements.json"],
+        )
+        return [
+            dict(id=e["id"], date=e["date"], description=e["description"])
+            for e in available(
+                item, self.entries_by_id, accounts, self.audit_rows, paired
+            )[:10]
+        ]
+
     def entry(self, entry_id, cursor=None):
         changes = self.entry_changes(entry_id)
         if changes is None:
@@ -1185,6 +1222,7 @@ class ReviewLookup:
                 if item
                 else {},
                 owner_decisions=self.owner_decisions(entry_id),
+                repayment_matches=self.repayment_matches(item),
                 cycle=self.entry_cycle(item),
             ),
             cursor,

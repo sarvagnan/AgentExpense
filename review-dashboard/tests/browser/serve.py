@@ -2771,7 +2771,7 @@ def hold_worker(body: dict):
 
 
 @app.post("/__test/recent-doubts")
-def recent_doubts():
+def recent_doubts(body: dict | None = None):
     from audit import event
     from store import entries
 
@@ -2781,6 +2781,29 @@ def recent_doubts():
         "date"
     ]
     documents[settings.ledger / "data/expenses/2026.json"].sort(key=lambda e: e["date"])
+    checks = {}
+    if body and body.get("structured"):
+        from review_checks import REPAYMENT, ROUNDING
+
+        # Split a shared purchase into the owner's expense and the other person's share.
+        split = rows["Advance for Dev Sen shared supplies"]["postings"]
+        split[1]["amount"] = "-660.00"
+        split.append(
+            dict(split[0], account="Expenses:Food:Dining & Delivery", amount="20.00")
+        )
+        checks = {
+            "Dev Sen reimbursement": (REPAYMENT, dict(kind="repayment", memo="")),
+            "Moss Cafe lunch": (
+                ROUNDING,
+                dict(
+                    kind="rounding",
+                    currency="INR",
+                    printed="189.00",
+                    charged="189.00",
+                    components=["180.00", "8.99"],
+                ),
+            ),
+        }
     events = []
     for description, doubt in (
         ("Dev Sen reimbursement", "I couldn't find the original expense."),
@@ -2803,6 +2826,12 @@ def recent_doubts():
             check_errors=[],
             error=None,
         )
+        if description in checks:
+            warning, check = checks[description]
+            line.update(
+                doubts=[warning],
+                proposal={"doubts": [warning], "review-checks": [check]},
+            )
         line["time"] = "2026-10-31T12:00:00+00:00"
         events.append(line)
     return update_settings(
@@ -2811,7 +2840,7 @@ def recent_doubts():
 
 
 @app.post("/__test/review-action-scenario")
-def review_action_scenario():
+def review_action_scenario(*, separate=False):
     from store import commodities
     from review import link_pair
 
@@ -2847,7 +2876,8 @@ def review_action_scenario():
         )
     ]
     actual = {entry["id"]: entry for entry in made}
-    link_pair(actual, ids[0], ids[1], "dissimilar-name")
+    if not separate:
+        link_pair(actual, ids[0], ids[1], "dissimilar-name")
     documents.setdefault(root / "data/expenses/2026.json", []).extend(made)
     documents[root / "data/expenses/2026.json"].sort(key=lambda entry: entry["date"])
     return dict(
@@ -2873,7 +2903,10 @@ def weekly_review_issue(body: dict | None = None):
     from store import entries
 
     options = body or {}
-    entry_id = options.get("entry_id") or review_action_scenario()["ids"][0]
+    entry_id = (
+        options.get("entry_id")
+        or review_action_scenario(separate=bool(options.get("fact")))["ids"][0]
+    )
     entry = next(row for row in entries(stored()) if row["id"] == entry_id)
     if options.get("move_evidence"):
         evidence = f"Bills/{entry['date']}/workshop-receipt.md"
@@ -2972,8 +3005,25 @@ def weekly_review_issue(body: dict | None = None):
         suggestion=suggestion,
         choices=["Keep the recorded shop", "Use the name on the receipt"],
     )
-    if options.get("prepared"):
+    if options.get("prepared") or options.get("fact"):
         finding.pop("choices")
+    if options.get("fact"):
+        from review_checks import fact_version
+
+        finding.update(
+            note="The receipt and transfer have different dates.",
+            decide="Is the saved payment date correct?",
+            suggestion=dict(
+                kind="question-only",
+                confirmation=dict(
+                    field="date",
+                    target=entry_id,
+                    purchase=None,
+                    note="The saved payment date is correct (" + entry["date"] + ").",
+                    version=fact_version("date", entry_id, None, {entry_id: entry}),
+                ),
+            ),
+        )
     if options.get("confirmation"):
         source = event(
             "review-action",

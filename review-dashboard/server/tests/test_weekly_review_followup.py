@@ -671,6 +671,63 @@ class WeeklyReviewFollowupTests(Fixture):
                 "Please fix the number.", adapter.run.call_args.args[0].prompt
             )
 
+    def test_refresh_unrelated_edit_never_forges_an_answer(self):
+        from review_followup import pending, turn
+        from replacements import entry_hash
+
+        from store import dump
+
+        item = entry(
+            token_hex(8),
+            "2026-11-01",
+            "Willow club",
+            [posting("Expenses:Food", "12.50"), posting("Assets:Cash", "-12.50")],
+        )
+        dump(self.ledger / "data/expenses/2026.json", [item])
+        first = wire_entry(self.settings, item)
+        first["entry"]["description"] = "Willow pottery workshop"
+        line = self.add(entry_id=item["id"])
+        issue = self.review_suggestions(
+            (line, dict(kind="entry", target=item["id"], answer=first))
+        )[line]["id"]
+        with self.client(worker=False, timeout=15) as client:
+            weekly = client.app.state.worker.weekly
+            weekly.ready = True
+            corrected = wire_entry(self.settings, item)
+            corrected["entry"]["notes"] = ["Keep this newer note."]
+            saved = client.post(
+                f"/api/entries/{item['id']}/corrections/{token_hex(16)}",
+                json=dict(
+                    version=entry_hash(item), proposal=corrected, reason="Owner note"
+                ),
+            )
+            self.assertEqual(saved.status_code, 200, saved.text)
+            first["entry"]["notes"] = corrected["entry"]["notes"]
+            adapter = Mock()
+            adapter.run.return_value = Result(
+                dict(
+                    text="The receipt gives the full name.",
+                    outcome="edit",
+                    suggestion=dict(
+                        kind="entry",
+                        target=item["id"],
+                        answer={**first, "billing-period": None},
+                    ),
+                )
+            )
+            revision, _, rows = weekly.published()
+            work = pending(rows)[issue]
+            self.assertIn("refresh", work)
+            with patch("adapters.get_adapter", return_value=adapter):
+                for _ in range(2):
+                    turn(weekly, weekly.state(), revision, rows, work)
+            self.assertIn("No new answer", adapter.run.call_args.args[0].prompt)
+            saved_rows = audit.records(self.view)
+            messages = [r for r in saved_rows if r["kind"] == "review-message"]
+            self.assertEqual([r["actor"] for r in messages], ["reviewer"])
+            self.assertEqual(messages[0]["suggestion"]["form"], first)
+            self.assertNotIn(issue, pending(saved_rows))
+
     def test_verified_outcome_needs_owner_answer_and_complete_lookup(self):
         from review_decisions import open_issues
         from review_followup import turn
@@ -804,6 +861,12 @@ class WeeklyReviewFollowupTests(Fixture):
             self.assertEqual(adapter.run.call_count, 1)
             job = weekly.state()["followups"][issue]
             self.assertEqual(job["error"], SCHEMA_ERROR)
+            queue = client.get("/api/drafts?include_review=true").json()["review"]
+            self.assertEqual(
+                next(i for i in queue["items"] if i["id"] == issue)["followup"],
+                "failed",
+            )
+            self.assertEqual(queue["needs_you"], len(queue["items"]) - 1)
             self.assertNotIn("invalid", job)
             self.assertIsNone(weekly.pause.status())
 

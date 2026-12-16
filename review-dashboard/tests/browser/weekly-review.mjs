@@ -258,6 +258,22 @@ export async function runWeeklyReviewIssue({
   record("queue-prepared-entry-saves-without-an-agent-turn");
   await quiesce();
   await control("reset-review", {});
+  const fact = await control("weekly-review-issue", { fact: true });
+  await go("queue/?review_issue_id=" + fact.id);
+  const factCard = page.getByRole("article", { name: "Review item" });
+  await expect(factCard.getByText(/The saved payment date is correct/)).toBeVisible();
+  await expect(factCard.getByRole("button", { name: "Approve and save" })).toHaveCount(0);
+  const confirmationRequest = page.waitForResponse((res) =>
+    res.url().includes("/issues/" + fact.id + "/keep/"),
+  );
+  await factCard.getByRole("button", { name: "Confirm and close", exact: true }).click();
+  const confirmationResponse = await confirmationRequest;
+  assert.ok(confirmationResponse.ok(), await confirmationResponse.text());
+  assert.deepEqual(Object.keys(confirmationResponse.request().postDataJSON()), ["confirm"]);
+  await expect(factCard.getByText("1 finding closed", { exact: true })).toBeVisible();
+  record("weekly-review-confirmation-closes-without-an-edit-or-agent");
+  await quiesce();
+  await control("reset-review", {});
   const prepared = await control("weekly-review-issue", { prepared: true });
   await go("queue/?review_issue_id=" + prepared.id);
   const options = page.getByRole("article", { name: "Review item" });
@@ -278,6 +294,25 @@ export async function runWeeklyReviewIssue({
   await expect(options.getByText("1 finding closed", { exact: true })).toBeVisible();
   await expect(options.getByRole("button", { name: "Save option 2 and close" })).toHaveCount(0);
   record("weekly-review-prepared-choice-saves-without-a-reply");
+  await quiesce();
+  await control("reset-review", {});
+  await control("recent-doubts", { structured: true });
+  await go("review/");
+  const transfer = page.locator('.review-card[data-kind="doubt"]').filter({
+    hasText: "Which purchase did this payment repay?",
+  });
+  await expect(transfer.getByRole("button", { name: "Choose a category" })).toHaveCount(0);
+  await expect(transfer.getByRole("button", { name: "It was for something else" })).toBeVisible();
+  await expect(page.getByText("Check the receipt components against the payment.")).toHaveCount(0);
+  const matchRequest = page.waitForResponse((res) => res.url().endsWith("/api/review/actions"));
+  await transfer.getByRole("button", { name: /Match Advance for Dev Sen shared supplies/ }).click();
+  const matched = await matchRequest;
+  assert.ok(matched.ok(), await matched.text());
+  assert.ok(matched.request().postDataJSON().other_id);
+  await expect(transfer).toHaveCount(0);
+  await page.getByRole("button", { name: "Change history" }).click();
+  await expect(page.getByText(/Only the components differ by one minor unit/)).toBeVisible();
+  record("repayment-match-and-rounding-history");
   await quiesce();
   await control("reset-review", {});
   if (process.env.BROWSER_FOCUS === "prepared") return;

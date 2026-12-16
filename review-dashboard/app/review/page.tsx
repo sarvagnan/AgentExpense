@@ -243,9 +243,15 @@ export default function Review({
 function ReviewChanges({ data }: { data: Snapshot }) {
   return (
     <>
+      {data.observations?.map((item) => (
+        <div key={item.time + item.entry + item.detail}>
+          <strong>{item.entry}</strong> · {formatTimestamp(item.time)}
+          <p>{item.detail}</p>
+        </div>
+      ))}
       {!!data.weekly_history?.length && <ReviewEvents items={data.weekly_history} />}{" "}
       {data.history.length === 0 ? (
-        data.weekly_history?.length ? null : (
+        data.weekly_history?.length || data.observations?.length ? null : (
           <p className="live-hint">No review changes yet.</p>
         )
       ) : (
@@ -296,6 +302,11 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
   const [outbox, setOutbox] = useState<Action | null>(() => read(outboxKey, null));
   const [recoveredRequest] = useState(() => read<Action | null>(outboxKey, null)?.request_id);
   const [storageError, setStorageError] = useState("");
+  const [repaymentDetails, setRepaymentDetails] = useState<{
+    id: string;
+    version: string;
+    notes: string;
+  }>();
   const [selected, setSelected] = useState<
       (Entry & Pick<Item, "pendingReason" | "canConfirm" | "reviewAccount">) | null
     >(null),
@@ -619,6 +630,8 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
         }
         setPreview(null);
       }
+      if (action.action === "followup" && action.decision?.label === "Repayment details")
+        setRepaymentDetails(undefined);
       if (action.action === "merge" && merge) {
         const kept = merge.entries.find((e) => e.id === merge.kept_id)!;
         const removed = merge.entries.find((e) => e.id !== kept.id)!;
@@ -639,7 +652,9 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
             : action.action === "merge"
               ? "Same expense settled. Receipt and notes moved."
               : action.action === "followup"
-                ? "Marked for follow-up. It stays in Review."
+                ? action.decision?.label === "Repayment details"
+                  ? "Details saved for the next weekly review."
+                  : "Marked for follow-up. It stays in Review."
                 : action.action === "import"
                   ? "Saved decisions moved into the ledger."
                   : "Review saved to the ledger.",
@@ -1165,7 +1180,103 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
                           <strong>At the time of saving</strong> · “{d}”
                         </p>
                       ))}
-                      {item.personOffset && (
+                      {item.matches && (
+                        <div>
+                          <p>
+                            {item.matches.length
+                              ? "Select the purchase this transfer repaid. This records your decision without changing either amount."
+                              : "No matching purchase was found. Check this payment or record a follow-up."}
+                          </p>
+                          <div className="review-action-row">
+                            {item.matches.map((m) => (
+                              <button
+                                className="button"
+                                key={m.id}
+                                disabled={busy}
+                                onClick={() =>
+                                  void run({
+                                    request_id: requestId(),
+                                    action: "acknowledge",
+                                    entry_id: item.id,
+                                    other_id: m.id,
+                                    versions: {
+                                      [item.id]: item.entries[0].version,
+                                      [m.id]: m.version,
+                                    },
+                                  })
+                                }
+                              >
+                                Match {m.description} · {m.date}
+                              </button>
+                            ))}
+                            <button
+                              className="button"
+                              onClick={() =>
+                                setRepaymentDetails({
+                                  id: item.id,
+                                  version: item.entries[0].version,
+                                  notes: "",
+                                })
+                              }
+                            >
+                              {item.matches.length ? "It was for something else" : "Add details"}
+                            </button>
+                          </div>
+                          {repaymentDetails?.id === item.id && (
+                            <div className="weekly-issue-actions">
+                              <label>
+                                What did this payment cover?
+                                <textarea
+                                  value={repaymentDetails.notes}
+                                  onChange={(event) =>
+                                    setRepaymentDetails({
+                                      ...repaymentDetails,
+                                      notes: event.target.value,
+                                    })
+                                  }
+                                  maxLength={2000}
+                                />
+                              </label>
+                              <p>
+                                Your explanation will be checked at the next weekly review. Neither
+                                amount will change.
+                              </p>
+                              <div className="review-action-row">
+                                <button
+                                  className="button primary"
+                                  disabled={busy || !repaymentDetails.notes.trim()}
+                                  onClick={() =>
+                                    void run({
+                                      request_id: requestId(),
+                                      action: "followup",
+                                      entry_id: item.id,
+                                      versions: { [item.id]: repaymentDetails.version },
+                                      decision: {
+                                        status: "followup",
+                                        account:
+                                          item.entries[0].currentAccount || item.entries[0].account,
+                                        label: "Repayment details",
+                                        notes: repaymentDetails.notes,
+                                        updatedAt: new Date().toISOString(),
+                                      },
+                                    })
+                                  }
+                                >
+                                  Send details for review
+                                </button>
+                                <button
+                                  className="button"
+                                  disabled={busy}
+                                  onClick={() => setRepaymentDetails(undefined)}
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                      {!item.matches && item.personOffset && (
                         <p>
                           <strong>Possible match</strong> ·{" "}
                           <a href={entryHref(item.personOffset.id)}>

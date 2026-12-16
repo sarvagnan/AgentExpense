@@ -50,9 +50,17 @@ that fails and keep its output.
 - Review links a recent doubt to the entries for that day and any supporting
   files. Confirmed entries can be edited or kept as entered. Only pending
   entries with a missing category ask you to choose one.
-- Review shows a possible match for a repayment when the same person’s
-  account has one equal and opposite amount in the same currency that day.
-  The original doubt stays open until reviewed.
+- Queue can confirm a saved date, payment reference or repayment without
+  another reviewer call. An exact invoice-number move has separate actions
+  to approve it, keep the reference or edit the numbers yourself.
+- Review checks receipt arithmetic and recent repayments against saved entries.
+  It waits for a related submission, records unambiguous matches in history
+  and offers the possible purchases when a decision is needed. Older plain
+  text warnings remain available for manual review.
+- A failed alternative gets one repair attempt. An independently checked
+  option remains available if the repair fails. A preview can refresh after
+  an unrelated note or description edit. Failed reviewer replies appear
+  under **Couldn’t finish** and do not increase **Needs you**.
 - Queue now counts review cards and findings separately. Each finding shows
   the previous answer, the next decision and the checked changes. Owners can
   wait for evidence, request a fresh edit and approve two matching findings
@@ -79,7 +87,7 @@ that fails and keep its output.
    installations can keep their current profiles without configuration changes.
 3. Retry any review stopped by a response format error after updating. Keep
    a matching ledger checkpoint if rolling back. Older builds may reject new
-   reviewer outcomes and provider error categories in the audit history.
+   reviewer outcomes, repayment matches and provider error categories in the audit history.
 
 ## [0.3.10] - 2026-12-14
 

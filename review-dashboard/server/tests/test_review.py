@@ -800,6 +800,191 @@ class ReviewTests(Fixture):
             other["postings"][1].update(fields)
             self.assertIsNone(card(other))
 
+    def test_repayment_matches_are_exclusive_and_bound_to_both_versions(self):
+        from review_checks import REPAYMENT
+
+        person = "Assets:People:Willow"
+        path = self.ledger / "data/accounts.json"
+        accounts = read_json(path)
+        accounts["accounts"][person] = metadata(person, kind="person", currency="INR")
+        dump(path, accounts)
+        entries_ = [
+            store_entry(
+                f"{i:016x}",
+                "2026-10-31",
+                name,
+                [posting("Assets:Cash", "8.00"), posting(person, "-8.00")]
+                if i < 3
+                else [
+                    posting("Expenses:Food", "12.00"),
+                    posting(person, "8.00"),
+                    posting("Assets:Cash", "-20.00"),
+                ],
+            )
+            for i, name in enumerate(
+                ["First transfer", "Second transfer", "Lunch share", "Workshop share"],
+                1,
+            )
+        ]
+        dump(self.ledger / "data/expenses/2026.json", entries_)
+        for item in entries_[:2]:
+            line = event(
+                "draft",
+                draft_id="fictional-" + item["id"],
+                outcome="added",
+                text="Repayment",
+                saved_at=None,
+                pieces=None,
+                files=[],
+                questions=[],
+                runs=[],
+                proposal={
+                    "doubts": [REPAYMENT],
+                    "review-checks": [dict(kind="repayment", memo="")],
+                },
+                doubts=[REPAYMENT],
+                check_errors=[],
+                error=None,
+                entry_id=item["id"],
+            )
+            line["time"] = AT.isoformat()
+            append(self.ledger, line)
+        self.checkpoint("Two shared purchases with equal shares")
+        with TestClient(
+            create_app(self.settings, start_worker=False, review_clock=lambda: AT)
+        ) as client:
+
+            def matches():
+                return {
+                    i["id"]: [m["id"] for m in i["matches"]]
+                    for i in client.get("/api/review").json()["items"]
+                }
+
+            a, b, x, y = [e["id"] for e in entries_]
+            self.assertEqual(matches(), {a: [x, y], b: [x, y]})
+            first = self.body("acknowledge", a, x)
+            second = self.body("acknowledge", b, x)
+            wrong = deepcopy(first)
+            wrong["versions"][x] = "stale"
+            path = "/api/review/actions"
+            self.assertEqual(client.post(path, json=wrong).status_code, 409)
+            for _ in range(2):
+                response = client.post(path, json=first)
+                self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(matches(), {b: [y]})
+            self.assertEqual(client.post(path, json=second).status_code, 409)
+            self.assertEqual(matches(), {b: [y]})
+            details = self.body(
+                "followup",
+                b,
+                decision=dict(
+                    self.decide("followup"),
+                    label="Repayment details",
+                    notes="It covered the earlier concert.",
+                ),
+            )
+            response = client.post(path, json=details)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(matches(), {})
+            self.assertEqual(entries(load(self.view)), entries_)
+
+    def test_repayment_wait_ends_after_discard_timeout_or_ambiguous_memo(self):
+        from review_checks import observations, REPAYMENT
+
+        person = "Assets:People:Willow"
+        accounts = {person: {"kind": "person"}, "Assets:Cash": {"kind": "cash"}}
+        payment = store_entry(
+            "a" * 16,
+            "2026-10-31",
+            "Willow payment",
+            [posting("Assets:Cash", "8.00"), posting(person, "-8.00")],
+        )
+        purchase = store_entry(
+            "b" * 16,
+            "2026-10-31",
+            "Willow market",
+            [
+                posting("Expenses:Food", "12.00"),
+                posting(person, "8.00"),
+                posting("Assets:Cash", "-20.00"),
+            ],
+        )
+        check = dict(kind="repayment", pending="waiting", memo="Willow market")
+        source = dict(
+            kind="draft",
+            outcome="added",
+            time=AT.isoformat(),
+            text="Willow market repayment",
+            entry_id=payment["id"],
+            proposal={"review-checks": [check]},
+        )
+
+        def cards(saved=False, waiting=True, when=AT):
+            items = [dict(kind="doubt", id=payment["id"], doubts=[REPAYMENT])]
+            lines = [source]
+            actual = [payment]
+            if saved:
+                actual.append(purchase)
+                lines.append(
+                    dict(
+                        kind="draft",
+                        entry_id=purchase["id"],
+                        outcome="added",
+                        draft_id="waiting",
+                        text="Willow market",
+                    )
+                )
+            history = observations(
+                items, actual, accounts, set(), lines, when, pending=lambda _: waiting
+            )
+            return items, history
+
+        self.assertEqual(cards(), ([], []))
+        self.assertEqual(cards(waiting=False)[0][0]["matches"], [])
+        self.assertEqual(cards(when=AT + timedelta(days=1))[0][0]["matches"], [])
+        self.assertEqual(len(cards(True)[1]), 1)
+        check["memo"] = "market"
+        self.assertEqual(cards(True)[0][0]["matches"][0]["id"], purchase["id"])
+        check["memo"] = "Willow market"
+        source["text"] = "Repayment only"
+        self.assertTrue(cards(True)[0])
+        source["text"] = "Willow market"
+        purchase["postings"][1]["account"] = "Assets:People:Other"
+        self.assertEqual(cards(True)[0][0]["matches"], [])
+
+    def test_decision_checks_rounding_uses_currency_and_actual_postings(self):
+        from review_checks import balanced_rounding
+
+        accounts = {"Assets:Cash": {"kind": "cash"}}
+        for code, unit, small in [
+            ("INR", "100.00", "9.99"),
+            ("JPY", "100", "9"),
+            ("KWD", "100.000", "9.999"),
+        ]:
+            expense = store_entry(
+                "1" * 16,
+                "2026-10-31",
+                "Lunch",
+                [posting("Expenses:Food", unit), posting("Assets:Cash", "-" + unit)],
+            )
+            for p in expense["postings"]:
+                p["commodity"] = code
+            check = dict(
+                currency=code, printed=unit, charged=unit, components=["90", small]
+            )
+            self.assertTrue(balanced_rounding(check, expense, accounts), code)
+            for wrong in [
+                dict(printed="98"),
+                dict(charged="101"),
+                dict(components=["80", "10"]),
+                dict(components=["NaN", "10"]),
+            ]:
+                self.assertFalse(
+                    balanced_rounding({**check, **wrong}, expense, accounts)
+                )
+            expense["postings"][0]["amount"] = "101"
+            self.assertFalse(balanced_rounding(check, expense, accounts))
+
     def test_review_shows_only_the_saved_proposals_doubts(self):
         settled, open_ = self.seed()[:2]
         earlier = "No account is declared for these points"

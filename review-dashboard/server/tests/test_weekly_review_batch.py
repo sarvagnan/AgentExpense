@@ -507,6 +507,29 @@ class WeeklyReviewBatchTests(Fixture):
             [["a"], ["b"], ["c"]],
         )
 
+    def test_bad_optional_confirmation_keeps_question_and_evidence_checks(self):
+        from weekly_review_batch import freeze_run
+
+        line = self.add()
+        answer = self.answer(line)
+        answer["lines"] = [
+            dict(
+                line=line,
+                verdict="issue",
+                title="Check the date",
+                points=["Two dates are printed."],
+                decide="Which date did you pay?",
+                evidence=[],
+                suggestion=dict(kind="confirmation", field="unknown", target="bad"),
+            )
+        ]
+        self.checkpoint("Fictional reviewer question")
+        result = self.run_batch(freeze_run(self.settings), self.reviewer(answer))
+        self.assertEqual(result["status"], "committed", result)
+        record = next(r for r in audit.records(self.view) if r["kind"] == "review")
+        self.assertEqual(record["suggestion"], dict(kind="question-only"))
+        self.assertEqual(record["decide"], "Which date did you pay?")
+
     def test_third_verdict_with_three_choices_commits_on_first_attempt(self):
         from weekly_review_batch import freeze_run, run_batch
 

@@ -2237,13 +2237,18 @@ def create_app(
             return (start is None or start <= at) and (end is None or at < end)
 
         if active_sqlite:
-            sqlite_key = (at.astimezone().date(), settings.base_path)
+            sqlite_key = (
+                at.astimezone().date(),
+                settings.base_path,
+                drafts.review_generation,
+            )
 
             def build(committed_rev, documents, rows, *history):
                 result, start, end = timed_snapshot(
                     settings.ledger,
                     at,
                     base=settings.base_path,
+                    pending=drafts.pending_purchase,
                     documents=documents,
                     lines=rows,
                 )
@@ -2282,6 +2287,7 @@ def create_app(
                     settings.ledger,
                     at,
                     base=settings.base_path,
+                    pending=drafts.pending_purchase,
                     documents=documents,
                     lines=rows,
                     extra_ids=extra_ids,
@@ -2313,9 +2319,14 @@ def create_app(
                     root,
                     at,
                     base=settings.base_path,
+                    pending=drafts.pending_purchase,
                     **(inputs or dict(documents=load_readonly(root))),
                 ),
-                key=(at.astimezone().date(), settings.base_path),
+                key=(
+                    at.astimezone().date(),
+                    settings.base_path,
+                    drafts.review_generation,
+                ),
                 usable=usable,
             )
             if all(identity in result["entries"] for identity in extra_ids):
@@ -2345,6 +2356,7 @@ def create_app(
                 root,
                 at,
                 base=settings.base_path,
+                pending=drafts.pending_purchase,
                 documents=documents,
                 lines=lines,
                 extra_ids=extra_ids,
@@ -2383,9 +2395,14 @@ def create_app(
                     root,
                     at,
                     base=settings.base_path,
+                    pending=drafts.pending_purchase,
                     **(inputs or dict(documents=load_readonly(root))),
                 ),
-                key=(at.astimezone().date(), settings.base_path),
+                key=(
+                    at.astimezone().date(),
+                    settings.base_path,
+                    drafts.review_generation,
+                ),
                 usable=usable,
                 locked=lease is not None,
                 pin=pin if lease is not None else None,
@@ -2456,9 +2473,12 @@ def create_app(
         from review_decisions import keep
 
         note = body.get("note", "")
-        if set(body) - {"note", "covered_by", "corrected_by"} or not isinstance(
-            note, str
-        ):
+        if set(body) - {
+            "note",
+            "covered_by",
+            "corrected_by",
+            "confirm",
+        } or not isinstance(note, str):
             raise HTTPException(422, "Supply an optional note")
         try:
             return worker.call(
@@ -2469,6 +2489,7 @@ def create_app(
                     note,
                     covered_by=body.get("covered_by"),
                     corrected_by=body.get("corrected_by"),
+                    confirm=body.get("confirm"),
                 ),
                 kind="review-keep",
             )

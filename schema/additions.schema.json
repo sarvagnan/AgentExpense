@@ -82,6 +82,15 @@
     "review_proposal_id": {"$ref": "#/properties/id"},
     "choices": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"$ref": "#/$defs/reviewText"}},
     "suggestion": {"oneOf": [
+      {"type": "object", "required": ["kind","confirmation"], "additionalProperties": false,
+       "properties": {"kind": {"const": "question-only"}, "confirmation": {
+         "type": "object", "required": ["target","field","purchase","note","version"], "additionalProperties": false,
+         "properties": {"field": {"enum": ["repayment","reference","date"]}, "target": {"$ref":"#/properties/rule_id"},
+         "purchase": {"oneOf":[{"type":"null"},{"$ref":"#/properties/rule_id"}]},
+         "version":{"type":"string","pattern":"^[0-9a-f]{64}$"}, "note":{"$ref":"#/$defs/reviewText"}},
+         "if":{"properties":{"field":{"const":"repayment"}}}, "then":{"properties":{"purchase":{"type":"string"}}},
+         "else":{"properties":{"purchase":{"type":"null"}}}
+       }}},
       {"type": "object", "required": ["kind"], "additionalProperties": false,
        "properties": {"kind": {"const": "question-only"}, "reason": {"$ref": "#/$defs/reviewText"},
                       "outcome": {"enum": ["confirmed", "question", "evidence", "manual", "undecided"]}},
@@ -438,6 +447,7 @@
             "type": "string",
             "pattern": "^[0-9a-f]{16}$"
           },
+          "match_version": {"type":"string","pattern":"^[0-9a-f]{64}$"},
           "before_version": {
             "type": "string"
           },

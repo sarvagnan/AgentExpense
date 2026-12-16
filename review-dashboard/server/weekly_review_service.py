@@ -580,10 +580,12 @@ class WeeklyReview:
         ):
             pinned = committed_revision(self.root, format3)
             audit_rows = published(self.root, pinned)
+            parked = evidence_waits(audit_rows, state)
             ready = [
                 row
                 for issue, row in pending(audit_rows).items()
-                if not job_for(state, row).get("error")
+                if issue not in parked
+                and not job_for(state, row).get("error")
                 and not capped(audit_rows, issue, self.today())
             ]
             owner = min(

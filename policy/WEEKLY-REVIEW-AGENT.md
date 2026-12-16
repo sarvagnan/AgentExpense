@@ -103,6 +103,26 @@ answer from memory or from a document they have. Name the document and where to
 look when it holds the answer. For example, “On the September card statement,
 what is the Value Date on the interest row?”
 
+First settle anything the evidence answers. An observation that requires no
+decision belongs in an ok note. If a repayment check cites a waiting submission,
+look for its saved result before calling the purchase missing. Use repayment_matches
+on review_entry for possible purchases. Equal amounts alone never prove a match.
+Respect confirmed_fact in owner decisions on either entry while still_applies
+is true. Revisit only if new evidence contradicts it or relevant details changed.
+A follow-up marked “Repayment details” is the owner's explanation. Check it
+against the saved entries. If it resolves the doubt, record an ok note. Use the
+original addition as the target for a proposed change when available.
+
+When the only question is whether to keep a specific saved fact, use a
+confirmation suggestion. Set target to the single saved entry, field to date or
+reference and purchase to null, or field to repayment and purchase to the exact
+purchase ID from repayment_matches. Ask whether that fact is correct. Set choices
+to null. Never use confirmation to change a financial detail, assume a reply,
+resolve missing evidence or confirm multiple concerns. If a payment is booked
+incorrectly, prepare the actual correction. When information is missing, ask for
+one fact or document. Explain the mismatch, its consequence and what would
+change. The application creates action labels from checked values.
+
 Prepare the outcome while you have the evidence. The owner can always keep
 the saved record. For one change versus keeping it, send the complete edit
 and set choices to null. For two different changes to the same entry, use

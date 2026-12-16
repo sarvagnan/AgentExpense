@@ -403,6 +403,14 @@ for option in ("entry", "rule"):
             second={"type": "object"},
         )
     )
+SUGGESTION["anyOf"].append(
+    object_schema(
+        kind={"const": "confirmation"},
+        target=TARGET,
+        field={"type": "string", "enum": ["repayment", "reference", "date"]},
+        purchase={"anyOf": [TARGET, {"type": "null"}]},
+    )
+)
 LINE = object_schema(line=ID, verdict={"const": "ok"}, note=TEXT)
 CHOICES = dict(type="array", items=prose(CHOICE_LENGTH), minItems=2, maxItems=2)
 CHOICE_VALIDATOR = Draft202012Validator(CHOICES)
@@ -442,7 +450,7 @@ def output_schema(root, line_limit=3):
     issue = issue_schema(schema)
     issue["properties"]["choices"] = {"anyOf": [CHOICES, {"type": "null"}]}
     issue["required"].append("choices")
-    _, entry, rule, entries_pair, rules_pair = issue["properties"]["suggestion"][
+    _, entry, rule, entries_pair, rules_pair, _ = issue["properties"]["suggestion"][
         "anyOf"
     ]
     answer = ledger_models(root).answer_schema(keep_limits=True)
@@ -601,6 +609,32 @@ def validate(
                 and "points" in row
             ):
                 row["points"] = fit_points(row["points"], references)
+                # An omitted or malformed alternative must fail its own form
+                # checks without discarding its independently usable sibling.
+                proposal = row.get("suggestion")
+                if isinstance(proposal, dict) and proposal.get("kind") in (
+                    "entry-choices",
+                    "rule-choices",
+                ):
+                    for key in ("first", "second"):
+                        if not isinstance(proposal.get(key), dict):
+                            proposal[key] = {}
+                # The decision kind is required. Only the details of a known
+                # proposed action can degrade to a question.
+                if (
+                    isinstance(proposal, dict)
+                    and proposal.get("kind")
+                    in (
+                        "entry",
+                        "rule",
+                        "entry-choices",
+                        "rule-choices",
+                        "confirmation",
+                    )
+                    and not Draft202012Validator(SUGGESTION).is_valid(proposal)
+                ):
+                    row["suggestion"] = dict(QUESTION)
+                    row.pop("choices", None)
     if error := best_match(Draft202012Validator(SCHEMA).iter_errors(answer)):
         path = list(error.absolute_path)
         if len(path) >= 3 and path[0] == "lines" and isinstance(error.instance, str):
@@ -730,6 +764,26 @@ def validate(
         )
     if missing:
         raise CoverageError(missing)
+    # This is deliberately after all coverage and evidence checks. Never
+    # suppress a concern, any covered lines or a new piece of evidence.
+    from review_checks import already_confirmed
+
+    for identity, item in findings.items():
+        if (
+            len(sources[identity]) == 1
+            and identity not in concerns
+            and identity not in overflow
+            and not uncovered.get(identity)
+            and not item["evidence"]
+            and not any(e["line"] == identity for e in review.grant.evidence.values())
+            and already_confirmed(item["suggestion"], review, identity)
+        ):
+            item.clear()
+            item.update(
+                line=identity,
+                verdict="ok",
+                note="The owner confirmed this fact and the payment details are unchanged.",
+            )
     return {**answer, "carry": carry}
 
 
@@ -1018,12 +1072,13 @@ def repair_edits(settings, lookup, state, repairs, work, deadline, cancel):
             line=item["line"],
             question=item["decide"],
             points=item.get("points", []),
-            problem=item["suggestion"]["reason"],
+            problem=target.get("problem") or item["suggestion"]["reason"],
         )
         for name, target in repairs.items()
         for item in [lines[target["index"]]]
     }
     prompt = (
+        "For entry-choices and rule-choices return two complete valid alternatives for the same target. "
         "Repair only the rejected suggestions below. The findings are already recorded for this pass. "
         "Use review_entry and the saved values as the baseline. Preserve unrelated fields. "
         "Use an empty attachment-names list. Keep the same target and decision. "
@@ -1054,8 +1109,11 @@ def repair_edits(settings, lookup, state, repairs, work, deadline, cancel):
         ):
             continue
         item = lines[target["index"]]
-        checked = check_suggestion(settings, lookup, {**item, "suggestion": proposed})
-        if checked["kind"] != "question-only":
+        incomplete = []
+        checked = check_suggestion(
+            settings, lookup, {**item, "suggestion": proposed}, incomplete=incomplete
+        )
+        if not incomplete and checked["kind"] != "question-only":
             item["suggestion"] = checked
 
 
@@ -1403,6 +1461,7 @@ def _run_batch(settings, plan_path, batch_number, batch, one_turn, cancel, deadl
                     result_schema = deepcopy(task.schema)
                     issue = issue_schema(result_schema)
                     issue["properties"]["choices"] = {}
+                    issue["properties"]["suggestion"] = {}
                     issue["required"].remove("choices")
                     task = replace(task, result_schema=result_schema)
                     checking = False
@@ -1442,11 +1501,22 @@ def _run_batch(settings, plan_path, batch_number, batch, one_turn, cancel, deadl
                         for index, item in enumerate(answer["lines"]):
                             if item["verdict"] == "issue":
                                 proposed = item["suggestion"]
-                                if proposed["kind"].endswith("-choices"):
+                                if proposed["kind"] != "question-only":
                                     item.pop("choices", None)
+                                incomplete = []
                                 item["suggestion"] = check_suggestion(
-                                    settings, lookup, item
+                                    settings, lookup, item, incomplete=incomplete
                                 )
+                                if (
+                                    incomplete
+                                    and "outside the source" not in incomplete[0]
+                                ):
+                                    repairs[f"edit{index}"] = dict(
+                                        index=index,
+                                        kind=proposed["kind"],
+                                        target=proposed["target"],
+                                        problem=incomplete[0],
+                                    )
                                 if (
                                     proposed["kind"] in ("entry", "rule")
                                     and item["suggestion"].get("reason")

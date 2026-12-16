@@ -112,6 +112,9 @@ export type ReviewItem = {
   target?: string;
   heading?: RecordLink;
   entry?: { date: string; totals: Record<string, string>; accounts: string[] };
+  invoice_move?: string;
+  confirmation?: { token: string; note: string; field: "reference" | "date" | "repayment" };
+  confirmation_changed?: boolean;
   legacy_receipt_reference?: boolean;
   manual_edit_only?: boolean;
   remaining_question?: boolean;
@@ -130,6 +133,7 @@ export type ReviewItem = {
         outcome?: "manual" | "question" | "evidence" | "undecided";
       }
     | ReviewSuggestion;
+  refreshing?: boolean;
   followup?: "waiting" | "failed" | "capped";
   reply_id?: string;
   reason?: string;

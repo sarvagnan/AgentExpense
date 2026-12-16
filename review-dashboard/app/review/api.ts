@@ -45,6 +45,7 @@ export type Item = {
   reviewAccount?: string;
   machineReason?: string;
   doubts?: string[];
+  matches?: { id: string; description: string; date: string; version: string }[];
   personOffset?: { id: string; description: string };
   added_at?: string;
   entries: Entry[];
@@ -74,6 +75,7 @@ export type History = {
 };
 export type Snapshot = {
   snapshot_revision?: string;
+  observations?: { entry: string; time: string; detail: string }[];
   weekly_history?: ReviewEvent[];
   export_entries: Record<string, Entry>;
   count: number;

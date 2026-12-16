@@ -265,6 +265,7 @@ _CHANGE_ITEM_ALLOWED = frozenset(
     {
         "entry_id",
         "other_id",
+        "match_version",
         "before_version",
         "after_version",
         "decision",
@@ -698,6 +699,10 @@ def _valid_changes(value):
             or type(item["after_version"]) is not str
         ):
             return False
+        if "match_version" in item and (
+            not _is_hex64(item["match_version"]) or not {"other_id", "decision"} <= keys
+        ):
+            return False
         if "other_id" in item and not _is_hex16(item["other_id"]):
             return False
         if "decision" in item and not _valid_decision(item["decision"]):
@@ -941,6 +946,22 @@ def _valid_suggestion(value):
         return False
     k = value["kind"]
     if k == "question-only":
+        if "confirmation" in value:
+            fact = value["confirmation"]
+            return (
+                value.keys() == {"kind", "confirmation"}
+                and isinstance(fact, dict)
+                and fact.keys() == {"field", "target", "purchase", "version", "note"}
+                and fact["field"] in ("date", "reference", "repayment")
+                and _is_hex16(fact["target"])
+                and (
+                    _is_hex16(fact["purchase"])
+                    if fact["field"] == "repayment"
+                    else fact["purchase"] is None
+                )
+                and _is_hex64(fact["version"])
+                and _is_review_text(fact["note"])
+            )
         if "outcome" in value:
             return value.keys() == {"kind", "outcome"} and value["outcome"] in (
                 "confirmed",

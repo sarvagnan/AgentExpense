@@ -16,6 +16,12 @@ def draft_event(draft, outcome, result=None):
     draft = ensure_context(dict(draft))
     result = result or draft.get("result") or {}
     sources = result.get("sources", [])
+    proposal = deepcopy(draft.get("proposal"))
+    if outcome == "added" and proposal and (checks := draft.get("review_checks")):
+        from review import digest
+
+        if checks["proposal"] == digest(proposal):
+            proposal["review-checks"] = checks["checks"]
     return event(
         "draft",
         draft_id=draft["id"],
@@ -39,7 +45,7 @@ def draft_event(draft, outcome, result=None):
         ],
         questions=deepcopy(draft["questions"]),
         runs=deepcopy(draft["runs"]),
-        proposal=deepcopy(draft.get("proposal")),
+        proposal=proposal,
         doubts=list(
             dict.fromkeys(
                 [

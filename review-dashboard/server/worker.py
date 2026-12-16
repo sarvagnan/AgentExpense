@@ -76,7 +76,7 @@ def draft_kind(draft):
 ANNOUNCE_AFTER = 0.1
 
 
-def earlier_adds(drafts, current):
+def earlier_adds(drafts, current, *, identities=None):
     """Read a bounded hint afresh for each Add attempt, including owner replies."""
     if not current.get("saved_at") or draft_kind(current) != "add":
         return []
@@ -100,6 +100,8 @@ def earlier_adds(drafts, current):
     hints = []
     for _, draft in sorted(waiting, key=lambda pair: pair[0], reverse=True)[:5]:
         description = draft.get("description") or draft.get("text") or ""
+        if identities is not None:
+            identities.append(draft["id"])
         hints.append(
             dict(submitted=draft["client_time"][:10], summary=description[:160])
         )
@@ -1152,7 +1154,10 @@ class Worker:
                     try:
                         with save_timing.step("agent"):
                             # Never persist another submission on this draft or its audit line.
-                            hints = earlier_adds(self.drafts, draft)
+                            identities = []
+                            hints = earlier_adds(
+                                self.drafts, draft, identities=identities
+                            )
                             answer, record = agent.run(
                                 self.settings,
                                 {**draft, "_earlier_adds": hints} if hints else draft,
@@ -1179,6 +1184,18 @@ class Worker:
                         agent_timeouts.reset(draft)
                         self.pause.success()
                         draft["answer_failures"] = 0
+                        checks = record.pop("_checks", [])
+                        draft.pop("review_checks", None)
+                        if checks:
+                            from review import digest
+
+                            for check in checks:
+                                index = check.pop("waiting", 0)
+                                if 0 < index <= len(identities):
+                                    check["pending"] = identities[index - 1]
+                            draft["review_checks"] = dict(
+                                proposal=digest(answer), checks=checks
+                            )
                         draft["runs"][-1] = record
                         draft["proposal"] = answer
                         self.drafts.put(draft)

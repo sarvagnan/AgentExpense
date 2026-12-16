@@ -353,7 +353,9 @@ def saved_doubts(line):
     return proposal.get("doubts") or []
 
 
-def timed_snapshot(root, at, *, base=None, documents=None, lines=None, extra_ids=None):
+def timed_snapshot(
+    root, at, *, base=None, documents=None, lines=None, extra_ids=None, pending=None
+):
     lines = records(root) if lines is None else lines
     times = (
         datetime.fromisoformat(line["time"])
@@ -366,6 +368,11 @@ def timed_snapshot(root, at, *, base=None, documents=None, lines=None, extra_ids
     changes = [
         change for t in times for change in (t, t + DOUBT_WINDOW + timedelta.resolution)
     ]
+    changes.extend(
+        datetime.fromisoformat(line["time"]) + timedelta(days=1)
+        for line in lines
+        if line["kind"] == "draft" and (line.get("proposal") or {}).get("review-checks")
+    )
     start = max((change for change in changes if change <= at), default=None)
     end = min((change for change in changes if change > at), default=None)
     return (
@@ -377,6 +384,7 @@ def timed_snapshot(root, at, *, base=None, documents=None, lines=None, extra_ids
             base=base,
             full_entries=False,
             extra_ids=extra_ids,
+            waiting_purchase=pending,
         ),
         start,
         end,
@@ -392,6 +400,7 @@ def snapshot(
     base=None,
     full_entries=True,
     extra_ids=None,
+    waiting_purchase=None,
 ):
     documents = load(root) if documents is None else documents
     actual = entries(documents)
@@ -533,6 +542,11 @@ def snapshot(
                         ],
                     )
                 )
+    from review_checks import observations
+
+    automatic = observations(
+        items, actual, accounts, paired, lines, at, pending=waiting_purchase
+    )
     show_person_offsets(items, actual, accounts, paired)
     items.sort(key=lambda item: not item["important"])
     history = [
@@ -603,6 +617,7 @@ def snapshot(
     }
     return dict(
         weekly_history=weekly_history,
+        **({"observations": automatic} if automatic else {}),
         export_entries=export_entries,
         count=len(items),
         important=sum(i["important"] for i in items),
@@ -1280,6 +1295,53 @@ def _apply(settings, body, clock):
             root, documents, actual, lines, target_ids, clock=clock
         )
 
+        from review_checks import fact_version
+
+        match = None
+        details = (
+            action == "followup"
+            and isinstance(body.get("decision"), dict)
+            and body["decision"].get("label") == "Repayment details"
+        )
+        if details or (action == "acknowledge" and "other_id" in body):
+            if body.get("statement_id") or not (
+                details or isinstance(body["other_id"], str)
+            ):
+                raise ValueError("Choose a current repayment match")
+            # Rebuild from both sides of the payment under the ledger lock.
+            from drafts import Drafts
+
+            current = snapshot(
+                root,
+                documents=documents,
+                lines=lines,
+                clock=clock,
+                full_entries=False,
+                waiting_purchase=Drafts(settings.ledger).pending_purchase,
+            )
+            if details:
+                if (
+                    not any(
+                        card["id"] == body.get("entry_id") and "matches" in card
+                        for card in current["items"]
+                    )
+                    or not checked_decision(body["decision"])["notes"]
+                ):
+                    raise ValueError("Check the current repayment and add its purpose.")
+            else:
+                match = next(
+                    (
+                        choice
+                        for card in current["items"]
+                        if card["id"] == body.get("entry_id")
+                        for choice in card.get("matches", [])
+                        if choice["id"] == body["other_id"]
+                    ),
+                    None,
+                )
+                if not match or expected.get(match["id"]) != match["version"]:
+                    raise ValueError("The repayment match changed. Reload Review.")
+
         def publish(
             planned_documents,
             record,
@@ -1313,6 +1375,7 @@ def _apply(settings, body, clock):
             in ("acknowledge", "resolve", "followup", "import", "separate", "merge")
             and os.environ.get("EXPENSES_CORE") != "0"
             and not format3
+            and not match
         ):
             from review_write import audit_key
 
@@ -1659,11 +1722,23 @@ def _apply(settings, body, clock):
                             account=state["entries"][entry["id"]]["currentAccount"]
                             or entry["postings"][0]["account"],
                             label="",
-                            notes="",
+                            notes=("Repayment for " + match["description"])
+                            if match
+                            else "",
                             updatedAt=acknowledged_at
                             or datetime.now(timezone.utc).isoformat(),
                         ),
                         original=state["entries"][entry["id"]],
+                        **(
+                            dict(
+                                other_id=match["id"],
+                                match_version=fact_version(
+                                    "repayment", entry["id"], match["id"], actual
+                                ),
+                            )
+                            if match
+                            else {}
+                        ),
                     )
                 )
         elif action == "import":

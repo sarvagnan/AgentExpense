@@ -30,6 +30,8 @@ class Drafts:
         self.mutex = threading.RLock()
         self.changed = threading.Condition(self.mutex)
         self.save_progress = None
+        self.review_generation = 0
+        self.review_dependencies = set()
         self.prepared_adds = OrderedDict()
         self.save_requests = {}
         # The ledger lock protects build candidates awaiting journal cleanup.
@@ -59,6 +61,19 @@ class Drafts:
                 self.put(draft)
             return ensure_context(draft)
 
+    def pending_purchase(self, identity):
+        with self.mutex:
+            try:
+                draft = self.get(identity, release_expired_claim=False)
+            except (OSError, ValueError):
+                return False
+            if draft["state"] in ("question", "queued", "working") and not draft.get(
+                "discard_requested"
+            ):
+                self.review_dependencies.add(identity)
+                return True
+            return False
+
     def put(self, draft):
         with self.mutex:
             # Keep recent diagnostics for both Add and saved receipt readings.
@@ -83,6 +98,9 @@ class Drafts:
                 handle.flush()
                 os.fsync(handle.fileno())
             temporary.replace(path)
+            if draft["id"] in self.review_dependencies:
+                self.review_dependencies.remove(draft["id"])
+                self.review_generation += 1
             self.changed.notify_all()
             if self.save_progress:
                 self.save_progress.notify("drafts/" + draft["id"])

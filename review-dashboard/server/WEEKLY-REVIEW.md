@@ -40,11 +40,45 @@ available. Other XLS and XLSX files are read as cells with sheet names and
 addresses. Large workbooks can span several evidence passes. Unreadable files
 still need attention.
 
+## Checks on newly saved entries
+
+Review checks the receipt's printed components separately from the amount paid.
+If the split balances and the printed total matches the payment, a one-unit
+difference in the smallest currency denomination goes into history. A different
+total or another doubt still needs attention.
+
+When an earlier purchase is waiting in Queue, Review can defer a repayment
+question for up to one day. Saving, discarding or failing the purchase prompts
+another check. Only saved entries count toward balances. An automatic match
+requires a unique share for the person, amount and currency, the same date
+and a distinctive phrase in both submissions and the saved purchase description.
+Review reconstructs this history from the saved inputs. It leaves both entries intact.
+
+If only the amount matches, select the purchase yourself. If none fits, use
+**Add details** or **It was for something else** to send an explanation for
+the next weekly review. You can run it immediately with **Review now**.
+A separate edit is needed to change any financial details.
+
 ## Needs you
 
 Open an expense in **Queue › Needs you** to see what the reviewer is asking you
 to decide. The heading links to the ledger entry and shows its date, amount and
 payment account. Reviews of rules link to the rule by name.
+
+A confirmation shows the exact fact you are accepting. Confirming closes the
+finding immediately, records your decision and leaves the payment unchanged.
+The app checks the affected records again when you click. To give a different
+explanation, choose **It was for something else** and send an answer.
+
+If only an invoice number needs moving, **Move to invoice numbers and close**
+preserves existing numbers and clears the payment reference. Choose **This is
+a payment reference** to confirm the existing number, or **Edit numbers myself**
+to check both fields. Each action is independent of another reviewer call.
+
+While a preview is being repaired or refreshed, the saved record stays unchanged.
+The reviewer can refresh a proposed edit after an unrelated note or description
+changes. The new preview still needs approval. If a reply fails repeatedly, find
+it under **Couldn’t finish**. Retry reuses the saved answer and files.
 
 When a run includes a save and later changes to the same expense, the reviewer
 checks them together, records a verdict for each change and combines concerns

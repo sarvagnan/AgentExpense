@@ -749,9 +749,76 @@ def rule_form_schema(*, keep_limits=False):
     )
 
 
-def check_suggestion(settings, review, item):
+def invoice_move(baseline, proposal):
+    """Label the action only when the displayed move is the entire edit."""
+    original = baseline["entry"].get("references") or {}
+    value = original.get("reference")
+    if not value or value in original["order-id"]:
+        return False
+    expected = deepcopy(baseline)
+    expected["entry"]["references"] = {
+        "reference": None,
+        "order-id": [*original["order-id"], value],
+    }
+    return expected == proposal
+
+
+def confirmation(field, target, purchase, actual, accounts, rows, statements):
+    """Build a fact from saved values only. The reviewer cannot supply a label or an edit."""
+    from review_checks import available, possible_duplicates, fact_version
+
+    paired = possible_duplicates(actual.values(), statements)
+    entry = actual.get(target)
+    if not entry or entry["status"] != "confirmed" or target in paired:
+        return None
+    if field == "repayment":
+        if not any(
+            e["id"] == purchase
+            for e in available(entry, actual, accounts, rows, paired)[:10]
+        ):
+            return None
+        other = actual[purchase]
+        note = f"This payment repaid {other['description']} ({other['date']})."
+    elif purchase is not None:
+        return None
+    elif field == "date":
+        note = f"The saved payment date is correct ({entry['date']})."
+    elif field == "reference" and (
+        value := (entry.get("references") or {}).get("reference")
+    ):
+        note = f"{value} is the payment reference."
+    else:
+        return None
+    if len(note) > 600:
+        return None
+    return dict(
+        field=field,
+        target=target,
+        purchase=purchase,
+        note=note,
+        version=fact_version(field, target, purchase, actual),
+    )
+
+
+def check_suggestion(settings, review, item, *, incomplete=None):
     proposal = item["suggestion"]
     kind = proposal["kind"]
+    if kind == "confirmation":
+        target = proposal["target"]
+        if any(handle in review.omitted for handle in item.get("evidence", ())):
+            return dict(QUESTION)
+        if targets(review.lines[item["line"]])[0] != {target}:
+            return dict(QUESTION)
+        fact = confirmation(
+            proposal["field"],
+            target,
+            proposal["purchase"],
+            review.entries_by_id,
+            review.documents[review.ledger / "data/accounts.json"]["accounts"],
+            review.audit_rows,
+            review.documents[review.ledger / "data/card-statements.json"],
+        )
+        return dict(QUESTION, confirmation=fact) if fact else dict(QUESTION)
     if kind == "question-only":
         return proposal
     if kind in ("entry-choices", "rule-choices"):
@@ -761,9 +828,12 @@ def check_suggestion(settings, review, item):
         for key in ("first", "second"):
             single = {"kind": kind, "target": proposal["target"], field: proposal[key]}
             choice = check_suggestion(settings, review, dict(item, suggestion=single))
-            if choice["kind"] == "question-only":
-                return choice
             checked.append(choice)
+        refused = [c for c in checked if c["kind"] == "question-only"]
+        if refused:
+            if incomplete is not None:
+                incomplete.append(refused[0].get("reason", "Check both alternatives."))
+            return next((c for c in checked if c["kind"] == kind), refused[0])
         first, second = checked
         if first["form"] == second["form"]:
             return first
@@ -1084,9 +1154,37 @@ def queue_projection(settings, revision, snapshot, documents, rows, history):
                     accounts=used,
                 )
         suggestion = row.get("suggestion", QUESTION)
+        if (
+            (fact := suggestion.get("confirmation"))
+            and row["id"] not in questions
+            and row["id"] not in stale_sources
+        ):
+            checked = confirmation(
+                fact["field"],
+                fact["target"],
+                fact["purchase"],
+                actual,
+                accounts,
+                rows,
+                statements,
+            )
+            if checked == fact:
+                details["confirmation"] = dict(fact, token=digest([row["id"], fact]))
+            else:
+                details["confirmation_changed"] = True
         other = second_choice(settings.ledger, suggestion)
         stale_evidence = row["id"] in stale_sources
         suggestion = describe(suggestion, row, stale_evidence)
+        if (
+            not other
+            and row["id"] not in questions
+            and suggestion["kind"] == "entry"
+            and not suggestion.get("outdated")
+            and invoice_move(suggestion["baseline"], suggestion["form"])
+        ):
+            details["invoice_move"] = digest(
+                [row["id"], suggestion["id"], suggestion["version"]]
+            )
         if other:
             alternative = describe(other, row, stale_evidence)
             if alternative["kind"] == suggestion["kind"] != "question-only":
@@ -1289,7 +1387,89 @@ def check_manual_edit(rows, issue_id, corrected_by):
             raise ValueError(STALE)
 
 
-def keep(settings, issue_id, operation_id, note, *, covered_by=None, corrected_by=None):
+def confirm_note(settings, root, rows, issue, operation, token):
+    from store import load_readonly
+
+    saved = next(
+        (
+            r
+            for r in rows
+            if r["kind"] == "review-resolution" and r["operation_id"] == operation
+        ),
+        None,
+    )
+    before = rows[: rows.index(saved)] if saved else rows
+    opened = open_issues(before)
+    suggestion = opened.get(issue, {}).get("suggestion", {})
+    fact = suggestion.get("confirmation")
+    invoice = (
+        suggestion.get("kind") == "entry"
+        and digest([issue, suggestion["id"], suggestion["version"]]) == token
+    )
+    latest = next(
+        (
+            r
+            for r in reversed(before)
+            if r.get("review_issue_id") == issue
+            and r["kind"] in ("review-message", "review-carry-over")
+        ),
+        None,
+    )
+    if (
+        (not invoice and (not fact or digest([issue, fact]) != token))
+        or issue in changed_evidence(before, opened)
+        or (latest and latest["kind"] == "review-carry-over")
+    ):
+        raise ValueError(STALE)
+    if invoice:
+        if saved:
+            return saved["note"]
+        from corrections import wire_entry
+
+        documents = load_readonly(root)
+        entry = next(
+            (e for e in entries(documents) if e["id"] == suggestion["target"]), None
+        )
+        if (
+            not entry
+            or entry_hash(entry) != suggestion["version"]
+            or not invoice_move(wire_entry(settings, entry), suggestion["form"])
+        ):
+            raise ValueError(STALE)
+        return entry["references"]["reference"] + " is the payment reference."
+    if not saved:
+        documents = load_readonly(root)
+        checked = confirmation(
+            fact["field"],
+            fact["target"],
+            fact["purchase"],
+            {e["id"]: e for e in entries(documents)},
+            documents[root / "data/accounts.json"]["accounts"],
+            rows,
+            documents[root / "data/card-statements.json"],
+        )
+        if checked != fact:
+            raise ValueError(STALE)
+    return fact["note"]
+
+
+def keep(
+    settings,
+    issue_id,
+    operation_id,
+    note,
+    *,
+    covered_by=None,
+    corrected_by=None,
+    confirm=None,
+):
+    if confirm is not None and (
+        note
+        or covered_by is not None
+        or corrected_by is not None
+        or not isinstance(confirm, str)
+    ):
+        raise ValueError(STALE)
     if not re.fullmatch("[0-9a-f]{32}", operation_id) or len(note) > 2000:
         raise ValueError("Supply an operation ID and a note of up to 2,000 characters")
     reject_invisible(note, allow="\n")
@@ -1313,10 +1493,26 @@ def keep(settings, issue_id, operation_id, note, *, covered_by=None, corrected_b
         note = "The same correction was approved for both findings."
     from review_write import audit_key, plan_review, save_format3
 
+    def checked_note(root, rows):
+        if confirm is not None:
+            return confirm_note(settings, root, rows, issue_id, operation_id, confirm)
+        if note:
+            fact = (
+                open_issues(rows)
+                .get(issue_id, {})
+                .get("suggestion", {})
+                .get("confirmation")
+            )
+            if fact and note == fact["note"]:
+                raise ValueError(STALE)
+        return note
+
     writer = review_writer(settings)
     if writer.format3:
         with writer.session() as session:
-            rows = audit.records(session.export())
+            root = session.export()
+            rows = audit.records(root)
+            note = checked_note(root, rows)
             if not any(
                 r["kind"] == "review-resolution"
                 and r.get("operation_id") == operation_id
@@ -1344,6 +1540,7 @@ def keep(settings, issue_id, operation_id, note, *, covered_by=None, corrected_b
 
     with ledger_lock(settings.ledger) as fd:
         rows = owner_records(tx)
+        note = checked_note(settings.ledger, rows)
         for row in rows:
             if (
                 row["kind"] == "review-resolution"

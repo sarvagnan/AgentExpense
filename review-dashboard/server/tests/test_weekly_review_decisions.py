@@ -82,6 +82,241 @@ class WeeklyReviewDecisionTests(Fixture):
         dump(self.ledger / "data/expenses/2026.json", [item])
         return item
 
+    def test_train_repayment_only_exact_scoped_owner_match_closes(self):
+        from support import entry, metadata
+
+        person = "Assets:People:Willow"
+        path = self.ledger / "data/accounts.json"
+        accounts = json.loads(path.read_text())
+        accounts["accounts"][person] = metadata(person, kind="person", currency="INR")
+        accounts["accounts"]["Expenses:Travel"] = metadata("Expenses:Travel")
+        dump(path, accounts)
+        purchase = entry(
+            token_hex(8),
+            "2026-10-31",
+            "Train fare",
+            [
+                posting("Expenses:Travel", "8.00"),
+                posting(person, "8.00"),
+                posting("Assets:Cash", "-16.00"),
+            ],
+        )
+        payment = entry(
+            token_hex(8),
+            "2026-11-01",
+            "Payment from Willow",
+            [posting("Assets:Cash", "8.00"), posting(person, "-8.00")],
+        )
+        dump(self.ledger / "data/expenses/2026.json", [purchase, payment])
+        source = self.add(entry_id=payment["id"])
+        issue = self.review_suggestions(
+            (
+                source,
+                dict(
+                    kind="confirmation",
+                    field="repayment",
+                    target=payment["id"],
+                    purchase=purchase["id"],
+                ),
+            ),
+            questions={source: "Did this repay the train fare?"},
+        )[source]
+        with self.client(worker=False) as client:
+            card = next(
+                r
+                for r in client.get("/api/drafts?include_review=true").json()["review"][
+                    "items"
+                ]
+                if r["id"] == issue["id"]
+            )
+            fact = card["confirmation"]
+            self.assertIn("Train fare", fact["note"])
+            keep = f"/api/review/issues/{issue['id']}/keep/{token_hex(16)}"
+            self.assertEqual(
+                client.post(keep, json=dict(confirm="forged")).status_code, 409
+            )
+            response = client.post(keep, json=dict(confirm=fact["token"]))
+            self.assertEqual(response.status_code, 200, response.text)
+            from review_checks import settled
+
+            rows = audit.records(self.view)
+            self.assertEqual(settled(rows), {purchase["id"]: payment["id"]})
+            from review_checks import already_confirmed
+            from types import SimpleNamespace
+
+            proposal = dict(
+                kind="confirmation",
+                field="repayment",
+                target=payment["id"],
+                purchase=purchase["id"],
+            )
+            actual = {e["id"]: deepcopy(e) for e in (payment, purchase)}
+            review = SimpleNamespace(
+                entries_by_id=actual,
+                audit_rows=rows,
+                lines={source: {"entry_id": payment["id"]}},
+            )
+            actual[payment["id"]]["notes"].append("Unrelated filing detail")
+            self.assertTrue(already_confirmed(proposal, review, source))
+            actual[payment["id"]]["postings"][0]["amount"] = "7.50"
+            self.assertFalse(already_confirmed(proposal, review, source))
+            actual[payment["id"]] = payment
+            del actual[purchase["id"]]
+            self.assertFalse(already_confirmed(proposal, review, source))
+            self.assertFalse(
+                any(r["kind"] in ("correction", "review-message") for r in rows)
+            )
+
+    def test_invoice_keep_confirms_specific_reference(self):
+        item = self.purchase()
+        item["references"] = {"reference": "INV-42", "order-id": []}
+        dump(self.ledger / "data/expenses/2026.json", [item])
+        source = self.add(entry_id=item["id"])
+        form = wire_entry(self.settings, item)
+        form["entry"]["references"] = {"reference": None, "order-id": ["INV-42"]}
+        issue = self.review_suggestions(
+            (source, dict(kind="entry", target=item["id"], answer=form))
+        )[source]
+        with self.client(worker=False) as client:
+            card = next(
+                r
+                for r in client.get("/api/drafts?include_review=true").json()["review"][
+                    "items"
+                ]
+                if r["id"] == issue["id"]
+            )
+            keep = f"/api/review/issues/{issue['id']}/keep/{token_hex(16)}"
+            for _ in range(2):
+                response = client.post(keep, json=dict(confirm=card["invoice_move"]))
+                self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(
+                audit.records(self.view)[-1]["note"], "INV-42 is the payment reference."
+            )
+
+    def test_invoice_move_exact_difference_and_direct_save(self):
+        item = self.purchase()
+        item["references"] = {"reference": "INV-42", "order-id": ["Earlier"]}
+        dump(self.ledger / "data/expenses/2026.json", [item])
+        source = self.add(entry_id=item["id"])
+        proposed = wire_entry(self.settings, item)
+        proposed["entry"]["references"] = {
+            "reference": None,
+            "order-id": ["Earlier", "INV-42"],
+        }
+        issue = self.review_suggestions(
+            (source, dict(kind="entry", target=item["id"], answer=proposed))
+        )[source]
+        with self.client(worker=False) as client:
+            queue = "/api/drafts?include_review=true"
+            card = next(
+                r
+                for r in client.get(queue).json()["review"]["items"]
+                if r["id"] == issue["id"]
+            )
+            self.assertTrue(card["invoice_move"])
+            suggestion = card["suggestion"]
+            body = dict(
+                version=suggestion["version"],
+                proposal=suggestion["form"],
+                review_issue_id=issue["id"],
+                review_suggestion_id=suggestion["id"],
+            )
+            saved = client.post(
+                f"/api/entries/{item['id']}/corrections/{token_hex(16)}", json=body
+            )
+            self.assertEqual(saved.status_code, 200, saved.text)
+            self.assertFalse(
+                any(
+                    r["id"] == issue["id"]
+                    for r in client.get(queue).json()["review"]["items"]
+                )
+            )
+            self.assertEqual(
+                audit.records(self.view)[-1]["after"]["references"],
+                proposed["entry"]["references"],
+            )
+
+    def test_confirm_saved_fact_without_agent_or_edit(self):
+        item = self.purchase()
+        source = self.add(entry_id=item["id"])
+        issue = self.review_suggestions(
+            (
+                source,
+                dict(
+                    kind="confirmation", target=item["id"], field="date", purchase=None
+                ),
+            ),
+            questions={source: "Was this the payment date?"},
+        )[source]
+        with self.client(worker=False) as client:
+            url = "/api/drafts?include_review=true"
+            card = next(
+                r
+                for r in client.get(url).json()["review"]["items"]
+                if r["id"] == issue["id"]
+            )
+            fact = card["confirmation"]
+            self.assertIn(item["date"], fact["note"])
+            path = f"/api/review/issues/{issue['id']}/keep/{token_hex(16)}"
+            self.assertEqual(
+                client.post(path, json=dict(confirm="invalid")).status_code, 409
+            )
+            for _ in range(2):
+                saved = client.post(path, json=dict(confirm=fact["token"]))
+                self.assertEqual(saved.status_code, 200, saved.text)
+            self.assertFalse(
+                any(
+                    r["id"] == issue["id"]
+                    for r in client.get(url).json()["review"]["items"]
+                )
+            )
+            rows = audit.records(self.view)
+            self.assertEqual(
+                [r["note"] for r in rows if r["kind"] == "review-resolution"],
+                [fact["note"]],
+            )
+            self.assertFalse(
+                any(r["kind"] in ("review-message", "correction") for r in rows)
+            )
+
+    def test_confirmation_refuses_newer_payment(self):
+        item = self.purchase()
+        source = self.add(entry_id=item["id"])
+        issue = self.review_suggestions(
+            (
+                source,
+                dict(
+                    kind="confirmation", target=item["id"], field="date", purchase=None
+                ),
+            )
+        )[source]
+        with self.client(worker=False) as client:
+            card = next(
+                r
+                for r in client.get("/api/drafts?include_review=true").json()["review"][
+                    "items"
+                ]
+                if r["id"] == issue["id"]
+            )
+            from replacements import entry_hash
+
+            form = wire_entry(self.settings, item)
+            form["entry"]["date"] = "2026-11-02"
+            saved = client.post(
+                f"/api/entries/{item['id']}/corrections/{token_hex(16)}",
+                json=dict(
+                    version=entry_hash(item), proposal=form, reason="New payment date"
+                ),
+            )
+            self.assertEqual(saved.status_code, 200, saved.text)
+            path = f"/api/review/issues/{issue['id']}/keep/{token_hex(16)}"
+            self.assertEqual(
+                client.post(
+                    path, json=dict(confirm=card["confirmation"]["token"])
+                ).status_code,
+                409,
+            )
+
     def test_manual_edit_only_closes_selected_finding_on_same_entry(self):
         from replacements import entry_hash
 
@@ -622,7 +857,7 @@ class WeeklyReviewDecisionTests(Fixture):
             item["description"],
         )
 
-    def test_prepared_choices_validate_both_before_offering_either(self):
+    def test_invalid_second_choice_preserves_checked_first_after_repair_fails(self):
         entry = self.purchase()
         source = self.add(entry_id=entry["id"])
         first = wire_entry(self.settings, entry)
@@ -637,8 +872,27 @@ class WeeklyReviewDecisionTests(Fixture):
                 ),
             )
         )[source]
-        self.assertEqual(issue["suggestion"]["kind"], "question-only")
-        self.assertTrue(issue["suggestion"].get("reason"))
+        from review_decisions import second_choice
+
+        self.assertEqual(issue["suggestion"]["kind"], "entry")
+        self.assertEqual(issue["suggestion"]["form"], first)
+        self.assertIsNone(second_choice(self.ledger, issue["suggestion"]))
+
+    def test_invalid_first_choice_shape_keeps_the_valid_sibling(self):
+        entry = self.purchase()
+        source = self.add(entry_id=entry["id"])
+        valid = wire_entry(self.settings, entry)
+        valid["entry"]["description"] = "Willow Hall"
+        issue = self.review_suggestions(
+            (
+                source,
+                dict(
+                    kind="entry-choices", target=entry["id"], first=None, second=valid
+                ),
+            )
+        )[source]
+        self.assertEqual(issue["suggestion"]["kind"], "entry")
+        self.assertEqual(issue["suggestion"]["form"], valid)
 
     def test_review_suggestion_stale_at_open_or_save(self):
         entry = test_review.ReviewTests.seed(self)[0]

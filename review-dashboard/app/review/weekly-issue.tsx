@@ -36,8 +36,11 @@ export const reviewItemKey = (item: ReviewItem) => item.target || item.id;
 export function reviewStep(item: ReviewItem) {
   const s = item.suggestion;
   if (item.waiting_evidence) return "Waiting for evidence";
+  if (item.refreshing && item.followup === "waiting") return "Refreshing the preview";
   if (item.followup === "waiting") return "Waiting for the reviewer";
   if (item.followup === "failed") return "Reply failed";
+  if (item.confirmation) return "Confirmation needed";
+  if (item.confirmation_changed) return "Entry changed";
   if (item.evidence_changed) return "New information to check";
   if (s && s.kind !== "question-only") {
     if (s.outdated) return "Entry changed";
@@ -510,16 +513,17 @@ function ReviewFinding({
     }
   }
 
-  async function keep() {
+  async function keep(confirm?: string) {
     const from = document.activeElement;
     setBusy(true);
     setKeepState("pending");
     setError("");
     try {
       keepOperation.current ||= requestId();
-      await reviewPost(`review/issues/${encodeURIComponent(id)}/keep/${keepOperation.current}`, {
-        note: "",
-      });
+      await reviewPost(
+        `review/issues/${encodeURIComponent(id)}/keep/${keepOperation.current}`,
+        confirm ? { confirm } : { note: "" },
+      );
       onResolved([id], from);
       setKeepState(undefined);
     } catch (e) {
@@ -683,7 +687,11 @@ function ReviewFinding({
   const outcome = suggestion?.kind === "question-only" ? suggestion.outcome : undefined;
   const manual = current.manual_edit_only || outcome === "manual";
   const retryEdit =
-    !outcome && !manual && !parked && (rejected || outOfDate || (!!answered && !editable));
+    !current.confirmation &&
+    !outcome &&
+    !manual &&
+    !parked &&
+    (rejected || outOfDate || current.confirmation_changed || (!!answered && !editable));
   const active = !waiting && !parked && !paymentFirst && current.followup !== "failed";
   const editHref =
     current.heading?.kind === "entry" &&
@@ -744,7 +752,11 @@ function ReviewFinding({
                   resume when you have the evidence.
                 </p>
               ) : waiting ? (
-                <p>Your message was sent. No changes have been saved.</p>
+                <p>
+                  {current.refreshing
+                    ? "The entry changed. The reviewer is checking the older proposal against the latest version. Nothing will be saved without your approval."
+                    : "Your message was sent. No changes have been saved."}
+                </p>
               ) : current.followup === "failed" ? (
                 <p>Your last message is here. Retry the reply without sending it again.</p>
               ) : paymentFirst ? (
@@ -759,6 +771,13 @@ function ReviewFinding({
                 </>
               ) : outOfDate ? (
                 <p>The saved record changed. Request a fresh preview before saving.</p>
+              ) : current.confirmation ? (
+                <p>
+                  Confirm to close this finding immediately. The saved details stay unchanged and no
+                  reviewer reply is needed.
+                </p>
+              ) : current.confirmation_changed ? (
+                <p>The record changed. Check the current details before deciding.</p>
               ) : outcome === "manual" ? (
                 <p>
                   Edit the record directly. After saving, choose which findings the change resolves.
@@ -1155,6 +1174,24 @@ function ReviewFinding({
       {finding && !form && (open || applying || !!write || !!keepState) && (
         <footer className="weekly-issue-actions">
           <div className="review-action-row">
+            {open && active && current.confirmation && (
+              <div>
+                <p>
+                  <strong>Confirm this fact</strong> · {current.confirmation.note}
+                </p>
+                <button
+                  className="button primary"
+                  disabled={blocked}
+                  onClick={() => void keep(current.confirmation?.token)}
+                >
+                  {keepState === "failed"
+                    ? "Retry confirmation"
+                    : current.confirmation.field === "repayment"
+                      ? "Yes, this was the repayment"
+                      : "Confirm and close"}
+                </button>
+              </div>
+            )}
             {open && active && !form && !alternative && !outOfDate && editable && canApply && (
               <button
                 className="button primary"
@@ -1165,7 +1202,9 @@ function ReviewFinding({
                   ? "Approve and close both"
                   : editable?.kind === "rule"
                     ? "Approve rule change"
-                    : "Approve and save"}
+                    : current.invoice_move
+                      ? "Move to invoice numbers and close"
+                      : "Approve and save"}
               </button>
             )}
             {open && active && !form && !alternative && editable && !outOfDate && (
@@ -1190,9 +1229,14 @@ function ReviewFinding({
               <>
                 <a
                   className={manual ? "button primary" : "button"}
-                  href={editHref + (current.legacy_receipt_reference ? "&focus=references" : "")}
+                  href={
+                    editHref +
+                    (current.invoice_move || current.legacy_receipt_reference
+                      ? "&focus=references"
+                      : "")
+                  }
                 >
-                  Edit entry
+                  {current.invoice_move ? "Edit numbers myself" : "Edit entry"}
                 </a>
                 <a className="button" href={editHref + "&focus=notes"}>
                   Edit notes
@@ -1213,17 +1257,24 @@ function ReviewFinding({
                 {parked ? "Resume review" : "Wait for evidence"}
               </button>
             )}
-            {((open && !form && (active || current.followup === "failed")) || keepState) && (
-              <button className="button" disabled={blocked} onClick={() => void keep()}>
-                {keepState === "failed"
-                  ? "Retry Keep as is"
-                  : keepState === "pending"
-                    ? "Keeping as is…"
-                    : answered
-                      ? "Keep and close"
-                      : "Keep as is"}
-              </button>
-            )}
+            {!current.confirmation &&
+              ((open && !form && (active || current.followup === "failed")) || keepState) && (
+                <button
+                  className="button"
+                  disabled={blocked}
+                  onClick={() => void keep(current.invoice_move)}
+                >
+                  {keepState === "failed"
+                    ? "Retry Keep as is"
+                    : keepState === "pending"
+                      ? "Keeping as is…"
+                      : current.invoice_move
+                        ? "This is a payment reference"
+                        : answered
+                          ? "Keep and close"
+                          : "Keep as is"}
+                </button>
+              )}
             {open && (
               <>
                 <button
@@ -1236,7 +1287,7 @@ function ReviewFinding({
                     setForm("answer");
                   }}
                 >
-                  Answer
+                  {current.confirmation ? "It was something else" : "Answer"}
                 </button>
                 <button
                   className="button"

@@ -29,6 +29,40 @@ def schema_for(settings, view=None, *, choices=True):
     schema = ledger_models(view or settings.ledger).answer_schema()
     if not choices:
         return schema
+
+    # Keep ordinary doubts as strings. Structured checks are consumed before
+    # the ordinary answer validator and never become editable entry fields.
+    def check(kind, **fields):
+        props = {"kind": {"type": "string", "enum": [kind]}, **fields}
+        return dict(
+            type="object",
+            properties=props,
+            required=list(props),
+            additionalProperties=False,
+        )
+
+    text = {"type": "string"}
+    schema["properties"]["doubts"]["items"] = {
+        "anyOf": [
+            text,
+            check(
+                "rounding",
+                currency=text,
+                printed=text,
+                charged=text,
+                components={"type": "array", "items": text},
+            ),
+            check(
+                "repayment",
+                memo=text,
+                waiting={
+                    "type": "integer",
+                    "enum": list(range(6)),
+                    "description": "Earlier submission position, 1 to 5, or 0 for none.",
+                },
+            ),
+        ]
+    }
     entry = {"$ref": "#/$defs/AnswerEntry"}
     schema["properties"]["entry"]["anyOf"].append(
         dict(
@@ -746,7 +780,7 @@ def run(settings, draft, folder, *, cancel=None):
             work = Path(tmp)
             from statement_reading import SCHEMA as CITED_STATEMENT_SCHEMA
 
-            schema = (
+            schema: dict = (
                 CITED_STATEMENT_SCHEMA
                 if draft.get("statement_reading")
                 else RECEIPT_SCHEMA
@@ -843,6 +877,29 @@ def run(settings, draft, folder, *, cancel=None):
                 and not (answer.get("explanation") or "").strip()
             ):
                 raise ValueError("Not-expense answer needs an explanation")
+            if isinstance(answer.get("doubts"), list) and any(
+                isinstance(d, dict) for d in answer["doubts"]
+            ):
+                validate(answer["doubts"], schema["properties"]["doubts"])
+                from audit import reject_invisible
+
+                reject_invisible([v for v in answer["doubts"] if isinstance(v, dict)])
+                from review_checks import REPAYMENT, ROUNDING
+
+                checks = []
+                doubts = []
+                for d in answer["doubts"]:
+                    if isinstance(d, str):
+                        doubts.append(d)
+                    elif d["kind"] == "repayment":
+                        checks.append(d)
+                        doubts.append(REPAYMENT)
+                    else:
+                        checks.append(d)
+                        doubts.append(ROUNDING)
+                answer["doubts"] = doubts
+                if answer.get("status") == "ready":
+                    record["_checks"] = checks
             record.update(
                 outcome=answer.get("status"),
                 question=answer.get("question"),
