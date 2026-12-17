@@ -125,7 +125,7 @@ class LifecycleTests(Fixture):
         first = ready(new=False)
         first.update(status="question", question="Which account paid?", entry=None)
         second = ready(new=False)
-        second.update(status="question", question="Which person sent this?")
+        second.update(status="question", question="What did the payment cover?")
         second["entry"]["description"] = "Workshop repayment"
         person = "Assets:People:Willow"
         path = self.ledger / "data/accounts.json"
@@ -151,9 +151,7 @@ class LifecycleTests(Fixture):
             purchase = self.create(client, "Shared workshop lunch", upload=False)
             self.save(client, purchase)
             self.assertTrue(started.wait(30))
-            repayment = self.create(
-                client, "Repayment for workshop lunch", upload=False
-            )
+            repayment = self.create(client, "Repayment from Willow", upload=False)
             self.save(client, repayment)
             self.create(client, "Unsubmitted words", upload=False)
             release.set()
@@ -170,7 +168,7 @@ class LifecycleTests(Fixture):
                 "Shared workshop lunch",
                 json.dumps(client.app.state.drafts.get(repayment)),
             )
-            for identity, reply in ((repayment, "Willow"), (purchase, "Cash")):
+            for identity, reply in ((repayment, "Workshop lunch"), (purchase, "Cash")):
                 response = client.post(
                     f"/api/drafts/{identity}/answer", json={"answer": reply}
                 )

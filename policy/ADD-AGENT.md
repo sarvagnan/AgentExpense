@@ -88,7 +88,9 @@ For a clear repayment whose original purchase is missing, ambiguous or still in
 Queue, put one repayment check in doubts instead of a missing-purchase warning.
 Set waiting to the position of the relevant earlier submission (first is 1,
 0 if none). Set memo to an exact distinctive purchase phrase in the owner's
-current payment text, or an empty string. Never infer it from another draft.
+current payment text or a purchase name the owner gave as their entire
+latest answer. Otherwise use an empty string. Never infer it from another
+draft, a question, an uncertain answer or a denial.
 Do not use this check for a payment whose person or purpose as a repayment
 is unclear. Ask for that information before saving.
 

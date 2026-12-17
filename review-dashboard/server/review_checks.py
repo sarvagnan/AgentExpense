@@ -158,6 +158,25 @@ def candidates(payment, actual, accounts, used, paired=()):
     ]
 
 
+def owner_named_purchase(draft, phrase):
+    text = draft.get("text", "").casefold()
+    if phrase in text:
+        return True
+    # A standalone answer can name the purchase. Never borrow the question,
+    # extract a name from a longer reply or ignore a subsequent correction.
+    questions = draft.get("questions") or []
+    if not questions:
+        return False
+    answer = questions[-1].get("answer")
+    return (
+        isinstance(answer, str)
+        and answer.strip().removesuffix(".").casefold() == phrase
+        and not re.search(
+            r"\b(no|not|never|maybe|possibly|unsure|either|or)\b|\?", phrase
+        )
+    )
+
+
 def exact_memo(memo, payment, purchase, source, original):
     # Only verbatim owner text on both submissions can corroborate a match.
     if not isinstance(memo, str) or not original:
@@ -173,15 +192,10 @@ def exact_memo(memo, payment, purchase, source, original):
     ):
         return False
     return (
-        all(
-            phrase in text.casefold()
-            for text in (
-                source.get("text", ""),
-                original.get("text", ""),
-                purchase["description"],
-            )
-        )
-        and payment["date"] == purchase["date"]
+        payment["date"] == purchase["date"]
+        and phrase in purchase["description"].casefold()
+        and owner_named_purchase(source, phrase)
+        and owner_named_purchase(original, phrase)
     )
 
 

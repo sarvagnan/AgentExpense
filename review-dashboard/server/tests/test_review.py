@@ -948,6 +948,23 @@ class ReviewTests(Fixture):
         check["memo"] = "Willow market"
         source["text"] = "Repayment only"
         self.assertTrue(cards(True)[0])
+        question = "Was this for Willow market?"
+        for answer in (
+            None,
+            "Yes",
+            "Not Willow market",
+            "Maybe Willow market?",
+            "Willow market or Willow garden",
+            "Willow marketplace",
+        ):
+            with self.subTest(answer=answer):
+                source["questions"] = [dict(question=question, answer=answer)]
+                self.assertTrue(cards(True)[0])
+        source["questions"] = [dict(question=question, answer="  WILLOW market. ")]
+        self.assertEqual(len(cards(True)[1]), 1)
+        source["questions"].append(dict(question="Are you sure?", answer="No"))
+        self.assertTrue(cards(True)[0])
+        del source["questions"]
         source["text"] = "Willow market"
         purchase["postings"][1]["account"] = "Assets:People:Other"
         self.assertEqual(cards(True)[0][0]["matches"], [])

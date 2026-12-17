@@ -54,8 +54,9 @@ that fails and keep its output.
   another reviewer call. An exact invoice-number move has separate actions
   to approve it, keep the reference or edit the numbers yourself.
 - Review checks receipt arithmetic and recent repayments against saved entries.
-  It waits for a related submission, records unambiguous matches in history
-  and offers the possible purchases when a decision is needed. Older plain
+  It waits for a related submission, accepts a purchase name supplied as
+  the owner's follow-up answer and records unambiguous matches in history.
+  It offers possible purchases when a decision is needed. Older plain
   text warnings remain available for manual review.
 - A failed alternative gets one repair attempt. An independently checked
   option remains available if the repair fails. A preview can refresh after
