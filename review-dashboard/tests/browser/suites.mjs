@@ -501,6 +501,7 @@ export async function runSuite({
           if (process.env.BROWSER_FOCUS === "weekly-review")
             await runWeeklyReview({ page, base, persona, theme, expect, record, snap });
           await runWeeklyReviewIssue({
+            persona,
             page,
             base,
             expect,
@@ -963,6 +964,7 @@ export async function runSuite({
           );
           await timed("runWeeklyReviewIssue", () =>
             runWeeklyReviewIssue({
+              persona,
               page,
               base,
               expect,
@@ -1066,6 +1068,7 @@ export async function runSuite({
           await timed("runWeeklyReview", async () => {
             await runWeeklyReview({ page, base, persona, theme, expect, record, snap });
             await runWeeklyReviewIssue({
+              persona,
               page,
               base,
               expect,
@@ -2739,6 +2742,7 @@ export async function runSuite({
           await timed("runWeeklyReview", async () => {
             await runWeeklyReview({ page, base, persona, theme, expect, record, snap });
             await runWeeklyReviewIssue({
+              persona,
               page,
               base,
               expect,

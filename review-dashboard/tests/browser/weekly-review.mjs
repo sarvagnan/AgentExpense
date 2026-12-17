@@ -229,6 +229,7 @@ export async function runWeeklyReview({
 }
 
 export async function runWeeklyReviewIssue({
+  persona,
   page,
   base,
   expect,
@@ -296,25 +297,32 @@ export async function runWeeklyReviewIssue({
   record("weekly-review-prepared-choice-saves-without-a-reply");
   await quiesce();
   await control("reset-review", {});
-  await control("recent-doubts", { structured: true });
-  await go("review/");
-  const transfer = page.locator('.review-card[data-kind="doubt"]').filter({
-    hasText: "Which purchase did this payment repay?",
-  });
-  await expect(transfer.getByRole("button", { name: "Choose a category" })).toHaveCount(0);
-  await expect(transfer.getByRole("button", { name: "It was for something else" })).toBeVisible();
-  await expect(page.getByText("Check the receipt components against the payment.")).toHaveCount(0);
-  const matchRequest = page.waitForResponse((res) => res.url().endsWith("/api/review/actions"));
-  await transfer.getByRole("button", { name: /Match Advance for Dev Sen shared supplies/ }).click();
-  const matched = await matchRequest;
-  assert.ok(matched.ok(), await matched.text());
-  assert.ok(matched.request().postDataJSON().other_id);
-  await expect(transfer).toHaveCount(0);
-  await page.getByRole("button", { name: "Change history" }).click();
-  await expect(page.getByText(/Only the components differ by one minor unit/)).toBeVisible();
-  record("repayment-match-and-rounding-history");
-  await quiesce();
-  await control("reset-review", {});
+  // Only Asha has the shared purchase, repayment and receipt used by recent-doubts.
+  if (persona === "asha") {
+    await control("recent-doubts", { structured: true });
+    await go("review/");
+    const transfer = page.locator('.review-card[data-kind="doubt"]').filter({
+      hasText: "Which purchase did this payment repay?",
+    });
+    await expect(transfer.getByRole("button", { name: "Choose a category" })).toHaveCount(0);
+    await expect(transfer.getByRole("button", { name: "It was for something else" })).toBeVisible();
+    await expect(page.getByText("Check the receipt components against the payment.")).toHaveCount(
+      0,
+    );
+    const matchRequest = page.waitForResponse((res) => res.url().endsWith("/api/review/actions"));
+    await transfer
+      .getByRole("button", { name: /Match Advance for Dev Sen shared supplies/ })
+      .click();
+    const matched = await matchRequest;
+    assert.ok(matched.ok(), await matched.text());
+    assert.ok(matched.request().postDataJSON().other_id);
+    await expect(transfer).toHaveCount(0);
+    await page.getByRole("button", { name: "Change history" }).click();
+    await expect(page.getByText(/Only the components differ by one minor unit/)).toBeVisible();
+    record("repayment-match-and-rounding-history");
+    await quiesce();
+    await control("reset-review", {});
+  }
   if (process.env.BROWSER_FOCUS === "prepared") return;
   const manual = await control("weekly-review-issue", { confirmation: true });
   await go("queue/?review_issue_id=" + manual.id);
