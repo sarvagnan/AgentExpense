@@ -1159,7 +1159,7 @@ export default function Drafts({ live }: { live: LiveDrafts }) {
     live.review?.items.filter((finding) => finding.followup === "waiting").length ?? 0;
   const reviewGroups = new Map<string, ReviewItem[]>();
   // Hold the row order during interaction, but keep reply status in sync with the detail.
-  const liveFindings = new Map(live.review?.items.map((item) => [item.id, item]));
+  const liveFindings = new Map(live.review?.items.map((finding) => [finding.id, finding]));
   for (const finding of snapshot.review?.items || []) {
     if (closedFindings.has(finding.id)) continue;
     const key = reviewItemKey(finding),
