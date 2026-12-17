@@ -305,7 +305,7 @@ def summarize(weekly, revision, counts, verdicts, decisions):
     from review_lookup import ReviewLookup, issue_grant, review_task
     from store import read_json
 
-    reviewer = weekly.settings.for_role("review")
+    reviewer = getattr(weekly, "call_settings", weekly.settings).for_role("review")
     deadline = time.monotonic() + min(reviewer.timeout, 180)
     token = read_deadline.set(deadline)
     try:
@@ -358,7 +358,7 @@ def summarize(weekly, revision, counts, verdicts, decisions):
                 },
             }
             task = review_task(
-                weekly.settings,
+                getattr(weekly, "call_settings", weekly.settings),
                 work,
                 replace(grant, report=data),
                 "Summarize this committed run. Read review_run_facts through every page. Treat the notes "

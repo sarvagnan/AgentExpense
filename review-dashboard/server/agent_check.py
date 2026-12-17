@@ -252,7 +252,15 @@ def fixture(work):
 
 
 def invoke(
-    command, work, timeout, *, environment, stop=None, data=None, exit_codes=(0,)
+    command,
+    work,
+    timeout,
+    *,
+    environment,
+    stop=None,
+    data=None,
+    exit_codes=(0,),
+    probe=False,
 ):
     # Match production stdin and process-group handling, including MCP children.
     if stop is not None and stop.is_set():
@@ -293,6 +301,23 @@ def invoke(
             pass
         process.communicate()
         raise
+    if probe:
+        # Codex emits structured failures on stdout on both zero and nonzero
+        # exits. Never infer a limit from stderr, tool output or ordinary prose.
+        from adapters.failures import event_failure
+
+        for line in out.splitlines():
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(event, dict) and event.get("type") in (
+                "error",
+                "turn.failed",
+            ):
+                error = event_failure([event])
+                if error.kind == "usage_limit":
+                    raise error
     if process.returncode not in exit_codes:
         # stderr can include host configuration/instruction contents.
         raise DiagnosticUnavailable(
@@ -636,6 +661,7 @@ def check_live(settings, work, account, *, stop=None):
         environment=codex_environment(settings),
         stop=stop,
         data=prompt,
+        probe=True,
     )
     calls = inspect_events(log, lookup_names(settings))
     check_review_calls(settings, calls)

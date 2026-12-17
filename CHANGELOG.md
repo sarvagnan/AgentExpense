@@ -12,6 +12,13 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+### Added
+
+- In **Settings → Agents & models**, choose separate fallback orders for
+  Add and weekly review. When a provider reports exhausted usage, queued
+  work can continue on the next approved model. Queue shows the switch and
+  when the primary can try again. Both lists start empty.
+
 ### Fixed
 
 - The reviewer now uses the provider's reset time even when a usage limit

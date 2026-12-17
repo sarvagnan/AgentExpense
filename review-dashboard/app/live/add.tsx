@@ -16,7 +16,7 @@ import type { Draft } from "./api";
 import type { StatementSession } from "./statements-api";
 import { intakeView } from "./add-intake";
 import { firstRunDone } from "../first-run-state";
-import { AgentNotice, type AgentStatus } from "./agent-status";
+import { AgentNotice, FallbackNotice, type AgentStatus } from "./agent-status";
 export { FilePreview };
 /** The save bar never reads as ready while the agent or the connection keeps Continue disabled. */
 export function blockedSaveText(
@@ -301,6 +301,7 @@ function AddPage({ live, composer: c }: { live: LiveDrafts; composer: Composer }
       {live.online !== false && (
         <AgentNotice status={live.agent} place="add" className="add-blocking-notice" />
       )}
+      {live.online && <FallbackNotice status={live.agent} />}
       <div className="add-layout">
         <section className="panel composer-panel">
           <PanelHeader title="What happened?" />

@@ -1,7 +1,13 @@
 import { useState, useEffect, useRef } from "react";
 import { request } from "./live/api";
 import { Icon } from "./ui";
-import { AgentNotice, ReviewerRetry, agentIdentity, type AgentStatus } from "./live/agent-status";
+import {
+  AgentNotice,
+  ReviewerRetry,
+  FallbackNotice,
+  agentIdentity,
+  type AgentStatus,
+} from "./live/agent-status";
 import { requestId } from "./review/api";
 import { reloadData } from "./data";
 import { today, formatTimestamp } from "./date-time";
@@ -49,6 +55,7 @@ type LedgerSettings = {
   choices: (Profile & { index: number; addAllowed: boolean; reviewAllowed: boolean })[];
   agents: Profile[];
   selected: number[] | null;
+  fallbacks?: { add?: number[]; review?: number[] };
   profileVersion: string;
   history: string;
   format: number;
@@ -518,7 +525,143 @@ function FuelSetup() {
   );
 }
 
-function AgentProfiles({ data: d, agent }: { data?: LedgerSettings; agent: AgentStatus }) {
+function ModelChoices({
+  data,
+  review,
+  onDirty,
+  status,
+}: {
+  data: LedgerSettings;
+  review: boolean;
+  onDirty: (value: boolean) => void;
+  status?: AgentStatus;
+}) {
+  const role = review ? "review" : "add";
+  const title = review ? "Review" : "Add";
+  const slot = review ? 1 : 0;
+  const [primary, setPrimary] = useState(data.selected?.[slot] ?? slot);
+  const [chain, setChain] = useState<number[]>(data.fallbacks?.[role] ?? []);
+  // Add and Review can inherit the exact same configured profile.
+  const allowed = data.choices.filter((p) => (review ? p.reviewAllowed : p.addAllowed));
+  const choices = allowed.filter(
+    (p) =>
+      p.index === primary ||
+      (profile(p) !== profile(data.choices[primary]) &&
+        allowed.find((other) => profile(other) === profile(p)) === p),
+  );
+  const unused = choices.filter(
+    (p) =>
+      p.index !== primary &&
+      !chain.includes(p.index) &&
+      profile(p) !== profile(data.choices[primary]) &&
+      !chain.some((i) => profile(data.choices[i]) === profile(p)),
+  );
+  const models = (items: typeof choices) =>
+    items.map((p) => (
+      <option key={p.index} value={p.index}>
+        {profile(p)}
+      </option>
+    ));
+  function move(index: number) {
+    const reordered = chain.slice();
+    reordered.splice(index - 1, 0, ...reordered.splice(index, 1));
+    setChain(reordered);
+    onDirty(true);
+  }
+  return (
+    <>
+      <label className="model-choice">
+        {title} model
+        <select
+          className="field"
+          name={role}
+          value={primary}
+          onChange={(e) => {
+            const index = Number(e.target.value);
+            setPrimary(index);
+            setChain(
+              chain.filter((i) => profile(data.choices[i]) !== profile(data.choices[index])),
+            );
+          }}
+        >
+          {models(choices)}
+        </select>
+      </label>
+      <div className="fallback-options">
+        <strong>When the usage limit is reached</strong>
+        {!chain.length && <p className="live-hint">Wait for the primary model to reset.</p>}
+        {chain.map((n, index) => {
+          const choice = data.choices[n];
+          const route = status?.routing?.find((r) => profile(r) === profile(choice));
+          return (
+            <div key={n} className="fallback-row">
+              <input name={role + "Fallbacks"} type="hidden" value={n} />
+              <div>
+                {index + 1}. {profile(choice)}
+                {route && (
+                  <p className="live-hint">
+                    {route.until
+                      ? "Retry after " + formatTimestamp(route.until)
+                      : route.active
+                        ? "Selected for fallback"
+                        : route.state === "ready"
+                          ? "Ready"
+                          : route.state === "unchecked" || route.state === "checking"
+                            ? "Checked before use"
+                            : route.state}
+                  </p>
+                )}
+              </div>
+              {index > 0 && (
+                <button
+                  type="button"
+                  className="text-button"
+                  aria-label={"Move " + choice.model + " up"}
+                  onClick={() => move(index)}
+                >
+                  Move up
+                </button>
+              )}
+              <button
+                type="button"
+                className="text-button"
+                aria-label={"Remove " + choice.model}
+                onClick={() => {
+                  setChain(chain.filter((i) => i !== n));
+                  onDirty(true);
+                }}
+              >
+                Remove
+              </button>
+            </div>
+          );
+        })}
+        {unused.length > 0 && (
+          <select
+            className="field"
+            aria-label={title + " fallback"}
+            value=""
+            onChange={(e) => setChain([...chain, Number(e.target.value)])}
+          >
+            <option value="" disabled>
+              Add a fallback…
+            </option>
+            {models(unused)}
+          </select>
+        )}
+      </div>
+    </>
+  );
+}
+function AgentProfiles({
+  data: d,
+  agent,
+  onDirty,
+}: {
+  data?: LedgerSettings;
+  agent: AgentStatus;
+  onDirty: (value: boolean) => void;
+}) {
   return (
     <>
       {["Adding expenses", "Weekly review"].map((title, i) => {
@@ -535,20 +678,30 @@ function AgentProfiles({ data: d, agent }: { data?: LedgerSettings; agent: Agent
               </span>
               <div>
                 <h3>{title}</h3>
-                <p>Current · {running ? profile(running) : agentIdentity(status) || "Checking…"}</p>
+                <p>Primary · {running ? profile(running) : agentIdentity(status) || "Checking…"}</p>
+                {status?.routing?.[0]?.until && (
+                  <p>Retry after {formatTimestamp(status.routing[0].until)}</p>
+                )}
               </div>
               {status && (
                 <strong
-                  className={paused || status.state !== "ready" ? "model-warning" : "model-ready"}
+                  className={
+                    paused || status.routing?.[0]?.until || status.state !== "ready"
+                      ? "model-warning"
+                      : "model-ready"
+                  }
                 >
-                  {paused?.kind === "usage_limit"
+                  {status?.routing?.[0]?.until
                     ? "Usage limit"
-                    : paused
-                      ? "Paused"
-                      : status.state}
+                    : paused?.kind === "usage_limit"
+                      ? "Usage limit"
+                      : paused
+                        ? "Paused"
+                        : status.state}
                 </strong>
               )}
             </div>
+            <FallbackNotice status={status} review={i === 1} />
             {paused && i === 1 ? (
               <div className="model-pause">
                 <strong>Your answers stay in Queue.</strong>
@@ -570,18 +723,7 @@ function AgentProfiles({ data: d, agent }: { data?: LedgerSettings; agent: Agent
               )
             )}
             {d && d.choices.length > 0 && (
-              <label className="model-choice">
-                {i ? "Review model" : "Add model"}
-                <select className="field" name={i ? "review" : "add"} defaultValue={selected}>
-                  {d.choices
-                    .filter((p) => (i ? p.reviewAllowed : p.addAllowed))
-                    .map((p) => (
-                      <option key={p.index} value={p.index}>
-                        {profile(p)}
-                      </option>
-                    ))}
-                </select>
-              </label>
+              <ModelChoices review={i === 1} data={d} onDirty={onDirty} status={status} />
             )}
             {choice && running && profile(choice) !== profile(running) && (
               <p className="model-pause">Waiting for restart · {profile(choice)}</p>
@@ -592,7 +734,7 @@ function AgentProfiles({ data: d, agent }: { data?: LedgerSettings; agent: Agent
       {d && (
         <p className="live-hint">
           {d.choices.length
-            ? "The operator restarts the server to activate saved choices. Current assignments stay in place until then."
+            ? "Fallback changes apply on the next request. Changing a primary model requires a service restart."
             : agent.profile_overrides?.length
               ? "Server overrides prevent model selection."
               : "The server has no approved alternatives. Ask the operator to configure availableAgents."}
@@ -786,6 +928,8 @@ function changes(area: string, d: LedgerSettings, f: FormData) {
       add: Number(b.add),
       review: Number(b.review),
       profileVersion: d.profileVersion,
+      reviewFallbacks: f.getAll("reviewFallbacks").map(Number),
+      addFallbacks: f.getAll("addFallbacks").map(Number),
     });
   if (area === "history")
     Object.assign(b, { allow: d.history === "off", previouslyDisabled: d.history === "off" });
@@ -818,7 +962,12 @@ function changes(area: string, d: LedgerSettings, f: FormData) {
   } as Body;
 }
 function sameProfiles(data: LedgerSettings, b: Body) {
-  return b.add === (data.selected?.[0] ?? 0) && b.review === (data.selected?.[1] ?? 1);
+  return (
+    b.add === (data.selected?.[0] ?? 0) &&
+    b.review === (data.selected?.[1] ?? 1) &&
+    JSON.stringify(b.addFallbacks) === JSON.stringify(data.fallbacks?.add ?? []) &&
+    JSON.stringify(b.reviewFallbacks) === JSON.stringify(data.fallbacks?.review ?? [])
+  );
 }
 function confirmation(area: string, b: Body, d: LedgerSettings, previous: string | null) {
   if (area === "instructions")
@@ -853,20 +1002,29 @@ function confirmation(area: string, b: Body, d: LedgerSettings, previous: string
         {["add", "review"].map((key, i) => {
           const from = d.choices[d.selected?.[i] ?? i],
             to = d.choices[Number(b[key])];
-          return from && to && from.index !== to.index ? (
-            <p key={key}>
-              <strong>{i ? "Weekly review" : "Adding expenses"}</strong> · {profile(from)} →{" "}
-              {profile(to)}
-            </p>
-          ) : null;
+          const chain = b[key + "Fallbacks"] as number[];
+          return (
+            <div key={key}>
+              <strong>{i ? "Weekly review" : "Adding expenses"}</strong>
+              <p>
+                Primary · {from && from.index !== to.index ? profile(from) + " → " : ""}
+                {profile(to)}
+              </p>
+              <p>
+                Fallbacks ·{" "}
+                {chain.length ? chain.map((n) => profile(d.choices[n])).join(" → ") : "None"}
+              </p>
+            </div>
+          );
         })}
         <p>
           Each changed profile is checked with fictional data and uses model quota. If a check
           fails, both choices stay unchanged.
         </p>
         <p>
-          After the restart, the chosen providers can receive private ledger context, including
-          waiting answers for the reviewer.
+          By confirming, you allow these providers to receive private ledger context, files and
+          saved answers for their role. Fallbacks can be used immediately after a usage limit. New
+          primary models take effect after restart.
         </p>
       </>
     );
@@ -1047,7 +1205,7 @@ export function OwnerSettings({
             onChange={() => onDirty(true)}
           >
             {area === "agents" ? (
-              <AgentProfiles data={data} agent={agent} />
+              <AgentProfiles data={data} agent={agent} onDirty={onDirty} />
             ) : (
               data && <Fields area={area} data={data} />
             )}

@@ -488,6 +488,49 @@ class AgentIsolationTests(unittest.TestCase):
                 raised.exception, (PolicyFailure, DiagnosticUnavailable)
             )
 
+    def test_codex_readiness_preserves_quota_on_failed_exit(self):
+        from adapters.base import AdapterError
+        from agent_check import invoke
+
+        with tempfile.TemporaryDirectory() as work:
+            for code in (0, 1):
+                event = json.dumps(
+                    dict(
+                        type="turn.failed",
+                        error=dict(
+                            message="Usage limit reached",
+                            reset_at="2030-01-01T00:00:00Z",
+                        ),
+                    )
+                )
+                with self.assertRaises(AdapterError) as caught:
+                    invoke(
+                        [
+                            sys.executable,
+                            "-c",
+                            f"print({event!r});raise SystemExit({code})",
+                        ],
+                        work,
+                        10,
+                        environment={},
+                        probe=True,
+                    )
+                self.assertEqual(caught.exception.kind, "usage_limit")
+                self.assertTrue(caught.exception.quota_exhausted)
+                self.assertIsNotNone(caught.exception.reset_at)
+            with self.assertRaises(DiagnosticUnavailable):
+                invoke(
+                    [
+                        sys.executable,
+                        "-c",
+                        "print('Usage limit reached');raise SystemExit(1)",
+                    ],
+                    work,
+                    10,
+                    environment={},
+                    probe=True,
+                )
+
     def test_fixture_lookup_server_and_mocked_live_probe(self):
         with tempfile.TemporaryDirectory(
             dir=os.environ.get("EXPENSES_TEST_TMP", "/tmp"),

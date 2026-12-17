@@ -832,6 +832,67 @@ class WeeklyReviewFollowupTests(Fixture):
                 issue, open_issues([*rows[:-1], dict(rows[-1], reply_to=explain["id"])])
             )
 
+    def test_fallback_replies_once_to_same_saved_answer(self):
+        from adapters.base import AdapterError
+        from settings import parse_profile, profile_ids
+        import json
+
+        line = self.add()
+        issue = self.review_suggestions((line, {"kind": "question-only"}))[line]["id"]
+        profiles = tuple(
+            tuple(parse_profile(dict(model=m)).items())
+            for m in (self.settings.model, "reserve")
+        )
+        ids = profile_ids(profiles)
+        with self.client(
+            worker=False, timeout=15, available_profiles=profiles
+        ) as client:
+            (self.ledger / "drafts/agent-selection.json").write_text(
+                json.dumps(dict(add=ids[0], review=ids[0], reviewFallbacks=[ids[1]]))
+            )
+            weekly = client.app.state.worker.weekly
+            weekly.ready = True
+            user = client.post(
+                f"/api/review/issues/{issue}/answer/{token_hex(16)}",
+                json=dict(text="Check this payment please."),
+            )
+            self.assertEqual(user.status_code, 200, user.text)
+            calls = []
+
+            def invoke(profile, task):
+                self.assertIn("Check this payment please.", task.prompt)
+                calls.append(profile.model)
+                if len(calls) == 1:
+                    raise AdapterError("quota", kind="usage_limit")
+                return Result(
+                    dict(text="Please check the payment date.", suggestion=None)
+                )
+
+            with (
+                patch(
+                    "agent_gate.get_gate",
+                    return_value=Mock(status=Mock(return_value={"state": "ready"})),
+                ),
+                patch(
+                    "adapters.get_adapter",
+                    side_effect=lambda s: Mock(run=lambda t: invoke(s, t)),
+                ),
+            ):
+                for _ in range(6):
+                    weekly.next_check = 0
+                    weekly.tick()
+            self.assertEqual(calls, [self.settings.model, "reserve"])
+            messages = [
+                row
+                for row in audit.records(self.view)
+                if row["kind"] == "review-message"
+            ]
+            self.assertEqual([row["actor"] for row in messages], ["user", "reviewer"])
+            self.assertEqual(messages[-1]["reply_to"], user.json()["audit_id"])
+            self.assertEqual(
+                weekly.state()["reply_profiles"][messages[-1]["id"]]["model"], "reserve"
+            )
+
     def test_provider_refusal_leaves_reply_available_for_retry(self):
         from adapters.failures import SCHEMA_ERROR, event_failure
         from review_followup import turn

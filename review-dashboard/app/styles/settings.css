@@ -385,3 +385,26 @@
 .settings-editor .settings-form .action-error-slot:empty {
   display: none;
 }
+
+.fallback-options {
+  display: grid;
+  gap: 10px;
+  padding: 16px 18px;
+  border-top: 1px solid var(--separator);
+  grid-template-columns: minmax(0, 1fr);
+}
+.fallback-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+}
+.fallback-row div {
+  flex: 1 1 190px;
+}
+.fallback-options .text-button {
+  min-height: 36px;
+}
+.model-card > .live-notice {
+  margin: 0;
+}

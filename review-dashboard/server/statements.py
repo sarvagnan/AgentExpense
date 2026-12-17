@@ -983,11 +983,13 @@ class Statements:
             if self.defer_agent and self.defer_agent():
                 self.put(session)  # agent_requested: the worker's agent lane reads it.
                 return
+            pause = getattr(self, "agent_pause", None)
+            selected = (pause.select() or self.settings) if pause else self.settings
             session["reading_run"] = dict(
                 start=now(),
                 end=None,
-                model=self.settings.model,
-                effort=self.settings.effort,
+                model=selected.model,
+                effort=selected.effort,
                 outcome=None,
                 question=None,
                 doubts=[],
@@ -999,7 +1001,7 @@ class Statements:
             self.put(session)
             try:
                 answer, record = agent.run(
-                    self.settings, task, self.folder(session["id"]), cancel=cancel
+                    selected, task, self.folder(session["id"]), cancel=cancel
                 )
             except agent.AgentFailure as exc:
                 session.pop("reading_run", None)
@@ -1039,10 +1041,8 @@ class Statements:
                     self.put(session)
                     return
                 agent_timeouts.reset(session)
-                if exc.kind not in ("bad_answer", "invalid_schema") and getattr(
-                    self, "agent_pause", None
-                ):
-                    self.agent_pause.fail(exc.kind, exc.reset_at)
+                if exc.kind not in ("bad_answer", "invalid_schema") and pause:
+                    pause.reject(exc)
                     session.update(state="agent_waiting")
                     self.put(session)
                     return

@@ -251,16 +251,25 @@ provider events and HTTP statuses; the worker never classifies diagnostic text.
 Credentials are redacted from retained diagnostics. Custom adapters should use
 these fields; an omitted kind means `bad_answer` for compatibility.
 
-The ledger's ignored `drafts/agent-pause.json` retains one outage episode across
-restarts. Usage limits retry after 15, 30 and 60 minutes (or the supplied reset
-instant); transient episodes use 5, 15, 45 seconds then 15 minutes. Authentication
+A confirmed `usage_limit` can move the same job to the next explicitly
+[approved fallback](WEB-SETTINGS.md#when-a-model-runs-out-of-usage).
+Use `quota_exhausted=False` for ordinary throttling, including a bare HTTP
+429. This preserves the current provider. With selection enabled, the
+ledger's ignored `drafts/agent-quotas.json` stores the retry time and
+attempt count against a hash of the adapter, model, API options and agent
+home, or the operator's explicit `quotaGroup`. Both roles see these limits.
+
+Other pauses survive restarts in `drafts/agent-pause.json` for Add and
+`drafts/weekly-review/agent-pause.json` for Review. Usage limits retry
+after 15, 30 and 60 minutes or at the supplied reset instant. Transient
+episodes use 5, 15, 45 seconds then 15 minutes. Authentication
 and isolation-check pauses recheck every 30 seconds. A successful answer resets
 the episode. Outages retain the original queue position, run record and repair
 allowance. Health/status and draft reads expose `agent_pause` separately from the
 isolation gate. Parser-only statements and human proposals remain available.
 
-API 429, authentication, server and transport failures now return immediately to
-the shared pause; adapters do not perform rapid local outage retries. The legacy
+Adapters return these failures immediately to the worker without rapid
+local outage retries. The legacy
 `agent.api.retries` option remains accepted for configuration compatibility. Turn,
 tool, token, output and deadline bounds remain enforced.
 

@@ -19,8 +19,15 @@ committed through the checked format 2 writer. For development comparisons, set 
 
 ## Waiting for a usage limit
 
-Your answers stay in Queue. You do not need to send them again. When the
-provider gives a reset time, the reviewer waits until then to check again.
+Your answers stay in Queue. You do not need to send them again. If you
+[set up fallbacks](../../docs/WEB-SETTINGS.md#when-a-model-runs-out-of-usage),
+Review tries them in order when the provider reports exhausted usage.
+A different reviewer rechecks the unfinished batch's evidence and stays
+with that batch while available. Completed batches stay complete. The
+next batch can return to the primary.
+
+If there is no available alternative, Queue shows the earliest retry.
+When the provider gives a reset time, the reviewer waits until then to check again.
 Otherwise it waits 15 minutes, then 30 minutes, then an hour between checks.
 If the check itself hits the limit, Queue shows the next retry time.
 A retry checks whether work can resume. It does not guarantee a reply.

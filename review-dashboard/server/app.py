@@ -2006,12 +2006,14 @@ def create_app(
                 **gate.status(),
                 **status_details(settings),
                 "agent_pause": worker.pause.status(),
+                **worker.pause.details(),
                 "profile_overrides": overrides,
                 "reviewer": {
                     **review_gate.status(),
                     **status_details(reviewer),
                     "inherited": settings.review_profile is None,
                     "agent_pause": worker.review_pause.status(),
+                    **worker.review_pause.details(),
                 },
             },
         )

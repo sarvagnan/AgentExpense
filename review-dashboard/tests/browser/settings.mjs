@@ -14,7 +14,8 @@ export async function openPanel(page, area = "ledger") {
 // The host approves profiles. Exercise the browser boundary with no provider calls.
 export async function modelSelection(page, expect, snap) {
   const path = "**/api/settings/owner";
-  let selected = null;
+  let selected = null,
+    fallbacks = {};
   const choices = ["North", "South", "East", "West"].map((model, index) => ({
     index,
     model,
@@ -27,17 +28,26 @@ export async function modelSelection(page, expect, snap) {
     const body = r.request().postDataJSON();
     if (body.action === "view")
       return r.fulfill({
-        json: { agents: choices.slice(0, 2), choices, selected, profileVersion: "fixture" },
+        json: {
+          agents: choices.slice(0, 2),
+          choices,
+          selected,
+          fallbacks,
+          profileVersion: "fixture",
+        },
       });
     if (
       body.action !== "agents" ||
       !body.confirm ||
       body.profileVersion !== "fixture" ||
       body.add !== 0 ||
-      body.review !== 2
+      body.review !== 2 ||
+      JSON.stringify(body.reviewFallbacks) !== "[1,0]" ||
+      JSON.stringify(body.addFallbacks) !== "[3]"
     )
       return r.fulfill({ status: 400, json: { detail: "Unexpected profile change" } });
     selected = [body.add, body.review];
+    fallbacks = { add: body.addFallbacks, review: body.reviewFallbacks };
     return r.fulfill({ json: {} });
   };
   const original = page.url();
@@ -49,7 +59,18 @@ export async function modelSelection(page, expect, snap) {
       await r.fulfill({
         response,
         headers: replacementHeaders(response.headers()),
-        json: { ...(await response.json()), state: "ready", isolation_warning: warning },
+        json: {
+          ...(await response.json()),
+          state: "ready",
+          isolation_warning: warning,
+          reviewer: {
+            state: "ready",
+            routing: [
+              { ...choices[1], until: "2030-04-03T14:00:00Z" },
+              { ...choices[0], active: true, state: "ready" },
+            ],
+          },
+        },
       });
     },
     { fetch: (request) => ({ headers: fullBodyRequestHeaders(request.headers()) }) },
@@ -64,11 +85,24 @@ export async function modelSelection(page, expect, snap) {
     await expect(editor.getByText(warning)).toBeVisible();
     await expect(select.locator("option")).toHaveCount(3);
     await expect(editor.getByLabel("Add model").locator("option")).toHaveCount(4);
+    await expect(editor.getByText("Review is using North")).toBeVisible();
     await select.selectOption("2");
+    const add = editor.getByLabel("Add fallback"),
+      review = editor.getByLabel("Review fallback");
+    await expect(review.locator("option")).toHaveCount(3);
+    await add.selectOption("1");
+    await editor.getByRole("button", { name: "Remove South" }).click();
+    await add.selectOption("3");
+    await review.selectOption("0");
+    await review.selectOption("1");
+    await editor.getByRole("button", { name: "Move South up" }).click();
+    await expect(editor.locator(".fallback-row").nth(1)).toContainText("South");
+    await snap("owner-fallbacks");
     await editor.getByRole("button", { name: "Preview" }).click();
     await expect(editor.locator(".settings-inset")).toContainText("South");
     await expect(editor.locator(".settings-inset")).toContainText("East");
     await expect(editor.locator(".settings-inset")).toContainText("model quota");
+    await expect(editor.locator(".settings-inset")).toContainText("private ledger context");
     await editor.getByRole("button", { name: "Confirm changes" }).click();
     await expect(editor.getByText(/Waiting for restart/)).toContainText("East");
     await expect(editor.locator(".model-card").last().locator(".model-heading")).toContainText(

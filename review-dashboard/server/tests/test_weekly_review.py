@@ -266,6 +266,77 @@ class WeeklyReviewTests(Fixture):
         self.assertEqual(sum(row.get("status") == "batch" for row in records), 31)
         self.assertEqual(weekly.status(0, 20)["history"][0]["status"], "completed")
 
+    def test_quota_fallback_rechecks_only_unfinished_pdf_and_pins_reviewer(self):
+        from settings import parse_profile, profile_ids
+
+        profiles = tuple(
+            tuple(parse_profile(dict(model=m)).items())
+            for m in (self.settings.model, "reserve")
+        )
+        ids = profile_ids(profiles)
+        self.settings = replace(self.settings, timeout=30, available_profiles=profiles)
+        self.add()
+        self.large_statement(count=0, pages=19)
+        (self.ledger / "drafts").mkdir(exist_ok=True)
+        (self.ledger / "drafts/agent-selection.json").write_text(
+            json.dumps(dict(add=ids[0], review=ids[0], reviewFallbacks=[ids[1]]))
+        )
+        weekly = self.worker().weekly
+        run_id = self.start_review(weekly)
+        now = self.clock
+        weekly.pause.clock = lambda: now
+        calls = []
+
+        def invoke(profile, task):
+            nonlocal now
+            if "fine" in task.schema["properties"]:
+                self.assertEqual(profile.model, self.settings.model)
+                return self.review(task)
+            if "findings" in task.schema["properties"]:
+                calls.append(profile.model)
+                if len(calls) == 2:
+                    raise AdapterError("quota", kind="usage_limit")
+                if len(calls) == 3:
+                    now += timedelta(hours=2)
+            return self.inspect_pass(task)
+
+        with (
+            patch(
+                "agent_gate.get_gate",
+                return_value=Mock(status=Mock(return_value={"state": "ready"})),
+            ),
+            patch(
+                "adapters.get_adapter",
+                side_effect=lambda s: Mock(run=lambda t: invoke(s, t)),
+            ),
+        ):
+            for _ in range(35):
+                weekly.next_check = 0
+                weekly.tick()
+                active = self.state(weekly)
+                if not active:
+                    break
+                self.assertEqual(active["run_id"], run_id)
+                self.assertFalse(active.get("error"), active)
+                if len(calls) == 2 and weekly.pause.routes()[0][1]:
+                    weekly = self.worker().weekly
+                    weekly.pause.clock = lambda: now
+                    break
+            for _ in range(35):
+                weekly.next_check = 0
+                weekly.tick()
+                if not self.state(weekly):
+                    break
+            self.assertIsNone(self.state(weekly))
+        self.assertEqual(calls, [self.settings.model] * 2 + ["reserve"] * 4)
+        rows = audit.records(self.view)
+        self.assertEqual(
+            [r["model"] for r in rows if r.get("status") == "batch"],
+            [self.settings.model, "reserve"],
+        )
+        self.assertEqual(sum(r["kind"] == "review" for r in rows), 2)
+        self.assertEqual(sum(r["kind"] == "weekly-review-summary" for r in rows), 1)
+
     def test_old_failed_statement_retries_with_prior_batches_and_resumable_slices(self):
         from weekly_review_batch import save
 

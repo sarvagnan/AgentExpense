@@ -815,7 +815,7 @@ def prepare(weekly, revision, issue, exchange, deadline, *, feedback=""):
             )
         schema = reply_schema(output_schema(review.ledger), manual)
         task = review_task(
-            weekly.settings,
+            getattr(weekly, "call_settings", weekly.settings),
             work,
             grant,
             prompt,
@@ -826,7 +826,11 @@ def prepare(weekly, revision, issue, exchange, deadline, *, feedback=""):
         )
         task.remaining()
         answer = checked_reply(
-            get_adapter(weekly.settings.for_role("review")).run(task).answer,
+            get_adapter(
+                getattr(weekly, "call_settings", weekly.settings).for_role("review")
+            )
+            .run(task)
+            .answer,
             task.schema,
             references=issue_references(issue, review),
             evidence=grant.evidence.values(),
@@ -983,6 +987,13 @@ def turn(weekly, state, revision, rows, owner):
                     "I couldn’t prepare this edit. No changes were saved. You can edit the record yourself or explain the change."
                 )
             job.update(answer=answer, revision=revision, profile=weekly.profile)
+            reviewer = getattr(weekly, "call_settings", weekly.settings).for_role(
+                "review"
+            )
+            profiles = state.setdefault("reply_profiles", {})
+            profiles[job["id"]] = dict(
+                adapter=reviewer.adapter, model=reviewer.model, effort=reviewer.effort
+            )
             weekly.pause.success()
             agent_timeouts.reset(job)
         except RevisionMoved:
@@ -1010,7 +1021,7 @@ def turn(weekly, state, revision, rows, owner):
                 job["validation_error"] = feedback
                 job["invalid"] = job.get("invalid", 0) + 1
             elif kind != "timeout":
-                weekly.pause.fail(kind, exc.reset_at)
+                weekly.pause.reject(exc)
                 weekly.ready = False
         except Exception:
             logging.exception("Review follow-up failed")

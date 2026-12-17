@@ -57,6 +57,7 @@ class Settings:
     api_options: str = (
         "{}"  # Canonical JSON keeps Settings hashable; never contains a key.
     )
+    quota_group: str = ""
     role: str = "add"
     probe_format: str | None = field(default=None, repr=False)
     review_profile: tuple | None = field(default=None, compare=False, repr=False)
@@ -75,7 +76,15 @@ class Settings:
             return self
         if role != "review":
             raise ValueError("ROLE must be add or review")
-        return replace(self, role=role, **dict(self.review_profile or ()))
+        return replace(
+            self,
+            role=role,
+            **(
+                {"quota_group": "", **dict(self.review_profile)}
+                if self.review_profile
+                else {}
+            ),
+        )
 
     def pause_key(self):
         values = (
@@ -229,13 +238,23 @@ def parse_profile(agent, *, environ=None):
         "opencode": "anthropic/claude-opus-5-5",
         "anthropic": "claude-opus-5-5",
     }
-    if set(agent) - {"adapter", "model", "effort", "allowUnisolated", "module", "api"}:
+    if set(agent) - {
+        "adapter",
+        "model",
+        "effort",
+        "allowUnisolated",
+        "module",
+        "api",
+        "quotaGroup",
+    }:
         raise ValueError("Unknown agent machine setting")
     if any(
         key in agent and (not isinstance(agent[key], str) or not agent[key].strip())
-        for key in ("model", "effort", "module")
+        for key in ("model", "effort", "module", "quotaGroup")
     ):
-        raise ValueError("Agent model, effort and module must be nonblank strings")
+        raise ValueError(
+            "Agent model, effort, module and quotaGroup must be nonblank strings"
+        )
     api = agent.get("api", {})
     if not isinstance(api, dict) or set(api) - {
         "baseUrl",
@@ -265,6 +284,7 @@ def parse_profile(agent, *, environ=None):
         allow_unisolated=agent.get("allowUnisolated", False),
         custom_adapter=agent.get("module"),
         api_options=json.dumps(api, sort_keys=True),
+        **({"quota_group": agent["quotaGroup"]} if "quotaGroup" in agent else {}),
     )
 
 
@@ -275,16 +295,39 @@ def profile_ids(profiles):
     ]
 
 
-def selected_profiles(root, profiles):
+def profile_selection(root, profiles):
     path = root / "drafts/agent-selection.json"
     if profiles and path.is_file() and not path.is_symlink():
         ids = profile_ids(profiles)
         try:
             selected = json.loads(path.read_text())
-            return [ids.index(selected[k]) for k in ("add", "review")]
+            pair = [ids.index(selected[k]) for k in ("add", "review")]
+            chains = {}
+            for role, primary in zip(("add", "review"), pair, strict=True):
+                saved = selected.get(role + "Fallbacks", [])
+                if not isinstance(saved, list) or len(saved) > len(ids):
+                    continue
+                chain = []
+                for key in saved:
+                    if key not in ids or key == ids[primary]:
+                        break
+                    index = ids.index(key)
+                    if index in chain or not profile_allowed(
+                        dict(profiles[index]), role
+                    ):
+                        break
+                    chain.append(index)
+                else:
+                    if chain:
+                        chains[role] = chain
+            return pair, chains
         except (ValueError, KeyError, TypeError, OSError):
-            return None
-    return None
+            pass
+    return None, {}
+
+
+def selected_profiles(root, profiles):
+    return profile_selection(root, profiles)[0]
 
 
 def command_settings():
@@ -292,3 +335,12 @@ def command_settings():
     if role == "review" and os.getenv("ADAPTER"):
         raise ValueError("ROLE=review cannot be combined with ADAPTER")
     return Settings.from_env().for_role(role)
+
+
+def profile_allowed(profile, role):
+    from adapters import PACKAGES
+
+    adapter = profile["adapter"]
+    if adapter == "opencode":
+        return role == "add" and profile["allow_unisolated"]
+    return adapter in (*PACKAGES, "openai", "anthropic")

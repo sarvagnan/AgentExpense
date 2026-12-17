@@ -27,17 +27,21 @@ def diagnostic(value):
 
 def classify(value):
     text = json.dumps(value).casefold()
-    if re.search(r"\b429\b", text) or any(
-        word in text
-        for word in (
-            "usage_limit",
-            "rate_limit",
-            "ratelimit",
-            "rate limit",
-            "too many requests",
-            "quota",
-            "usage limit",
-            "insufficient_quota",
+    if (
+        exhausted(value)
+        or re.search(r"\b429\b", text)
+        or any(
+            word in text
+            for word in (
+                "usage_limit",
+                "rate_limit",
+                "ratelimit",
+                "rate limit",
+                "too many requests",
+                "quota",
+                "usage limit",
+                "insufficient_quota",
+            )
         )
     ):
         return "usage_limit"
@@ -92,6 +96,18 @@ def reset_time(value, at=None):
         return None
 
 
+def exhausted(value):
+    # A bare 429, requests/minute or a retry header alone cannot authorise
+    # forwarding a private job to a different provider.
+    return bool(
+        re.search(
+            r"usage[ _-]limit|insufficient_quota|quota[ _-](?:exceeded|exhausted)|exceeded (?:your |the )?(?:current )?quota|(?:weekly|session|monthly|daily|5.hour) (?:rate )?limit|out of (?:credits|usage)",
+            json.dumps(value),
+            re.I,
+        )
+    )
+
+
 def event_failure(events, *, usage=None, lookups=None):
     from .base import AdapterError
 
@@ -114,6 +130,7 @@ def event_failure(events, *, usage=None, lookups=None):
     return AdapterError(
         "Agent reported a failure",
         kind=kind,
+        quota_exhausted=exhausted(events),
         reset_at=next((found for e in events if (found := reset(e))), None),
         errors=errors,
         usage=usage,

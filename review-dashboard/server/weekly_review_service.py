@@ -87,6 +87,7 @@ class WeeklyReview:
         self.waiting = None
         self.cached = None
         reviewer = settings.for_role("review")
+        self.call_settings = settings
         self.gate = get_gate(reviewer)
         self.profile = reviewer.pause_key()
         self.reviewer = dict(
@@ -509,6 +510,10 @@ class WeeklyReview:
             run["report_answer"] = summarize(
                 self, revision, counts, verdicts, decisions
             )
+            reporter = self.call_settings.for_role("review")
+            run.update(
+                adapter=reporter.adapter, model=reporter.model, effort=reporter.effort
+            )
             run["report_decisions"] = [r["id"] for r in decisions]
             agent_timeouts.reset(run)
             self.pause.success()
@@ -524,7 +529,7 @@ class WeeklyReview:
             elif exc.kind == "bad_answer":
                 run["invalid_reports"] = run.get("invalid_reports", 0) + 1
             elif exc.kind != "timeout":
-                self.pause.fail(exc.kind, exc.reset_at)
+                self.pause.reject(exc)
                 self.ready = False
         except RevisionMoved:
             raise
@@ -695,14 +700,20 @@ class WeeklyReview:
             )
         attempt = self.transaction(run).journal.with_name("attempt.json")
         prepared = read_json(attempt) if attempt.exists() else {}
-        if (
-            not prepared.get("answer") or prepared.get("repairs")
-        ) and not self.can_call():
+        needs_call = not prepared.get("answer") or prepared.get("repairs")
+        if not needs_call:
+            self.route(run.get("batch_profile"), prepared=True)
+        elif not self.can_call(run.get("batch_profile")):
             return False
         self.waiting = None
         try:
+            current = self.call_settings.for_role("review")
+            run["batch_profile"] = current.pause_key()
+            run.update(
+                adapter=current.adapter, model=current.model, effort=current.effort
+            )
             status = run_batch(
-                self.settings,
+                self.call_settings,
                 path,
                 run["index"] + 1,
                 batch=batch,
@@ -716,7 +727,7 @@ class WeeklyReview:
                 run["error"] = str(exc)
             elif exc.kind != "timeout":
                 agent_timeouts.reset(run)
-                self.pause.fail(exc.kind, exc.reset_at)
+                self.pause.reject(exc)
                 self.ready = False
             elif (
                 not (attempt.exists() and read_json(attempt).get("stage") == "evidence")
@@ -736,6 +747,7 @@ class WeeklyReview:
                 self.pause.success()
             agent_timeouts.reset(run)
             if status["status"] in ("committed", "empty"):
+                run.pop("batch_profile", None)
                 run["index"] += 1
                 run["queued_at"] = audit.stamp()
             if status["status"] == "failed":
@@ -743,7 +755,34 @@ class WeeklyReview:
         self.write(state)
         return not run.get("error")
 
-    def can_call(self):
+    def route(self, pin=None, *, prepared=False):
+        from dataclasses import replace
+        from agent_gate import get_gate
+
+        reviewer = self.pause.select(pin, prepared=prepared)
+        if reviewer is None or reviewer == self.call_settings.for_role("review"):
+            return
+        self.ready = False
+        self.gate = get_gate(reviewer)
+        # Preserve the primary identity of the run. Each actual batch signature
+        # still binds prepared answers and evidence passes to its own reviewer.
+        self.call_settings = replace(
+            self.settings,
+            review_profile=tuple(
+                (key, getattr(reviewer, key))
+                for key in (
+                    "model",
+                    "effort",
+                    "adapter",
+                    "custom_adapter",
+                    "api_options",
+                    "allow_unisolated",
+                    "quota_group",
+                )
+            ),
+        )
+
+    def can_call(self, pin=None):
         pause = self.pause.status()
         if pause:
             remaining = (
@@ -754,6 +793,7 @@ class WeeklyReview:
                 with self.mutex:
                     self.next_check = min(self.next_check, self.clock() + remaining)
                 return False
+        self.route(pin)
         if self.ready:
             self.waiting = None  # A wait from an earlier step is over.
             return True
@@ -765,7 +805,9 @@ class WeeklyReview:
             self.gate.require_ready(force=force, cancel=self.stop)
         except ValueError as exc:
             if isinstance(exc, AdapterError) and exc.kind == "usage_limit":
-                self.pause.fail(exc.kind, exc.reset_at)
+                self.pause.reject(exc)
+                if self.pause.status() is None:
+                    self.reschedule()
             self.waiting = str(exc)
         else:
             if pause and pause["kind"] == "auth":

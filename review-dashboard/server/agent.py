@@ -386,6 +386,7 @@ class AgentFailure(Exception):
     def __init__(self, message, record, *, retryable=True):
         super().__init__(message)
         self.record = record
+        self.quota_exhausted = True
         self.retryable = retryable
         self.kind = record.get("failure_kind", "bad_answer")
         self.reset_at = record.get("reset_at")
@@ -926,7 +927,7 @@ def run(settings, draft, folder, *, cancel=None):
             and type(exc).__module__ not in ("json.decoder",)
             else type(exc).__name__
         )
-        if not gate_passed:
+        if not gate_passed and record.get("failure_kind") != "usage_limit":
             status = get_gate(settings).status()
             record["failure_kind"] = (
                 "auth" if status["state"] in ("signed out", "paused") else "transient"
@@ -934,7 +935,9 @@ def run(settings, draft, folder, *, cancel=None):
         record.setdefault("failure_kind", "bad_answer")
         record.update(outcome="error", error=message)
         events.write("error", terminal=True, text=record["failure_kind"])
-        raise AgentFailure(message, record, retryable=gate_passed) from exc
+        failure = AgentFailure(message, record, retryable=gate_passed)
+        failure.quota_exhausted = getattr(exc, "quota_exhausted", True)
+        raise failure from exc
     finally:
         events.write("exit", terminal=True, outcome=record["outcome"])
         record.update(end=now(), duration=round(time.monotonic() - started, 3))

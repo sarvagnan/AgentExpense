@@ -10,7 +10,7 @@ import time
 from urllib.parse import urlparse
 import httpx
 from jsonschema import validate
-from .failures import http_reset, diagnostic, classify
+from .failures import http_reset, diagnostic, classify, exhausted
 from .base import (
     AdapterError,
     AdapterPolicyError,
@@ -198,6 +198,7 @@ class DirectAPI:
                 raise AdapterError(
                     "API usage limit (HTTP 429)",
                     kind="usage_limit",
+                    quota_exhausted=exhausted(response.text),
                     reset_at=http_reset(response.headers),
                     errors=self.response_errors(response, headers),
                 )

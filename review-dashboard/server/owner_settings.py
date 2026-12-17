@@ -28,7 +28,7 @@ from store import commodity_symbol, read_json, write_text, load
 from ledger_lock import ledger_lock
 from ledger_manifest import old_ledger_path, module_settings, price_source
 from transactions import clean
-from settings import profile_ids, selected_profiles
+from settings import profile_ids, profile_selection, profile_allowed
 from prices.fetch_fund_navs import parse_directives, publish_download
 
 MANIFEST = "ledger.json"
@@ -327,7 +327,7 @@ def service_view(settings, root, ledger):
         except (OSError, ValueError):
             pass
     profiles = settings.available_profiles
-    chosen = selected_profiles(settings.ledger, profiles)
+    chosen, chains = profile_selection(settings.ledger, profiles)
     choices = [
         dict(
             index=i,
@@ -359,7 +359,8 @@ def service_view(settings, root, ledger):
         latest=latest,
         history="off" if disabled else "on" if source else "missing",
         choices=choices,
-        profileVersion=fingerprint([profile_ids(profiles), chosen]),
+        profileVersion=fingerprint([profile_ids(profiles), chosen, chains]),
+        fallbacks=chains,
         agents=agents,
         selected=chosen,
         snapshot=bool(folder),
@@ -374,20 +375,11 @@ def service_view(settings, root, ledger):
     )
 
 
-def profile_allowed(profile, role):
-    from adapters import PACKAGES
-
-    adapter = profile["adapter"]
-    if adapter == "opencode":
-        return role == "add" and profile["allow_unisolated"]
-    return adapter in (*PACKAGES, "openai", "anthropic")
-
-
 def approved_selection(settings, body):
     profiles = settings.available_profiles
     ids = profile_ids(profiles)
     if not ids or fingerprint(
-        [ids, selected_profiles(settings.ledger, profiles)]
+        [ids, *profile_selection(settings.ledger, profiles)]
     ) != body.get("profileVersion"):
         raise ValueError("Reload the list of approved profiles.")
     selection = {}
@@ -400,6 +392,24 @@ def approved_selection(settings, body):
         ):
             raise ValueError("Choose an approved profile with the required isolation.")
         selection[role] = ids[index]
+        key = role + "Fallbacks"
+        chain = body.get(key, [])
+        if not isinstance(chain, list) or len(chain) > len(ids):
+            raise ValueError("Choose an ordered list of approved fallbacks.")
+        used = {ids[index]}
+        for n in chain:
+            if (
+                type(n) is not int
+                or not 0 <= n < len(ids)
+                or ids[n] in used
+                or not profile_allowed(dict(profiles[n]), role)
+            ):
+                raise ValueError(
+                    "Choose distinct approved models with the required isolation."
+                )
+            used.add(ids[n])
+        if chain:
+            selection[key] = [ids[n] for n in chain]
     return selection
 
 
@@ -409,9 +419,16 @@ def check_profiles(settings, body, reader):
     from agent_check import compatibility_schema
 
     approved_selection(settings, body)
-    for role in ("add", "review"):
-        profile = dict(settings.available_profiles[body[role]])
-        candidate = replace(settings, role=role, **profile)
+    _, saved = profile_selection(settings.ledger, settings.available_profiles)
+    for role, index in (
+        (key, i)
+        for key in ("add", "review")
+        for i in [body[key], *body.get(key + "Fallbacks", [])]
+    ):
+        if index in saved.get(role, []):
+            continue
+        profile = dict(settings.available_profiles[index])
+        candidate = replace(settings, role=role, **{"quota_group": "", **profile})
         if candidate.pause_key() == settings.for_role(role).pause_key():
             continue
         with reader() as current:
@@ -710,7 +727,11 @@ def install(app, settings, reader, write):
             if action == "agents":
                 check_profiles(settings, body, reader)
             if action in ("instructions", "history", "agents"):
-                return write(preferences, body)
+                result = write(preferences, body)
+                if action == "agents":
+                    app.state.worker.weekly.reschedule()
+                    app.state.worker.wake.set()
+                return result
             if action == "price":
                 return write(save_price, body)
             if action == "bulk":

@@ -288,6 +288,33 @@ class StatementReading(Fixture):
             )
             self.assertEqual(response.status_code, 200, response.text)
 
+    def test_statement_fallback_reuses_upload_and_keeps_attempts(self):
+        from settings import parse_profile, profile_ids
+
+        profiles = tuple(
+            tuple(parse_profile(dict(model=m)).items())
+            for m in (self.settings.model, "reserve")
+        )
+        ids = profile_ids(profiles)
+        self.settings = replace(self.settings, available_profiles=profiles, timeout=15)
+        sessions, source = self.session()
+        sessions.agent_pause = AgentPause(self.ledger, settings=self.settings)
+        (self.ledger / "drafts/agent-selection.json").write_text(
+            json.dumps(dict(add=ids[0], review=ids[0], addFallbacks=[ids[1]]))
+        )
+        failure = agent.AgentFailure(
+            "Quota", dict(failure_kind="usage_limit", model=self.settings.model)
+        )
+        with patch("agent.run", side_effect=failure):
+            sessions.work(threading.Event())
+        self.set_answers(answer(self.currency))
+        sessions.work(threading.Event())
+        result = sessions.get(source["id"])
+        self.assertEqual(result["state"], "found")
+        self.assertEqual(
+            [run["model"] for run in result["runs"]], [self.settings.model, "reserve"]
+        )
+
     def test_pause_auth_timeout_resume_and_bad_answer_stop(self):
         sessions, s = self.session()
         sessions.agent_pause = AgentPause(self.ledger)

@@ -48,15 +48,40 @@ adapter. Explicit operator overrides for adapter, model, effort or binary
 disable web selection.
 
 Under **Agents & models**, check the running profiles and their status.
-Choose an approved profile for each job. Confirming tests each changed
-profile with a fictional ledger and the response formats for its job. Each
-test uses a model call. The server checks sign-in, available tools and access
-to the model before saving either choice. A failed check leaves both previous
-choices in place. Saved changes appear as **Waiting for restart** alongside
-the profiles still running. OpenCode requires operator opt-in for Add and is unavailable
-for weekly review. Finish active work before the operator restarts the service.
-Removing or changing a selected profile invalidates the saved pair and restores
-the operator defaults.
+Choose a primary for each role. Under **When the usage limit is reached**,
+use **Add a fallback** to select one or more alternatives in priority order.
+Use **Move up** to reorder them or **Remove** to stop using one. Leave the
+list empty to wait for the primary. Each role has its own list. Add also
+handles receipt and statement readings. Review includes saved answers.
+
+Confirm only if each chosen provider may receive the private inputs for
+that role, including relevant attachments. A switch uses that provider's
+allowance. New selections are checked with a fictional ledger and the
+response formats for the role. Each check uses a model call. A failed
+check leaves the previous settings in place. OpenCode requires operator
+opt-in for Add and is unavailable for weekly review.
+
+Fallback changes apply on the next attempt. Changes to a primary appear
+as **Waiting for restart** alongside the running profile. Finish active work
+before the operator restarts the service. If the approved list changes,
+check both roles again. An invalid saved selection is ignored.
+
+### When a model runs out of usage
+
+Only a reported usage limit switches providers. A brief rate limit, a
+sign-in problem, a timeout or an invalid answer does not trigger a switch.
+Queue keeps the original work and shows which model is in use. If all
+choices run out, work waits for the earliest retry. New work uses the
+primary again when its wait ends. A weekly review finishes the current
+batch with the selected reviewer while it remains approved and available.
+
+Changing effort alone does not give a model a separate allowance. If
+different models share an allowance, the operator can give their profiles
+the same nonempty `"quotaGroup"` value in `local.json`, for example
+`"quotaGroup": "team-plan"`. Apply it consistently to the relevant
+`agent`, `reviewAgent` and `availableAgents` profiles and restart the
+service. Exhausting one member makes both roles skip the whole group
+until the retry time.
 
 ## Bookkeeping and accounts
 

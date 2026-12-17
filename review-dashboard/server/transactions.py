@@ -465,6 +465,7 @@ def message_for(settings, draft, entry, new, answer, *, accounts=None):
         if accounts is None
         else accounts,
     )
+    author = (draft.get("runs") or [{}])[-1]
     lines = [
         f"Add {entry['description']} via dashboard",
         "",
@@ -493,7 +494,7 @@ def message_for(settings, draft, entry, new, answer, *, accounts=None):
             + one_line(draft["finished_by"]["reason"])
             + ")"
             if draft.get("finished_by")
-            else f"Added-by: dashboard agent ({settings.model}, {settings.effort})"
+            else f"Added-by: dashboard agent ({author.get('model', settings.model)}, {author.get('effort', settings.effort)})"
         ),
     ]
     return "\n".join(lines)
@@ -1295,8 +1296,12 @@ class Transaction:
                         if q.get("answer") is not None
                     ],
                     doubts=answer["doubts"],
-                    model=self.settings.model,
-                    effort=self.settings.effort,
+                    model=(self.draft.get("runs") or [{}])[-1].get(
+                        "model", self.settings.model
+                    ),
+                    effort=(self.draft.get("runs") or [{}])[-1].get(
+                        "effort", self.settings.effort
+                    ),
                     recurring=dict(result=recurring, bill_event=bill),
                 )
             }

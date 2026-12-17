@@ -595,7 +595,7 @@ def propose(worker, draft):
     from answers import AnswerError, check as check_answer, to_form
     from corrections import wire_entry
 
-    settings, drafts = worker.settings, worker.drafts
+    settings, drafts = worker.pause.select(), worker.drafts
 
     def save(draft_state, *, form=None, **updates):
         # A pass and a worker answer are concurrent writers. Merge into the
@@ -691,7 +691,7 @@ def propose(worker, draft):
                 reset(draft)
             if exc.kind != "bad_answer" or worker.stop_event.is_set():
                 if not worker.stop_event.is_set():
-                    worker.pause.fail(exc.kind, exc.reset_at)
+                    worker.pause.reject(exc)
                 save("queued", state="queued")
                 return
             answer = None

@@ -281,6 +281,88 @@ class OwnerTests(Fixture):
                 self.assertEqual(gate.call_count, 2)
                 self.assertEqual(selected_profiles(self.ledger, choices), [0, 1])
 
+    def test_fallback_order_approval_shared_limits_and_restart(self):
+        from unittest.mock import patch
+        from datetime import datetime, timedelta, timezone
+        from settings import parse_profile
+        from agent_pause import AgentPause
+        from adapters.base import AdapterError
+        from adapters.failures import event_failure
+
+        profiles = tuple(
+            tuple(parse_profile(p).items())
+            for p in [
+                dict(model=self.settings.model),
+                dict(model="second", quotaGroup="shared"),
+                dict(model="third", quotaGroup="shared"),
+                dict(model="fourth"),
+                dict(adapter="opencode", allowUnisolated=True),
+            ]
+        )
+        with (
+            self.client(available_profiles=profiles) as c,
+            patch("agent_gate.AgentGate.require_ready") as check,
+        ):
+            worker = c.app.state.worker
+            pause = worker.review_pause
+            now = datetime.now(timezone.utc)
+            pause.clock = lambda: now
+            args = dict(
+                action="agents",
+                add=0,
+                review=0,
+                profileVersion=self.view_settings(c)["profileVersion"],
+            )
+            for wrong in ([0], [2, 2], [-1], [True], [4], [9], "2"):
+                self.assertEqual(
+                    c.post(
+                        "/api/settings/owner", json=dict(args, reviewFallbacks=wrong)
+                    ).status_code,
+                    409,
+                )
+            check.assert_not_called()
+            self.save_setting(c, **args, reviewFallbacks=[1, 2, 3])
+            self.assertEqual(self.view_settings(c)["fallbacks"], dict(review=[1, 2, 3]))
+            self.assertEqual(c.post("/api/settings/owner", json=args).status_code, 409)
+            self.assertEqual(pause.select().model, self.settings.model)
+            pause.reject(event_failure([{"message": "HTTP 429 Too many requests"}]))
+            self.assertTrue(pause.blocked())
+            pause.success()
+            pause.reject(event_failure([{"message": "usage limit reached"}]))
+            self.assertEqual(pause.select().model, "second")
+            status = c.get("/api/agent-status").json()["reviewer"]
+            self.assertEqual(status["model"], "second")
+            self.assertEqual(status["login_command"], "make agent-login ADAPTER=codex")
+            self.assertTrue(status["routing"][1]["active"])
+            self.assertIsNone(status["agent_pause"])
+            self.assertTrue(worker.pause.blocked())  # Same primary, no Add fallback.
+            pause.reject(AdapterError("quota", kind="usage_limit"))
+            self.assertEqual(pause.select().model, "fourth")
+            pause.reject(
+                AdapterError(
+                    "quota",
+                    kind="usage_limit",
+                    reset_at=(now + timedelta(minutes=2)).isoformat(),
+                )
+            )
+            self.assertTrue(pause.blocked())
+            reboot = AgentPause(self.ledger, settings=pause.primary, clock=lambda: now)
+            self.assertTrue(reboot.blocked())
+            now += timedelta(minutes=3)
+            self.assertFalse(reboot.blocked())
+            fourth = reboot.select()
+            self.assertEqual(fourth.model, "fourth")
+            reboot.success()
+            # Removing approval also revokes a saved batch preference on the
+            # next call, even if the previously selected model still works.
+            pin = fourth.pause_key()
+            args["profileVersion"] = self.view_settings(c)["profileVersion"]
+            self.save_setting(c, **args, reviewFallbacks=[])
+            self.assertTrue(reboot.blocked())
+            self.assertNotEqual(reboot.select(pin).pause_key(), pin)
+            now += timedelta(minutes=13)
+            self.assertEqual(reboot.select().model, self.settings.model)
+
     def test_approved_profiles_and_access(self):
         from settings import parse_profile, selected_profiles
 

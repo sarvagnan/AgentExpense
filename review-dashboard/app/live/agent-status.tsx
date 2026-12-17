@@ -32,7 +32,41 @@ export function ReviewerRetry({ pause }: { pause: AgentPause }) {
   );
 }
 
+export function FallbackNotice({
+  status,
+  review = false,
+}: {
+  status?: AgentStatus;
+  review?: boolean;
+}) {
+  const routes = status?.routing;
+  const next = routes?.find((r) => r.active);
+  if (!routes?.[0]?.until || !next || status?.agent_pause) return null;
+  return (
+    <aside className="live-notice" role="status">
+      <div>
+        <strong>
+          {review ? "Review" : "Add"}
+          {next.state === "ready" ? " is using " : " fallback · "}
+          {next.model}
+        </strong>
+        <p>
+          {routes[0].model} reached its usage limit. We'll try it again after{" "}
+          {formatTimestamp(routes[0].until)}.
+        </p>
+      </div>
+    </aside>
+  );
+}
 export type AgentStatus = {
+  routing?: {
+    adapter: string;
+    model: string;
+    effort: string;
+    until: string | null;
+    active: boolean;
+    state: string;
+  }[];
   profile_overrides?: string[];
   reviewer?: AgentStatus & { inherited: boolean };
   agent_pause?: AgentPause | null;

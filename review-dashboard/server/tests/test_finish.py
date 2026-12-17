@@ -55,6 +55,8 @@ class FailureProtocols(unittest.TestCase):
                         adapter.run(self.task(adapter))
                     error = raised.exception
                     self.assertEqual(error.kind, kind)
+                    if kind == "usage_limit":
+                        self.assertTrue(error.quota_exhausted)
                     self.assertIn(message, json.dumps(error.errors))
                     self.assertIn("fixture stderr", error.stderr_tail)
                     self.assertEqual(error.reset_at, "2026-12-01T10:00:00+00:00")
@@ -144,6 +146,7 @@ class FailureProtocols(unittest.TestCase):
             )
             if status == 429:
                 self.assertIsNotNone(error.reset_at)
+                self.assertFalse(error.quota_exhausted)
             if status not in ("transport", "transport_timeout"):
                 self.assertIn("Fictional provider diagnostic", str(error.errors))
 
@@ -154,6 +157,38 @@ class FailureProtocols(unittest.TestCase):
 
 
 class FinishTests(Fixture):
+    def test_add_fallback_after_readiness_quota_saves_only_once(self):
+        from settings import parse_profile, profile_ids
+        from agent_gate import AgentGate
+
+        profiles = tuple(
+            tuple(parse_profile(dict(model=m)).items())
+            for m in (self.settings.model, "reserve")
+        )
+        ids = profile_ids(profiles)
+        self.set_answers(ready(new=False))
+        (self.ledger / "drafts").mkdir(exist_ok=True)
+        (self.ledger / "drafts/agent-selection.json").write_text(
+            json.dumps(dict(add=ids[0], review=ids[0], addFallbacks=[ids[1]]))
+        )
+
+        def gate(g, **kw):
+            if g.settings.model == self.settings.model:
+                raise AdapterError("quota", kind="usage_limit")
+
+        with (
+            patch.object(AgentGate, "_check", gate),
+            self.client(available_profiles=profiles) as c,
+        ):
+            identity = self.create(c)
+            self.save(c, identity)
+            self.wait(c, identity, "added")
+            runs = c.app.state.drafts.get(identity)["runs"]
+            self.assertEqual(
+                [run["model"] for run in runs], [self.settings.model, "reserve"]
+            )
+            self.assertEqual(sum(r["kind"] == "draft" for r in records(self.view)), 1)
+
     def test_pause_backoffs_restart_reset_and_auth_recheck(self):
         clock = [datetime(2026, 11, 2, tzinfo=timezone.utc)]
         pause = AgentPause(self.ledger, lambda: clock[0])

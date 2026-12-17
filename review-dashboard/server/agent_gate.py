@@ -123,6 +123,7 @@ class AgentGate:
         self.stop = threading.Event()
         self.thread = None
         self.login_thread = None
+        self.limited = None
         self.generation = 0
         self.login_poll_seconds = 30
         self.state = {
@@ -224,7 +225,12 @@ class AgentGate:
                 status = self.status()
                 if status["state"] == "ready":
                     return
+                if self.limited is not None:
+                    raise AdapterError(
+                        status["reason"], kind="usage_limit", **self.limited
+                    )
                 raise ValueError(status["reason"])
+            self.limited = None
             self.set_state("checking")
             try:
                 self._check(
@@ -253,16 +259,17 @@ class AgentGate:
                 raise ValueError(str(exc)) from None
             except Exception as exc:
                 # No process stderr, prompt contents, paths or schema values escape.
-                if (
-                    self.settings.role == "review"
-                    and isinstance(exc, AdapterError)
-                    and exc.kind == "usage_limit"
-                ):
-                    reason = "Reviewer usage limit reached"
+                if isinstance(exc, AdapterError) and exc.kind == "usage_limit":
+                    reason = (
+                        "Reviewer usage limit reached"
+                        if self.settings.role == "review"
+                        else "Agent usage limit reached"
+                    )
                     self.set_state("unavailable", reason)
-                    raise AdapterError(
-                        reason, kind=exc.kind, reset_at=exc.reset_at
-                    ) from None
+                    self.limited = dict(
+                        reset_at=exc.reset_at, quota_exhausted=exc.quota_exhausted
+                    )
+                    raise AdapterError(reason, kind=exc.kind, **self.limited) from None
                 detail = (
                     str(exc)
                     if isinstance(exc, check.DiagnosticUnavailable)

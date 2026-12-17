@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { formatTimestamp } from "../date-time";
 import { dayLabel, plural, useQueryState } from "../ui";
-import { type AgentStatus, ReviewerRetry } from "../live/agent-status";
+import { type AgentStatus, ReviewerRetry, FallbackNotice } from "../live/agent-status";
 import { request } from "../live/api";
 import { requestId } from "./api";
 import { reviewPost, type FinishedRun, type Run, type WeeklyStatus } from "./weekly-api";
@@ -153,6 +153,7 @@ export function WeeklyReview({ agent, foreground }: { agent: AgentStatus; foregr
   const diagnostics = active || history[0];
   return (
     <div className="server-review-content weekly-review">
+      <FallbackNotice status={agent.reviewer} review />
       {pollError && (
         <p className="live-notice" role="status">
           {pollError}
@@ -199,6 +200,11 @@ export function WeeklyReview({ agent, foreground }: { agent: AgentStatus; foregr
                     {active.batch_count > 0 &&
                       ` · Batch ${Math.min(active.committed_batches + 1, active.batch_count)} of ${active.batch_count}`}
                   </p>
+                  {active.state === "running" &&
+                    (agent.reviewer?.routing?.length ?? 0) > 1 &&
+                    active.model !== agent.reviewer?.model && (
+                      <p>Current batch · {reviewer(active)}</p>
+                    )}
                   {active.state === "running" && active.batch_count > 0 && (
                     <progress
                       aria-label="Batches checked"
@@ -213,7 +219,9 @@ export function WeeklyReview({ agent, foreground }: { agent: AgentStatus; foregr
                     <p>
                       Sign in to {agent.reviewer?.adapter?.display_name || active.adapter} on the
                       server.{" "}
-                      {["openai", "anthropic"].includes(active.adapter) ? (
+                      {["openai", "anthropic"].includes(
+                        agent.reviewer?.adapter?.id || active.adapter,
+                      ) ? (
                         <>
                           Set the reviewer’s API key in the server environment configured by{" "}
                           <code>local.json</code>.

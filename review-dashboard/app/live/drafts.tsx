@@ -34,7 +34,7 @@ import {
 } from "../ui";
 import { formatCalendarDate, formatTimestamp } from "../date-time";
 import { api, ApiError, type Draft } from "./api";
-import { AgentNotice, agentBlocked, ReviewerRetry } from "./agent-status";
+import { AgentNotice, agentBlocked, ReviewerRetry, FallbackNotice } from "./agent-status";
 import { AgentProgress } from "./agent-progress";
 import { BalanceNotice } from "./balance-refusal";
 import { useAnswer } from "./answers";
@@ -1384,6 +1384,12 @@ export default function Drafts({ live }: { live: LiveDrafts }) {
         </div>
       </PageHeader>
       {live.online !== false && <AgentNotice status={live.agent} />}
+      {live.online && (
+        <>
+          <FallbackNotice status={live.agent} />
+          <FallbackNotice status={live.agent.reviewer} review />
+        </>
+      )}
       {live.online && pause && waitingCount > 0 && (
         <aside className="live-notice" role="status">
           <div>

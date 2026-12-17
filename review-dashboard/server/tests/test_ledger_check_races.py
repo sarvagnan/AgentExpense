@@ -8,6 +8,7 @@ from unittest.mock import patch
 from support import Fixture
 import agent
 import ledger_check
+from agent_pause import AgentPause
 from ledger_check import LedgerCheck
 from store import dump
 from test_ledger_check import lunch
@@ -49,12 +50,18 @@ class LedgerCheckRaces(Fixture):
             drafts=self.drafts,
             wake=threading.Event(),
             stop_event=threading.Event(),
-            pause=SimpleNamespace(success=lambda: None, fail=lambda *args: None),
+            pause=AgentPause(self.ledger, settings=self.settings),
         )
         return check, worker
 
     def test_question_failure_and_retry_preserve_a_pass_while_the_agent_works(self):
-        for outcome in ("question", "transient", "bad_answer", "timeout"):
+        for outcome in (
+            "question",
+            "usage_limit",
+            "transient",
+            "bad_answer",
+            "timeout",
+        ):
             with self.subTest(outcome=outcome):
                 check, worker = self.proposal()
                 draft = check.fix(self.drafts, worker)

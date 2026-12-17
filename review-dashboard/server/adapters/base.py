@@ -148,6 +148,7 @@ class AdapterError(ValueError):
         lookups=None,
         kind="bad_answer",
         reset_at=None,
+        quota_exhausted=True,
         errors=None,
         stderr_tail="",
     ):
@@ -158,6 +159,7 @@ class AdapterError(ValueError):
         if kind == "invalid_schema":
             message, errors, stderr_tail = SCHEMA_ERROR, [], ""
         self.kind, self.reset_at = kind, reset_at
+        self.quota_exhausted = quota_exhausted
         self.errors = errors or []
         self.stderr_tail = diagnostic(stderr_tail)
         super().__init__(message)

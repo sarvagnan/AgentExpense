@@ -214,7 +214,7 @@ def resume_cancelled(worker, identity, run=None):
 def read(worker, draft):
     import agent_timeouts
 
-    settings = worker.settings
+    settings = worker.pause.select()
     with worker.drafts.mutex:
         try:
             draft = worker.drafts.get(draft["id"])
@@ -285,7 +285,7 @@ def read(worker, draft):
             reading.update(state="unreadable", message=str(exc))
         elif exc.kind != "bad_answer":
             agent_timeouts.reset(reading)
-            worker.pause.fail(exc.kind, exc.reset_at)
+            worker.pause.reject(exc)
             reading["state"] = "queued"
         else:
             agent_timeouts.reset(reading)
@@ -377,6 +377,7 @@ def choose(settings, drafts, draft, choice, version=None):
 
     entry_id = reading["entry_id"]
     body = dict(version=reading["version"], receipt=dict(choice=choice))
+    author = reading.get("run") or {}
     format3 = activated(settings.ledger)
     result = apply(
         settings,
@@ -385,7 +386,7 @@ def choose(settings, drafts, draft, choice, version=None):
         body,
         drafts=drafts,
         actor="receipt reader",
-        trailer=f"Added-by: {settings.adapter}/{settings.model} (receipt details for {entry_id})",
+        trailer=f"Added-by: {author.get('adapter', settings.adapter)}/{author.get('model', settings.model)} (receipt details for {entry_id})",
         prepare_receipt=prepare_receipt,
     )
     if result is None:

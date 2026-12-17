@@ -229,7 +229,9 @@ class Worker:
 
         self.pause = AgentPause(settings.ledger, settings=settings)
         self.review_pause = AgentPause(
-            settings.ledger, settings=settings.for_role("review")
+            settings.ledger,
+            settings=settings.for_role("review"),
+            quotas=self.pause.quotas,
         )
         self.pause.on_finished = lambda: self.wake.set()
         from weekly_review_service import WeeklyReview
@@ -591,7 +593,7 @@ class Worker:
             self.drafts.purge()
             from agent_gate import get_gate
 
-            self.pause.tick(get_gate(self.settings))
+            self.pause.tick(get_gate(self.pause.select()))
             if supported("outcome", self.active_sqlite):
                 self.flush_audits()
             draft, job, reading, before = self.next_work(
@@ -872,7 +874,7 @@ class Worker:
                     "bad_answer",
                     "invalid_schema",
                 ):
-                    self.pause.fail(exc.kind, exc.reset_at)
+                    self.pause.reject(exc)
                     draft.update(state="queued", error=None, waiting=None)
                     self.drafts.put(draft)
                     return
@@ -1136,11 +1138,12 @@ class Worker:
             if answer is None:
                 from_agent = True
                 for attempt in range(2):
+                    selected = self.pause.select()
                     pending = dict(
                         start=now(),
                         end=None,
-                        model=self.settings.model,
-                        effort=self.settings.effort,
+                        model=selected.model,
+                        effort=selected.effort,
                         outcome=None,
                         question=None,
                         doubts=[],
@@ -1159,7 +1162,7 @@ class Worker:
                                 self.drafts, draft, identities=identities
                             )
                             answer, record = agent.run(
-                                self.settings,
+                                selected,
                                 {**draft, "_earlier_adds": hints} if hints else draft,
                                 self.drafts.folder(draft["id"]),
                                 cancel=self.stop_event,

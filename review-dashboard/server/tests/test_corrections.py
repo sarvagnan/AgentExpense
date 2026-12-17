@@ -1398,6 +1398,35 @@ class ReceiptTests(Fixture):
         read(worker, draft)
         return drafts, drafts.get(draft["id"]), worker
 
+    def test_receipt_fallback_records_actual_reader_once(self):
+        from dataclasses import replace
+        import agent
+        from settings import parse_profile, profile_ids
+
+        profiles = tuple(
+            tuple(parse_profile(dict(model=m)).items())
+            for m in (self.settings.model, "reserve")
+        )
+        ids = profile_ids(profiles)
+        self.settings = replace(self.settings, available_profiles=profiles, timeout=15)
+        e = self.seed()
+        (self.ledger / "drafts").mkdir(exist_ok=True)
+        (self.ledger / "drafts/agent-selection.json").write_text(
+            json.dumps(dict(add=ids[0], review=ids[0], addFallbacks=[ids[1]]))
+        )
+        failure = agent.AgentFailure(
+            "Quota", dict(failure_kind="usage_limit", model=self.settings.model)
+        )
+        with patch("agent.run", side_effect=failure):
+            drafts, d, worker = self.receipt(e)
+        read(worker, d)
+        reading = drafts.get(d["id"])["receipt_reading"]
+        self.assertEqual(reading["state"], "done")
+        self.assertEqual(
+            [r["model"] for r in reading["runs"]], [self.settings.model, "reserve"]
+        )
+        self.assertEqual(len(records(self.view)), 1)
+
     def test_agreement_adds_details_through_correction_and_reads_filed_files(self):
         e = self.seed(order_ids=("owner-order",))
         drafts, d, worker = self.receipt(

@@ -1,13 +1,69 @@
 """Ledger-wide durable outage episodes. Clock is injected by offline tests."""
 
+from dataclasses import replace
+import hashlib
 from datetime import datetime, timedelta, timezone
 import json
 import os
 import threading
 
 
+def quota_key(profile):
+    # Effort changes and role changes do not create a new allowance.
+    identity = (
+        ["group", profile.quota_group]
+        if profile.quota_group
+        else [
+            profile.adapter,
+            profile.model,
+            profile.api_options,
+            str(profile.agent_home),
+        ]
+    )
+    return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+
+
+class Quotas:
+    """Shared by both lanes of the one worker that owns the ledger."""
+
+    def __init__(self, root):
+        self.path = root / "drafts/agent-quotas.json"
+        self.lock = threading.RLock()
+        try:
+            self.limits = json.loads(self.path.read_text())
+        except FileNotFoundError:
+            self.limits = {}
+
+    def update(self, key, value):
+        with self.lock:
+            if value is None:
+                self.limits.pop(key, None)
+            else:
+                self.limits[key] = value
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            temp = self.path.with_suffix(".tmp")
+            with temp.open("w") as handle:
+                json.dump(self.limits, handle)
+                handle.flush()
+                os.fsync(handle.fileno())
+            temp.replace(self.path)
+
+
+def deadline(now, delay, reset_at):
+    if reset_at:
+        try:
+            reset = datetime.fromisoformat(reset_at.replace("Z", "+00:00"))
+            if reset.tzinfo and reset > now:
+                return reset
+        except (ValueError, AttributeError):
+            pass
+    return now + timedelta(seconds=delay)
+
+
 class AgentPause:
-    def __init__(self, root, clock=None, *, settings=None):
+    def __init__(self, root, clock=None, *, settings=None, quotas=None):
+        self.primary = self.current = settings
+        self.quotas = quotas or Quotas(root)
         review = settings is not None and settings.role == "review"
         self.path = (
             root
@@ -42,7 +98,125 @@ class AgentPause:
             os.fsync(handle.fileno())
         temp.replace(self.path)
 
+    def candidates(self):
+        from settings import profile_selection
+
+        primary = self.primary
+        yield primary
+        if not primary or not primary.available_profiles:
+            return
+        _, chains = profile_selection(primary.ledger, primary.available_profiles)
+        for index in chains.get(primary.role, []):
+            candidate = replace(
+                primary,
+                **{"quota_group": "", **dict(primary.available_profiles[index])},
+            )
+            if candidate.pause_key() != primary.pause_key():
+                yield candidate
+
+    def routes(self):
+        now = self.clock()
+        choices = []
+        with self.quotas.lock:
+            for candidate in self.candidates():
+                limit = self.quotas.limits.get(quota_key(candidate))
+                if limit and datetime.fromisoformat(limit["resumes_at"]) <= now:
+                    limit = None
+                choices.append((candidate, limit))
+        return choices
+
+    def select(self, pin=None, *, prepared=False):
+        """Only the worker selects. Status reads must never change an in-flight job."""
+        if not self.primary or not self.primary.available_profiles:
+            return self.primary
+        choices = self.routes()
+        eligible = [c for c, limit in choices if not limit]
+        self.current = next(
+            (
+                c
+                for c, limit in choices
+                if pin == c.pause_key() and (prepared or not limit)
+            ),
+            eligible[0] if eligible else self.primary,
+        )
+        return self.current
+
+    def details(self):
+        from agent_gate import get_gate
+        from adapters import status_details
+
+        if not self.primary or not self.primary.available_profiles:
+            return {}
+        choices = self.routes()
+        available = next((c for c, limit in choices if not limit), None)
+        effective = {}
+        if available and available != self.primary:
+            effective = {**get_gate(available).status(), **status_details(available)}
+            # ROLE=review and the unqualified login both resolve the primary.
+            effective["login_command"] = "make agent-login ADAPTER=" + available.adapter
+        return dict(
+            **effective,
+            routing=[
+                dict(
+                    adapter=c.adapter,
+                    model=c.model,
+                    effort=c.effort,
+                    until=limit["resumes_at"] if limit else None,
+                    active=c == available,
+                    state=get_gate(c).status()["state"],
+                )
+                for c, limit in choices
+            ],
+        )
+
+    def reject(self, exc):
+        if (
+            exc.kind != "usage_limit"
+            or not self.primary
+            or not self.primary.available_profiles
+            or not getattr(exc, "quota_exhausted", True)
+        ):
+            self.fail(exc.kind, exc.reset_at)
+            return
+        key = quota_key(self.current)
+        with self.quotas.lock:
+            count = self.quotas.limits.get(key, {}).get("attempt", 0) + 1
+            reset = deadline(
+                self.clock(), (900, 1800, 3600)[min(count - 1, 2)], exc.reset_at
+            )
+            self.quotas.update(
+                key,
+                dict(
+                    kind="usage_limit",
+                    reason="usage limit",
+                    attempt=count,
+                    resumes_at=reset.isoformat(),
+                ),
+            )
+        with self.mutex:
+            if self.value:
+                self.value = {}
+                self.write()
+
     def status(self):
+        with self.mutex:
+            if self.value.get("kind") and (
+                self.value["kind"] == "auth"
+                or self.clock() < datetime.fromisoformat(self.value["resumes_at"])
+            ):
+                return self.episode()
+        if self.primary and self.primary.available_profiles and self.quotas.limits:
+            choices = self.routes()
+            if all(limit for _, limit in choices):
+                return dict(
+                    min(
+                        (v for _, v in choices),
+                        key=lambda v: datetime.fromisoformat(v["resumes_at"]),
+                    )
+                )
+        return self.episode()
+
+    def episode(self):
         with self.mutex:
             if not self.value.get("kind"):
                 return None
@@ -67,14 +241,7 @@ class AgentPause:
                 if kind == "transient"
                 else 30
             )
-            resume = self.clock() + timedelta(seconds=delay)
-            if reset_at:
-                try:
-                    reset = datetime.fromisoformat(reset_at.replace("Z", "+00:00"))
-                    if reset.tzinfo and reset > self.clock():
-                        resume = reset
-                except ValueError:
-                    pass
+            resume = deadline(self.clock(), delay, reset_at)
             self.value = dict(
                 kind=kind,
                 attempt=attempt,
@@ -89,8 +256,7 @@ class AgentPause:
             self.write()
 
     def blocked(self, gate=None):
-        with self.mutex:
-            value = dict(self.value)
+        value = self.status() or {}
         if not value.get("kind"):
             return False
         if self.clock() < datetime.fromisoformat(value["resumes_at"]):
@@ -102,7 +268,10 @@ class AgentPause:
         # Gate checks can take time; never hold the pause mutex across diagnostics.
         try:
             gate.require_ready(force=True)
-        except ValueError:
+        except ValueError as exc:
+            if getattr(exc, "kind", None) == "usage_limit":
+                self.reject(exc)
+                return True
             self.fail("auth", reason=value["reason"])
             return True
         self.success()
@@ -129,6 +298,15 @@ class AgentPause:
                 self.check_thread.start()
 
     def success(self):
+        if self.current and self.quotas.limits:
+            key = quota_key(self.current)
+            with self.quotas.lock:
+                limit = self.quotas.limits.get(key)
+                if (
+                    limit
+                    and datetime.fromisoformat(limit["resumes_at"]) <= self.clock()
+                ):
+                    self.quotas.update(key, None)
         with self.mutex:
             if self.value:
                 self.value = {}
