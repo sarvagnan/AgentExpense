@@ -35,7 +35,7 @@ with its checks passing for every fixture ledger.
 
 ## Queue and Review in the 0.3 series
 
-### Implemented locally, awaiting release
+### Released in 0.3.11
 
 - **Give Add and Review the right context.** Distinguish an earlier submission
   waiting in Queue from a saved expense. Offer checks relevant to the warning,
@@ -59,7 +59,7 @@ with its checks passing for every fixture ledger.
   directly. Separate the attachment and action rows, space the buttons and
   align the conversation with the finding.
 
-### Additional fixes in the local build
+### Additional fixes in 0.3.11
 
 - **Evidence.** Open files from the permanent ledger after temporary dashboard
   exports expire. Missing evidence has a label. Spreadsheets offer a download
@@ -82,9 +82,11 @@ with its checks passing for every fixture ledger.
   Test that recording a usual payment leaves historical notes on its rule.
   These instructions leave earlier warnings available for the owner to review.
 
-Prepared choices are a narrow exception to the 0.3.x
-[patch policy](VERSIONS.md#application-version). Preserve ledger and audit
-formats, settings and compatibility with earlier clients. Test old and new findings,
+The 0.3.11 release makes an exception to the 0.3.x
+[patch policy](VERSIONS.md#application-version) for prepared choices and
+[web settings](WEB-SETTINGS.md). Existing installations keep their configuration.
+New audit records can require 0.3.11 to read them. Keep a matching ledger
+checkpoint for rollback. Test old and new findings,
 interrupted saves, conflicting edits and a second weekly review on both ledger
 formats. A resolved question must stay closed when unrelated entries change.
 
@@ -103,11 +105,11 @@ formats. A resolved question must stay closed when unrelated entries change.
   if a prerequisite is missing, how to update and how to keep the ledger safe
   when reinstalling.
 
-## Planned web client work
+## Web client updates in 0.3.11
 
-The local build covers items 1–23 of the [web client inventory](WEB-CLIENT-GAPS.md)
-and agent selection in [Manage ledger settings](WEB-SETTINGS.md). A release
-has yet to be assigned. The operator still controls installation, sign-in,
+Version 0.3.11 covers items 1–23 of the [web client inventory](WEB-CLIENT-GAPS.md)
+and agent selection in [Manage ledger settings](WEB-SETTINGS.md).
+The operator still controls installation, sign-in,
 data migrations, service restarts and the approved sources and destinations.
 
 - **Choose agents and models in Settings.** Show active profiles and their

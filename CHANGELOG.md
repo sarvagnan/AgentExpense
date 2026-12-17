@@ -12,6 +12,8 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+## [0.3.11] - 2026-12-17
+
 ### Changed
 
 - [Manage ledger settings](docs/WEB-SETTINGS.md) brings personal instructions,
@@ -36,7 +38,6 @@ that fails and keep its output.
 - Review offers spreadsheet downloads and a bounded table preview.
 - Add and weekly review receive guidance on one-unit rounding differences
   and keeping historical notes separate from new payments.
-
 - Queue can show two checked alternatives for the same payment or recurring
   rule. Save one or keep the current details without waiting for another
   reviewer reply. Changes that need an editor still open there. Older text
@@ -75,7 +76,6 @@ that fails and keep its output.
 ### Fixed
 
 - Filed evidence stays accessible when a temporary dashboard export expires.
-
 - Weekly review now accepts wording such as “posting date” in findings and
   replies without rejecting the question or its proposed edit.
 
