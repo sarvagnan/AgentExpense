@@ -29,7 +29,7 @@ export async function runUpdateNotice({ page, base, expect, go, snap, overflow, 
   const dialog = page.getByRole("dialog", { name: "Settings", exact: true }),
     notice = dialog.locator("[data-update-notice]");
   const open = async () => {
-    await page.locator(".identity:visible").click();
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
     await expect(dialog).toBeVisible();
     await expect(dialog.getByLabel("Name", { exact: true })).toBeFocused();
   };

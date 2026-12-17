@@ -88,7 +88,7 @@ export async function runImmediateActions({
   const words = page.locator("#expense-words");
   await words.fill("Words kept while another form saves");
   // A queued second action can be started after leaving the first form.
-  await page.locator(".identity:visible").click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
   let dialog = page.getByRole("dialog", { name: "Settings", exact: true }),
     name = dialog.getByLabel("Name", { exact: true });
   const original = await name.inputValue();
@@ -114,7 +114,7 @@ export async function runImmediateActions({
     await expect(continueButton).toBeEnabled();
     await continueButton.click({ trial: true, timeout: 5000 });
     await snap("immediate-next-action-usable");
-    await page.locator(".identity:visible").click();
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
     dialog = page.getByRole("dialog", { name: "Settings", exact: true });
     name = dialog.getByLabel("Name", { exact: true });
     await name.fill("Second ordered save");
@@ -143,7 +143,7 @@ export async function runImmediateActions({
   await dialog.getByRole("button", { name: "Save changes", exact: true }).click();
   await expect(dialog).toHaveCount(0, { timeout: 60000 });
   // Reload preserves an uncertain request and never silently submits it again.
-  await page.locator(".identity:visible").click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
   dialog = page.getByRole("dialog", { name: "Settings", exact: true });
   await dialog.getByLabel("Name", { exact: true }).fill("Fictional reload recovery");
   const reloadGate = await holdWrite(page, "**/api/settings/name", { fail: true });
@@ -171,7 +171,7 @@ export async function runImmediateActions({
   } finally {
     await reloadGate.release();
   }
-  await page.locator(".identity:visible").click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
   dialog = page.getByRole("dialog", { name: "Settings", exact: true });
   await dialog.getByLabel("Name", { exact: true }).fill(original);
   await dialog.getByRole("button", { name: "Save changes", exact: true }).click();

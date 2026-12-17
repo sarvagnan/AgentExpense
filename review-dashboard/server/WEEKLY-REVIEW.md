@@ -16,6 +16,14 @@ With the optional Rust wheel enabled, review decisions such as **Keep as is**,
 review messages, batch verdicts and completion records are planned by Rust and
 committed through the checked format 2 writer. For development comparisons, set `EXPENSES_CORE=0` to use Python.
 
+## Waiting for a usage limit
+
+Your answers stay in Queue. You do not need to send them again. When the
+provider gives a reset time, the reviewer waits until then to check again.
+Otherwise it waits 15 minutes, then 30 minutes, then an hour between checks.
+If the check itself hits the limit, Queue shows the next retry time.
+A retry checks whether work can resume. It does not guarantee a reply.
+
 ## Resuming a large review
 
 Large batches, including linked changes without a statement, are checked in

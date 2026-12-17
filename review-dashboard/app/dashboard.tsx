@@ -1,4 +1,3 @@
-import { useInteractionSnapshot } from "./live/interaction";
 import { showEntryChangedNotice } from "../scripts/edit-navigation.mjs";
 import { calendarDayAverage } from "../scripts/daily-average.mjs";
 import { lockModalPage, setPageNotice } from "./ui";
@@ -499,12 +498,8 @@ function DataBuilt({ ready }: { ready: boolean }) {
   );
 }
 
-function Identity({ onSettings, ready }: { onSettings: () => void; ready: boolean }) {
-  // Hold the pointer target through activation, not through restored keyboard focus.
-  const [name, { onPointerEnter, onPointerLeave }, release] = useInteractionSnapshot(
-    ready ? data.meta.ledger.name : "\u00a0",
-    ready,
-  );
+function Identity({ ready }: { ready: boolean }) {
+  const name = ready ? data.meta.ledger.name : "\u00a0";
   const initials = name
     .trim()
     .split(/\s+/)
@@ -513,34 +508,37 @@ function Identity({ onSettings, ready }: { onSettings: () => void; ready: boolea
     .join("")
     .toUpperCase();
   return (
-    <button
-      type="button"
-      className="identity"
-      disabled={!ready}
-      onPointerEnter={onPointerEnter}
-      onPointerLeave={onPointerLeave}
-      onPointerDown={onPointerEnter}
-      onPointerCancel={release}
-      aria-label={`${name}, Settings`}
-      onClick={(e) => {
-        release();
-        e.currentTarget.focus();
-        onSettings();
-      }}
-    >
+    <div className="identity" aria-hidden={!ready}>
       <span className="avatar" aria-hidden="true">
         {initials}
       </span>
-      <span className="identity-text">
-        <span className="identity-name" title={name}>
-          {name}
-        </span>
-        <small>Settings</small>
+      <span className="identity-name" title={name}>
+        {name}
       </span>
-      <Icon name="chevron-up-down" />
+    </div>
+  );
+}
+
+function SettingsButton({ ready, onSettings }: { ready: boolean; onSettings: () => void }) {
+  return (
+    <button
+      type="button"
+      className="sidebar-button"
+      title="Settings"
+      aria-label="Settings"
+      aria-haspopup="dialog"
+      disabled={!ready}
+      onClick={(event) => {
+        event.currentTarget.focus();
+        onSettings();
+      }}
+    >
+      <Icon name="settings" />
+      <span className="sidebar-label">Settings</span>
     </button>
   );
 }
+
 export function EmptyView({ title, expenses = false }: { title: string; expenses?: boolean }) {
   return (
     <section className="page">
@@ -643,7 +641,7 @@ const Sidebar = memo(function Sidebar({
         </span>
         <span className="sidebar-label">AgentExpense</span>
       </a>
-      <Identity ready={ready} onSettings={onSettings} />
+      <Identity ready={ready} />
       <nav aria-label="Views">
         {VIEWS.map((view, index) => (
           <Fragment key={view.id}>
@@ -674,7 +672,6 @@ const Sidebar = memo(function Sidebar({
           </Fragment>
         ))}
       </nav>
-      {/* Settings opens from the identity above; announcements go to the page's polite status region. */}
       <div className="sidebar-footer">
         <a
           href={`${import.meta.env.BASE_URL}trash/`}
@@ -717,6 +714,7 @@ const Sidebar = memo(function Sidebar({
           <Icon name="help" />
           <span className="sidebar-label">Help &amp; Shortcuts</span>
         </button>
+        <SettingsButton ready={ready} onSettings={onSettings} />
         <DataBuilt ready={ready} />
       </div>
     </aside>
@@ -3135,7 +3133,8 @@ export default function Dashboard({ view, loading }: { view: View; loading?: str
               </span>
               AgentExpense
             </span>
-            <Identity ready={ready} onSettings={openSettings} />
+            <Identity ready={ready} />
+            <SettingsButton ready={ready} onSettings={openSettings} />
           </header>
           {ready && addMounted && (
             <Suspense fallback={view === "add" ? <LazyViewFallback view="add" /> : null}>

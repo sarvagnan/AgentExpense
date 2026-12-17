@@ -311,9 +311,9 @@ export async function runSuite({
         await quiesce();
         return control("drafts", body);
       };
-      const identity = () => page.locator(".identity:visible");
+      const settingsButton = () => page.getByRole("button", { name: "Settings", exact: true });
       const openSettings = async () => {
-        await identity().click();
+        await settingsButton().click();
         await expect(page.getByRole("dialog", { name: "Settings", exact: true })).toBeVisible();
         await expect(page.getByLabel("Name", { exact: true })).toBeFocused();
       };
@@ -609,7 +609,7 @@ export async function runSuite({
         }
         if (process.env.BROWSER_FOCUS === "owner-settings") {
           await go("explorer/");
-          await page.locator(".identity:visible").click();
+          await page.getByRole("button", { name: "Settings", exact: true }).click();
           await page.getByRole("button", { name: "Manage ledger settings" }).click();
           const form = page.locator(".owner-settings"),
             select = form.locator("#owner-area");
@@ -1491,7 +1491,8 @@ export async function runSuite({
         );
         assert.equal(await page.locator(".sidebar nav hr").count(), 1);
         assert.equal(await page.locator('.sidebar nav a[href*="statements"]').count(), 0);
-        await expect(identity()).toContainText(initialManifest.name);
+        await expect(page.locator(".identity:visible")).toContainText(initialManifest.name);
+        await expect(settingsButton()).toHaveCount(1);
         const nav = page.locator(width > 760 ? ".sidebar nav" : ".phone-live-nav");
         const draftsLink = nav.locator('a[href$="queue/"]');
         if (seeded.attention)
@@ -1516,8 +1517,6 @@ export async function runSuite({
           await page.locator(".skip-link").focus();
           await page.keyboard.press(shellTab);
           await expect(page.locator(".sidebar .wordmark")).toBeFocused();
-          await page.keyboard.press(shellTab);
-          await expect(identity()).toBeFocused();
           for (const name of labels) {
             await page.keyboard.press(shellTab);
             await expect(
@@ -1526,6 +1525,12 @@ export async function runSuite({
               }),
             ).toBeFocused();
           }
+          const actions = page.locator(".sidebar-footer .sidebar-button");
+          for (const action of await actions.all()) {
+            await page.keyboard.press(shellTab);
+            await expect(action).toBeFocused();
+          }
+          await expect(settingsButton()).toBeFocused();
           await page.locator(":focus").evaluate((element) => element.blur());
         }
         if (width < 760) {
@@ -1604,8 +1609,8 @@ export async function runSuite({
           }
         }
         if (width > 760) {
-          // Footer: Trash, appearance and Help as one column of ordinary rows, one Settings entry
-          // (the identity), no visible status line, and a build time that never breaks inside.
+          // Footer: Trash, appearance, Help and Settings share one column of ordinary rows,
+          // no visible status line, and a build time that never breaks inside.
           const footer = await page.locator(".sidebar-footer").evaluate((node) => {
             const rows = [...node.children].filter(
               (child) => getComputedStyle(child).display !== "none",
@@ -1632,8 +1637,8 @@ export async function runSuite({
           });
           assert.deepEqual(
             footer.classes,
-            ["sidebar-button", "sidebar-button", "sidebar-button", "data-built"],
-            "Trash is an ordinary footer row and nothing else sits in the footer",
+            ["sidebar-button", "sidebar-button", "sidebar-button", "sidebar-button", "data-built"],
+            "Settings sits below the other footer actions",
           );
           assert.equal(
             new Set(footer.icons).size,
@@ -1659,7 +1664,7 @@ export async function runSuite({
             Math.abs(navIcon - footer.icons[0]) <= 1,
             `Footer icons align with the view icons (${navIcon} vs ${footer.icons[0]})`,
           );
-          assert.equal(footer.settings, 0, "Settings has one entry: the identity");
+          assert.equal(footer.settings, 1, "Settings has one gear in the footer");
           assert.equal(footer.status, 0, "No visible status line in the sidebar");
           assert.equal(footer.timeWrap, "nowrap");
           assert.equal(footer.timeLines, 1, "The build time stays on one line");
@@ -1773,7 +1778,7 @@ export async function runSuite({
           );
         }
         await closeDialog();
-        await expect(identity()).toBeFocused();
+        await expect(settingsButton()).toBeFocused();
         for (const narrow of [320, width]) {
           await page.setViewportSize({ width: narrow, height });
           await openSettings();

@@ -345,15 +345,11 @@ unknown-result text, the hidden sizing copy and unchanged wrapped height/field
 positions through held Save, refusal and Retry. Their full-page companions retain
 the footer evidence when the focused field is above it.
 
-`BROWSER_FOCUS=identity-publication` holds a real dashboard generation with a
-shorter ledger name between native pointerdown and click on Settings. The other
-layout's hidden identity proves publication reached React; the held button keeps
-its text, geometry and focus and opens Settings with the new value. A second
-publication stays held until Cancel returns focus to the opener, then the name
-and accessible label must update with focus still there. Newer Add words remain
-intact. `view-timing` also requires the renamed identity with returned focus after
-saving Settings through a held older data read. Run both timing coverage and a
-complete case when changing this shared shell interaction.
+`BROWSER_FOCUS=shell` checks the separate Settings gear, the ledger name,
+keyboard order through the sidebar footer and focus when Settings closes.
+The light save case checks a long ledger name after publication while the
+owner is typing a new expense. The Settings button stays in the sidebar
+footer or phone header when the name changes.
 
 `BROWSER_FOCUS=capture-interference` tests the capture harness with a small native
 fixture document and fixed phone controls. It holds a screenshot reply across

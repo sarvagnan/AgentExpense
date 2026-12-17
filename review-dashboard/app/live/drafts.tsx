@@ -34,7 +34,7 @@ import {
 } from "../ui";
 import { formatCalendarDate, formatTimestamp } from "../date-time";
 import { api, ApiError, type Draft } from "./api";
-import { AgentNotice, agentBlocked } from "./agent-status";
+import { AgentNotice, agentBlocked, ReviewerRetry } from "./agent-status";
 import { AgentProgress } from "./agent-progress";
 import { BalanceNotice } from "./balance-refusal";
 import { useAnswer } from "./answers";
@@ -1386,25 +1386,23 @@ export default function Drafts({ live }: { live: LiveDrafts }) {
       {live.online !== false && <AgentNotice status={live.agent} />}
       {live.online && pause && waitingCount > 0 && (
         <aside className="live-notice" role="status">
-          <strong>
-            Reviewer paused ·{" "}
-            {pause.kind === "usage_limit"
-              ? "usage limit reached"
-              : pause.kind === "auth"
-                ? "sign-in required"
-                : "service temporarily unavailable"}
-          </strong>
-          <p>
-            {waitingCount === 1
-              ? "Your answer is saved. One answer is waiting."
-              : `Your answers are saved. ${waitingCount} answers are waiting.`}{" "}
-            You don’t need to send anything again.
-          </p>
-          <p>
-            {pause.kind === "auth" ? "Sign in to the reviewer on the server. " : ""}Next automatic
-            retry · {formatTimestamp(pause.resumes_at)}.{" "}
-            {pause.kind === "usage_limit" ? "The limit may still apply then." : ""}
-          </p>
+          <div>
+            <strong>
+              Reviewer paused ·{" "}
+              {pause.kind === "usage_limit"
+                ? "usage limit reached"
+                : pause.kind === "auth"
+                  ? "sign-in required"
+                  : "service temporarily unavailable"}
+            </strong>
+            <p>
+              {waitingCount === 1
+                ? "Your answer is saved. One answer is waiting."
+                : `Your answers are saved. ${waitingCount} answers are waiting.`}{" "}
+              You don’t need to send anything again.
+            </p>
+            <ReviewerRetry pause={pause} />
+          </div>
         </aside>
       )}
       {live.error && (

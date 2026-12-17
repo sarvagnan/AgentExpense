@@ -99,7 +99,7 @@ export async function runLedgerCheck({
     assert.equal(held.item, null);
     await refresh();
     await expect(banner).toHaveCount(0);
-    await page.locator(".identity:visible").click();
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
     const settings = page.getByRole("dialog", { name: "Settings", exact: true });
     await settings.getByLabel("Name", { exact: true }).fill("Ledger check fixture");
     await settings.getByRole("button", { name: "Save changes", exact: true }).click();

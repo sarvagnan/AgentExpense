@@ -1035,6 +1035,7 @@ class CLI:
                     usage[key] = usage.get(key, 0) + value
 
         failures = []
+        rejected = None
         for line in output.splitlines():
             if (
                 self.id == "claude"
@@ -1048,6 +1049,10 @@ class CLI:
             except ValueError:
                 continue
             kind = event.get("type")
+            if self.id == "claude" and kind == "rate_limit_event":
+                info = event.get("rate_limit_info")
+                if isinstance(info, dict) and info.get("status") == "rejected":
+                    rejected = event
             if (
                 kind == "error"
                 or self.id == "claude"
@@ -1199,6 +1204,10 @@ class CLI:
                     finished = part.get("reason") in ("stop", "end_turn")
                     if finished:
                         final_message = part.get("messageID")
+        # Claude sends the reset separately from the failed result. A later
+        # successful result can still recover from a rejected request.
+        if rejected and (failures or not finished):
+            failures.insert(0, rejected)
         if failures:
             raise event_failure(failures, usage=usage, lookups=calls)
         if self.id == "opencode" and message_texts:

@@ -1,6 +1,7 @@
 # Manage ledger settings
 
-Open Settings from the dashboard name and choose **Manage ledger settings**.
+Open **Settings** from the gear at the bottom of the sidebar or in the phone
+header. Choose **Manage ledger settings**.
 Pick a task in **Manage**. Changes apply to the shared ledger. Anyone with
 dashboard write access can use these controls. Use **Preview** to check the
 details, **Edit** to go back or **Confirm changes** to save. If another person
@@ -10,9 +11,11 @@ changed the same settings, reload and check the current values first.
 
 The operator configures the active Add profile in `agent` and an optional
 weekly reviewer in `reviewAgent` in the installation's ignored `local.json`.
-To let owners switch profiles, add a nonempty `availableAgents` list using
-the same profile format. For example, this adds an alternative effort setting
-for the default adapter.
+The selector is off until the operator adds a nonempty `availableAgents`
+list using the same profile format. The server automatically includes the
+configured Add and review profiles alongside these alternatives. Enabling
+the list keeps the current defaults unless there is a valid saved selection.
+For example, this adds an alternative effort setting for the default adapter.
 
 ```json
 {

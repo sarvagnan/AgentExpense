@@ -100,7 +100,7 @@ export async function runWeeklyReview({
   try {
     await page.clock.install({ time: clock });
     await go("review");
-    await page.locator(".identity:visible").click();
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
     const settings = page.getByRole("dialog", { name: "Settings" });
     await expect(
       settings.getByText("Fixture reviewer · fixture-review-model · high", { exact: true }),
@@ -116,7 +116,7 @@ export async function runWeeklyReview({
     assert.match(saves[0].request_id, /^[a-f0-9]{32}$/);
     inherited = true;
     await go("review");
-    await page.locator(".identity:visible").click();
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
     await expect(settings.getByText("Same as adding")).toBeVisible();
     await expect(settings.getByLabel("Name", { exact: true })).toBeFocused();
     await page.keyboard.press("Escape");
@@ -130,12 +130,16 @@ export async function runWeeklyReview({
     status.agent_pause = {
       kind: "usage_limit",
       reason: "Fixture limit",
-      resumes_at: "2026-11-22T10:30:00Z",
+      resumes_at: new Date((await page.evaluate(() => Date.now())) + 4500).toISOString(),
     };
     await settleTasks(page);
     await page.clock.runFor(2000);
     await expect(page.getByRole("heading", { name: "Paused for usage limit" })).toBeVisible();
+    await expect(page.getByText(/Next automatic retry/)).toBeVisible();
     await snap("weekly-review-usage", { target: page });
+    await page.clock.runFor(3000);
+    await expect(page.getByText(/The retry time has passed/)).toBeVisible();
+    await expect(page.getByText(/Next automatic retry/)).toHaveCount(0);
     status.agent_pause = {
       kind: "auth",
       reason: "Fixture sign-in",
@@ -260,6 +264,58 @@ export async function runWeeklyReviewIssue({
   await quiesce();
   await control("reset-review", {});
   const fact = await control("weekly-review-issue", { fact: true });
+  const agentStatus = "**/api/agent-status";
+  const draftsList = "**/api/drafts?include_added=true&include_review=true";
+  const paused = forward(
+    page,
+    async (response, route) => {
+      const data = await response.json();
+      data.reviewer.agent_pause = {
+        kind: "usage_limit",
+        resumes_at: new Date(Date.now() + 3600000).toISOString(),
+      };
+      await route.fulfill({
+        response,
+        headers: replacementHeaders(response.headers()),
+        json: data,
+      });
+    },
+    { fetch: (request) => ({ headers: fullBodyRequestHeaders(request.headers()) }) },
+  );
+  const waiting = forward(
+    page,
+    async (response, route) => {
+      const data = await response.json();
+      data.review.items.find((item) => item.id === fact.id).followup = "waiting";
+      await route.fulfill({
+        response,
+        headers: replacementHeaders(response.headers()),
+        json: data,
+      });
+    },
+    { fetch: (request) => ({ headers: fullBodyRequestHeaders(request.headers()) }) },
+  );
+  await page.route(agentStatus, paused);
+  await page.route(draftsList, waiting);
+  try {
+    await go("queue/");
+    const notice = page.locator("aside.live-notice").filter({ hasText: "Reviewer paused" });
+    await expect(notice).toContainText("One answer is waiting");
+    await expect(notice).toContainText("Next automatic retry");
+    const rows = await notice
+      .locator("strong, p")
+      .evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().toJSON()));
+    assert.equal(rows.length, 3);
+    assert.ok(
+      rows.every((row, i) => row.left === rows[0].left && (!i || row.top > rows[i - 1].bottom)),
+    );
+    await snap("queue-paused-reviewer");
+    record("queue-reviewer-retry-lines-aligned");
+  } finally {
+    await quiesce();
+    await page.unroute(agentStatus, paused);
+    await page.unroute(draftsList, waiting);
+  }
   await go("queue/?review_issue_id=" + fact.id);
   const factCard = page.getByRole("article", { name: "Review item" });
   await expect(factCard.getByText(/The saved payment date is correct/)).toBeVisible();

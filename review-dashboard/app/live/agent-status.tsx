@@ -1,7 +1,37 @@
-import type { ReactNode } from "react";
+import { useSyncExternalStore, type ReactNode } from "react";
 import type { AgentPause } from "./api";
 import { formatTimestamp } from "../date-time";
 import { Icon } from "../ui";
+
+export function ReviewerRetry({ pause }: { pause: AgentPause }) {
+  const deadline = Date.parse(pause.resumes_at);
+  const pending = () => Date.now() < deadline;
+  const upcoming = useSyncExternalStore(
+    (notify) => {
+      let timer: ReturnType<typeof setTimeout>;
+      function check() {
+        const delay = deadline - Date.now();
+        if (delay > 0) timer = setTimeout(check, Math.min(delay, 2_147_483_647));
+        else notify();
+      }
+      check();
+      return () => clearTimeout(timer);
+    },
+    pending,
+    pending,
+  );
+  return (
+    <p>
+      {pause.kind === "auth" && "Sign in to the reviewer on the server. "}
+      {upcoming
+        ? `Next automatic retry · ${formatTimestamp(pause.resumes_at)}.${
+            pause.kind === "usage_limit" ? " The limit may still apply then." : ""
+          }`
+        : "The retry time has passed. The server will keep checking automatically."}
+    </p>
+  );
+}
+
 export type AgentStatus = {
   profile_overrides?: string[];
   reviewer?: AgentStatus & { inherited: boolean };

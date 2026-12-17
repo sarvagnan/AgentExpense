@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { formatTimestamp } from "../date-time";
 import { dayLabel, plural, useQueryState } from "../ui";
-import type { AgentStatus } from "../live/agent-status";
+import { type AgentStatus, ReviewerRetry } from "../live/agent-status";
 import { request } from "../live/api";
 import { requestId } from "./api";
 import { reviewPost, type FinishedRun, type Run, type WeeklyStatus } from "./weekly-api";
@@ -229,12 +229,7 @@ export function WeeklyReview({ agent, foreground }: { agent: AgentStatus; foregr
                       )}
                     </p>
                   ) : (
-                    pause && (
-                      <p>
-                        Weekly review resumes automatically after{" "}
-                        {formatTimestamp(pause.resumes_at)}.
-                      </p>
-                    )
+                    pause && <ReviewerRetry pause={pause} />
                   )}
                   {active.reason && <p>{active.reason}</p>}
                 </>

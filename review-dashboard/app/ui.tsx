@@ -95,6 +95,7 @@ export type IconName =
   | "pencil"
   | "alert"
   | "help"
+  | "settings"
   | "chevron-up-down"
   | "sun"
   | "moon"
@@ -237,6 +238,13 @@ const ICONS: Record<IconName, ReactNode> = {
     <>
       <circle cx="12" cy="12" r="8.5" />
       <path d="M12 7.5v5.5M12 16.2v.3" />
+    </>
+  ),
+  settings: (
+    <>
+      +{" "}
+      <path d="M10.4 2h3.2l.6 2.5 1.6.7 2.2-1.3 2.2 2.2-1.3 2.2.7 1.6 2.4.5v3.2l-2.4.5-.7 1.6 1.3 2.2-2.2 2.2-2.2-1.3-1.6.7-.6 2.5h-3.2l-.6-2.5-1.6-.7L6 20.1l-2.2-2.2 1.3-2.2-.7-1.6-2.4-.5v-3.2l2.4-.5.7-1.6-1.3-2.2L6 3.9l2.2 1.3 1.6-.7Z" />
+      <circle cx="12" cy="12" r="3.25" />
     </>
   ),
   help: (

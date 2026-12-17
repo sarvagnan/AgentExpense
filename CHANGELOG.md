@@ -12,6 +12,23 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+### Fixed
+
+- The reviewer now uses the provider's reset time even when a usage limit
+  interrupts the readiness check. Queue and weekly review stop showing a
+  past time as the next retry. The Queue notice stacks the saved answer
+  count and retry details below the heading.
+
+### Changed
+
+- Settings has its own gear at the bottom of the sidebar and in the phone
+  header. The ledger name is a label.
+
+### Upgrade notes
+
+1. Use the usual update procedure. No ledger migration or agent profile
+   change is required. Leave any waiting answers in Queue.
+
 ## [0.3.11] - 2026-12-17
 
 ### Changed

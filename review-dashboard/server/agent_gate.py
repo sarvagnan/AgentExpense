@@ -12,7 +12,7 @@ import threading
 import time
 
 import agent_check as check
-from adapters.base import AdapterPolicyError
+from adapters.base import AdapterError, AdapterPolicyError
 from agent import command_for, codex_environment, lookup_names
 
 SIGNED_OUT = "The agent isn't signed in. Run: make agent-login"
@@ -253,6 +253,16 @@ class AgentGate:
                 raise ValueError(str(exc)) from None
             except Exception as exc:
                 # No process stderr, prompt contents, paths or schema values escape.
+                if (
+                    self.settings.role == "review"
+                    and isinstance(exc, AdapterError)
+                    and exc.kind == "usage_limit"
+                ):
+                    reason = "Reviewer usage limit reached"
+                    self.set_state("unavailable", reason)
+                    raise AdapterError(
+                        reason, kind=exc.kind, reset_at=exc.reset_at
+                    ) from None
                 detail = (
                     str(exc)
                     if isinstance(exc, check.DiagnosticUnavailable)

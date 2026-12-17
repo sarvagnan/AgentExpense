@@ -854,6 +854,52 @@ class WeeklyReviewTests(Fixture):
             1,
         )
 
+    def test_expired_pause_rechecks_once_and_keeps_the_new_probe_reset(self):
+        from agent_gate import AgentGate
+        from agent_pause import AgentPause
+
+        current = self.clock
+        worker = self.worker()
+        weekly = worker.weekly
+        weekly.pause.clock = lambda: current
+        weekly.pause.fail("usage_limit")
+        current += timedelta(hours=1)
+        reset = current + timedelta(days=1)
+        gate = AgentGate(self.settings.for_role("review"))
+        self.addCleanup(gate.close)
+        weekly.gate = gate
+        limited = AdapterError(
+            "private diagnostic", kind="usage_limit", reset_at=reset.isoformat()
+        )
+        with patch.object(gate, "_check", side_effect=limited) as probe:
+            self.assertFalse(weekly.can_call())
+            pause = weekly.pause.status()
+            self.assertEqual(pause["attempt"], 2)
+            self.assertEqual(pause["resumes_at"], reset.isoformat())
+            self.assertNotIn(
+                "private diagnostic", str((gate.status(), weekly.waiting, pause))
+            )
+            self.assertIsNone(worker.pause.status())
+            weekly.pause = AgentPause(
+                self.ledger, clock=lambda: current, settings=gate.settings
+            )
+            current = reset - timedelta(seconds=1)
+            self.assertFalse(weekly.can_call())
+            probe.assert_called_once()
+            current = reset
+            limited.reset_at = None
+            self.assertFalse(weekly.can_call())
+            self.assertEqual(probe.call_count, 2)
+            self.assertEqual(
+                weekly.pause.status()["resumes_at"],
+                (reset + timedelta(hours=1)).isoformat(),
+            )
+            current += timedelta(hours=1)
+            probe.side_effect = None
+            self.assertFalse(weekly.can_call())
+            self.assertTrue(weekly.can_call())
+            self.assertEqual(probe.call_count, 3)
+
     def test_review_restarts_and_role_pauses_are_independent(self):
         self.add()
         path = self.ledger / "ledger.json"

@@ -764,6 +764,8 @@ class WeeklyReview:
             )
             self.gate.require_ready(force=force, cancel=self.stop)
         except ValueError as exc:
+            if isinstance(exc, AdapterError) and exc.kind == "usage_limit":
+                self.pause.fail(exc.kind, exc.reset_at)
             self.waiting = str(exc)
         else:
             if pause and pause["kind"] == "auth":

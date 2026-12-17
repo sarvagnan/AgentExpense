@@ -117,6 +117,51 @@ class AdapterTests(unittest.TestCase):
             path,
         )
 
+    def test_claude_weekly_limit_uses_only_rejected_reset_events(self):
+        from datetime import datetime, timezone
+
+        adapter = self.adapter("claude")
+        task = self.task(adapter)
+        reset = datetime(2031, 3, 11, 12, 30, tzinfo=timezone.utc)
+
+        def limit(status, when):
+            return json.dumps(
+                dict(
+                    type="rate_limit_event",
+                    rate_limit_info=dict(
+                        status=status, rateLimitType="seven_day", resetsAt=when
+                    ),
+                )
+            )
+
+        warning = limit("allowed_warning", reset.timestamp() + 3600)
+        success = json.dumps(
+            dict(type="result", subtype="success", structured_output={"value": "ok"})
+        )
+        failure = json.dumps(dict(type="result", is_error=True, result="HTTP 429"))
+        for notice in (warning, limit("rejected", reset.timestamp())):
+            self.assertEqual(
+                adapter.parse(notice + "\n" + success, task).answer, {"value": "ok"}
+            )
+        with self.assertRaises(AdapterError) as denied:
+            adapter.parse(warning + "\n" + failure, task)
+        self.assertIsNone(denied.exception.reset_at)
+        with self.assertRaises(AdapterError) as rejected:
+            adapter.parse(limit("rejected", reset.timestamp()), task)
+        self.assertEqual(rejected.exception.kind, "usage_limit")
+        self.assertEqual(rejected.exception.reset_at, reset.isoformat())
+        for value, expected in (
+            (reset.timestamp(), reset.isoformat()),
+            ("invalid", None),
+        ):
+            with self.subTest(value=value):
+                with self.assertRaises(AdapterError) as caught:
+                    adapter.parse(
+                        "\n".join([warning, failure, limit("rejected", value)]), task
+                    )
+                self.assertEqual(caught.exception.kind, "usage_limit")
+                self.assertEqual(caught.exception.reset_at, expected)
+
     def test_all_cli_protocols_images_usage_lookup_validation_and_own_homes(self):
         image = self.work / "image.png"
         image.write_bytes(b"fictional-image-bytes")

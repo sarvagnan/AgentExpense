@@ -253,7 +253,7 @@ export async function runRetention({
   const aged = await control("retention-queue", { aged: true });
   // Saving the new time limit needs a separate confirmation for the affected item.
   await go("explorer/");
-  await page.locator(".identity:visible").click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Settings", exact: true });
   await expect(settings.getByLabel("Delete an entry", { exact: true })).toBeEnabled();
   await settings.getByLabel("Delete an entry", { exact: true }).selectOption("14");

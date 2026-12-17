@@ -15,6 +15,7 @@
   position: sticky;
   top: 0;
   height: 100vh;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: var(--space-5);
@@ -634,7 +635,7 @@ main.loading-state .wordmark-badge {
 .loading-state.accounts .page-header {
   align-items: flex-start;
 }
-.identity:disabled,
+.identity[aria-hidden="true"],
 .data-built[aria-hidden="true"] {
   visibility: hidden;
 }
@@ -1290,16 +1291,7 @@ select.field:disabled {
   min-width: 0;
   width: 100%;
   padding: 8px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
   color: var(--text);
-  text-align: left;
-}
-@media (hover: hover) {
-  .identity:hover {
-    background: var(--surface-raised);
-  }
 }
 .avatar {
   width: 28px;
@@ -1312,21 +1304,11 @@ select.field:disabled {
   color: var(--accent);
   font-weight: 600;
 }
-.identity-text {
-  min-width: 0;
-  flex: 1;
-  overflow-wrap: anywhere;
-}
 .identity-name {
   display: block;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.identity small {
-  display: block;
-  color: var(--text-secondary);
-  font: var(--text-caption);
 }
 .sidebar nav hr {
   height: 1px;
@@ -1763,8 +1745,7 @@ select.field:disabled {
     justify-content: center;
     padding: 4px 0;
   }
-  .sidebar .identity-text,
-  .sidebar .identity > .icon {
+  .sidebar .identity-name {
     display: none;
   }
 }
@@ -1794,14 +1775,20 @@ select.field:disabled {
   }
   .phone-top .identity {
     width: auto;
-    padding: 4px;
+    margin-left: auto;
+    padding: 0;
   }
-  .phone-top .identity .avatar,
-  .phone-top .identity small {
+  .phone-top .identity .avatar {
     display: none;
   }
-  .phone-top .identity .icon {
-    width: 14px;
+  .phone-top .sidebar-button {
+    flex: none;
+    width: 44px;
+    height: 44px;
+  }
+  .phone-top .sidebar-button .icon {
+    width: 20px;
+    height: 20px;
   }
   .currency-groups {
     grid-template-columns: minmax(0, 1fr);

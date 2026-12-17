@@ -102,7 +102,7 @@ def event_failure(events, *, usage=None, lookups=None):
     def reset(value):
         if isinstance(value, dict):
             for key, item in value.items():
-                if key in ("reset_at", "resets_at", "resetAt"):
+                if key in ("reset_at", "resets_at", "resetAt", "resetsAt"):
                     found = reset_time(item)
                     if found:
                         return found
