@@ -27,7 +27,7 @@ const sections: Group[] = [
     title: "Agents & models",
     icon: "integrity",
     tasks: { agents: "Agents and models" },
-    keywords: "add weekly reviewer service provider status sign in usage limit restart profile",
+    keywords: "add weekly reviewer service provider status sign in usage limit fallback profile",
   },
   {
     category: "General",

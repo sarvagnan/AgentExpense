@@ -1945,7 +1945,7 @@ def create_app(
                 "ok": True,
                 "base_path": settings.base_path,
                 "worker": bool(worker.thread and worker.thread.is_alive()),
-                "agent": gate.status(),
+                "agent": get_gate(settings.active_primary()).status(),
                 "agent_pause": worker.pause.status(),
                 "data": data_refresh.status(),
                 "ledger_lock": {"held_seconds": held}
@@ -1992,8 +1992,9 @@ def create_app(
     @app.get("/api/agent-status")
     def agent_status(request: Request):
         # Reading status must never start a check or run an agent.
-        from adapters import status_details
+        from settings import profile_selection
 
+        selection = profile_selection(settings.ledger, settings.available_profiles)
         selector = "EXPENSES_AGENT" if os.environ.get("EXPENSES_AGENT") else "ADAPTER"
         overrides = [
             key
@@ -2003,17 +2004,13 @@ def create_app(
         return conditional_json(
             request,
             {
-                **gate.status(),
-                **status_details(settings),
+                **worker.pause.details(selection),
                 "agent_pause": worker.pause.status(),
-                **worker.pause.details(),
                 "profile_overrides": overrides,
                 "reviewer": {
-                    **review_gate.status(),
-                    **status_details(reviewer),
-                    "inherited": settings.review_profile is None,
+                    **worker.review_pause.details(selection),
+                    "inherited": settings.review_profile is None and not selection[0],
                     "agent_pause": worker.review_pause.status(),
-                    **worker.review_pause.details(),
                 },
             },
         )

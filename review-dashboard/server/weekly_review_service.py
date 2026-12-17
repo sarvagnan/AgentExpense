@@ -263,14 +263,17 @@ class WeeklyReview:
         )
 
     def new_run(self, trigger, slot):
+        primary = self.settings.for_role("review").active_primary()
         self.ready = False
         return dict(
             run_id=secrets.token_hex(16),
             trigger=trigger,
             slot=slot,
             started=audit.stamp(),
-            **self.reviewer,
-            profile=self.profile,
+            adapter=primary.adapter,
+            model=primary.model,
+            effort=primary.effort,
+            profile=primary.pause_key(),
             index=0,
         )
 
@@ -579,6 +582,20 @@ class WeeklyReview:
         from review_decisions import published
 
         run = state["active"]
+        # A web selection changes the next call, not the work already in flight.
+        # Keep the frozen plan and committed batches. The batch signature binds
+        # unfinished evidence passes to the reviewer that actually read them.
+        primary = self.settings.for_role("review").active_primary()
+        self.profile = primary.pause_key()
+        if (
+            run
+            and run["profile"] != self.profile
+            and self.accepts_profile(run["profile"])
+        ):
+            run["profile"] = self.profile
+            run.pop("batch_profile", None)
+            self.write(state)
+            return True
         format3 = activated(self.root)
         if format3 or (
             (self.root / ".jj").is_dir() and (self.root / "data/additions").is_dir()
@@ -754,6 +771,20 @@ class WeeklyReview:
                 run["error"] = status["error"]
         self.write(state)
         return not run.get("error")
+
+    def accepts_profile(self, key):
+        if key == self.profile:
+            return True
+        # An operator removing a profile must still invalidate old work.
+        from settings import profile_allowed, selected_profiles
+
+        reviewer = self.settings.for_role("review")
+        profiles = reviewer.available_profiles
+        return bool(selected_profiles(self.root, profiles)) and any(
+            profile_allowed(dict(p), "review")
+            and reviewer.approved_profile(i).pause_key() == key
+            for i, p in enumerate(profiles)
+        )
 
     def route(self, pin=None, *, prepared=False):
         from dataclasses import replace

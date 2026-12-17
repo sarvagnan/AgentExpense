@@ -29,7 +29,7 @@ export async function modelSelection(page, expect, snap) {
     if (body.action === "view")
       return r.fulfill({
         json: {
-          agents: choices.slice(0, 2),
+          agents: selected ? selected.map((i) => choices[i]) : choices.slice(0, 2),
           choices,
           selected,
           fallbacks,
@@ -65,10 +65,12 @@ export async function modelSelection(page, expect, snap) {
           isolation_warning: warning,
           reviewer: {
             state: "ready",
-            routing: [
-              { ...choices[1], until: "2030-04-03T14:00:00Z" },
-              { ...choices[0], active: true, state: "ready" },
-            ],
+            routing: selected
+              ? [{ ...choices[2], active: true, state: "ready" }]
+              : [
+                  { ...choices[1], until: "2030-04-03T14:00:00Z" },
+                  { ...choices[0], active: true, state: "ready" },
+                ],
           },
         },
       });
@@ -103,12 +105,14 @@ export async function modelSelection(page, expect, snap) {
     await expect(editor.locator(".settings-inset")).toContainText("East");
     await expect(editor.locator(".settings-inset")).toContainText("model quota");
     await expect(editor.locator(".settings-inset")).toContainText("private ledger context");
-    await editor.getByRole("button", { name: "Confirm changes" }).click();
-    await expect(editor.getByText(/Waiting for restart/)).toContainText("East");
+    await editor.getByRole("button", { name: "Save and apply" }).click();
+    await expect(editor.getByText(/Saved and applied/)).toBeVisible();
+    await expect(editor.getByText(/restart/i)).toHaveCount(0);
+    await expect(editor.getByText("Review is using North")).toHaveCount(0);
     await expect(editor.locator(".model-card").last().locator(".model-heading")).toContainText(
-      "South",
+      "East",
     );
-    await snap("owner-pending-restart");
+    await snap("owner-applied-models");
     await page.getByRole("button", { name: "Back to Explorer" }).click();
     await expect(page.getByRole("dialog")).toHaveCount(0);
     await expect(page).toHaveURL(original);

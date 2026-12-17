@@ -667,8 +667,6 @@ function AgentProfiles({
       {["Adding expenses", "Weekly review"].map((title, i) => {
         const status = i ? agent.reviewer : agent;
         const running = d?.agents[i];
-        const selected = d?.selected?.[i] ?? i;
-        const choice = d?.choices[selected];
         const paused = status?.agent_pause;
         return (
           <section key={title} className="model-card">
@@ -725,16 +723,13 @@ function AgentProfiles({
             {d && d.choices.length > 0 && (
               <ModelChoices review={i === 1} data={d} onDirty={onDirty} status={status} />
             )}
-            {choice && running && profile(choice) !== profile(running) && (
-              <p className="model-pause">Waiting for restart · {profile(choice)}</p>
-            )}
           </section>
         );
       })}
       {d && (
         <p className="live-hint">
           {d.choices.length
-            ? "Fallback changes apply on the next request. Changing a primary model requires a service restart."
+            ? "Saved choices apply to the next request. Work already in progress finishes with its current model."
             : agent.profile_overrides?.length
               ? "Server overrides prevent model selection."
               : "The server has no approved alternatives. Ask the operator to configure availableAgents."}
@@ -1023,8 +1018,8 @@ function confirmation(area: string, b: Body, d: LedgerSettings, previous: string
         </p>
         <p>
           By confirming, you allow these providers to receive private ledger context, files and
-          saved answers for their role. Fallbacks can be used immediately after a usage limit. New
-          primary models take effect after restart.
+          saved answers for their role. New requests use these choices as soon as the checks pass.
+          Calls already in progress will finish with their current model.
         </p>
       </>
     );
@@ -1142,7 +1137,7 @@ export function OwnerSettings({
       }
     }
     if (area === "agents" && sameProfiles(data, b)) {
-      setMessage("Both choices already match the saved profiles.");
+      setMessage("These choices are already in use.");
       onDirty(false);
       return;
     }
@@ -1169,10 +1164,11 @@ export function OwnerSettings({
       ["diagnostics", "refresh"].includes(area)
         ? "Request sent. Reload for the latest status."
         : area === "agents"
-          ? "Model choices saved."
+          ? "Saved and applied."
           : "Saved. Dashboard totals may take a moment to refresh.",
     );
-    void reloadData().catch(() => {});
+    if (area === "agents") window.dispatchEvent(new Event("drafts-changed"));
+    else void reloadData().catch(() => {});
     await refresh();
   }
   const disabled =
@@ -1277,7 +1273,9 @@ export function OwnerSettings({
             disabled={busy || (area === "agents" && !dirty)}
           >
             {busy
-              ? "Working…"
+              ? area === "agents" && preview
+                ? "Checking models…"
+                : "Working…"
               : preview
                 ? area === "journal"
                   ? "Download journal"
@@ -1285,7 +1283,9 @@ export function OwnerSettings({
                     ? "Request snapshot"
                     : area === "refresh"
                       ? "Check prices"
-                      : "Confirm changes"
+                      : area === "agents"
+                        ? "Save and apply"
+                        : "Confirm changes"
                 : area === "journal"
                   ? "Export…"
                   : area === "diagnostics"

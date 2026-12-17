@@ -893,6 +893,82 @@ class WeeklyReviewFollowupTests(Fixture):
                 weekly.state()["reply_profiles"][messages[-1]["id"]]["model"], "reserve"
             )
 
+    def test_saved_answer_survives_web_switch_before_and_after_preparation(self):
+        from settings import parse_profile
+        from adapters.base import AdapterError
+
+        line = self.add()
+        issue = self.review_suggestions((line, {"kind": "question-only"}))[line]["id"]
+        profiles = tuple(
+            tuple(parse_profile(dict(model=m)).items())
+            for m in (self.settings.model, "replacement")
+        )
+        with self.client(worker=False, available_profiles=profiles) as client:
+            weekly = client.app.state.worker.weekly
+            weekly.ready = True
+            user = client.post(
+                f"/api/review/issues/{issue}/answer/{token_hex(16)}",
+                json=dict(text="Please check the payment."),
+            )
+            self.assertEqual(user.status_code, 200, user.text)
+
+            def switch(index):
+                path = "/api/settings/owner"
+                view = client.post(path, json=dict(action="view")).json()
+                with patch("agent_gate.AgentGate.require_ready"):
+                    response = client.post(
+                        path,
+                        json=dict(
+                            action="agents",
+                            add=0,
+                            review=index,
+                            profileVersion=view["profileVersion"],
+                        ),
+                    )
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(weekly.delay(), 0)
+
+            calls = []
+
+            def answer(settings, task):
+                self.assertIn("Please check the payment.", task.prompt)
+                calls.append(settings.model)
+                if len(calls) == 1:
+                    raise AdapterError("quota", kind="usage_limit")
+                return Result(
+                    dict(text="Please check the payment date.", suggestion=None)
+                )
+
+            with patch(
+                "adapters.get_adapter",
+                side_effect=lambda s: Mock(run=lambda t: answer(s, t)),
+            ):
+                weekly.tick()
+            self.assertTrue(weekly.pause.blocked())
+            switch(1)
+            self.assertFalse(weekly.pause.blocked())
+            with (
+                patch("agent_gate.AgentGate.require_ready"),
+                patch(
+                    "adapters.get_adapter",
+                    side_effect=lambda s: Mock(run=lambda t: answer(s, t)),
+                ),
+            ):
+                for _ in range(4):
+                    weekly.next_check = 0
+                    weekly.tick()
+                    if weekly.state()["followups"][issue].get("answer"):
+                        break
+            self.assertEqual(calls, [self.settings.model, "replacement"])
+            switch(0)
+            # Local publication of an already validated reply needs no further quota.
+            weekly.tick()
+            rows = [
+                r for r in audit.records(self.view) if r["kind"] == "review-message"
+            ]
+            self.assertEqual([r["actor"] for r in rows], ["user", "reviewer"])
+            self.assertEqual(rows[-1]["reply_to"], user.json()["audit_id"])
+
     def test_provider_refusal_leaves_reply_available_for_retry(self):
         from adapters.failures import SCHEMA_ERROR, event_failure
         from review_followup import turn

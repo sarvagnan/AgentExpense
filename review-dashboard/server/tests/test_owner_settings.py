@@ -392,6 +392,83 @@ class OwnerTests(Fixture):
                 403,
             )
 
+    def test_save_applies_both_roles_without_interrupting_the_active_add(self):
+        from unittest.mock import patch
+        from settings import parse_profile
+        from support import ready
+
+        profiles = tuple(
+            tuple(parse_profile(dict(model=m)).items())
+            for m in (self.settings.model, "new-reviewer", "new-adder")
+        )
+        answers = [ready(new=False), ready(new=False)]
+        answers[1]["entry"]["description"] = "Second fictional purchase"
+        self.set_answers(*answers)
+        with (
+            self.client(available_profiles=profiles) as c,
+            self.held_agent() as (started, release, calls),
+        ):
+            worker = c.app.state.worker
+            first = self.create(c)
+            self.save(c, first)
+            self.assertTrue(started.wait(30))
+            second = self.create(c)
+            self.save(c, second)
+            worker.review_pause.fail("auth")
+            with patch("agent_gate.AgentGate.require_ready") as check:
+                self.save_setting(
+                    c,
+                    "agents",
+                    add=2,
+                    review=1,
+                    profileVersion=self.view_settings(c)["profileVersion"],
+                )
+                self.assertEqual(check.call_count, 2)
+            self.assertEqual(
+                [p["model"] for p in self.view_settings(c)["agents"]],
+                ["new-adder", "new-reviewer"],
+            )
+            status = c.get("/api/agent-status").json()
+            self.assertEqual(
+                (status["model"], status["reviewer"]["model"]),
+                ("new-adder", "new-reviewer"),
+            )
+            self.assertFalse(status["reviewer"]["inherited"])
+            self.assertIsNone(status["reviewer"]["agent_pause"])
+            self.assertEqual(c.get("/api/health").json()["agent"]["state"], "ready")
+            self.assertEqual(worker.pause.current.model, self.settings.model)
+            release.set()
+            for identity, model in [
+                (first, self.settings.model),
+                (second, "new-adder"),
+            ]:
+                self.wait(c, identity, "added")
+                self.assertEqual(
+                    [r["model"] for r in worker.drafts.get(identity)["runs"]], [model]
+                )
+            self.assertEqual(calls, [first, second])
+            # Switching back must check the old startup profile again. A failed
+            # probe leaves the currently running pair and its version untouched.
+            view = self.view_settings(c)
+            with patch(
+                "agent_gate.AgentGate.require_ready", side_effect=ValueError("denied")
+            ) as check:
+                response = c.post(
+                    "/api/settings/owner",
+                    json=dict(
+                        action="agents",
+                        add=0,
+                        review=1,
+                        profileVersion=view["profileVersion"],
+                    ),
+                )
+                self.assertEqual(response.status_code, 409)
+                check.assert_called_once()
+            self.assertEqual(
+                self.view_settings(c)["profileVersion"], view["profileVersion"]
+            )
+            self.assertEqual(worker.pause.select().model, "new-adder")
+
     def test_next_start_uses_only_installed_choices(self):
         import json, os
         from unittest.mock import patch

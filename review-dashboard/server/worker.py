@@ -591,9 +591,8 @@ class Worker:
 
                     logging.exception("Update check deferred")
             self.drafts.purge()
-            from agent_gate import get_gate
-
-            self.pause.tick(get_gate(self.pause.select()))
+            # The line thread must not overwrite the agent lane's in-flight model.
+            self.pause.tick()
             if supported("outcome", self.active_sqlite):
                 self.flush_audits()
             draft, job, reading, before = self.next_work(

@@ -1,6 +1,5 @@
 """Ledger-wide durable outage episodes. Clock is injected by offline tests."""
 
-from dataclasses import replace
 import hashlib
 from datetime import datetime, timedelta, timezone
 import json
@@ -98,27 +97,25 @@ class AgentPause:
             os.fsync(handle.fileno())
         temp.replace(self.path)
 
-    def candidates(self):
+    def candidates(self, selection=None):
         from settings import profile_selection
 
         primary = self.primary
-        yield primary
         if not primary or not primary.available_profiles:
+            yield primary
             return
-        _, chains = profile_selection(primary.ledger, primary.available_profiles)
+        pair, chains = selection or profile_selection(
+            primary.ledger, primary.available_profiles
+        )
+        yield primary.chosen_primary(pair)
         for index in chains.get(primary.role, []):
-            candidate = replace(
-                primary,
-                **{"quota_group": "", **dict(primary.available_profiles[index])},
-            )
-            if candidate.pause_key() != primary.pause_key():
-                yield candidate
+            yield primary.approved_profile(index)
 
-    def routes(self):
+    def routes(self, selection=None):
         now = self.clock()
         choices = []
         with self.quotas.lock:
-            for candidate in self.candidates():
+            for candidate in self.candidates(selection):
                 limit = self.quotas.limits.get(quota_key(candidate))
                 if limit and datetime.fromisoformat(limit["resumes_at"]) <= now:
                     limit = None
@@ -130,6 +127,10 @@ class AgentPause:
         if not self.primary or not self.primary.available_profiles:
             return self.primary
         choices = self.routes()
+        # Keep the attempted primary with this call, even if Settings changes
+        # before the provider reports a failure.
+        primary = choices[0][0]
+        self.profile = primary.pause_key()
         eligible = [c for c, limit in choices if not limit]
         self.current = next(
             (
@@ -137,23 +138,26 @@ class AgentPause:
                 for c, limit in choices
                 if pin == c.pause_key() and (prepared or not limit)
             ),
-            eligible[0] if eligible else self.primary,
+            eligible[0] if eligible else primary,
         )
         return self.current
 
-    def details(self):
+    def details(self, selection=None):
         from agent_gate import get_gate
         from adapters import status_details
 
-        if not self.primary or not self.primary.available_profiles:
+        if not self.primary:
             return {}
-        choices = self.routes()
+        if not self.primary.available_profiles:
+            return {**get_gate(self.primary).status(), **status_details(self.primary)}
+        choices = self.routes(selection)
         available = next((c for c, limit in choices if not limit), None)
-        effective = {}
-        if available and available != self.primary:
-            effective = {**get_gate(available).status(), **status_details(available)}
+        primary = choices[0][0]
+        selected = available or primary
+        effective = {**get_gate(selected).status(), **status_details(selected)}
+        if selected != primary:
             # ROLE=review and the unqualified login both resolve the primary.
-            effective["login_command"] = "make agent-login ADAPTER=" + available.adapter
+            effective["login_command"] = "make agent-login ADAPTER=" + selected.adapter
         return dict(
             **effective,
             routing=[
@@ -199,12 +203,12 @@ class AgentPause:
                 self.write()
 
     def status(self):
-        with self.mutex:
-            if self.value.get("kind") and (
-                self.value["kind"] == "auth"
-                or self.clock() < datetime.fromisoformat(self.value["resumes_at"])
-            ):
-                return self.episode()
+        episode = self.episode()
+        if episode and (
+            episode["kind"] == "auth"
+            or self.clock() < datetime.fromisoformat(episode["resumes_at"])
+        ):
+            return episode
         if self.primary and self.primary.available_profiles and self.quotas.limits:
             choices = self.routes()
             if all(limit for _, limit in choices):
@@ -214,11 +218,18 @@ class AgentPause:
                         key=lambda v: datetime.fromisoformat(v["resumes_at"]),
                     )
                 )
-        return self.episode()
+        return episode
 
     def episode(self):
         with self.mutex:
             if not self.value.get("kind"):
+                return None
+            if (
+                self.primary
+                and self.primary.available_profiles
+                and self.value.get("profile", self.primary.pause_key())
+                != self.primary.active_primary().pause_key()
+            ):
                 return None
             return {
                 key: self.value.get(key)
@@ -232,6 +243,7 @@ class AgentPause:
             attempt = (
                 self.value.get("attempt", 0) + 1
                 if self.value.get("kind") == kind
+                and self.value.get("profile") == self.profile
                 else 1
             )
             delay = (
@@ -243,6 +255,7 @@ class AgentPause:
             )
             resume = deadline(self.clock(), delay, reset_at)
             self.value = dict(
+                profile=self.profile,
                 kind=kind,
                 attempt=attempt,
                 resumes_at=resume.isoformat(),
@@ -277,14 +290,19 @@ class AgentPause:
         self.success()
         return False
 
-    def tick(self, gate):
+    def tick(self, gate=None):
         with self.mutex:
-            due = self.value.get(
-                "kind"
-            ) == "auth" and self.clock() >= datetime.fromisoformat(
-                self.value["resumes_at"]
+            episode = self.episode()
+            due = (
+                episode
+                and episode["kind"] == "auth"
+                and self.clock() >= datetime.fromisoformat(episode["resumes_at"])
             )
             if due and (not self.check_thread or not self.check_thread.is_alive()):
+                if gate is None:
+                    from agent_gate import get_gate
+
+                    gate = get_gate(self.select())
 
                 def recheck():
                     try:

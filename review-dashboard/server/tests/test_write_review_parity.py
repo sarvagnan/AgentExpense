@@ -1023,12 +1023,12 @@ class ReviewWriteParity(WriteParity):
             revision = identity(settings.ledger, "main")["commit"]
             rows = audit.records(settings.ledger)
             owner = pending(rows)[issue]
-            weekly = SimpleNamespace(
-                settings=settings,
-                root=settings.ledger,
-                profile="offline",
+            weekly = WeeklyReview(
+                settings,
+                Mock(),
+                threading.Event(),
+                clock=lambda: NOW.timestamp(),
                 today=lambda: NOW.date().isoformat(),
-                write=Mock(),
             )
             job = dict(
                 id=reply_id(owner),
@@ -1037,7 +1037,8 @@ class ReviewWriteParity(WriteParity):
                 profile="stale" if stale else weekly.profile,
             )
             state = dict(followups={issue: job})
-            self.assertTrue(turn(weekly, state, revision, rows, owner))
+            with patch.object(weekly, "write"):
+                self.assertTrue(turn(weekly, state, revision, rows, owner))
             return state
 
         found = self.compare_case(reply)

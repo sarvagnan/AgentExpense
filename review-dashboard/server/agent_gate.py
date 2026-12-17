@@ -174,9 +174,12 @@ class AgentGate:
         # also covers a login expiring after a cached pass, not just startup.
         # Unavailable checks still retry only on the next draft.
         while not self.stop.wait(self.login_poll_seconds):
-            if self.status()["state"] in ("signed out", "paused"):
+            # One watcher per server. Always recheck the currently selected Add model.
+            primary = self.settings.active_primary()
+            gate = self if primary == self.settings else get_gate(primary)
+            if gate.status()["state"] in ("signed out", "paused"):
                 try:
-                    self.require_ready(force=True)
+                    gate.require_ready(force=True)
                 except ValueError:
                     pass
 

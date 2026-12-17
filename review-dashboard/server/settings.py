@@ -86,6 +86,22 @@ class Settings:
             ),
         )
 
+    def approved_profile(self, index):
+        return replace(
+            self, **{"quota_group": "", **dict(self.available_profiles[index])}
+        )
+
+    def chosen_primary(self, pair):
+        """Resolve one role from the same atomic selection as its fallback list."""
+        if not pair:
+            return self
+        return self.approved_profile(pair[1 if self.role == "review" else 0])
+
+    def active_primary(self):
+        return self.chosen_primary(
+            selected_profiles(self.ledger, self.available_profiles)
+        )
+
     def pause_key(self):
         values = (
             self.role,
@@ -304,6 +320,8 @@ def profile_selection(root, profiles):
             pair = [ids.index(selected[k]) for k in ("add", "review")]
             chains = {}
             for role, primary in zip(("add", "review"), pair, strict=True):
+                if not profile_allowed(dict(profiles[primary]), role):
+                    return None, {}
                 saved = selected.get(role + "Fallbacks", [])
                 if not isinstance(saved, list) or len(saved) > len(ids):
                     continue

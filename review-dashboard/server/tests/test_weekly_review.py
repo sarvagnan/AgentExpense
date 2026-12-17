@@ -1082,6 +1082,64 @@ class WeeklyReviewTests(Fixture):
         )
         worker.weekly.gate.require_ready.assert_not_called()
 
+    def test_web_switch_keeps_the_run_and_resumes_after_a_quota_stop(self):
+        from settings import parse_profile, profile_ids
+
+        profiles = tuple(
+            tuple(parse_profile(dict(model=m)).items())
+            for m in (self.settings.model, "replacement")
+        )
+        self.settings = replace(self.settings, available_profiles=profiles)
+        lines = [self.add() for _ in range(4)]
+        self.checkpoint("Fictional backlog")
+        weekly = self.worker().weekly
+        run = self.start_review(weekly)
+        calls = []
+
+        def invoke(s, task):
+            calls.append(s.model)
+            if len(calls) == 2:
+                raise AdapterError("quota", kind="usage_limit")
+            return self.review(task)
+
+        with (
+            patch(
+                "agent_gate.get_gate",
+                return_value=Mock(status=Mock(return_value={"state": "ready"})),
+            ),
+            patch(
+                "adapters.get_adapter",
+                side_effect=lambda s: Mock(run=lambda task: invoke(s, task)),
+            ),
+        ):
+            for _ in range(20):
+                weekly.next_check = 0
+                weekly.tick()
+                if weekly.pause.blocked():
+                    break
+            self.assertTrue(weekly.pause.blocked())
+            self.assertEqual(self.state(weekly)["index"], 1)
+            ids = profile_ids(profiles)
+            (self.ledger / "drafts/agent-selection.json").write_text(
+                json.dumps(dict(add=ids[0], review=ids[1], reviewFallbacks=[ids[0]]))
+            )
+            for _ in range(20):
+                weekly.next_check = 0
+                weekly.tick()
+                if not self.state(weekly):
+                    break
+            self.assertIsNone(self.state(weekly))
+        self.assertEqual(calls, [self.settings.model] * 2 + ["replacement"] * 2)
+        records = audit.records(self.view)
+        self.assertEqual(
+            [r["line_id"] for r in records if r["kind"] == "review"], lines
+        )
+        self.assertEqual(
+            [(r["run_id"], r["model"]) for r in records if r.get("status") == "batch"],
+            [(run, self.settings.model), (run, "replacement")],
+        )
+        self.assertEqual(sum(r["kind"] == "weekly-review-summary" for r in records), 1)
+
     def test_new_reviewer_retries_only_outstanding_frozen_work(self):
         lines = [self.add() for _ in range(4)]
         self.checkpoint("Fictional backlog")

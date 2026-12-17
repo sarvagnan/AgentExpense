@@ -337,10 +337,12 @@ def service_view(settings, root, ledger):
         )
         for i, p in enumerate(profiles)
     ]
-    agents = [
-        dict(adapter=s.adapter, model=s.model, effort=s.effort)
-        for s in (settings, settings.for_role("review"))
-    ]
+    agents = []
+    for role in ("add", "review"):
+        primary = settings.for_role(role).chosen_primary(chosen)
+        agents.append(
+            dict(adapter=primary.adapter, model=primary.model, effort=primary.effort)
+        )
     disabled = safe(settings.ledger, "drafts/history-disabled").exists()
     source = old_ledger_path(
         settings.ledger, manifest_root=root, fallback=settings.old_ledger
@@ -419,17 +421,18 @@ def check_profiles(settings, body, reader):
     from agent_check import compatibility_schema
 
     approved_selection(settings, body)
-    _, saved = profile_selection(settings.ledger, settings.available_profiles)
+    chosen, saved = profile_selection(settings.ledger, settings.available_profiles)
+    checked = []
     for role, index in (
         (key, i)
         for key in ("add", "review")
         for i in [body[key], *body.get(key + "Fallbacks", [])]
     ):
-        if index in saved.get(role, []):
+        if index != body[role] and index in saved.get(role, []):
             continue
-        profile = dict(settings.available_profiles[index])
-        candidate = replace(settings, role=role, **{"quota_group": "", **profile})
-        if candidate.pause_key() == settings.for_role(role).pause_key():
+        primary = settings.for_role(role).chosen_primary(chosen)
+        candidate = primary.approved_profile(index)
+        if candidate.pause_key() == primary.pause_key():
             continue
         with reader() as current:
             schema = compatibility_schema(candidate, current.ledger)
@@ -440,6 +443,7 @@ def check_profiles(settings, body, reader):
             gate.cache_path = Path(scratch) / "check.json"
             try:
                 gate.require_ready()
+                checked.append(candidate)
             except ValueError:
                 label = "Add" if role == "add" else "Weekly review"
                 raise ValueError(
@@ -447,6 +451,7 @@ def check_profiles(settings, body, reader):
                 ) from None
             finally:
                 gate.close()
+    return checked
 
 
 def preferences(settings, b):
@@ -725,13 +730,19 @@ def install(app, settings, reader, write):
                 sync_snapshot(settings, retry=True)
                 return {"requested": True}
             if action == "agents":
-                check_profiles(settings, body, reader)
-            if action in ("instructions", "history", "agents"):
+                from agent_gate import get_gate
+
+                checked = check_profiles(settings, body, reader)
                 result = write(preferences, body)
-                if action == "agents":
-                    app.state.worker.weekly.reschedule()
-                    app.state.worker.wake.set()
+                # Publish the successful probe only after both roles were saved.
+                # The normal run-time isolation check still runs on the next call.
+                for candidate in checked:
+                    get_gate(candidate).set_state("ready")
+                app.state.worker.weekly.reschedule()
+                app.state.worker.wake.set()
                 return result
+            if action in ("instructions", "history"):
+                return write(preferences, body)
             if action == "price":
                 return write(save_price, body)
             if action == "bulk":

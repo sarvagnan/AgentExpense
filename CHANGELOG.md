@@ -31,8 +31,9 @@ that fails and keep its output.
 - Settings has its own gear at the bottom of the sidebar and in the phone
   header. The ledger name is a label. One searchable [Settings page](docs/WEB-SETTINGS.md)
   groups the controls into 12 sections and warns before discarding edits.
-  Agents & models shows the running profiles, approved choices and changes
-  waiting for a service restart.
+  In Agents & models, **Save and apply** checks both roles and applies
+  approved choices on the next request without a service restart. Calls
+  in progress finish with their original model.
 
 ### Upgrade notes
 

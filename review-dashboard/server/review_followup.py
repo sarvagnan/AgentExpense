@@ -906,7 +906,7 @@ def turn(weekly, state, revision, rows, owner):
                     and not capped(latest, issue, weekly.today())
                     and job["revision"]
                     == (fd.revision if writer.format3 else committed_revision(tx.root))
-                    and job["profile"] == weekly.profile
+                    and weekly.accepts_profile(job["profile"])
                 ):
                     answer = job["answer"]
                     row = audit.event(

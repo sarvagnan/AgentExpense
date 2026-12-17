@@ -61,10 +61,16 @@ response formats for the role. Each check uses a model call. A failed
 check leaves the previous settings in place. OpenCode requires operator
 opt-in for Add and is unavailable for weekly review.
 
-Fallback changes apply on the next attempt. Changes to a primary appear
-as **Waiting for restart** alongside the running profile. Finish active work
-before the operator restarts the service. If the approved list changes,
-check both roles again. An invalid saved selection is ignored.
+Choose **Preview**, review both roles, then **Save and apply**. Once the
+checks pass, the next request uses the updated choices without restarting
+the server. A call in progress finishes with its original model. Work
+waiting on a usage limit can resume with an available replacement. You
+do not need to resubmit saved answers. Switching reviewers keeps completed
+batches and rechecks unfinished evidence with the new reviewer.
+
+Changes to the operator's approved list in `local.json` still require a
+service restart. Check both roles again after changing that list. An
+invalid saved selection is ignored.
 
 ### When a model runs out of usage
 

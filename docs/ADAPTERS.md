@@ -299,4 +299,6 @@ CLI profiles on the same adapter share its dedicated home. Run
 for the offline isolation check. Both commands reject combining `ROLE=review`
 with `ADAPTER`. Review requires an adapter that enforces its read-only policy.
 Use `make agent-check LIVE=1 ROLE=review` for the owner-run live fixture probe.
-Restart the server after changing either machine profile.
+Restart the server after editing machine profiles in `local.json`. Switching
+between approved profiles in [Settings](WEB-SETTINGS.md#agents-and-models)
+takes effect on the next call without a restart.
