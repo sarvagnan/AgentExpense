@@ -1,4 +1,3 @@
-import { OwnerSettings } from "./owner-settings";
 import { useCommittedError } from "./live/write-completion";
 import { useActionGuard } from "./live/interaction";
 import { retryWrite, writeSnapshot, type WriteOwner } from "./live/direct-writes";
@@ -21,8 +20,7 @@ import {
 import { request } from "./live/api";
 import "./styles/live.css";
 import { retentionOperation, type Limits } from "./live/retention-notice";
-import { AgentNotice, agentIdentity, type AgentStatus } from "./live/agent-status";
-import { UpdateNotice, knownUpdateStatus, refreshUpdateStatus } from "./live/update-notice";
+import { agentIdentity, type AgentStatus } from "./live/agent-status";
 
 async function saveSetting(path: string, body: unknown, owner: WriteOwner) {
   await request(
@@ -72,8 +70,20 @@ function currentSetting(path: string, key: string, fallback: string) {
     return fallback;
   }
 }
-export function SettingsDialog({ onClose, agent }: { onClose: () => void; agent: AgentStatus }) {
-  useDocumentScrollLock();
+export function clearSettingsDraft() {
+  clearRetained(["settings-name", "settings-currency", "settings-dirty", "settings-limits"]);
+}
+export function BasicSettings({
+  area,
+  onClose,
+  agent,
+  onDirty,
+}: {
+  area: string;
+  onClose: () => void;
+  agent: AgentStatus;
+  onDirty: (dirty: boolean) => void;
+}) {
   const owner = useWriteOwner("settings");
   const [name, setName] = useRetainedState("settings-name", () =>
       currentSetting("settings/name", "name", dashboard.meta.ledger.name),
@@ -99,6 +109,7 @@ export function SettingsDialog({ onClose, agent }: { onClose: () => void; agent:
   const scheduleDirty = useRef(false),
     scheduleRetry = useRef({ signature: "", id: "" });
   useEffect(() => {
+    if (area !== "schedule") return;
     let active = true;
     void request<typeof schedule>("review/weekly?limit=1", { conditional: true }).then(
       ({ enabled, day }) => {
@@ -109,7 +120,7 @@ export function SettingsDialog({ onClose, agent }: { onClose: () => void; agent:
     return () => {
       active = false;
     };
-  }, []);
+  }, [area]);
   const limitRetry = useRef<{ signature: string; id: string } | null>(null);
   // A week to act and recover, and one day to resume unfinished work.
   const [limits, setLimits, initializeLimits] = useRetainedState<Limits>("settings-limits", {
@@ -125,6 +136,7 @@ export function SettingsDialog({ onClose, agent }: { onClose: () => void; agent:
     limitsForm.current = { dirty: dirty.limits, initializeLimits };
   }, [dirty.limits, initializeLimits]);
   useEffect(() => {
+    if (area !== "retention") return;
     let alive = true;
     void request<Limits>("settings/retention", { conditional: true }).then(
       (value) => {
@@ -140,8 +152,9 @@ export function SettingsDialog({ onClose, agent }: { onClose: () => void; agent:
     return () => {
       alive = false;
     };
-  }, []);
-  const changed = !!original && JSON.stringify(limits) !== JSON.stringify(original);
+  }, [area]);
+  const changed =
+    area === "retention" && !!original && JSON.stringify(limits) !== JSON.stringify(original);
   const effects =
     previewResult && LIMITS.every(([key]) => previewResult.after[key] === limits[key])
       ? previewResult
@@ -188,11 +201,6 @@ export function SettingsDialog({ onClose, agent }: { onClose: () => void; agent:
     };
   }, [limits, changed, previewRevision]);
   const [appearance, setAppearance] = useAppearance();
-  // The notice uses the status known when Settings opened; a later reply waits for the next opening.
-  const [update] = useState(knownUpdateStatus);
-  useEffect(() => {
-    void refreshUpdateStatus();
-  }, []);
   const [busy, setBusy] = useState(false),
     [error, setError] = useCommittedError(
       (write) =>
@@ -245,7 +253,7 @@ export function SettingsDialog({ onClose, agent }: { onClose: () => void; agent:
     return () => window.removeEventListener("direct-write-saved", saved);
   }, []);
   async function save(confirmed?: string) {
-    if (busy || !name.trim() || (changed && !effects)) return;
+    if (!canSave) return;
     if (token && confirmed !== token) {
       setConfirmation(token);
       return;
@@ -257,21 +265,21 @@ export function SettingsDialog({ onClose, agent }: { onClose: () => void; agent:
     setError("");
     try {
       const writes: Promise<void>[] = [];
-      if (dirty.name)
+      if (area === "ledger" && dirty.name)
         writes.push(
           saveSetting("settings/name", { name: name.trim() }, owner).then(() => {
             if (mounted.current && latest.current.name === name)
               setDirty((value) => ({ ...value, name: false }));
           }),
         );
-      if (dirty.currency)
+      if (area === "ledger" && dirty.currency)
         writes.push(
           saveSetting("settings/default-currency", { currency }, owner).then(() => {
             if (mounted.current && latest.current.currency === currency)
               setDirty((value) => ({ ...value, currency: false }));
           }),
         );
-      if (changed || dirty.limits) {
+      if (area === "retention" && (changed || dirty.limits)) {
         const limitsKey = JSON.stringify(limits),
           signature = JSON.stringify([limits, confirmed]);
         if (limitRetry.current?.signature !== signature) {
@@ -308,7 +316,7 @@ export function SettingsDialog({ onClose, agent }: { onClose: () => void; agent:
           }),
         );
       }
-      if (scheduleDirty.current) {
+      if (area === "schedule" && scheduleDirty.current) {
         const signature = JSON.stringify(schedule);
         if (scheduleRetry.current.signature !== signature)
           scheduleRetry.current = { signature, id: crypto.randomUUID().replaceAll("-", "") };
@@ -323,7 +331,7 @@ export function SettingsDialog({ onClose, agent }: { onClose: () => void; agent:
       await Promise.all(writes);
       announce("Settings saved.");
       if (guard.unchanged(ticket) && JSON.stringify(latest.current) === submitted) {
-        clearRetained(["settings-name", "settings-currency", "settings-dirty", "settings-limits"]);
+        clearSettingsDraft();
         onClose();
       }
     } catch (e) {
@@ -334,34 +342,24 @@ export function SettingsDialog({ onClose, agent }: { onClose: () => void; agent:
       setBusy(false);
     }
   }
-  const [more, setMore] = useState(false);
-  if (more)
-    return (
-      <Dialog
-        title="Ledger settings"
-        labelId="settings-title"
-        onClose={() => setMore(false)}
-        initialFocus="#owner-area"
-      >
-        <OwnerSettings agent={agent} back={() => setMore(false)} />
-      </Dialog>
-    );
   const close = () => {
-    clearRetained(["settings-name", "settings-currency", "settings-dirty", "settings-limits"]);
+    clearSettingsDraft();
     onClose();
   };
+  const canSave = !busy && (area !== "ledger" || !!name.trim()) && (!changed || !!effects);
   return (
-    <Dialog title="Settings" labelId="settings-title" onClose={close} initialFocus="#settings-name">
-      <form
-        className="settings-form"
-        {...guard.interaction}
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (!confirming) void save();
-        }}
-        aria-busy={busy}
-      >
-        <div className="settings-body">
+    <form
+      className="settings-form"
+      onChange={() => onDirty(true)}
+      {...guard.interaction}
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (!confirming) void save();
+      }}
+      aria-busy={busy}
+    >
+      <div className="settings-body">
+        {area === "ledger" && (
           <section className="settings-section">
             <label>
               <span className="field-label">Name</span>
@@ -405,19 +403,8 @@ export function SettingsDialog({ onClose, agent }: { onClose: () => void; agent:
               </p>
             )}
           </section>
-          {/* The agent's status can arrive from a poll while Settings is open. Its slot keeps the
-        height of the tallest status, so its arrival moves nothing below it. */}
-          <section className="settings-section">
-            <div className="settings-heading-row">
-              <h3>Agent status</h3>
-              <span className="live-hint agent-identity">
-                <strong>Adding expenses</strong> {agentIdentity(agent)}
-              </span>
-            </div>
-            <div className="agent-status-slot" aria-label="Adding expenses">
-              <AgentNotice status={agent} place="settings" />
-            </div>
-          </section>
+        )}
+        {area === "schedule" && (
           <section className="settings-section">
             <div className="settings-heading-row">
               <h3>Weekly review</h3>
@@ -425,10 +412,6 @@ export function SettingsDialog({ onClose, agent }: { onClose: () => void; agent:
                 {agent.reviewer?.inherited ? "Same as adding" : agentIdentity(agent.reviewer)}
               </span>
             </div>
-            <p className="live-hint">
-              Choose approved profiles under Manage ledger settings → Agents and models. The
-              operator manages sign-in and restarts the server to activate changes.
-            </p>
             {!!agent.profile_overrides?.length && (
               <p className="live-hint">
                 Adding expenses uses server overrides {agent.profile_overrides.join(", ")}.
@@ -468,7 +451,8 @@ export function SettingsDialog({ onClose, agent }: { onClose: () => void; agent:
               Scheduled reviews run when the worker is idle, using the server’s local day.
             </p>
           </section>
-          <UpdateNotice status={update} />
+        )}
+        {area === "retention" && (
           <section className="settings-section retention-settings">
             <h3>Time limits</h3>
             {LIMITS.map(([key, label, values]) =>
@@ -504,83 +488,69 @@ export function SettingsDialog({ onClose, agent }: { onClose: () => void; agent:
             )}
             <p className="live-hint">Time limits are shared by every device using this ledger.</p>
           </section>
-          <section className="settings-section">
-            <h3>Ledger settings</h3>
-            <p className="live-hint">
-              Accounts, agents, rules, investments, backups and exports. Changes there save
-              separately.
-            </p>
-            <button
-              type="button"
-              className="button"
-              disabled={busy || confirming}
-              onClick={() => setMore(true)}
-            >
-              Manage ledger settings
-            </button>
-          </section>
+        )}
+        {area === "ledger" && (
           <section className="settings-section">
             <button
               type="button"
-              className="appearance"
+              className="button appearance"
               onClick={() => setAppearance(appearance === "light" ? "dark" : "light")}
             >
               <Icon name={appearance === "light" ? "moon" : "sun"} />
               {appearance === "light" ? "Dark" : "Light"} appearance
             </button>
+            <p className="live-hint">
+              Appearance changes immediately in this browser. Other settings are shared.
+            </p>
           </section>
-          <div className="action-error-slot">
-            {error && (
-              <p className="live-error" role="alert">
-                {error}
-              </p>
-            )}
-          </div>
-        </div>
-        <ActionFeedback
-          owner={owner}
-          scope={["settings", "retention"]}
-          match={(item) =>
-            item.path.startsWith("settings/") ||
-            (item.path.startsWith("retention/operations/") &&
-              JSON.parse(item.body).action === "settings")
-          }
-          onRetry={(item) => void retryWrite(item.id)}
-        />
-        <footer className="dialog-footer">
-          {confirming && effects && (
-            <p className="settings-inset" role="status">
-              Remove {plural(effects.remove_now.length + effects.move_to_trash.length, "item")} now?
+        )}
+        <div className="action-error-slot">
+          {error && (
+            <p className="live-error" role="alert">
+              {error}
             </p>
           )}
+        </div>
+      </div>
+      <ActionFeedback
+        owner={owner}
+        scope={["settings", "retention"]}
+        match={(item) =>
+          item.path.startsWith("settings/") ||
+          (item.path.startsWith("retention/operations/") &&
+            JSON.parse(item.body).action === "settings")
+        }
+        onRetry={(item) => void retryWrite(item.id)}
+      />
+      <footer className="dialog-footer">
+        {confirming && effects && (
+          <p className="settings-inset" role="status">
+            Remove {plural(effects.remove_now.length + effects.move_to_trash.length, "item")} now?
+          </p>
+        )}
+        <button
+          type="button"
+          className="button"
+          onClick={confirming ? () => setConfirmation(null) : close}
+        >
+          {confirming ? "Back" : "Cancel"}
+        </button>
+        {confirming ? (
           <button
             type="button"
-            className="button"
-            onClick={confirming ? () => setConfirmation(null) : close}
+            className="button destructive-filled"
+            disabled={!canSave}
+            onClick={() => void save(token)}
           >
-            {confirming ? "Back" : "Cancel"}
+            Confirm changes
           </button>
-          {confirming ? (
-            <button
-              type="button"
-              className="button destructive-filled"
-              disabled={busy || !name.trim()}
-              onClick={() => void save(token)}
-            >
-              Confirm changes
-            </button>
-          ) : (
-            <button
-              type="submit"
-              className="button primary"
-              disabled={busy || !name.trim() || (changed && !effects)}
-            >
-              {busy ? "Saving…" : "Save changes"}
-            </button>
-          )}
-        </footer>
-      </form>
-    </Dialog>
+        ) : (
+          <button type="submit" className="button primary" disabled={!canSave}>
+            {busy ? "Saving…" : "Save changes"}
+          </button>
+        )}
+      </footer>
+    </form>
   );
 }
 type Effects = {
@@ -724,6 +694,14 @@ type AccountDetails = {
 };
 export function AccountDialog({ account, onClose }: { account: string; onClose: () => void }) {
   useDocumentScrollLock();
+  return (
+    <Dialog title="Account details" labelId="account-details-title" onClose={onClose}>
+      <AccountCurrency account={account} onClose={onClose} />
+    </Dialog>
+  );
+}
+
+export function AccountCurrency({ account, onClose }: { account: string; onClose: () => void }) {
   const guard = useActionGuard(),
     owner = useWriteOwner(`account:${account}`);
   const [selectedAccount, setSelectedAccount] = useQueryState("account", "");
@@ -809,95 +787,93 @@ export function AccountDialog({ account, onClose }: { account: string; onClose: 
   }
   const close = () => onClose();
   return (
-    <Dialog title="Account details" labelId="account-details-title" onClose={close}>
-      <form
-        className="settings-form"
-        {...guard.interaction}
-        onSubmit={(e) => {
-          e.preventDefault();
-          void save();
-        }}
-        aria-busy={busy}
-      >
-        <div className="settings-body">
-          {!details && !error && <p role="status">Loading account…</p>}
-          {details && (
-            <>
-              <dl className="account-details-facts">
-                <dt>Account name</dt>
-                <dd>{details.label || account.split(":").at(-1)}</dd>
-                <dt>Kind</dt>
-                <dd className="account-kind">{details.kind}</dd>
-              </dl>
-              {details.currencyEditable ? (
-                <>
-                  <label>
-                    <span className="field-label" id="account-currency-label">
-                      Currency
-                    </span>
-                    <select
-                      aria-labelledby="account-currency-label"
-                      className="field"
-                      value={currency}
-                      onChange={(e) => {
-                        guard.touch();
-                        setCurrency(e.target.value);
-                      }}
-                      aria-describedby="currency-rule"
-                    >
-                      <CurrencyOptions current={currency} />
-                    </select>
-                  </label>
-                  <p className="live-hint" id="currency-rule">
-                    Only an opening balance so far. Changing currency relabels the balance; it
-                    doesn’t convert the amount.
-                  </p>
-                  <p className="settings-inset" role="status">
-                    Opening balance: {money(Number(details.openingBalance), currency)}. The number
-                    stays the same; its currency label changes.
-                  </p>
-                </>
-              ) : (
-                <>
-                  <dl className="account-details-facts">
-                    <dt>{details.kind === "points" ? "Programme code" : "Currency"}</dt>
-                    <dd data-fixed-currency>{details.currency}</dd>
-                  </dl>
-                  <p className="live-hint">
-                    {details.kind === "points"
-                      ? details.reason
-                      : `This account has entries in ${details.currency}, so its currency is fixed.`}
-                  </p>
-                </>
-              )}
-            </>
-          )}
-          <div className="action-error-slot">
-            {error && (
-              <p className="live-error" role="alert">
-                {error}
-              </p>
+    <form
+      className="settings-form"
+      {...guard.interaction}
+      onSubmit={(e) => {
+        e.preventDefault();
+        void save();
+      }}
+      aria-busy={busy}
+    >
+      <div className="settings-body">
+        {!details && !error && <p role="status">Loading account…</p>}
+        {details && (
+          <>
+            <dl className="account-details-facts">
+              <dt>Account name</dt>
+              <dd>{details.label || account.split(":").at(-1)}</dd>
+              <dt>Kind</dt>
+              <dd className="account-kind">{details.kind}</dd>
+            </dl>
+            {details.currencyEditable ? (
+              <>
+                <label>
+                  <span className="field-label" id="account-currency-label">
+                    Currency
+                  </span>
+                  <select
+                    aria-labelledby="account-currency-label"
+                    className="field"
+                    value={currency}
+                    onChange={(e) => {
+                      guard.touch();
+                      setCurrency(e.target.value);
+                    }}
+                    aria-describedby="currency-rule"
+                  >
+                    <CurrencyOptions current={currency} />
+                  </select>
+                </label>
+                <p className="live-hint" id="currency-rule">
+                  Only an opening balance so far. Changing currency relabels the balance; it doesn’t
+                  convert the amount.
+                </p>
+                <p className="settings-inset" role="status">
+                  Opening balance: {money(Number(details.openingBalance), currency)}. The number
+                  stays the same; its currency label changes.
+                </p>
+              </>
+            ) : (
+              <>
+                <dl className="account-details-facts">
+                  <dt>{details.kind === "points" ? "Programme code" : "Currency"}</dt>
+                  <dd data-fixed-currency>{details.currency}</dd>
+                </dl>
+                <p className="live-hint">
+                  {details.kind === "points"
+                    ? details.reason
+                    : `This account has entries in ${details.currency}, so its currency is fixed.`}
+                </p>
+              </>
             )}
-          </div>
-        </div>
-        <ActionFeedback
-          owner={owner}
-          scope="settings"
-          path="accounts/currency"
-          match={(item) => JSON.parse(item.body).account === account}
-          onRetry={(item) => void retryWrite(item.id)}
-        />
-        <footer className="dialog-footer">
-          <button type="button" className="button" onClick={close}>
-            {details?.currencyEditable ? "Cancel" : "Done"}
-          </button>
-          {details?.currencyEditable && (
-            <button className="button primary" disabled={busy || currency === details.currency}>
-              {busy ? "Saving…" : "Save account"}
-            </button>
+          </>
+        )}
+        <div className="action-error-slot">
+          {error && (
+            <p className="live-error" role="alert">
+              {error}
+            </p>
           )}
-        </footer>
-      </form>
-    </Dialog>
+        </div>
+      </div>
+      <ActionFeedback
+        owner={owner}
+        scope="settings"
+        path="accounts/currency"
+        match={(item) => JSON.parse(item.body).account === account}
+        onRetry={(item) => void retryWrite(item.id)}
+      />
+      <footer className="dialog-footer">
+        <button type="button" className="button" onClick={close}>
+          {details?.currencyEditable ? "Cancel" : "Done"}
+        </button>
+        {details?.currencyEditable && (
+          <button className="button primary" disabled={busy || currency === details.currency}>
+            {busy ? "Saving…" : "Save account"}
+          </button>
+        )}
+      </footer>
+    </form>
   );
 }

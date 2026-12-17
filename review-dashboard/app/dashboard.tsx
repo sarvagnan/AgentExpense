@@ -70,9 +70,7 @@ const DeleteEntry = lazy(() =>
   import("./live/retention").then((module) => ({ default: module.DeleteEntry })),
 );
 const ReceiptReading = lazy(() => import("./live/receipt-reading"));
-const SettingsDialog = lazy(() =>
-  import("./settings-dialog").then((module) => ({ default: module.SettingsDialog })),
-);
+const SettingsPage = lazy(() => import("./settings-page"));
 const isCorrectionId = (id: string) => /^[a-f0-9]{16}$/.test(id);
 import {
   EntryLink,
@@ -3329,7 +3327,9 @@ export default function Dashboard({ view, loading }: { view: View; loading?: str
         )}
         {ready && settingsOpen && (
           <Suspense fallback={null}>
-            <SettingsDialog
+            <SettingsPage
+              origin={TITLES[view]}
+              initial={settingsQuery}
               agent={live.agent}
               onClose={() => {
                 setSettingsOpen(false);

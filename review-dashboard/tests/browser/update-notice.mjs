@@ -1,3 +1,4 @@
+import { openPanel } from "./settings.mjs";
 const available = {
   enabled: true,
   current: "0.1.0",
@@ -29,19 +30,19 @@ export async function runUpdateNotice({ page, base, expect, go, snap, overflow, 
   const dialog = page.getByRole("dialog", { name: "Settings", exact: true }),
     notice = dialog.locator("[data-update-notice]");
   const open = async () => {
-    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await openPanel(page, "system");
     await expect(dialog).toBeVisible();
-    await expect(dialog.getByLabel("Name", { exact: true })).toBeFocused();
+    await expect(dialog.getByRole("heading", { name: "Installation & updates" })).toBeVisible();
   };
   const close = async () => {
-    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    await dialog.getByRole("button", { name: "Back to Explorer", exact: true }).click();
     await expect(dialog).toHaveCount(0);
   };
   const pattern = base + "api/update";
 
   await go("explorer/");
   await open();
-  await expect(dialog.getByRole("heading", { name: "Agent status", exact: true })).toBeVisible();
+  await expect(dialog.getByRole("heading", { name: "Updates", exact: true })).toBeVisible();
   await expect(notice).toHaveCount(0);
   await close();
   record("update notice: off unless local.json turns it on");

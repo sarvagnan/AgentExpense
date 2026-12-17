@@ -8,9 +8,10 @@ in **Review › Weekly review** even with the schedule off. If a run stops, use 
 **Retry** or **Retry summary** button to continue from saved progress.
 You can save edits and change review settings while the reviewer is thinking.
 
-Settings shows the reviewer’s adapter, model and effort. By default it uses the
-same profile as Add. For a separate profile, set `reviewAgent` in the server’s
-`local.json` and restart. For setup and sign-in, see the [adapter guide](../../docs/ADAPTERS.md#weekly-reviewer-profile).
+**Settings › Agents & models** shows the reviewer’s adapter, model and effort.
+By default it uses the same profile as Add. Choose an [approved alternative](../../docs/WEB-SETTINGS.md#agents-and-models)
+or have the operator set `reviewAgent` in the server’s `local.json`. Restart
+the service to apply the change. For setup and sign-in, see the [adapter guide](../../docs/ADAPTERS.md#weekly-reviewer-profile).
 
 With the optional Rust wheel enabled, review decisions such as **Keep as is**,
 review messages, batch verdicts and completion records are planned by Rust and

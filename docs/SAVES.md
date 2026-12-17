@@ -177,7 +177,9 @@ complete snapshot. A timeout shows “Trying again…” and retries once. Anoth
 timeout offers manual Retry. Existing views keep the last complete snapshot.
 
 A fresh page waits for an active rebuild before choosing setup or entry routes.
-An existing page keeps its complete prior views. The Settings button retains its displayed name while the pointer uses it, so a name publication cannot shrink its click target mid-gesture. Activation or pointer cancellation releases the held label. Keyboard focus, including focus returned after Settings closes, does not hold an older name; the button adopts the latest publication without requiring a blur. Stale data cannot reopen
+An existing page keeps its complete prior views. The Settings gear stays
+in place when a new ledger name arrives. Opening Settings keeps the previous
+view mounted so returning to it preserves drafts and filters. Stale data cannot reopen
 completed setup; the active setup flow retains its acknowledged name/currency
 across Back while its generation is still building.
 

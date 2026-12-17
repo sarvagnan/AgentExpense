@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from "react";
 import { request } from "./live/api";
-import type { AgentStatus } from "./live/agent-status";
+import { Icon } from "./ui";
+import { AgentNotice, ReviewerRetry, agentIdentity, type AgentStatus } from "./live/agent-status";
 import { requestId } from "./review/api";
 import { reloadData } from "./data";
 import { today, formatTimestamp } from "./date-time";
@@ -96,34 +97,6 @@ const columns = [
   "balance",
   "currency",
 ];
-const groups = {
-  Bookkeeping: {
-    instructions: "Personal instructions",
-    agents: "Agents and models",
-    locale: "Numbers and dates",
-    history: "Older records",
-  },
-  Accounts: {
-    account: "Names and aliases",
-    reader: "Statement readers and columns",
-    create: "New account or category",
-    category: "Category groups",
-    opening: "Starting balances",
-  },
-  "Recurring payments": {
-    exclude: "Automatic rules",
-    backfill: "Find recurring payments",
-    "catch-up": "Catch up schedules",
-  },
-  Investments: {
-    investments: "Views and price source",
-    fund: "Fund mappings",
-    price: "Enter a price",
-    refresh: "Check prices",
-  },
-  "Extra fields": { extension: "Fields for Add", fuel: "Fuel readings" },
-  Maintenance: { diagnostics: "Installation and backups", journal: "Export journal" },
-};
 const profile = (p: Profile) => [p.adapter, p.model, p.effort].join(" · ");
 function field(
   name: string,
@@ -178,6 +151,7 @@ function AccountFields({ data: d, area }: { data: LedgerSettings; area: string }
         (area !== "reader" || d.readers.some((r) => r.kinds.includes(d.accounts[n].kind!))),
   );
   const [name, setName] = useState(names[0] || "");
+  const [editing, setEditing] = useState(false);
   const a = d.accounts[name];
   if (!a) return <p>Create a compatible account first.</p>;
   return (
@@ -188,12 +162,17 @@ function AccountFields({ data: d, area }: { data: LedgerSettings; area: string }
           className="field"
           name="account"
           value={name}
-          onChange={(e) => setName(e.target.value)}
+          disabled={editing}
+          onChange={(e) => {
+            e.stopPropagation();
+            setName(e.target.value);
+          }}
         >
           {names.map(option)}
         </select>
       </label>
-      <div key={name} className="settings-section">
+      {editing && <input type="hidden" name="account" value={name} />}
+      <div key={name} className="settings-section" onChange={() => setEditing(true)}>
         {area === "account" && (
           <>
             {field("label", "Display name", a.label || "")}
@@ -539,6 +518,89 @@ function FuelSetup() {
   );
 }
 
+function AgentProfiles({ data: d, agent }: { data?: LedgerSettings; agent: AgentStatus }) {
+  return (
+    <>
+      {["Adding expenses", "Weekly review"].map((title, i) => {
+        const status = i ? agent.reviewer : agent;
+        const running = d?.agents[i];
+        const selected = d?.selected?.[i] ?? i;
+        const choice = d?.choices[selected];
+        const paused = status?.agent_pause;
+        return (
+          <section key={title} className="model-card">
+            <div className="model-heading">
+              <span>
+                <Icon name={i ? "calendar" : "plus"} />
+              </span>
+              <div>
+                <h3>{title}</h3>
+                <p>Current · {running ? profile(running) : agentIdentity(status) || "Checking…"}</p>
+              </div>
+              {status && (
+                <strong
+                  className={paused || status.state !== "ready" ? "model-warning" : "model-ready"}
+                >
+                  {paused?.kind === "usage_limit"
+                    ? "Usage limit"
+                    : paused
+                      ? "Paused"
+                      : status.state}
+                </strong>
+              )}
+            </div>
+            {paused && i === 1 ? (
+              <div className="model-pause">
+                <strong>Your answers stay in Queue.</strong>
+                <ReviewerRetry pause={paused} />
+              </div>
+            ) : i === 0 ? (
+              <AgentNotice status={status} place="settings" />
+            ) : (
+              status &&
+              status.state !== "ready" && (
+                <p className="model-pause">
+                  {status.state === "signed out"
+                    ? "Sign in to the reviewer on the server."
+                    : status.reason ||
+                      (status.state === "checking"
+                        ? "Checking reviewer availability…"
+                        : "Reviewer availability has not been confirmed.")}
+                </p>
+              )
+            )}
+            {d && d.choices.length > 0 && (
+              <label className="model-choice">
+                {i ? "Review model" : "Add model"}
+                <select className="field" name={i ? "review" : "add"} defaultValue={selected}>
+                  {d.choices
+                    .filter((p) => (i ? p.reviewAllowed : p.addAllowed))
+                    .map((p) => (
+                      <option key={p.index} value={p.index}>
+                        {profile(p)}
+                      </option>
+                    ))}
+                </select>
+              </label>
+            )}
+            {choice && running && profile(choice) !== profile(running) && (
+              <p className="model-pause">Waiting for restart · {profile(choice)}</p>
+            )}
+          </section>
+        );
+      })}
+      {d && (
+        <p className="live-hint">
+          {d.choices.length
+            ? "The operator restarts the server to activate saved choices. Current assignments stay in place until then."
+            : agent.profile_overrides?.length
+              ? "Server overrides prevent model selection."
+              : "The server has no approved alternatives. Ask the operator to configure availableAgents."}
+        </p>
+      )}
+    </>
+  );
+}
 function Fields({ data: d, area }: { data: LedgerSettings; area: string }) {
   const [locale, setLocale] = useState(d.locale);
   const [extra, setExtra] = useState(Object.keys(d.extensions)[0]);
@@ -566,40 +628,6 @@ function Fields({ data: d, area }: { data: LedgerSettings; area: string }) {
               defaultValue={d.instructions}
             />
           </label>
-        </>
-      );
-    case "agents":
-      return (
-        <>
-          {["Add", "Weekly review"].map((label, i) => (
-            <div key={label}>
-              <strong>{label}</strong>
-              <p>Running with {profile(d.agents[i])}</p>
-              {d.choices.length > 0 && (
-                <label>
-                  Use after restart
-                  <select
-                    name={i ? "review" : "add"}
-                    className="field"
-                    defaultValue={d.selected?.[i] ?? i}
-                  >
-                    {d.choices
-                      .filter((p) => (i ? p.reviewAllowed : p.addAllowed))
-                      .map((p) => (
-                        <option key={p.index} value={p.index}>
-                          {profile(p)}
-                        </option>
-                      ))}
-                  </select>
-                </label>
-              )}
-            </div>
-          ))}
-          <p>
-            {d.choices.length
-              ? "The operator must restart the service to activate these choices. Work in progress keeps its original profile."
-              : "Ask the operator to configure availableAgents on this server. Sign-in and credentials stay on the host."}
-          </p>
         </>
       );
     case "locale":
@@ -701,7 +729,7 @@ function Fields({ data: d, area }: { data: LedgerSettings; area: string }) {
       ) : (
         <p>See Fields for Add for setup requirements.</p>
       );
-    case "diagnostics":
+    case "system":
       return (
         <>
           <h3>AgentExpense {d.appVersion}</h3>
@@ -714,6 +742,11 @@ function Fields({ data: d, area }: { data: LedgerSettings; area: string }) {
             the operator to run make doctor for system checks and make verify-data for a full ledger
             check.
           </p>
+        </>
+      );
+    case "diagnostics":
+      return (
+        <>
           <h3>Backups</h3>
           <p>
             {d.snapshot
@@ -784,6 +817,9 @@ function changes(area: string, d: LedgerSettings, f: FormData) {
     confirm: true,
   } as Body;
 }
+function sameProfiles(data: LedgerSettings, b: Body) {
+  return b.add === (data.selected?.[0] ?? 0) && b.review === (data.selected?.[1] ?? 1);
+}
 function confirmation(area: string, b: Body, d: LedgerSettings, previous: string | null) {
   if (area === "instructions")
     return (
@@ -813,10 +849,26 @@ function confirmation(area: string, b: Body, d: LedgerSettings, previous: string
   if (area === "journal") return <p>Download private history on this device?</p>;
   if (area === "agents")
     return (
-      <p>
-        Check changed profiles with fictional data and save them for the next server start? Each
-        check uses a model call.
-      </p>
+      <>
+        {["add", "review"].map((key, i) => {
+          const from = d.choices[d.selected?.[i] ?? i],
+            to = d.choices[Number(b[key])];
+          return from && to && from.index !== to.index ? (
+            <p key={key}>
+              <strong>{i ? "Weekly review" : "Adding expenses"}</strong> · {profile(from)} →{" "}
+              {profile(to)}
+            </p>
+          ) : null;
+        })}
+        <p>
+          Each changed profile is checked with fictional data and uses model quota. If a check
+          fails, both choices stay unchanged.
+        </p>
+        <p>
+          After the restart, the chosen providers can receive private ledger context, including
+          waiting answers for the reviewer.
+        </p>
+      </>
     );
   if (area === "diagnostics") return <p>Request a snapshot at the configured destination?</p>;
   if (area === "refresh") return <p>Contact the price source now?</p>;
@@ -827,9 +879,18 @@ function confirmation(area: string, b: Body, d: LedgerSettings, previous: string
   return <p>Apply the details shown above to this ledger?</p>;
 }
 
-export function OwnerSettings({ back, agent }: { back: () => void; agent: AgentStatus }) {
-  const [area, setArea] = useState("instructions"),
-    [data, setData] = useState<LedgerSettings>(),
+export function OwnerSettings({
+  area,
+  agent,
+  onDirty,
+  dirty,
+}: {
+  area: string;
+  agent: AgentStatus;
+  onDirty: (value: boolean) => void;
+  dirty: boolean;
+}) {
+  const [data, setData] = useState<LedgerSettings>(),
     [busy, setBusy] = useState(true);
   const [message, setMessage] = useState(""),
     [error, setError] = useState("");
@@ -839,6 +900,7 @@ export function OwnerSettings({ back, agent }: { back: () => void; agent: AgentS
     [rules, setRules] = useState<Candidate[]>([]);
   const [generation, setGeneration] = useState(0);
   const status = useRef<HTMLDivElement>(null);
+  const mounted = useRef(false);
   const bulk = ["backfill", "catch-up"].includes(area);
   function clear() {
     setPreview(undefined);
@@ -850,6 +912,7 @@ export function OwnerSettings({ back, agent }: { back: () => void; agent: AgentS
   async function refresh() {
     const result = await send<LedgerSettings>({ action: "view" });
     setData(result);
+    if (mounted.current) onDirty(false);
     setGeneration((g) => g + 1);
   }
   function run(fn: () => Promise<void>) {
@@ -863,6 +926,7 @@ export function OwnerSettings({ back, agent }: { back: () => void; agent: AgentS
   }
   useEffect(() => {
     let active = true;
+    mounted.current = true;
     void send<LedgerSettings>({ action: "view" })
       .then((d) => {
         if (active) setData(d);
@@ -875,6 +939,7 @@ export function OwnerSettings({ back, agent }: { back: () => void; agent: AgentS
       });
     return () => {
       active = false;
+      mounted.current = false;
     };
   }, []);
   useEffect(() => {
@@ -918,6 +983,11 @@ export function OwnerSettings({ back, agent }: { back: () => void; agent: AgentS
         );
       }
     }
+    if (area === "agents" && sameProfiles(data, b)) {
+      setMessage("Both choices already match the saved profiles.");
+      onDirty(false);
+      return;
+    }
     setPreview(b);
   }
   async function apply(f: FormData) {
@@ -935,12 +1005,13 @@ export function OwnerSettings({ back, agent }: { back: () => void; agent: AgentS
     }
     const body = bulk ? { ...preview, selected: f.getAll("selected") } : preview;
     await send(body);
+    if (mounted.current) onDirty(false);
     clear();
     setMessage(
       ["diagnostics", "refresh"].includes(area)
         ? "Request sent. Reload for the latest status."
         : area === "agents"
-          ? "Saved. Restart the service to activate these choices."
+          ? "Model choices saved."
           : "Saved. Dashboard totals may take a moment to refresh.",
     );
     void reloadData().catch(() => {});
@@ -948,6 +1019,7 @@ export function OwnerSettings({ back, agent }: { back: () => void; agent: AgentS
   }
   const disabled =
     !data ||
+    area === "system" ||
     (area === "agents" && !data.choices.length) ||
     (area === "instructions" && data.instructions === null) ||
     (area === "history" && data.history === "missing") ||
@@ -960,47 +1032,25 @@ export function OwnerSettings({ back, agent }: { back: () => void; agent: AgentS
       className="settings-form owner-settings"
       onSubmit={(e) => {
         e.preventDefault();
+        if (disabled || (area === "agents" && !dirty)) return;
         const f = new FormData(e.currentTarget);
         run(() => (preview ? apply(f) : prepare(f)));
       }}
     >
       <div className="settings-body">
-        <label>
-          Manage
-          <select
-            className="field"
-            id="owner-area"
-            value={area}
-            disabled={busy}
-            onChange={(e) => {
-              clear();
-              setArea(e.target.value);
-            }}
-          >
-            {Object.entries(groups).map(([group, items]) => (
-              <optgroup key={group} label={group}>
-                {Object.entries(items).map(([value, label]) => (
-                  <option key={value} value={value}>
-                    {label}
-                  </option>
-                ))}
-              </optgroup>
-            ))}
-          </select>
-        </label>
-        {data && (
+        {busy && !data && <p role="status">Loading settings…</p>}
+        {(data || area === "agents") && (
           <fieldset
             className="settings-section"
             key={area + generation}
             disabled={busy || !!preview}
+            onChange={() => onDirty(true)}
           >
-            {area === "agents" && (
-              <p>
-                Add is {agent.state}. Weekly review is {agent.reviewer?.state ?? agent.state}. If a
-                profile fails its check, your current selection stays in place.
-              </p>
+            {area === "agents" ? (
+              <AgentProfiles data={data} agent={agent} />
+            ) : (
+              data && <Fields area={area} data={data} />
             )}
-            <Fields area={area} data={data} />
           </fieldset>
         )}
         <div ref={status} className="settings-section" aria-live="polite">
@@ -1045,15 +1095,11 @@ export function OwnerSettings({ back, agent }: { back: () => void; agent: AgentS
         </div>
       </div>
       <footer className="dialog-footer">
-        <button
-          type="button"
-          className="button"
-          disabled={busy}
-          onClick={() => (preview ? clear() : back())}
-        >
-          {preview ? "Edit" : "Back"}
-        </button>
-        {!preview && (
+        {preview ? (
+          <button type="button" className="button" disabled={busy} onClick={clear}>
+            Edit
+          </button>
+        ) : (
           <button
             type="button"
             className="button"
@@ -1063,11 +1109,15 @@ export function OwnerSettings({ back, agent }: { back: () => void; agent: AgentS
               run(refresh);
             }}
           >
-            Reload
+            {dirty ? "Discard changes" : "Reload"}
           </button>
         )}
         {!disabled && (
-          <button type="submit" className="button primary" disabled={busy}>
+          <button
+            type="submit"
+            className="button primary"
+            disabled={busy || (area === "agents" && !dirty)}
+          >
             {busy
               ? "Working…"
               : preview

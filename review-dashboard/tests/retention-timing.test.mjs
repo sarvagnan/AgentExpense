@@ -319,7 +319,7 @@ test("Settings submits every edited field into the FIFO before a later action ca
   const held = deferred(),
     sent = [],
     limits = { delete_days: 7, trash_days: 7, saved_hours: 24 };
-  const h = component("../app/settings-dialog.tsx", "SettingsDialog", {
+  const h = component("../app/settings-dialog.tsx", "BasicSettings", {
     "./owner-settings": { OwnerSettings: () => null },
     "./data": {
       dashboard: {
@@ -356,7 +356,7 @@ test("Settings submits every edited field into the FIFO before a later action ca
     },
   });
   try {
-    h.render({ onClose() {}, agent: { state: "ready" } });
+    h.render({ area: "ledger", onDirty() {}, onClose() {}, agent: { state: "ready" } });
     await h.settle();
     h.all()
       .find((n) => n.type === "input" && n.props.id === "settings-name")

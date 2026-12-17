@@ -1,0 +1,387 @@
+/* A full-page surface keeps the previous view mounted with its drafts and filters. */
+.dialog-layer.settings-layer {
+  padding: 0;
+  background: var(--bg);
+  grid-template-rows: minmax(0, 1fr);
+}
+.settings-layer .dialog[aria-modal] {
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  box-shadow: none;
+  border-radius: 0;
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+}
+.settings-top,
+.settings-guard {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: var(--sidebar);
+  padding: 10px 20px;
+  border-bottom: 1px solid var(--separator);
+  flex-wrap: wrap;
+}
+.settings-guard {
+  background: var(--surface);
+  justify-content: center;
+}
+.settings-top button,
+.settings-brand,
+.settings-layout nav button,
+.settings-crumb,
+.settings-related button,
+.settings-search,
+.model-heading,
+.model-choice {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.settings-top .settings-menu,
+.settings-layout nav[hidden] {
+  display: none;
+}
+.settings-return,
+.settings-layout nav button,
+.settings-tasks button,
+.settings-related button {
+  border: 0;
+  background: none;
+  color: inherit;
+  padding: 8px 10px;
+  font: var(--text-body);
+  text-align: left;
+  border-radius: var(--radius-control);
+}
+.settings-return {
+  color: var(--accent);
+  padding-inline: 0;
+}
+.settings-layout {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+.settings-layout nav,
+.settings-content {
+  overflow: auto;
+  overscroll-behavior: contain;
+  min-width: 0;
+}
+.settings-layout nav {
+  width: 250px;
+  flex: none;
+  background: var(--sidebar);
+  border-right: 1px solid var(--separator);
+  padding: 20px 14px;
+}
+.settings-brand {
+  font: var(--text-headline);
+  padding: 0 8px 18px;
+}
+.settings-layout .settings-brand button {
+  width: auto;
+  margin-left: auto;
+}
+.settings-search {
+  background: var(--surface);
+  border: 1px solid var(--separator);
+  padding: 9px;
+  border-radius: 8px;
+  color: var(--text-secondary);
+}
+.settings-search:focus-within {
+  outline: 2px solid var(--accent);
+}
+.settings-search input {
+  min-width: 0;
+  width: 100%;
+  font: inherit;
+  color: var(--text);
+  background: none;
+  border: none;
+  padding: 0;
+  outline: none;
+}
+.settings-layout nav h3 {
+  margin: 21px 10px 6px;
+  font: var(--text-caption);
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+.settings-layout nav button {
+  width: 100%;
+  min-height: 36px;
+  margin: 2px 0;
+}
+.settings-layout nav button .icon {
+  color: var(--text-secondary);
+}
+.settings-layout button:hover:not(:disabled):not(.button, .settings-scrim) {
+  background-color: var(--surface-raised);
+}
+.settings-layout nav .settings-current,
+.settings-layout nav .settings-current .icon,
+.settings-tasks [aria-current] {
+  background: var(--selection-fill);
+  color: var(--accent);
+  font-weight: 600;
+}
+.pause-dot {
+  margin-left: auto;
+  border-radius: 100%;
+  width: 7px;
+  height: 7px;
+  background: var(--warning);
+}
+.settings-content {
+  flex: 1;
+}
+.settings-editor {
+  max-width: 810px;
+  margin: auto;
+  padding: 30px clamp(23px, 4vw, 52px) 48px;
+  overflow-wrap: anywhere;
+}
+.settings-crumb {
+  font: var(--text-callout);
+  color: var(--text-secondary);
+  gap: 5px;
+  margin: 0 0 9px;
+}
+.settings-crumb .icon {
+  width: 14px;
+}
+.settings-editor h1 {
+  font: var(--text-title);
+  letter-spacing: -0.4px;
+  margin: 0 0 20px;
+}
+.settings-editor h1:focus {
+  outline: none;
+}
+.settings-tasks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 16px;
+}
+.settings-tasks button {
+  background: var(--surface);
+  border: 1px solid var(--separator);
+}
+.settings-editor .settings-form,
+.settings-editor .settings-body {
+  overflow: visible;
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.settings-editor .settings-body {
+  gap: 15px;
+  padding: 0;
+}
+.settings-editor .settings-body > .settings-section,
+.settings-editor > .update-notice,
+.settings-picker,
+.settings-related,
+.model-card {
+  background: var(--surface);
+  border: 1px solid var(--separator);
+  border-radius: var(--radius-panel);
+  padding: 20px;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+}
+.settings-editor .update-notice,
+.settings-picker {
+  margin-bottom: 14px;
+}
+.settings-editor .settings-section:empty,
+.settings-editor .action-error-slot:empty,
+.settings-editor .dialog-footer:empty {
+  display: none;
+}
+.settings-editor .settings-section label {
+  min-width: 0;
+}
+.settings-editor .field {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+}
+.settings-editor .dialog-footer {
+  border: 0;
+  padding: 16px 0 0;
+  background: transparent;
+}
+.settings-editor .agent-notice {
+  margin: 0;
+}
+.settings-related {
+  margin-top: 24px;
+  gap: 0;
+  padding: 0;
+}
+.settings-related h3 {
+  font: var(--text-body-strong);
+  padding: 13px 18px;
+}
+.settings-related button {
+  padding: 13px 18px;
+  border-top: 1px solid var(--separator);
+  border-radius: 0;
+  justify-content: space-between;
+  color: var(--accent);
+}
+.settings-layout .settings-section:has(.model-card) {
+  background: none;
+  padding: 0;
+  border: none;
+}
+.model-card {
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+}
+.model-heading,
+.model-choice,
+.model-pause {
+  padding: 16px 18px;
+}
+.model-heading {
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.model-heading > span {
+  background: var(--selection-fill);
+  color: var(--accent);
+  padding: 9px;
+  border-radius: 9px;
+  display: flex;
+}
+.model-heading h3 {
+  font: var(--text-headline);
+  margin-bottom: 3px;
+}
+.model-heading p {
+  color: var(--text-secondary);
+}
+.model-heading strong {
+  margin-left: auto;
+  text-transform: capitalize;
+}
+.model-ready {
+  color: var(--positive);
+}
+.model-warning,
+.model-pause {
+  color: var(--warning);
+}
+/* The card heading already identifies the running agent and its state. */
+.model-card > .live-hint {
+  padding: 12px 18px;
+}
+.model-card .agent-ready {
+  display: none;
+}
+.model-card .model-pause {
+  background: color-mix(in srgb, var(--warning) 8%, transparent);
+  padding: 12px 18px;
+}
+.model-choice {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  border-top: 1px solid var(--separator);
+  font-weight: 600;
+}
+.settings-editor .model-choice select {
+  max-width: 65%;
+  margin: 0;
+  font-weight: 400;
+}
+.settings-editor .settings-form .limit-effect {
+  min-width: 0;
+}
+@media (max-width: 760px) {
+  .settings-top {
+    padding: 8px 14px;
+    justify-content: space-between;
+  }
+  .settings-top .settings-menu {
+    display: flex;
+  }
+  .settings-layout nav {
+    position: absolute;
+    inset: 0 auto 0 0;
+    z-index: 2;
+    width: min(88%, 332px);
+    padding: 12px;
+  }
+  .settings-layout nav button {
+    min-height: 41px;
+  }
+  .settings-layout nav h3 {
+    margin-top: 15px;
+  }
+  .settings-brand {
+    padding: 0 3px 8px 9px;
+  }
+  .settings-scrim {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    background: var(--scrim);
+    border: 0;
+  }
+  .settings-editor {
+    padding: 18px 14px 36px;
+  }
+  .settings-editor .settings-body > .settings-section:not(:has(.model-card)) {
+    padding: 14px;
+  }
+  .settings-search input,
+  .settings-editor .field {
+    font-size: 16px;
+  }
+  .settings-editor .model-choice select {
+    max-width: 100%;
+  }
+  .model-heading > span {
+    display: none;
+  }
+  .model-heading,
+  .model-choice {
+    padding: 14px;
+  }
+  .model-heading strong {
+    margin-left: 0;
+  }
+  .settings-editor .settings-tasks button,
+  .settings-related button {
+    min-height: 40px;
+  }
+}
+
+.settings-editor .settings-section .button.appearance {
+  background: var(--surface-raised);
+  padding: 7px 12px;
+  color: var(--text);
+  border: 1px solid var(--separator);
+}
+.settings-editor .settings-form > .action-feedback {
+  order: 1;
+  padding-inline: 0;
+}
+.settings-editor .settings-form > .action-feedback:empty {
+  display: none;
+}
+.settings-editor .settings-form .action-error-slot:empty {
+  display: none;
+}

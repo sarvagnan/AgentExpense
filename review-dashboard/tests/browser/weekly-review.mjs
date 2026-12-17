@@ -1,3 +1,4 @@
+import { openPanel } from "./settings.mjs";
 import assert from "node:assert/strict";
 import { forward, fullBodyRequestHeaders, hold, replacementHeaders, settleTasks } from "./held.mjs";
 import { expectInjectedHttp } from "./expected-errors.mjs";
@@ -100,7 +101,7 @@ export async function runWeeklyReview({
   try {
     await page.clock.install({ time: clock });
     await go("review");
-    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await openPanel(page, "schedule");
     const settings = page.getByRole("dialog", { name: "Settings" });
     await expect(
       settings.getByText("Fixture reviewer · fixture-review-model · high", { exact: true }),
@@ -116,9 +117,9 @@ export async function runWeeklyReview({
     assert.match(saves[0].request_id, /^[a-f0-9]{32}$/);
     inherited = true;
     await go("review");
-    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await openPanel(page, "schedule");
     await expect(settings.getByText("Same as adding")).toBeVisible();
-    await expect(settings.getByLabel("Name", { exact: true })).toBeFocused();
+    await expect(settings.getByRole("heading", { name: "Weekly review", level: 1 })).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(settings).toHaveCount(0);
     await page.getByRole("button", { name: "Weekly review", exact: true }).click();

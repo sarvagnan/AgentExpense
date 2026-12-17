@@ -1,11 +1,25 @@
-# Manage ledger settings
+# Settings
 
-Open **Settings** from the gear at the bottom of the sidebar or in the phone
-header. Choose **Manage ledger settings**.
-Pick a task in **Manage**. Changes apply to the shared ledger. Anyone with
-dashboard write access can use these controls. Use **Preview** to check the
-details, **Edit** to go back or **Confirm changes** to save. If another person
-changed the same settings, reload and check the current values first.
+Click the gear at the bottom of the dashboard sidebar. On a phone, tap the
+gear in the header, then pick a section from the menu. Use **Search settings**
+to narrow the list. For example, search for “starting balances” and press
+Enter to open that task. **Back** returns to the view you came from. If you
+switch sections or leave with unsaved edits, you can keep editing or discard
+them.
+
+- **General** includes Ledger & display, Agents & models, Weekly review and
+  Instructions & access.
+- **Bookkeeping** includes Accounts & categories, Statements, Recurring
+  payments, Investments and Extra fields.
+- **Data & system** includes Time limits, Backups & export and Installation
+  & updates.
+
+Appearance applies to this browser. Ledger changes are shared. Anyone with
+dashboard write access can use these controls. Save ledger details, the
+weekly schedule or time limits directly to return to the dashboard. Where
+**Preview** appears, check the details, use **Edit** to revise them or
+**Confirm changes** to save. If another person changed the same settings,
+reload and check the current values first.
 
 ## Agents and models
 
@@ -33,18 +47,23 @@ URLs, secrets or a custom adapter path. Weekly review requires a built-in
 adapter. Explicit operator overrides for adapter, model, effort or binary
 disable web selection.
 
-Under **Agents and models**, check the running profiles and their status.
+Under **Agents & models**, check the running profiles and their status.
 Choose an approved profile for each job. Confirming tests each changed
 profile with a fictional ledger and the response formats for its job. Each
 test uses a model call. The server checks sign-in, available tools and access
 to the model before saving either choice. A failed check leaves both previous
-choices in place. OpenCode requires operator opt-in for Add and is unavailable
+choices in place. Saved changes appear as **Waiting for restart** alongside
+the profiles still running. OpenCode requires operator opt-in for Add and is unavailable
 for weekly review. Finish active work before the operator restarts the service.
 Removing or changing a selected profile invalidates the saved pair and restores
 the operator defaults.
 
 ## Bookkeeping and accounts
 
+- In **Ledger & display**, main currency sets the default for new accounts.
+  To change an existing account, open **Accounts & categories → Account
+  currency**. A transaction fixes its currency. Opening balances alone
+  still allow a change. Amounts are never converted.
 - **Personal instructions** edits only the Rules for entries section.
   Compare both versions before saving. Have the operator separate that
   section first if an older ledger sends the whole file to Add.
@@ -80,11 +99,12 @@ the operator defaults.
 
 ## Installation and exports
 
-**Installation and backups** shows the app version, ledger format, installed
-reader count, update check setting and local snapshot status. Daily release
-checks use the operator's update source. For full diagnostics the operator
-can run `make doctor` and `make verify-data`.
+**Installation & updates** shows the app version, ledger format, installed
+reader count and update check setting. Daily release checks use the operator's
+update source. For full diagnostics the operator can run `make doctor` and
+`make verify-data`.
 
+**Backups & export → Local snapshots** shows the last local snapshot.
 With a configured [format 3 sync folder](deploy/snapshots.md), request a new
 local snapshot and reload to check its timestamp. The revision reflects
 ledger changes. Check the timestamp separately after changing personal

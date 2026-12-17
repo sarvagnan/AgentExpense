@@ -171,13 +171,15 @@ export function AgentNotice({
       </p>
     );
   return (
-    <div className="agent-ready">
+    <>
       {warning}
-      <strong>
-        <Icon name="check" />
-        Ready
-      </strong>
-      <p>The agent is signed in and can read new items.</p>
-    </div>
+      <div className="agent-ready">
+        <strong>
+          <Icon name="check" />
+          Ready
+        </strong>
+        <p>The agent is signed in and can read new items.</p>
+      </div>
+    </>
   );
 }

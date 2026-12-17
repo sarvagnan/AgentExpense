@@ -108,7 +108,7 @@ formats. A resolved question must stay closed when unrelated entries change.
 ## Web client updates in 0.3.11
 
 Version 0.3.11 covers items 1–23 of the [web client inventory](WEB-CLIENT-GAPS.md)
-and agent selection in [Manage ledger settings](WEB-SETTINGS.md).
+and agent selection in [Settings](WEB-SETTINGS.md).
 The operator still controls installation, sign-in,
 data migrations, service restarts and the approved sources and destinations.
 

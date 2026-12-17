@@ -345,6 +345,12 @@ unknown-result text, the hidden sizing copy and unchanged wrapped height/field
 positions through held Save, refusal and Retry. Their full-page companions retain
 the footer evidence when the focused field is above it.
 
+`BROWSER_FOCUS=owner-settings` exercises Settings search, navigation with
+unsaved edits, the account currency panel and a reversible locale change.
+A simulated profile list checks role restrictions, the confirmation preview
+and the distinction between a saved choice and a running model without
+contacting a provider.
+
 `BROWSER_FOCUS=shell` checks the separate Settings gear, the ledger name,
 keyboard order through the sidebar footer and focus when Settings closes.
 The light save case checks a long ledger name after publication while the
@@ -661,7 +667,7 @@ while the period and switch change. Captures: `accounts-list-rows`,
 
 UI fix round 1 adds `BROWSER_FOCUS=shell`: the default case's own section only
 (navigation and badges, the sidebar footer and phone Views sheet, Settings as it opens,
-its agent status slot for every gate state, the update notice, every route at 320px,
+its model cards for each gate state, the update notice, every route at 320px,
 empty views, the agent notices on Add, Settings and Queue, the empty Queue and the
 account currency dialogs), without the workflow suites that follow. It adds the
 `settings-320` capture. `add-timing.mjs` adds a controlled-clock check of the offline

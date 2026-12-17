@@ -1,3 +1,4 @@
+import { modelSelection, openPanel, settingsArea } from "./settings.mjs";
 import { runWeeklyReview, runWeeklyReviewIssue } from "./weekly-review.mjs";
 import { runChartSizing } from "./chart-sizing.mjs";
 import { runInvestmentRules } from "./investment-rules.mjs";
@@ -313,7 +314,7 @@ export async function runSuite({
       };
       const settingsButton = () => page.getByRole("button", { name: "Settings", exact: true });
       const openSettings = async () => {
-        await settingsButton().click();
+        await openPanel(page);
         await expect(page.getByRole("dialog", { name: "Settings", exact: true })).toBeVisible();
         await expect(page.getByLabel("Name", { exact: true })).toBeFocused();
       };
@@ -609,18 +610,50 @@ export async function runSuite({
         }
         if (process.env.BROWSER_FOCUS === "owner-settings") {
           await go("explorer/");
-          await page.getByRole("button", { name: "Settings", exact: true }).click();
-          await page.getByRole("button", { name: "Manage ledger settings" }).click();
-          const form = page.locator(".owner-settings"),
-            select = form.locator("#owner-area");
-          await expect(select).toBeEnabled();
-          await expect(form.locator('[role="alert"]')).toHaveCount(0);
-          const choices = await select
-            .locator("option")
-            .evaluateAll((items) => items.map((el) => el.value));
-          assert.equal(choices.length, 20);
-          for (const area of choices) {
-            await select.selectOption(area);
+          await openPanel(page);
+          const form = page.locator(".owner-settings");
+          const nav = page.locator("#settings-navigation");
+          if (await nav.isHidden()) await page.locator(".settings-menu").click();
+          await expect(nav.locator("button[data-section]")).toHaveCount(12);
+          const search = nav.getByRole("searchbox");
+          await search.fill("trash");
+          await expect(nav.locator("[data-section]")).toHaveCount(1);
+          await search.press("Enter");
+          await expect(page.getByLabel("Keep in Trash", { exact: true })).toBeEnabled();
+          await settingsArea(page, "ledger");
+          const name = page.locator("#settings-name");
+          await name.fill("Unsaved name");
+          await settingsArea(page, "agents");
+          await page.getByText("Keep editing", { exact: true }).click();
+          await expect(name).toHaveValue("Unsaved name");
+          await expect(page.locator("#setting-heading")).toBeFocused();
+          await settingsArea(page, "agents");
+          await page.locator(".settings-guard").getByText("Discard changes").click();
+          await expect(form.locator(".model-card")).toHaveCount(2);
+          await expect(page.locator(".settings-tasks")).toHaveCount(0);
+          const tasks = {
+            ledger: ["locale"],
+            agents: [],
+            instructions: ["history"],
+            account: ["create", "category", "opening"],
+            reader: [],
+            exclude: ["backfill", "catch-up"],
+            investments: ["fund", "price", "refresh"],
+            extension: ["fuel"],
+            diagnostics: ["journal"],
+            system: [],
+          };
+          const selectTask = async (area) => {
+            const [id] = Object.entries(tasks).find(
+              ([nameKey, sub]) => nameKey === area || sub.includes(area),
+            );
+            await settingsArea(page, id);
+            if (id !== area) await page.locator('[data-task="' + area + '"]').click();
+          };
+          for (const area of Object.entries(tasks)
+            .flatMap(([id, sub]) => [id].concat(sub))
+            .filter((id) => id !== "ledger")) {
+            await selectTask(area);
             await expect(form.locator("fieldset")).toBeVisible();
             assert.ok(
               await form.evaluate(
@@ -633,7 +666,7 @@ export async function runSuite({
             );
             await snap("owner-" + area);
           }
-          await select.selectOption("locale");
+          await selectTask("locale");
           const field = form.locator('input[name="locale"]');
           const before = await field.inputValue();
           const next = before === "en-GB" ? "en-US" : "en-GB";
@@ -658,11 +691,36 @@ export async function runSuite({
             await expect(field).toBeEnabled();
             await expect(field).toHaveValue(value);
           }
-          await select.selectOption("extension");
+          await selectTask("extension");
           await form.getByRole("button", { name: "Preview fuel setup" }).click();
           await expect(form.getByText(/Entries needing an empty fuel group/)).toBeVisible();
-          await form.getByRole("button", { name: "Back", exact: true }).click();
+          await settingsArea(page, "ledger");
           await expect(page.locator("#settings-name")).toBeVisible();
+          if (await nav.isHidden()) await page.locator(".settings-menu").click();
+          await search.fill("starting balances");
+          await search.press("Enter");
+          await expect(page.locator('[data-task="opening"]')).toHaveAttribute(
+            "aria-current",
+            "page",
+          );
+          await settingsArea(page, "account");
+          if (persona === "asha") {
+            const picker = form.locator('select[name="account"]');
+            await picker.selectOption({ index: 1 });
+            await expect(form.getByRole("button", { name: "Reload" })).toBeVisible();
+            await form.getByLabel("Display name").fill("Fixture account");
+            await expect(picker).toBeDisabled();
+            await page.locator('[data-task="currency"]').click();
+            await page.locator(".settings-guard").getByText("Discard changes").click();
+          } else await page.locator('[data-task="currency"]').click();
+          if (persona !== "empty") {
+            await expect(page.locator(".account-details-facts").first()).toBeVisible();
+            await expect(
+              page.locator("[data-fixed-currency], [aria-labelledby=account-currency-label]"),
+            ).toHaveCount(1);
+          }
+          await page.locator(".settings-return").click();
+          await modelSelection(page, expect, snap);
           record("Owner settings and reversible preview");
           assert.deepEqual(errors, []);
           await context.tracing.stop();
@@ -688,7 +746,15 @@ export async function runSuite({
             await openSettings();
             await page.getByLabel("Name", { exact: true }).fill(name);
             await page.getByLabel("Main currency", { exact: true }).selectOption(currency);
+            const submit = async () => {
+              await page.getByRole("button", { name: "Save changes", exact: true }).click();
+              await expect(page.getByRole("dialog")).toHaveCount(0, { timeout: 120000 });
+            };
+            await submit();
+            await openPanel(page, "schedule");
             await page.getByLabel("Run a review every week").setChecked(enabled);
+            await submit();
+            await openPanel(page, "retention");
             await page
               .getByLabel("Delete an entry", { exact: true })
               .selectOption(String(deleteDays));
@@ -1697,46 +1763,9 @@ export async function runSuite({
         await page.keyboard.press("Tab");
         await openSettings();
         await expect(page.getByLabel("Main currency", { exact: true })).toBeEnabled();
-        await expect(page.locator(".agent-ready")).toBeVisible();
-        // As it opens: the agent status sits after name and currency, fully above the footer, and the
-        // close button's tooltip stays hidden (a tap can leave the pointer over it on phones).
-        const opened = await page.getByRole("dialog").evaluate((dialog) => {
-          const box = (selector) => dialog.querySelector(selector).getBoundingClientRect();
-          const close = dialog.querySelector(".dialog-close");
-          return {
-            currency: box('[aria-labelledby="settings-currency-label"]').bottom,
-            slot: box(".agent-status-slot").top,
-            slotBottom: box(".agent-status-slot").bottom,
-            footer: box(".dialog-footer").top,
-            limits: box(".retention-settings").top,
-            tip: getComputedStyle(close, "::after").opacity,
-            scroll: dialog.querySelector(".settings-body").scrollTop,
-          };
-        });
-        assert.ok(
-          opened.currency < opened.slot && opened.slot < opened.limits,
-          "Agent status follows name and currency, before Time limits",
-        );
-        assert.ok(
-          opened.slotBottom <= opened.footer,
-          `Agent status is visible without scrolling (${opened.slotBottom} > ${opened.footer})`,
-        );
-        assert.equal(opened.scroll, 0);
-        assert.equal(opened.tip, "0", "The Close (Esc) tooltip is hidden when Settings opens");
-        // A-2 N1: Ready is a line at the top of its reserved slot, not an empty-looking box.
-        const ready = await page.locator(".agent-status-slot").evaluate((slot) => {
-          const style = getComputedStyle(slot),
-            line = slot.querySelector(".agent-ready").getBoundingClientRect(),
-            box = slot.getBoundingClientRect();
-          return {
-            fill: style.backgroundColor,
-            border: style.borderTopColor,
-            offset: line.top - box.top,
-          };
-        });
-        assert.match(ready.fill, /rgba\(0, 0, 0, 0\)|transparent/, "Ready has no panel fill");
-        assert.match(ready.border, /rgba\(0, 0, 0, 0\)|transparent/, "Ready has no panel border");
-        assert.ok(ready.offset <= 14, `Ready sits at the slot's top (${ready.offset})`);
+        await expect(page.locator(".settings-editor h1")).toHaveText("Ledger & display");
+        await expect(page.locator(".settings-content")).toBeVisible();
+        await expect(page.locator(".settings-return")).toBeVisible();
         const opposite = theme === "light" ? "dark" : "light";
         await page
           .getByRole("dialog")
@@ -2006,7 +2035,7 @@ export async function runSuite({
           await overflow("notice " + state);
           if (persona !== "empty")
             await snap("notice-add-" + persona + "-" + state.replace(" ", "-"));
-          await openSettings();
+          await openPanel(page, "agents");
           await expect(page.locator(".settings-body .agent-notice")).toHaveAttribute(
             "data-agent-state",
             state,
@@ -2014,17 +2043,8 @@ export async function runSuite({
           await overflow("Settings " + state);
           if (addTitle)
             await expect(page.locator(".settings-body .agent-notice strong")).toHaveText(addTitle);
-          // The status slot keeps its reserved height: this state fits inside it, so its arrival moved nothing.
-          const slot = await page.locator(".agent-status-slot").evaluate((node) => ({
-            height: node.getBoundingClientRect().height,
-            min: parseFloat(getComputedStyle(node).minHeight),
-            scroll: node.scrollHeight,
-            client: node.clientHeight,
-          }));
-          assert.ok(
-            Math.abs(slot.height - slot.min) < 1 && slot.scroll <= slot.client + 1,
-            `Agent status ${state} fits its reserved slot ${JSON.stringify(slot)}`,
-          );
+          await expect(page.locator(".model-card").first().locator(".agent-notice")).toBeVisible();
+          await expect(page.locator(".model-card")).toHaveCount(2);
           if (persona === "jordan") await snap("settings-" + state.replace(" ", "-"));
           await closeDialog();
           await go("queue/" + (seeded.ids.length ? "?draft=" + seeded.ids[0] : ""));

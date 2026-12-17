@@ -1436,8 +1436,7 @@ select.field:disabled {
 .settings-body .agent-notice {
   margin: 0;
 }
-/* Settings: one panel whose height is reserved for the tallest status (paused, with its
-   details link), so the status arriving from a poll moves nothing below it. */
+/* Weekly review shows the active profile by its schedule. */
 .settings-heading-row {
   display: flex;
   flex-wrap: wrap;
@@ -1457,43 +1456,6 @@ select.field:disabled {
   .settings-heading-row {
     flex-direction: column;
     align-items: flex-start;
-  }
-}
-.agent-status-slot {
-  min-height: var(--agent-slot-height, 120px);
-  padding: 12px 14px;
-  border: 1px solid var(--separator);
-  border-radius: 6px;
-  background: var(--surface-sunken);
-  display: grid;
-  align-content: center;
-  gap: 6px;
-}
-.agent-status-slot .agent-notice {
-  padding: 0;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-}
-.agent-status-slot > .live-hint,
-.agent-status-slot .agent-ready > .live-hint {
-  margin: 0;
-}
-/* Ready needs no box: the reserved height stays (a late poll moves nothing), the line sits at its top. */
-.agent-status-slot:has(.agent-ready) {
-  align-content: start;
-  padding-inline: 0;
-  border-color: transparent;
-  background: transparent;
-}
-@media (max-width: 760px) {
-  .agent-status-slot {
-    --agent-slot-height: 132px;
-  }
-}
-@media (max-width: 360px) {
-  .agent-status-slot {
-    --agent-slot-height: 156px;
   }
 }
 .agent-ready strong {

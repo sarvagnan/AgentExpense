@@ -22,7 +22,10 @@ that fails and keep its output.
 ### Changed
 
 - Settings has its own gear at the bottom of the sidebar and in the phone
-  header. The ledger name is a label.
+  header. The ledger name is a label. One searchable [Settings page](docs/WEB-SETTINGS.md)
+  groups the controls into 12 sections and warns before discarding edits.
+  Agents & models shows the running profiles, approved choices and changes
+  waiting for a service restart.
 
 ### Upgrade notes
 

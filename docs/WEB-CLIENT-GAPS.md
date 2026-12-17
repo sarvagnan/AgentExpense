@@ -2,7 +2,7 @@
 
 The tables preserve the original gaps and proposed locations from the 0.3
 development tree. **Items 1–23 and agent selection are available locally**
-under [Settings → Manage ledger settings](WEB-SETTINGS.md). The guide lists
+under [Settings](WEB-SETTINGS.md). The guide lists
 the actual controls and the work an operator still needs to do. A release
 has yet to be assigned. **Items 24–30 remain in the investigation backlog.**
 

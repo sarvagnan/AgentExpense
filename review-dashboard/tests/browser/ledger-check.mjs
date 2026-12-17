@@ -1,3 +1,4 @@
+import { openPanel } from "./settings.mjs";
 // hledger's background second check, fed by serve.py's test control (never a broken fixture):
 // held open while saves go on, failing (banner, Queue item, Apply waiting), passing on Check
 // again, and the fake agent's fix approved in Edit entry.
@@ -99,7 +100,7 @@ export async function runLedgerCheck({
     assert.equal(held.item, null);
     await refresh();
     await expect(banner).toHaveCount(0);
-    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await openPanel(page, "ledger");
     const settings = page.getByRole("dialog", { name: "Settings", exact: true });
     await settings.getByLabel("Name", { exact: true }).fill("Ledger check fixture");
     await settings.getByRole("button", { name: "Save changes", exact: true }).click();

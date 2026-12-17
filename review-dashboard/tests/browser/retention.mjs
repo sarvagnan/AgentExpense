@@ -1,3 +1,4 @@
+import { openPanel } from "./settings.mjs";
 import assert from "node:assert/strict";
 import { hold } from "./held.mjs";
 
@@ -253,7 +254,7 @@ export async function runRetention({
   const aged = await control("retention-queue", { aged: true });
   // Saving the new time limit needs a separate confirmation for the affected item.
   await go("explorer/");
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await openPanel(page, "retention");
   const settings = page.getByRole("dialog", { name: "Settings", exact: true });
   await expect(settings.getByLabel("Delete an entry", { exact: true })).toBeEnabled();
   await settings.getByLabel("Delete an entry", { exact: true }).selectOption("14");

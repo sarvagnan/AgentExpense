@@ -1,3 +1,4 @@
+import { openPanel } from "./settings.mjs";
 import assert from "node:assert/strict";
 
 export async function runLightSave({
@@ -87,7 +88,7 @@ export async function runLightSave({
       "lighter save: committed result before held data rebuild; old totals labelled stale; next words/caret/actions preserved; fresh data and selected entry arrive without reload",
     );
     await control("data-refresh", { mode: "hold" });
-    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await openPanel(page, "ledger");
     const settings = page.getByRole("dialog", { name: "Settings", exact: true });
     const originalName = await settings.getByLabel("Name", { exact: true }).inputValue();
     const longName =
@@ -108,7 +109,7 @@ export async function runLightSave({
     still(settingBoxes, await boxes());
     await expect(page.locator(".identity-name:visible")).toHaveAttribute("title", longName);
     await snap("light-save-settings");
-    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await openPanel(page, "ledger");
     await settings.getByLabel("Name", { exact: true }).fill(originalName);
     await settings.getByRole("button", { name: "Save changes", exact: true }).click();
     await expect(settings).toHaveCount(0, { timeout: 60000 });
