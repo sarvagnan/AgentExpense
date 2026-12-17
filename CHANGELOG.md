@@ -75,6 +75,8 @@ that fails and keep its output.
 
 ### Fixed
 
+- Queue rows show a failed reviewer reply immediately, even while keyboard
+  focus or the pointer keeps the list in place.
 - Filed evidence stays accessible when a temporary dashboard export expires.
 - Weekly review now accepts wording such as “posting date” in findings and
   replies without rejecting the question or its proposed edit.

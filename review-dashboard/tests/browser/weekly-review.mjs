@@ -504,11 +504,17 @@ export async function runWeeklyReviewIssue({
   );
   await page.route(queue, failedReply);
   try {
+    const row = page.locator(`a.draft-row[href$="?review_issue_id=${stale.id}"]`);
+    // Hold the desktop list steady as the failed reply arrives.
+    const visible = await row.isVisible();
+    if (visible) await row.focus();
     await refresh();
     await expect(directCard.getByText(replyError + ".", { exact: true })).toBeVisible();
-    await expect(page.locator(`a.draft-row[href$="?review_issue_id=${stale.id}"]`)).toContainText(
-      replyError + ".",
-    );
+    await expect(row).toContainText(replyError + ".");
+    if (visible) {
+      await expect(row).toBeFocused();
+      await row.blur();
+    }
     failure = "The fictional reviewer timed out.";
     await refresh();
     await expect(directCard.getByText(`${replyError}. ${failure}`, { exact: true })).toBeVisible();

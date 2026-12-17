@@ -1158,6 +1158,8 @@ export default function Drafts({ live }: { live: LiveDrafts }) {
   const waitingCount =
     live.review?.items.filter((finding) => finding.followup === "waiting").length ?? 0;
   const reviewGroups = new Map<string, ReviewItem[]>();
+  // Hold the row order during interaction, but keep reply status in sync with the detail.
+  const liveFindings = new Map(live.review?.items.map((item) => [item.id, item]));
   for (const finding of snapshot.review?.items || []) {
     if (closedFindings.has(finding.id)) continue;
     const key = reviewItemKey(finding),
@@ -1478,6 +1480,9 @@ export default function Drafts({ live }: { live: LiveDrafts }) {
                   <ul>
                     {reviewItems.map(([key, findings]) => {
                       const item = findings[0],
+                        current = findings.map(
+                          (finding) => liveFindings.get(finding.id) ?? finding,
+                        ),
                         entry = reviewEntryDetails(item);
                       return (
                         <li key={key}>
@@ -1492,12 +1497,12 @@ export default function Drafts({ live }: { live: LiveDrafts }) {
                               <strong>{reviewItemTitle(item)}</strong>
                               {entry && <span className="live-hint">{entry}</span>}
                               <span className="live-hint">
-                                {findings.some((finding) => finding.followup === "failed")
+                                {current.some((finding) => finding.followup === "failed")
                                   ? REVIEW_REPLY_FAILED
                                   : findings.length > 1
                                     ? plural(findings.length, "finding")
                                     : item.kind === "review-issue"
-                                      ? [item.finding_title, reviewStep(item)]
+                                      ? [item.finding_title, reviewStep(current[0])]
                                           .filter(Boolean)
                                           .join(" · ")
                                       : item.title
