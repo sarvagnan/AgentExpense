@@ -29,7 +29,7 @@ pub fn load_snapshot(py: Python<'_>, root: PathBuf) -> PyResult<Snapshot> {
     let signature = store.getattr("store_signature")?;
     let before = signature.call1((&root,));
     let loaded = py
-        .allow_threads(|| agentexpense_store::load_with_documents(&root, &application))
+        .detach(|| agentexpense_store::load_with_documents(&root, &application))
         .map_err(value_error);
     let before = match before {
         Ok(stamp) => stamp,

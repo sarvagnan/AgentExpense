@@ -46,7 +46,7 @@ pub fn sqlite_read(
     projections_only: bool,
 ) -> PyResult<Option<SqliteRead>> {
     let application: PathBuf = py.import("store")?.getattr("APPLICATION_ROOT")?.extract()?;
-    py.allow_threads(|| Read::current(&root, &application, sealed, projections_only))
+    py.detach(|| Read::current(&root, &application, sealed, projections_only))
         .map_err(value_error)
         .map(|view| view.map(|v| SqliteRead(Mutex::new(Some(v)))))
 }
@@ -55,7 +55,7 @@ pub fn sqlite_read(
 #[pyo3(signature = (root, *, inventory = true))]
 pub fn sqlite_refresh(py: Python<'_>, root: PathBuf, inventory: bool) -> PyResult<()> {
     let application: PathBuf = py.import("store")?.getattr("APPLICATION_ROOT")?.extract()?;
-    py.allow_threads(|| sqlite::refresh(&root, &application, inventory))
+    py.detach(|| sqlite::refresh(&root, &application, inventory))
         .map_err(value_error)
 }
 
@@ -82,7 +82,7 @@ impl SqliteRead {
     }
 
     fn check(&self, py: Python<'_>) -> PyResult<()> {
-        py.allow_threads(|| self.with_read(|v| v.check().map_err(value_error)))
+        py.detach(|| self.with_read(|v| v.check().map_err(value_error)))
     }
 
     fn counts(&self) -> PyResult<BTreeMap<&'static str, i64>> {
@@ -90,7 +90,7 @@ impl SqliteRead {
     }
 
     fn export<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
-        let output = py.allow_threads(|| self.with_read(|v| v.export().map_err(value_error)))?;
+        let output = py.detach(|| self.with_read(|v| v.export().map_err(value_error)))?;
         let result = PyDict::new(py);
         for (path, value) in output {
             result.set_item(path, PyBytes::new(py, &value))?;

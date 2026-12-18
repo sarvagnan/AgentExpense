@@ -141,6 +141,11 @@ def bump_version(root, old, new, changes):
             f'name = "{name}"\nversion = "{new}"',
         )
     replace_once(
+        root / "core/fuzz/Cargo.lock",
+        f'name = "agentexpense-core"\nversion = "{old}"',
+        f'name = "agentexpense-core"\nversion = "{new}"',
+    )
+    replace_once(
         root / "CHANGELOG.md",
         "## [Unreleased]\n",
         f"## [Unreleased]\n\n## [{new}] - 2026-11-05\n\n{changes}\n",

@@ -1,0 +1,33 @@
+[package]
+license = "MIT"
+name = "agentexpense-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+# Keep libFuzzer and its nightly toolchain out of the shipped workspace.
+[workspace]
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+agentexpense-core = { path = "../agentexpense-core" }
+libfuzzer-sys = "=0.4.13"
+
+[[bin]]
+name = "ledger_json"
+path = "fuzz_targets/ledger_json.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "decimal"
+path = "fuzz_targets/decimal.rs"
+test = false
+doc = false
+bench = false

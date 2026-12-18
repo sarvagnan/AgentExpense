@@ -12,6 +12,16 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+### Security
+
+- Updated the Python bindings, bundled SQLite and JSON parser to versions
+  patched against six RustSec advisories. The ledger format is unchanged.
+
+### Development
+
+- Added dependency checks, a ban on unsafe code in the application crates,
+  generated accounting tests, Miri and fuzz tests for JSON and decimal input.
+
 ## [0.3.12] - 2026-12-18
 
 ### Added

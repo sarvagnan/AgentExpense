@@ -1,4 +1,6 @@
 [package]
+license = "MIT"
+publish = false
 name = "agentexpense-core"
 version.workspace = true
 edition.workspace = true
@@ -8,3 +10,9 @@ indexmap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+proptest = { version = "=1.12.0", default-features = false, features = ["std"] }

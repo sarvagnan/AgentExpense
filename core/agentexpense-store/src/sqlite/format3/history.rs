@@ -388,6 +388,36 @@ impl<'a> Change<'a> {
     }
 }
 
+/// An attributed legacy change keeps the review diff and evidence its recovery copy had.
+/// The caller wrote each available object under the review evidence folder first.
+fn review_capture(db: &Connection, id: &str, capture: &Value) -> Result<()> {
+    for (position, patch) in rows::items(&capture["diffs"]).iter().enumerate() {
+        db.execute(
+            "INSERT INTO review_diffs VALUES (?,?,?)",
+            params![id, position as i64, patch.as_str()],
+        )?;
+    }
+    for item in rows::items(&capture["evidence"]) {
+        let digest = item["sha256"].as_str();
+        if let (Some(digest), Some(size)) = (digest, item["size"].as_u64()) {
+            db.execute(
+                "INSERT OR IGNORE INTO review_objects VALUES (?,?)",
+                params![digest, size],
+            )?;
+        }
+        db.execute(
+            "INSERT OR IGNORE INTO review_evidence VALUES (?,?,?,?)",
+            params![
+                rows::text(&item["revision"])?,
+                rows::text(&item["path"])?,
+                digest,
+                rows::text(&item["status"])?
+            ],
+        )?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -448,34 +478,4 @@ mod tests {
         assert!(receipt(&db, "op", "other").is_err());
         assert_eq!(receipt(&db, "new", "key").unwrap(), None);
     }
-}
-
-/// An attributed legacy change keeps the review diff and evidence its recovery copy had.
-/// The caller wrote each available object under the review evidence folder first.
-fn review_capture(db: &Connection, id: &str, capture: &Value) -> Result<()> {
-    for (position, patch) in rows::items(&capture["diffs"]).iter().enumerate() {
-        db.execute(
-            "INSERT INTO review_diffs VALUES (?,?,?)",
-            params![id, position as i64, patch.as_str()],
-        )?;
-    }
-    for item in rows::items(&capture["evidence"]) {
-        let digest = item["sha256"].as_str();
-        if let (Some(digest), Some(size)) = (digest, item["size"].as_u64()) {
-            db.execute(
-                "INSERT OR IGNORE INTO review_objects VALUES (?,?)",
-                params![digest, size],
-            )?;
-        }
-        db.execute(
-            "INSERT OR IGNORE INTO review_evidence VALUES (?,?,?,?)",
-            params![
-                rows::text(&item["revision"])?,
-                rows::text(&item["path"])?,
-                digest,
-                rows::text(&item["status"])?
-            ],
-        )?;
-    }
-    Ok(())
 }

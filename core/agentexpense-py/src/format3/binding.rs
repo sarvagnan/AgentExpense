@@ -57,9 +57,7 @@ pub(crate) fn format3_committed_read(
     cutover: bool,
 ) -> PyResult<Bound<'_, PyAny>> {
     let inputs = py
-        .allow_threads(|| {
-            committed_read(&database, paths.as_deref(), audit, entry_origins, cutover)
-        })
+        .detach(|| committed_read(&database, paths.as_deref(), audit, entry_origins, cutover))
         .map_err(value_error)?;
     to_python(py, &inputs)
 }
@@ -70,7 +68,7 @@ impl Compatibility for Host {
     }
 
     fn forecast(&self, rule: &Value) -> Result<Vec<(String, Vec<Posting>)>> {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let raw = self
                 .callbacks
                 .bind(py)
@@ -84,7 +82,7 @@ impl Compatibility for Host {
     }
 
     fn audit_line(&self, row: &Value) -> Result<Vec<u8>> {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             Ok(self
                 .callbacks
                 .bind(py)
@@ -101,7 +99,7 @@ impl Compatibility for Host {
         if !self.custom_file_sha256 {
             return sha256_file(path);
         }
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             Ok(self
                 .callbacks
                 .bind(py)
@@ -111,7 +109,7 @@ impl Compatibility for Host {
     }
 
     fn render(&self, projection: &Path) -> Result<Vec<u8>> {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             Ok(self
                 .callbacks
                 .bind(py)
@@ -121,7 +119,7 @@ impl Compatibility for Host {
     }
 
     fn fault(&self, point: &str) -> Result<()> {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             if let Some(test) = self.callbacks.bind(py).getattr_opt("fault")? {
                 test.call1((point,))?;
             }
@@ -130,7 +128,7 @@ impl Compatibility for Host {
     }
 
     fn write_progress(&self, stage: &str) {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let callbacks = self.callbacks.bind(py);
             let _ = callbacks.call_method1("write_progress", (stage,));
         });
@@ -174,9 +172,7 @@ impl SqliteCandidate {
         plan: Plan,
     ) -> PyResult<Bound<'py, PyAny>> {
         let store = &mut self.0;
-        let result = py
-            .allow_threads(|| store.apply(plan))
-            .map_err(apply_error)?;
+        let result = py.detach(|| store.apply(plan)).map_err(apply_error)?;
         to_python(py, &result)
     }
 
@@ -189,7 +185,7 @@ impl SqliteCandidate {
     ) -> PyResult<Bound<'py, PyAny>> {
         let store = &mut self.0;
         let (mut result, revision, fresh) = py
-            .allow_threads(move || store.write(plan, data_version))
+            .detach(move || store.write(plan, data_version))
             .map_err(apply_error)?;
         if let Some(fields) = result.as_object_mut() {
             fields.insert("commit_id".into(), Value::String(revision));
@@ -287,14 +283,13 @@ impl SqliteCandidate {
 
     fn recover_evidence(&mut self, py: Python<'_>) -> PyResult<()> {
         let store = &mut self.0;
-        py.allow_threads(move || store.recover_evidence())
+        py.detach(move || store.recover_evidence())
             .map_err(store_error)
     }
 
     fn validate(&mut self, py: Python<'_>) -> PyResult<()> {
         let store = &mut self.0;
-        py.allow_threads(move || store.validate())
-            .map_err(store_error)
+        py.detach(move || store.validate()).map_err(store_error)
     }
 
     /// Kind, request hash, audit body, result, change number and that change's incarnation.
@@ -310,31 +305,30 @@ impl SqliteCandidate {
         include_evidence: bool,
     ) -> PyResult<PathBuf> {
         let store = &mut self.0;
-        py.allow_threads(move || store.publish_projection(&output, include_evidence))
+        py.detach(move || store.publish_projection(&output, include_evidence))
             .map_err(store_error)
     }
 
     fn dashboard_inputs(&mut self, py: Python<'_>, output: PathBuf) -> PyResult<String> {
         let store = &mut self.0;
-        py.allow_threads(move || store.dashboard_inputs(&output))
+        py.detach(move || store.dashboard_inputs(&output))
             .map_err(store_error)
     }
 
     fn backup(&mut self, py: Python<'_>, output: PathBuf) -> PyResult<PathBuf> {
         let store = &mut self.0;
-        py.allow_threads(move || store.backup(&output))
+        py.detach(move || store.backup(&output))
             .map_err(store_error)
     }
 
     fn drain_writer(&mut self, py: Python<'_>) -> PyResult<()> {
         let store = &mut self.0;
-        py.allow_threads(move || store.drain_writer())
-            .map_err(value_error)
+        py.detach(move || store.drain_writer()).map_err(value_error)
     }
 
     fn check_switch_back(&mut self, py: Python<'_>, expected_uuid: &str) -> PyResult<()> {
         let store = &mut self.0;
-        py.allow_threads(move || store.check_switch_back(expected_uuid))
+        py.detach(move || store.check_switch_back(expected_uuid))
             .map_err(store_error)
     }
 

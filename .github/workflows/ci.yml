@@ -105,10 +105,11 @@ jobs:
           PYO3_USE_ABI3_FORWARD_COMPATIBILITY: "1"
         run: |
           cargo fmt --manifest-path core/Cargo.toml --all --check
-          PYO3_PYTHON="$PWD/review-dashboard/server/.venv/bin/python" cargo clippy --locked --offline --manifest-path core/Cargo.toml --workspace -- -D warnings
+          cargo fmt --manifest-path core/fuzz/Cargo.toml --all --check
+          PYO3_PYTHON="$PWD/review-dashboard/server/.venv/bin/python" cargo clippy --locked --offline --manifest-path core/Cargo.toml --workspace --all-targets -- -D warnings
           make core
           # The parity suite generates a large fictional ledger without a repository.
-          AGENTEXPENSE_CORE_LARGE_ENTRIES=4500 make test-core
+          PROPTEST_CASES=1024 AGENTEXPENSE_CORE_LARGE_ENTRIES=4500 make test-core
       - name: Python and Rust writers save the same (Linux)
         # The offline server job has no core wheel, so it skips these.
         if: runner.os == 'Linux'

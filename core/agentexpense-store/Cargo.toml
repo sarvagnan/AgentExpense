@@ -1,4 +1,6 @@
 [package]
+license = "MIT"
+publish = false
 name = "agentexpense-store"
 version.workspace = true
 edition.workspace = true
@@ -8,4 +10,7 @@ agentexpense-core = { path = "../agentexpense-core" }
 indexmap.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-rusqlite = { version = "=0.37.0", features = ["bundled", "backup", "blob"] }
+rusqlite = { version = "=0.41.0", features = ["bundled", "backup", "blob", "fallible_uint"] }
+
+[lints]
+workspace = true

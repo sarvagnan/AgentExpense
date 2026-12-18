@@ -3,7 +3,7 @@ export PYTHONDONTWRITEBYTECODE = 1
 export npm_config_update_notifier = false
 # Resolve the installed project Node once; helpers never install or download it.
 # These targets leave Node resolution to the commands they call.
-ifneq ($(MAKECMDGOALS),$(filter doctor check-version update update-checks core test-core bench-core bench-reads rehearse-sqlite snapshot,$(MAKECMDGOALS)))
+ifneq ($(MAKECMDGOALS),$(filter doctor check-version update update-checks core test-core check-rust-deps rust-nightly miri fuzz bench-core bench-reads rehearse-sqlite snapshot,$(MAKECMDGOALS)))
 NODE_BIN := $(shell python3 "$(dir $(abspath $(firstword $(MAKEFILE_LIST))))scripts/node_toolchain.py")
 ifeq ($(strip $(NODE_BIN)),)
 $(error Cannot resolve .node-version; install its version with fnm install $$(cat .node-version))
@@ -83,6 +83,32 @@ core:
 test-core:
 	cargo test --locked --offline --workspace --manifest-path core/Cargo.toml
 	uv run --locked --offline --project review-dashboard/server python -m unittest discover -s core/tests -v
+
+# Development checks only. Normal builds and releases stay on rust-toolchain.toml.
+.PHONY: check-rust-deps rust-nightly miri fuzz
+RUST_NIGHTLY := nightly-2026-11-15
+FUZZ_SECONDS ?= 60
+
+check-rust-deps:
+	cd core && cargo deny --locked check
+	cd core && cargo deny --locked --manifest-path fuzz/Cargo.toml --config deny.toml check
+
+rust-nightly:
+	rustup toolchain install $(RUST_NIGHTLY) --profile minimal --component miri,rust-src
+	cargo +$(RUST_NIGHTLY) miri setup
+	cargo install cargo-fuzz --version 0.13.2 --locked
+
+miri:
+	cargo +$(RUST_NIGHTLY) miri test --locked --offline --manifest-path core/Cargo.toml -p agentexpense-core --lib
+
+fuzz:
+	@set -eu; cd core; \
+	for target in ledger_json decimal; do \
+		mkdir -p "fuzz/corpus/$$target"; \
+		CARGO_NET_OFFLINE=true cargo +$(RUST_NIGHTLY) fuzz run "$$target" \
+			"fuzz/corpus/$$target" "fuzz/seeds/$$target" -- \
+			-max_total_time=$(FUZZ_SECONDS) -max_len=4096 -timeout=15; \
+	done
 
 # Compare validated format 2 store and indexed read projections, offline.
 bench-core:

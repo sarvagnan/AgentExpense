@@ -15,7 +15,8 @@ agree. Installations update between release tags with `make update`.
    `review-dashboard/server/pyproject.toml` and the `expense-dashboard-server` entry in
    `review-dashboard/server/uv.lock`. Update `workspace.package.version` in
    `core/Cargo.toml` and the three corresponding workspace package entries in
-   `core/Cargo.lock`. Run `make check-version`.
+   `core/Cargo.lock`. Update the `agentexpense-core` entry in `core/fuzz/Cargo.lock`
+   to the same version. Run `make check-version`.
 4. In `CHANGELOG.md`, rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD` and start a
    new empty `## [Unreleased]` above it. The section must have **Upgrade notes**: numbered
    steps an agent can follow. A release that raises the ledger format says so there.
@@ -206,7 +207,7 @@ and review the baseline diff. Dashboard TypeScript still has its own check in
 `npm --prefix review-dashboard run lint` and the build.
 Run `git config blame.ignoreRevsFile .git-blame-ignore-revs` to skip the formatting commit in `git blame`.
 
-`.github/workflows/` holds five workflows, which run once the repository is published.
+The six GitHub Actions workflows live under `.github/workflows/`.
 `make check-workflows` checks their structure offline, including that every third-party
 action is pinned to a full commit SHA (the release it came from is noted beside it), that
 every job has a time limit, and the trigger split below.
@@ -222,6 +223,10 @@ up the release's commit SHA or archive digest and change both together.
   The Asha job also runs `make lint` once for the checkout.
   These install no browser, so the browser cleanup probe in `make test-scanner` is
   skipped with its reason.
+  The Rust jobs run the property tests with 1,024 cases per property on Linux and macOS.
+- **Rust safety** (`rust-safety.yml`) checks both Rust dependency graphs on every
+  push, pull request, daily schedule and manual run. Daily and manual runs also
+  run Miri and both fuzz targets. See [Rust checks](#rust-checks) below.
 - **Browsers and update** (`browsers.yml`), on `v*` tags, by hand (`workflow_dispatch`,
   before each release) and weekly: one `make test-update` job, and the headless browser suites with
   Playwright 1.64.1 in Chromium, Firefox and WebKit, every persona and size, in Light
@@ -242,3 +247,42 @@ up the release's commit SHA or archive digest and change both together.
   that moved. Merge it for a minor release with numbered Upgrade notes to run
   `make install`, then `make doctor`.
 - **Release** (`release.yml`), on a `v*` tag: see step 8 above.
+
+## Rust checks
+
+The three application crates inherit `unsafe_code = "forbid"` from the workspace.
+The separate fuzz package uses the same lint. It applies to our own Rust code.
+SQLite, Python and third-party dependencies still need integration tests.
+
+Run these from the application root. The fetch, installation and dependency
+check steps need network access. CI pins the Linux cargo-deny download by SHA-256.
+
+```sh
+cargo install cargo-deny --version 0.22.3 --locked
+cargo fetch --locked --manifest-path core/Cargo.toml
+cargo fetch --locked --manifest-path core/fuzz/Cargo.toml
+make check-rust-deps
+PROPTEST_CASES=1024 cargo test --locked --offline --manifest-path core/Cargo.toml -p agentexpense-core --test properties
+make rust-nightly
+make miri
+make fuzz FUZZ_SECONDS=60
+```
+
+- cargo-deny reads `core/deny.toml` for both lockfiles. It blocks known
+  vulnerabilities, yanked packages, unapproved licenses, unexpected registries
+  and Git sources. Review duplicate-version warnings when updating pins.
+- Proptest checks split payments, single-unit discrepancies, currency transfers
+  with and without costs and corrections across decimal scales. Keep a failing
+  seed or a minimized regression test when fixing a failure.
+- `make rust-nightly` installs the pinned development toolchain, Miri and
+  cargo-fuzz. Miri interprets the pure Rust ledger unit tests. The SQLite and
+  Python tests run natively in `make test-core` and the Linux writer parity job.
+- Each fuzz target gets the time budget in seconds. Use fictional seeds only.
+  The first corpus directory is writable and ignored. Tracked examples in
+  `core/fuzz/seeds/` are read-only inputs. CI uploads crash inputs on failure.
+  To reproduce one on Linux, run the following with its target and artifact.
+
+```sh
+cd core
+cargo +nightly-2026-11-15 fuzz run ledger_json fuzz/artifacts/ledger_json/crash-REPLACE
+```

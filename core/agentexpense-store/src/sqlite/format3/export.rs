@@ -56,7 +56,6 @@ fn tables(db: &Connection) -> Result<Vec<u8>> {
         let mut query = db.prepare(&format!("SELECT * FROM {table} ORDER BY {order}"))?;
         let columns: Vec<(Vec<u8>, bool)> = query
             .column_names()
-            .iter()
             .enumerate()
             .map(|(index, column)| {
                 let mut prefix = Vec::with_capacity(column.len() + 4);
@@ -65,7 +64,7 @@ fn tables(db: &Connection) -> Result<Vec<u8>> {
                 }
                 serde_json::to_writer(&mut prefix, column)?;
                 prefix.push(b':');
-                let is_json = matches!(*column, "body" | "before" | "after" | "result");
+                let is_json = matches!(column, "body" | "before" | "after" | "result");
                 Ok((prefix, is_json))
             })
             .collect::<Result<_>>()?;

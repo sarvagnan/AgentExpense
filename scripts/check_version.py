@@ -181,6 +181,12 @@ def problems(application=APPLICATION):
         )
         for name in CORE_PACKAGES:
             expect(f"core/Cargo.lock ({name})", _toml_version(lock, package=name))
+        fuzz = core / "fuzz/Cargo.lock"
+        if fuzz.is_file():
+            expect(
+                "core/fuzz/Cargo.lock (agentexpense-core)",
+                _toml_version(fuzz.read_text(), package="agentexpense-core"),
+            )
     pin = python_pin(server)
     requirement = re.search(r"""(?m)^requires-python\s*=\s*["']([^"']+)["']""", project)
     if (

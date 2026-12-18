@@ -24,7 +24,7 @@ pub fn save_documents(
     previous: Option<&SaveDocuments>,
 ) -> PyResult<SaveDocuments> {
     let encoded = encode_python(documents)?;
-    documents.py().allow_threads(|| {
+    documents.py().detach(|| {
         let Value::Object(raw) = parse_json(&encoded, false).map_err(value_error)? else {
             return Err(value_error("Expected candidate documents"));
         };
@@ -61,7 +61,7 @@ impl SaveDocuments {
             .0
             .document(path)
             .ok_or_else(|| value_error("Missing candidate evidence document"))?;
-        let result = py.allow_threads(|| agentexpense_store::check_evidence(&root, path, document));
+        let result = py.detach(|| agentexpense_store::check_evidence(&root, path, document));
         match result {
             Ok(paths) => Ok((paths, None)),
             Err(error) => Ok((vec![], Some(error.message(|text| repr(py, text))))),
@@ -74,7 +74,7 @@ impl SaveDocuments {
         py: Python<'py>,
         baseline: Option<&Self>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let result = py.allow_threads(|| self.0.check_membership(baseline.map(|b| &b.0)));
+        let result = py.detach(|| self.0.check_membership(baseline.map(|b| &b.0)));
         match result {
             Ok(value) => to_python(py, &json!({"result": value})),
             Err(MembershipError::Invalid(error)) => to_python(py, &json!({"error": error})),

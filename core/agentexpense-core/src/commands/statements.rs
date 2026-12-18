@@ -264,38 +264,6 @@ impl Item {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn pending_confirmation_respects_version_gate_and_prepared_refusal() {
-        let mut item: Item = serde_json::from_value(json!({
-            "row": {"date": "2026-01-02", "serial": "EX-1", "description": "Groceries",
-                    "direction": "Debit", "amount": "20.00"},
-            "rule": "exact", "needs_user": false
-        }))
-        .unwrap();
-        let mut entry = json!({"id": "123", "description": "Groceries", "status": "pending",
-                              "date": "2026-01-01"});
-        assert!(item.confirmation(false, &mut entry, "INR").is_none());
-        for reason in [
-            "Waiting for a receipt.",
-            "This entry was matched on an earlier statement.",
-        ] {
-            item.confirmation_refusal = Some(reason.to_owned());
-            let summary = item.confirmation(true, &mut entry, "INR").unwrap();
-            assert_eq!(summary["reason"], reason);
-            assert_eq!(entry["status"], "pending");
-        }
-        item.confirmation_refusal = None;
-        let summary = item.confirmation(true, &mut entry, "INR").unwrap();
-        assert_eq!(summary["id"], "123");
-        assert_eq!(summary["date"], "2026-01-01");
-        assert_eq!(entry["status"], "confirmed");
-    }
-}
-
 impl State {
     fn bank(&self) -> bool {
         self.statement["kind"] == "bank"
@@ -1156,5 +1124,37 @@ pub(super) fn plan(
             data,
             files,
         } => organize(snapshot, context, output, data, files),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pending_confirmation_respects_version_gate_and_prepared_refusal() {
+        let mut item: Item = serde_json::from_value(json!({
+            "row": {"date": "2026-01-02", "serial": "EX-1", "description": "Groceries",
+                    "direction": "Debit", "amount": "20.00"},
+            "rule": "exact", "needs_user": false
+        }))
+        .unwrap();
+        let mut entry = json!({"id": "123", "description": "Groceries", "status": "pending",
+                              "date": "2026-01-01"});
+        assert!(item.confirmation(false, &mut entry, "INR").is_none());
+        for reason in [
+            "Waiting for a receipt.",
+            "This entry was matched on an earlier statement.",
+        ] {
+            item.confirmation_refusal = Some(reason.to_owned());
+            let summary = item.confirmation(true, &mut entry, "INR").unwrap();
+            assert_eq!(summary["reason"], reason);
+            assert_eq!(entry["status"], "pending");
+        }
+        item.confirmation_refusal = None;
+        let summary = item.confirmation(true, &mut entry, "INR").unwrap();
+        assert_eq!(summary["id"], "123");
+        assert_eq!(summary["date"], "2026-01-01");
+        assert_eq!(entry["status"], "confirmed");
     }
 }

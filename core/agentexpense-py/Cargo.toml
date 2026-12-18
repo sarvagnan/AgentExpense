@@ -1,4 +1,6 @@
 [package]
+license = "MIT"
+publish = false
 name = "agentexpense-py"
 version.workspace = true
 edition.workspace = true
@@ -13,4 +15,7 @@ agentexpense-core = { path = "../agentexpense-core" }
 agentexpense-store = { path = "../agentexpense-store" }
 serde.workspace = true
 serde_json.workspace = true
-pyo3 = { version = "=0.25.1", features = ["abi3-py314"] }
+pyo3 = { version = "=0.29.0", features = ["abi3-py314"] }
+
+[lints]
+workspace = true
