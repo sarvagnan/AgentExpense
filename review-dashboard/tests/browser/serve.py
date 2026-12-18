@@ -489,10 +489,11 @@ def attachment_timeouts(body: dict):
         if body["action"] == "release":
             attachment_retry_hold["release"].set()
             worker.next_work = attachment_retry_hold["next_work"]
-            worker.settings = settings
+            worker.settings = worker.pause.primary = settings
         return dict(held=attachment_retry_hold["held"].is_set())
     # Each fake child really waits until our one-second deadline kills it.
-    worker.settings = replace(settings, timeout=1)
+    # Both the model call and the worker’s failure message need the test deadline.
+    worker.settings = worker.pause.primary = replace(settings, timeout=1)
     config.write_text(
         json.dumps(
             {
