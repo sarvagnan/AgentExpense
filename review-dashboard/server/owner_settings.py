@@ -326,23 +326,39 @@ def service_view(settings, root, ledger):
             last = json.loads(safe(Path(folder), MIRRORED).read_text())
         except (OSError, ValueError):
             pass
+    catalog = settings.catalog
+    settings = settings.profile_snapshot()
     profiles = settings.available_profiles
     chosen, chains = profile_selection(settings.ledger, profiles)
+    # Two accounts on the same API can offer identical model names. Never send
+    # endpoint URLs, credential selectors or any transport configuration to the page.
+    connections = {}
+    for profile in profiles:
+        p = dict(profile)
+        if p["adapter"] in ("openai", "anthropic"):
+            group = connections.setdefault(p["adapter"], {})
+            group.setdefault(p["api_options"], len(group) + 1)
+
+    def display(p):
+        result = {k: p[k] for k in ("adapter", "model", "effort")}
+        group = connections.get(p["adapter"], {})
+        if len(group) > 1:
+            result["connection"] = group[p["api_options"]]
+        return result
+
     choices = [
         dict(
             index=i,
-            addAllowed=profile_allowed(dict(p), "add"),
-            reviewAllowed=profile_allowed(dict(p), "review"),
-            **{k: dict(p)[k] for k in ("adapter", "model", "effort")},
+            addAllowed=profile_allowed(p, "add"),
+            reviewAllowed=profile_allowed(p, "review"),
+            **display(p),
         )
-        for i, p in enumerate(profiles)
+        for i, p in enumerate(map(dict, profiles))
     ]
     agents = []
     for role in ("add", "review"):
         primary = settings.for_role(role).chosen_primary(chosen)
-        agents.append(
-            dict(adapter=primary.adapter, model=primary.model, effort=primary.effort)
-        )
+        agents.append(display(vars(primary)))
     disabled = safe(settings.ledger, "drafts/history-disabled").exists()
     source = old_ledger_path(
         settings.ledger, manifest_root=root, fallback=settings.old_ledger
@@ -361,6 +377,8 @@ def service_view(settings, root, ledger):
         latest=latest,
         history="off" if disabled else "on" if source else "missing",
         choices=choices,
+        discovery=bool(catalog and catalog.sources),
+        unavailable=catalog.failed if catalog else [],
         profileVersion=fingerprint([profile_ids(profiles), chosen, chains]),
         fallbacks=chains,
         agents=agents,
@@ -420,6 +438,7 @@ def check_profiles(settings, body, reader):
     from agent_gate import AgentGate
     from agent_check import compatibility_schema
 
+    settings = settings.profile_snapshot()
     approved_selection(settings, body)
     chosen, saved = profile_selection(settings.ledger, settings.available_profiles)
     checked = []
@@ -511,10 +530,11 @@ def preferences(settings, b):
                 raise ValueError("Choose whether to allow older history.")
         elif b["action"] == "agents":
             # Recheck the selection under the writer lock after the probe.
-            write_text(
-                safe(root, "drafts/agent-selection.json"),
-                json.dumps(approved_selection(settings, b)),
-            )
+            with settings.catalog.publish if settings.catalog else nullcontext():
+                write_text(
+                    safe(root, "drafts/agent-selection.json"),
+                    json.dumps(approved_selection(settings.profile_snapshot(), b)),
+                )
     if activated(root) and b["action"] in ("history", "instructions"):
         from format3_server import sync_snapshot
 
@@ -655,6 +675,12 @@ def install(app, settings, reader, write):
         response.headers["Cache-Control"] = "private, no-store"
         try:
             action = body["action"]
+            if (
+                action == "view"
+                and settings.catalog
+                and body.get("models") in ("load", "refresh")
+            ):
+                settings.catalog.refresh(settings, force=body["models"] == "refresh")
             if action in (
                 "view",
                 "sample",

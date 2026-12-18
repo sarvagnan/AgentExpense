@@ -643,11 +643,13 @@ def catalog_flags(settings):
     # The pinned CLI advertises asynchronous user messaging on Astra even
     # when the feature is disabled. Restrict its catalog before rendering
     # the isolation check and use exactly that catalog for every real call.
-    if settings.model != "gpt-6.3-astra":
+    if settings.model != "gpt-6.3-astra" and not settings.restrict_catalog:
         return []
     from agent_check import restricted_catalog
 
-    path = restricted_catalog(settings.codex, settings.codex_home, settings.state_dir)
+    path = restricted_catalog(
+        settings.codex, settings.codex_home, settings.state_dir, settings.model
+    )
     return ["-c", "model_catalog_json=" + json.dumps(str(path))]
 
 
@@ -682,8 +684,11 @@ def command_for(settings, prompt, images, *, lookups=None):
         *catalog_flags(settings),
         "-m",
         settings.model,
-        "-c",
-        "model_reasoning_effort=" + json.dumps(settings.effort),
+        *(
+            ["-c", "model_reasoning_effort=" + json.dumps(settings.effort)]
+            if settings.effort != "default"
+            else []
+        ),
         "-c",
         "mcp_servers.ledger.command=" + json.dumps(lookup_python),
         "-c",

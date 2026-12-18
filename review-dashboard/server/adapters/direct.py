@@ -238,14 +238,7 @@ class DirectAPI:
         started = time.monotonic()
         usage = {}
         lookups = []
-        key = self.key()
-        if not key:
-            raise AdapterError("API key is not configured", kind="auth")
-        headers = (
-            {"x-api-key": key, "anthropic-version": "2023-06-01"}
-            if self.id == "anthropic"
-            else {"Authorization": "Bearer " + key}
-        )
+        headers = self.headers()
         system = (
             "Use only the provided read-only ledger lookups. Return one JSON object matching the output schema.\n"
             + json.dumps(task.schema)
@@ -333,7 +326,10 @@ class DirectAPI:
                         raise AdapterError("API token limit reached")
                     if self.id == "anthropic":
                         payload.update(system=system, max_tokens=output_limit)
-                        if self.options.get("sendEffort", True):
+                        if (
+                            self.options.get("sendEffort", True)
+                            and self.settings.effort != "default"
+                        ):
                             payload["output_config"] = {"effort": self.settings.effort}
                         if self.options.get("structuredOutput", True):
                             payload.setdefault("output_config", {})["format"] = {
@@ -342,7 +338,10 @@ class DirectAPI:
                             }
                     else:
                         payload["max_completion_tokens"] = output_limit
-                        if self.options.get("sendEffort", True):
+                        if (
+                            self.options.get("sendEffort", True)
+                            and self.settings.effort != "default"
+                        ):
                             payload["reasoning_effort"] = self.settings.effort
                         if self.options.get("structuredOutput", True):
                             payload["response_format"] = {
@@ -517,4 +516,14 @@ class DirectAPI:
             )
         print(
             "PASS " + self.id + " probe: lookup evidence, shell unavailable, valid JSON"
+        )
+
+    def headers(self):
+        key = self.key()
+        if not key:
+            raise AdapterError("API key is not configured", kind="auth")
+        return (
+            {"x-api-key": key, "anthropic-version": "2023-06-01"}
+            if self.id == "anthropic"
+            else {"Authorization": "Bearer " + key}
         )

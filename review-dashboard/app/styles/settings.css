@@ -408,3 +408,23 @@
 .model-card > .live-notice {
   margin: 0;
 }
+.model-refresh {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+}
+.model-refresh p {
+  flex: 1 1 240px;
+  margin: 0;
+}
+.fallback-row .model-choice {
+  padding: 4px 0;
+  font-weight: 400;
+  border: 0;
+}
+.fallback-row div,
+.model-choice select {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}

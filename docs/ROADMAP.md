@@ -105,7 +105,7 @@ formats. A resolved question must stay closed when unrelated entries change.
   if a prerequisite is missing, how to update and how to keep the ledger safe
   when reinstalling.
 
-## Web client updates in 0.3.11
+## Web client updates in the 0.3 series
 
 Version 0.3.11 covers items 1–23 of the [web client inventory](WEB-CLIENT-GAPS.md)
 and agent selection in [Settings](WEB-SETTINGS.md).
@@ -113,10 +113,11 @@ The operator still controls installation, sign-in,
 data migrations, service restarts and the approved sources and destinations.
 
 - **Choose agents and models in Settings.** Show active profiles and their
-  status. Choose separate approved profiles for Add and weekly review.
-  Test changed profiles on fictional data and recheck the approved list
-  at save and at startup. The operator restarts the service
-  to activate a change.
+  status. Since 0.3.12, owners can select primary and fallback models
+  for Add and weekly review, test them on fictional data and apply them
+  on the next request without a service restart.
+- **Model discovery (unreleased).** Refresh the model and effort choices
+  from configured providers in Settings. Keep saved choices through outages.
 - **[1–6. Everyday preferences](WEB-CLIENT-GAPS.md#first-priority-for-owners).**
   Personal instructions, account names and aliases, statement readers,
   column mappings, automatic rule exclusions and regional formatting.

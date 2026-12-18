@@ -1994,7 +1994,8 @@ def create_app(
         # Reading status must never start a check or run an agent.
         from settings import profile_selection
 
-        selection = profile_selection(settings.ledger, settings.available_profiles)
+        profiles = settings.profile_snapshot().available_profiles
+        selection = profile_selection(settings.ledger, profiles)
         selector = "EXPENSES_AGENT" if os.environ.get("EXPENSES_AGENT") else "ADAPTER"
         overrides = [
             key
@@ -2004,11 +2005,11 @@ def create_app(
         return conditional_json(
             request,
             {
-                **worker.pause.details(selection),
+                **worker.pause.details(selection, profiles),
                 "agent_pause": worker.pause.status(),
                 "profile_overrides": overrides,
                 "reviewer": {
-                    **worker.review_pause.details(selection),
+                    **worker.review_pause.details(selection, profiles),
                     "inherited": settings.review_profile is None and not selection[0],
                     "agent_pause": worker.review_pause.status(),
                 },

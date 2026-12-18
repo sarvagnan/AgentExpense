@@ -778,7 +778,7 @@ class WeeklyReview:
         # An operator removing a profile must still invalidate old work.
         from settings import profile_allowed, selected_profiles
 
-        reviewer = self.settings.for_role("review")
+        reviewer = self.settings.for_role("review").profile_snapshot()
         profiles = reviewer.available_profiles
         return bool(selected_profiles(self.root, profiles)) and any(
             profile_allowed(dict(p), "review")
@@ -809,6 +809,7 @@ class WeeklyReview:
                     "api_options",
                     "allow_unisolated",
                     "quota_group",
+                    "restrict_catalog",
                 )
             ),
         )

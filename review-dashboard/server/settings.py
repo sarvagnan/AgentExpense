@@ -7,6 +7,10 @@ import re
 import json
 import math
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from model_catalog import ModelCatalog
 import sys
 
 APPLICATION = Path(__file__).resolve().parents[2]
@@ -61,6 +65,8 @@ class Settings:
     role: str = "add"
     probe_format: str | None = field(default=None, repr=False)
     review_profile: tuple | None = field(default=None, compare=False, repr=False)
+    catalog: "ModelCatalog | None" = field(default=None, compare=False, repr=False)
+    restrict_catalog: bool = False
     available_profiles: tuple = field(default=(), compare=False, repr=False)
     update_notice: bool = False  # local.json updates.notice; off unless turned on.
     update_remote: str = "origin"
@@ -80,15 +86,29 @@ class Settings:
             self,
             role=role,
             **(
-                {"quota_group": "", **dict(self.review_profile)}
+                {
+                    "quota_group": "",
+                    "restrict_catalog": False,
+                    **dict(self.review_profile),
+                }
                 if self.review_profile
                 else {}
             ),
         )
 
+    def profile_snapshot(self):
+        if self.catalog is None:
+            return self
+        return replace(self, catalog=None, available_profiles=self.catalog.profiles)
+
     def approved_profile(self, index):
         return replace(
-            self, **{"quota_group": "", **dict(self.available_profiles[index])}
+            self,
+            **{
+                "quota_group": "",
+                "restrict_catalog": False,
+                **dict(self.available_profiles[index]),
+            },
         )
 
     def chosen_primary(self, pair):
@@ -98,8 +118,9 @@ class Settings:
         return self.approved_profile(pair[1 if self.role == "review" else 0])
 
     def active_primary(self):
-        return self.chosen_primary(
-            selected_profiles(self.ledger, self.available_profiles)
+        snapshot = self.profile_snapshot()
+        return snapshot.chosen_primary(
+            selected_profiles(self.ledger, snapshot.available_profiles)
         )
 
     def pause_key(self):
@@ -183,6 +204,7 @@ class Settings:
         snapshots = snapshot_settings(local) or (None, cls.snapshot_delay)
         review = parse_profile(local["reviewAgent"]) if "reviewAgent" in local else None
         add = parse_profile(agent, environ=os.environ)
+        catalog = None
         choices = local.get("availableAgents", [])
         if not isinstance(choices, list):
             raise ValueError("availableAgents must be a list of agent profiles")
@@ -200,11 +222,16 @@ class Settings:
                 "EXPENSES_AGENT_EFFORT",
             )
         ):
-            # Only an exact operator-approved profile can be selected. Never read
-            # a binary, credential or endpoint from the ledger.
-            selected = selected_profiles(ledger_root(), profiles)
+            # Only the machine can supply a transport, credential or endpoint.
+            installed = profiles
+            if local.get("discoverModels", True) is True:
+                from model_catalog import ModelCatalog
+
+                catalog = ModelCatalog(profiles, state_directory())
+                installed = catalog.profiles
+            selected = selected_profiles(ledger_root(), installed)
             if selected:
-                add, review = (dict(profiles[i]) for i in selected)
+                add, review = (dict(installed[i]) for i in selected)
         else:
             profiles = ()
         port = int(os.getenv("EXPENSES_PORT", "8701"))
@@ -228,6 +255,7 @@ class Settings:
             agent_binary=os.getenv("EXPENSES_AGENT_BINARY"),
             review_profile=tuple(review.items()) if review else None,
             available_profiles=profiles,
+            catalog=catalog,
             **add,
             update_notice=updates["notice"],
             update_remote=updates["remote"],

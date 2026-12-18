@@ -29,7 +29,8 @@ The selector is off until the operator adds a nonempty `availableAgents`
 list using the same profile format. The server automatically includes the
 configured Add and review profiles alongside these alternatives. Enabling
 the list keeps the current defaults unless there is a valid saved selection.
-For example, this adds an alternative effort setting for the default adapter.
+This example enables model discovery for the default adapter and includes
+an explicit high-effort profile.
 
 ```json
 {
@@ -40,18 +41,32 @@ For example, this adds an alternative effort setting for the default adapter.
 ```
 
 Merge this key with the installation's existing settings and restart the
-service. Check that every offered profile can run on this host and is approved
-to receive ledger data. Keep credentials and sign-in on the host. The
-dashboard displays adapter, model and effort. It does not accept commands,
-URLs, secrets or a custom adapter path. Weekly review requires a built-in
-adapter. Explicit operator overrides for adapter, model, effort or binary
-disable web selection.
+service. Approve only providers that can receive this ledger's data.
+To restrict the picker to the exact profiles in the file, set
+`"discoverModels": false` beside `availableAgents`. Keep credentials and
+sign-in on the host. The dashboard cannot supply commands, URLs, secrets
+or a custom adapter path. Explicit operator overrides for adapter, model,
+effort or binary disable web selection.
 
-Under **Agents & models**, check the running profiles and their status.
-Choose a primary for each role. Under **When the usage limit is reached**,
+When you open **Agents & models**, the server asks the configured CLIs or API
+endpoints for model names and effort levels. Discovery sends no ledger data
+and requests no generated answer. Pi and OpenCode only offer providers
+already named in a profile. Custom adapters keep their configured profiles.
+The server reuses results for 15 minutes. **Refresh models** checks again
+without restarting. If a provider is unavailable, its last list stays
+visible and the server retries on the next visit after a minute.
+
+Check the running profiles and their status. Choose a primary for each
+role, then select **Reasoning effort** when the model offers a choice.
+A model can appear in the list even if your account lacks access or the
+model cannot use the required tools. Refreshing the list never changes
+your selections, including a saved model a provider stops listing.
+
+Under **When the usage limit is reached**,
 use **Add a fallback** to select one or more alternatives in priority order.
 Use **Move up** to reorder them or **Remove** to stop using one. Leave the
-list empty to wait for the primary. Each role has its own list. Add also
+list empty to wait for the primary. Fallbacks have their own effort settings.
+Each role has its own list. Add also
 handles receipt and statement readings. Review includes saved answers.
 
 Confirm only if each chosen provider may receive the private inputs for

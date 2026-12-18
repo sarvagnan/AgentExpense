@@ -326,10 +326,10 @@ def invoke(
     return out
 
 
-def restricted_catalog(executable, home, state):
+def restricted_catalog(executable, home, state, slug):
     import hashlib
 
-    data = catalog_bytes(executable, home, state)
+    data = catalog_bytes(executable, home, state, slug)
     path = state / ("review-model-" + hashlib.sha256(data).hexdigest() + ".json")
     if path.is_symlink():
         raise PolicyFailure("The restricted model catalog must be a regular file.")
@@ -344,7 +344,7 @@ def restricted_catalog(executable, home, state):
 
 
 @lru_cache(maxsize=8)
-def catalog_bytes(executable, home, state):
+def catalog_bytes(executable, home, state, slug):
     from types import SimpleNamespace
 
     settings = SimpleNamespace(codex_home=home, state_dir=state, codex=executable)
@@ -357,14 +357,12 @@ def catalog_bytes(executable, home, state):
             40,
             environment=codex_environment(settings),
         )
-    models = [
-        item for item in json.loads(raw)["models"] if item["slug"] == "gpt-6.3-astra"
-    ]
+    models = [item for item in json.loads(raw)["models"] if item["slug"] == slug]
     if len(models) != 1:
-        raise DiagnosticUnavailable("Astra is unavailable in this Codex installation.")
+        raise DiagnosticUnavailable("Model unavailable in this Codex installation.")
     model = models[0]
     model["experimental_supported_tools"] = [
-        t for t in model["experimental_supported_tools"] if t == "clock"
+        t for t in model.get("experimental_supported_tools", []) if t == "clock"
     ]
     return json.dumps({"models": models}, sort_keys=True).encode()
 

@@ -24,8 +24,19 @@ export async function modelSelection(page, expect, snap) {
     reviewAllowed: index !== 3,
     addAllowed: true,
   }));
+  choices.push(
+    { ...choices[2], index: 4, effort: "high" },
+    { ...choices[3], index: 5, effort: "low" },
+  );
+  let refreshed = false,
+    loaded = false;
   const route = async (r) => {
     const body = r.request().postDataJSON();
+    if (body.models === "load") loaded = true;
+    if (body.models === "refresh") {
+      refreshed = true;
+      choices.push({ ...choices[0], model: "New model", adapter: "another", index: 6 });
+    }
     if (body.action === "view")
       return r.fulfill({
         json: {
@@ -33,6 +44,8 @@ export async function modelSelection(page, expect, snap) {
           choices,
           selected,
           fallbacks,
+          discovery: true,
+          unavailable: refreshed ? [] : ["fixture"],
           profileVersion: "fixture",
         },
       });
@@ -41,9 +54,9 @@ export async function modelSelection(page, expect, snap) {
       !body.confirm ||
       body.profileVersion !== "fixture" ||
       body.add !== 0 ||
-      body.review !== 2 ||
+      body.review !== 4 ||
       JSON.stringify(body.reviewFallbacks) !== "[1,0]" ||
-      JSON.stringify(body.addFallbacks) !== "[3]"
+      JSON.stringify(body.addFallbacks) !== "[5]"
     )
       return r.fulfill({ status: 400, json: { detail: "Unexpected profile change" } });
     selected = [body.add, body.review];
@@ -86,15 +99,27 @@ export async function modelSelection(page, expect, snap) {
     const select = editor.getByLabel("Review model");
     await expect(editor.getByText(warning)).toBeVisible();
     await expect(select.locator("option")).toHaveCount(3);
+    if (!loaded) throw Error("Model list missing on initial visit");
+    await expect(editor.getByText(/Couldn’t refresh fixture/)).toBeVisible();
     await expect(editor.getByLabel("Add model").locator("option")).toHaveCount(4);
     await expect(editor.getByText("Review is using North")).toBeVisible();
+    await editor.getByRole("button", { name: "Refresh models" }).click();
+    await expect(select.locator("optgroup")).toHaveCount(2);
+    await expect(select.locator('optgroup[label="another"] option')).toHaveText("New model");
+    await expect(editor.getByText(/Couldn’t refresh fixture/)).toHaveCount(0);
+    if (!refreshed) throw Error("Model discovery was not refreshed");
     await select.selectOption("2");
+    const effort = editor.getByLabel("Review reasoning effort");
+    await expect(effort.locator("option")).toHaveText(["medium", "high"]);
+    await effort.selectOption("4");
+    await expect(editor.getByRole("button", { name: "Refresh models" })).toBeDisabled();
     const add = editor.getByLabel("Add fallback"),
       review = editor.getByLabel("Review fallback");
-    await expect(review.locator("option")).toHaveCount(3);
+    await expect(review.locator("option")).toHaveCount(4);
     await add.selectOption("1");
     await editor.getByRole("button", { name: "Remove South" }).click();
     await add.selectOption("3");
+    await editor.getByLabel("Add West reasoning effort").selectOption("5");
     await review.selectOption("0");
     await review.selectOption("1");
     await editor.getByRole("button", { name: "Move South up" }).click();

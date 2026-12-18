@@ -97,13 +97,19 @@ class AgentPause:
             os.fsync(handle.fileno())
         temp.replace(self.path)
 
-    def candidates(self, selection=None):
+    def candidates(self, selection=None, profiles=None):
         from settings import profile_selection
 
         primary = self.primary
         if not primary or not primary.available_profiles:
             yield primary
             return
+        if profiles is None:
+            primary = primary.profile_snapshot()
+        else:
+            from dataclasses import replace
+
+            primary = replace(primary, available_profiles=profiles, catalog=None)
         pair, chains = selection or profile_selection(
             primary.ledger, primary.available_profiles
         )
@@ -111,11 +117,11 @@ class AgentPause:
         for index in chains.get(primary.role, []):
             yield primary.approved_profile(index)
 
-    def routes(self, selection=None):
+    def routes(self, selection=None, profiles=None):
         now = self.clock()
         choices = []
         with self.quotas.lock:
-            for candidate in self.candidates(selection):
+            for candidate in self.candidates(selection, profiles):
                 limit = self.quotas.limits.get(quota_key(candidate))
                 if limit and datetime.fromisoformat(limit["resumes_at"]) <= now:
                     limit = None
@@ -142,7 +148,7 @@ class AgentPause:
         )
         return self.current
 
-    def details(self, selection=None):
+    def details(self, selection=None, profiles=None):
         from agent_gate import get_gate
         from adapters import status_details
 
@@ -150,7 +156,7 @@ class AgentPause:
             return {}
         if not self.primary.available_profiles:
             return {**get_gate(self.primary).status(), **status_details(self.primary)}
-        choices = self.routes(selection)
+        choices = self.routes(selection, profiles)
         available = next((c for c, limit in choices if not limit), None)
         primary = choices[0][0]
         selected = available or primary

@@ -447,8 +447,11 @@ class CLI:
                 "--verbose",
                 "--model",
                 self.settings.model,
-                "--effort",
-                self.settings.effort,
+                *(
+                    ["--effort", self.settings.effort]
+                    if self.settings.effort != "default"
+                    else []
+                ),
             ]
             content = [{"type": "text", "text": task.prompt}]
             for path in task.images:
@@ -491,8 +494,11 @@ class CLI:
                 ",".join(d["name"] for d in task.lookups.definitions),
                 "--model",
                 self.settings.model,
-                "--thinking",
-                self.settings.effort,
+                *(
+                    ["--thinking", self.settings.effort]
+                    if self.settings.effort != "default"
+                    else []
+                ),
             ]
             data = (
                 json.dumps(
@@ -508,7 +514,9 @@ class CLI:
         else:
             env["OPENCODE_CONFIG_CONTENT"] = json.dumps(config)
             model = self.settings.model + (
-                "#" + self.settings.effort if self.settings.effort else ""
+                "#" + self.settings.effort
+                if self.settings.effort and self.settings.effort != "default"
+                else ""
             )
             command = [
                 self.binary,

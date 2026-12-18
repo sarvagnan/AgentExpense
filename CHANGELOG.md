@@ -12,6 +12,20 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+### Added
+
+- Settings groups models by provider for Add, weekly review and their
+  fallbacks. Refresh the list and choose a reasoning effort without
+  restarting the server. Save and apply checks new choices on fictional data.
+
+### Upgrade notes
+
+1. If you use `availableAgents`, the picker now includes other models reported
+   by your configured providers. To keep only the exact profiles you listed,
+   set `"discoverModels": false` in `local.json` before restarting.
+2. Check **Settings → Agents & models**. Refreshing the list keeps existing
+   selections. No ledger migration or new sign-in is required for the update.
+
 ## [0.3.13] - 2026-12-18
 
 ### Security

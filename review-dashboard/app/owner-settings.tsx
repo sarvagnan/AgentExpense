@@ -13,7 +13,7 @@ import { reloadData } from "./data";
 import { today, formatTimestamp } from "./date-time";
 import currencies from "../../schema/currencies.json";
 
-type Profile = { adapter: string; model: string; effort: string };
+type Profile = { connection?: number; adapter: string; model: string; effort: string };
 type Reading = {
   id: string;
   date: string;
@@ -57,6 +57,8 @@ type LedgerSettings = {
   selected: number[] | null;
   fallbacks?: { add?: number[]; review?: number[] };
   profileVersion: string;
+  discovery?: boolean;
+  unavailable?: string[];
   history: string;
   format: number;
   appVersion: string;
@@ -104,7 +106,10 @@ const columns = [
   "balance",
   "currency",
 ];
-const profile = (p: Profile) => [p.adapter, p.model, p.effort].join(" · ");
+const connection = (p: Profile) =>
+  providerName(p.adapter) + (p.connection ? " · connection " + p.connection : "");
+const profile = (p: Profile) =>
+  [connection(p), p.model, p.effort === "default" ? "provider default" : p.effort].join(" · ");
 function field(
   name: string,
   label: string,
@@ -525,6 +530,43 @@ function FuelSetup() {
   );
 }
 
+const providerNames: Record<string, string> = {
+  codex: "Codex",
+  claude: "Claude",
+  openai: "OpenAI-compatible API",
+  anthropic: "Anthropic API",
+  pi: "Pi",
+  opencode: "OpenCode",
+};
+const providerName = (id: string) => providerNames[id] ?? id;
+const sameModel = (a: Profile, b: Profile) =>
+  a.adapter === b.adapter && a.connection === b.connection && a.model === b.model;
+type Choice = LedgerSettings["choices"][number];
+
+function modelOptions(items: Choice[], selected: Choice) {
+  const groups = new Map<string, Map<string, Choice>>();
+  for (const item of items) {
+    const group = groups.get(connection(item)) ?? new Map<string, Choice>();
+    const previous = group.get(item.model);
+    if (
+      !previous ||
+      item.index === selected.index ||
+      (previous.index !== selected.index && item.effort === selected.effort)
+    )
+      group.set(item.model, item);
+    groups.set(connection(item), group);
+  }
+  return Array.from(groups, ([id, models]) => (
+    <optgroup label={id} key={id}>
+      {Array.from(models.values(), (item) => (
+        <option key={item.index} value={item.index}>
+          {item.model}
+        </option>
+      ))}
+    </optgroup>
+  ));
+}
+
 function ModelChoices({
   data,
   review,
@@ -541,27 +583,39 @@ function ModelChoices({
   const slot = review ? 1 : 0;
   const [primary, setPrimary] = useState(data.selected?.[slot] ?? slot);
   const [chain, setChain] = useState<number[]>(data.fallbacks?.[role] ?? []);
-  // Add and Review can inherit the exact same configured profile.
-  const allowed = data.choices.filter((p) => (review ? p.reviewAllowed : p.addAllowed));
-  const choices = allowed.filter(
-    (p) =>
-      p.index === primary ||
-      (profile(p) !== profile(data.choices[primary]) &&
-        allowed.find((other) => profile(other) === profile(p)) === p),
+  const current = data.choices[primary];
+  // Add and Review may inherit the same profile. Keep the selected index for form submission.
+  const distinct = new Map<string, Choice>();
+  for (const p of data.choices) {
+    if (!(review ? p.reviewAllowed : p.addAllowed)) continue;
+    const key = profile(p);
+    if (!distinct.has(key) || p.index === primary || chain.includes(p.index)) distinct.set(key, p);
+  }
+  const allowed = [...distinct.values()];
+  const unused = allowed.filter(
+    (p) => !sameModel(p, current) && !chain.some((i) => sameModel(p, data.choices[i])),
   );
-  const unused = choices.filter(
-    (p) =>
-      p.index !== primary &&
-      !chain.includes(p.index) &&
-      profile(p) !== profile(data.choices[primary]) &&
-      !chain.some((i) => profile(data.choices[i]) === profile(p)),
-  );
-  const models = (items: typeof choices) =>
-    items.map((p) => (
-      <option key={p.index} value={p.index}>
-        {profile(p)}
-      </option>
-    ));
+  function effort(choice: Choice, update: (index: number) => void, label: string) {
+    const options = allowed.filter((p) => sameModel(p, choice));
+    if (options.length < 2) return null;
+    return (
+      <label className="model-choice">
+        Reasoning effort
+        <select
+          className="field"
+          aria-label={label + " reasoning effort"}
+          value={choice.index}
+          onChange={(e) => update(Number(e.target.value))}
+        >
+          {options.map((p) => (
+            <option key={p.index} value={p.index}>
+              {p.effort === "default" ? "Provider default" : p.effort}
+            </option>
+          ))}
+        </select>
+      </label>
+    );
+  }
   function move(index: number) {
     const reordered = chain.slice();
     reordered.splice(index - 1, 0, ...reordered.splice(index, 1));
@@ -579,14 +633,13 @@ function ModelChoices({
           onChange={(e) => {
             const index = Number(e.target.value);
             setPrimary(index);
-            setChain(
-              chain.filter((i) => profile(data.choices[i]) !== profile(data.choices[index])),
-            );
+            setChain(chain.filter((i) => !sameModel(data.choices[i], data.choices[index])));
           }}
         >
-          {models(choices)}
+          {modelOptions(allowed, current)}
         </select>
       </label>
+      {effort(current, setPrimary, title)}
       <div className="fallback-options">
         <strong>When the usage limit is reached</strong>
         {!chain.length && <p className="live-hint">Wait for the primary model to reset.</p>}
@@ -598,6 +651,11 @@ function ModelChoices({
               <input name={role + "Fallbacks"} type="hidden" value={n} />
               <div>
                 {index + 1}. {profile(choice)}
+                {effort(
+                  choice,
+                  (value) => setChain(chain.map((x, i) => (i === index ? value : x))),
+                  title + " " + choice.model,
+                )}
                 {route && (
                   <p className="live-hint">
                     {route.until
@@ -646,7 +704,7 @@ function ModelChoices({
             <option value="" disabled>
               Add a fallback…
             </option>
-            {models(unused)}
+            {modelOptions(unused, current)}
           </select>
         )}
       </div>
@@ -1062,11 +1120,12 @@ export function OwnerSettings({
     setRows([]);
     setRules([]);
   }
-  async function refresh() {
-    const result = await send<LedgerSettings>({ action: "view" });
+  async function refresh(models?: "refresh") {
+    const result = await send<LedgerSettings>({ action: "view", models });
     setData(result);
     if (mounted.current) onDirty(false);
     setGeneration((g) => g + 1);
+    if (models && !result.unavailable?.length) setMessage("Model list refreshed.");
   }
   function run(fn: () => Promise<void>) {
     if (busy) return;
@@ -1080,7 +1139,7 @@ export function OwnerSettings({
   useEffect(() => {
     let active = true;
     mounted.current = true;
-    void send<LedgerSettings>({ action: "view" })
+    void send<LedgerSettings>({ action: "view", models: area === "agents" ? "load" : undefined })
       .then((d) => {
         if (active) setData(d);
       })
@@ -1094,7 +1153,7 @@ export function OwnerSettings({
       active = false;
       mounted.current = false;
     };
-  }, []);
+  }, [area]);
   useEffect(() => {
     if (preview || error || message) status.current?.scrollIntoView({ block: "nearest" });
   }, [preview, error, message]);
@@ -1201,7 +1260,28 @@ export function OwnerSettings({
             onChange={() => onDirty(true)}
           >
             {area === "agents" ? (
-              <AgentProfiles data={data} agent={agent} onDirty={onDirty} />
+              <>
+                {data?.discovery && (
+                  <div className="model-refresh">
+                    <p className="live-hint" role="status">
+                      {data.unavailable?.length
+                        ? "Couldn’t refresh " +
+                          data.unavailable.map(providerName).join(", ") +
+                          ". Showing saved choices."
+                        : "Models reported by your providers. Save and apply checks access and compatibility."}
+                    </p>
+                    <button
+                      type="button"
+                      className="text-button"
+                      disabled={dirty}
+                      onClick={() => run(() => refresh("refresh"))}
+                    >
+                      Refresh models
+                    </button>
+                  </div>
+                )}
+                <AgentProfiles data={data} agent={agent} onDirty={onDirty} />
+              </>
             ) : (
               data && <Fields area={area} data={data} />
             )}
