@@ -28,6 +28,7 @@ export async function modelSelection(page, expect, snap) {
     { ...choices[2], index: 4, effort: "high" },
     { ...choices[3], index: 5, effort: "low" },
   );
+  const saves = [];
   let refreshed = false,
     loaded = false;
   const route = async (r) => {
@@ -35,7 +36,7 @@ export async function modelSelection(page, expect, snap) {
     if (body.models === "load") loaded = true;
     if (body.models === "refresh") {
       refreshed = true;
-      choices.push({ ...choices[0], model: "New model", adapter: "another", index: 6 });
+      choices.push({ ...choices[0], model: "maple/one", adapter: "pi", index: 6 });
     }
     if (body.action === "view")
       return r.fulfill({
@@ -49,16 +50,22 @@ export async function modelSelection(page, expect, snap) {
           profileVersion: "fixture",
         },
       });
+    saves.push(body);
     if (
       body.action !== "agents" ||
       !body.confirm ||
       body.profileVersion !== "fixture" ||
       body.add !== 0 ||
-      body.review !== 4 ||
-      JSON.stringify(body.reviewFallbacks) !== "[1,0]" ||
+      ![4, 7].includes(body.review) ||
       JSON.stringify(body.addFallbacks) !== "[5]"
     )
       return r.fulfill({ status: 400, json: { detail: "Unexpected profile change" } });
+    if (!selected) {
+      choices.push(
+        { ...choices[6], model: "maple/two", index: 7 },
+        { ...choices[6], model: "oak/one", index: 8 },
+      );
+    }
     selected = [body.add, body.review];
     fallbacks = { add: body.addFallbacks, review: body.reviewFallbacks };
     return r.fulfill({ json: {} });
@@ -105,7 +112,7 @@ export async function modelSelection(page, expect, snap) {
     await expect(editor.getByText("Review is using North")).toBeVisible();
     await editor.getByRole("button", { name: "Refresh models" }).click();
     await expect(select.locator("optgroup")).toHaveCount(2);
-    await expect(select.locator('optgroup[label="another"] option')).toHaveText("New model");
+    await expect(select.locator('optgroup[label="Pi"] option')).toHaveText("maple/one");
     await expect(editor.getByText(/Couldn’t refresh fixture/)).toHaveCount(0);
     if (!refreshed) throw Error("Model discovery was not refreshed");
     await select.selectOption("2");
@@ -125,19 +132,53 @@ export async function modelSelection(page, expect, snap) {
     await editor.getByRole("button", { name: "Move South up" }).click();
     await expect(editor.locator(".fallback-row").nth(1)).toContainText("South");
     await snap("owner-fallbacks");
-    await editor.getByRole("button", { name: "Preview" }).click();
-    await expect(editor.locator(".settings-inset")).toContainText("South");
-    await expect(editor.locator(".settings-inset")).toContainText("East");
-    await expect(editor.locator(".settings-inset")).toContainText("model quota");
-    await expect(editor.locator(".settings-inset")).toContainText("private ledger context");
-    await editor.getByRole("button", { name: "Save and apply" }).click();
+    const save = editor.getByRole("button", { name: "Save and apply" });
+    const allow = editor.getByRole("button", { name: "Allow and apply" });
+    const prompt = editor.locator(".settings-inset");
+    await expect(editor.getByRole("button", { name: "Preview" })).toHaveCount(0);
+    await expect(editor.getByText(/uses model quota/)).toBeVisible();
+    await save.click();
     await expect(editor.getByText(/Saved and applied/)).toBeVisible();
+    expect(saves).toHaveLength(1);
+    expect(saves[0]).toMatchObject({ review: 4, reviewFallbacks: [1, 0] });
     await expect(editor.getByText(/restart/i)).toHaveCount(0);
     await expect(editor.getByText("Review is using North")).toHaveCount(0);
     await expect(editor.locator(".model-card").last().locator(".model-heading")).toContainText(
       "East",
     );
     await snap("owner-applied-models");
+    // New fallback access must be explicit. Editing cancels without a request.
+    await review.selectOption("6");
+    await save.click();
+    await expect(prompt).toContainText("Weekly review · Pi · maple");
+    await expect(prompt).toContainText("saved answers");
+    await expect(prompt).not.toContainText("Adding expenses");
+    await snap("owner-provider-access");
+    await editor.getByRole("button", { name: "Edit", exact: true }).click();
+    await expect(prompt).toHaveCount(0);
+    await save.click();
+    await expect(allow).toBeVisible();
+    expect(saves).toHaveLength(1);
+    await allow.click();
+    await expect(editor.getByText(/Saved and applied/)).toBeVisible();
+    expect(saves[1]).toMatchObject({ review: 4, reviewFallbacks: [1, 0, 6] });
+
+    // A model on a saved fallback's provider needs no second approval for this role.
+    await select.selectOption("7");
+    await save.click();
+    await expect(editor.getByText(/Saved and applied/)).toBeVisible();
+    expect(saves[2]).toMatchObject({ review: 7, reviewFallbacks: [1, 0, 6] });
+
+    // The same adapter can reach different providers. Review does not approve Add.
+    await select.selectOption("8");
+    await add.selectOption("6");
+    await save.click();
+    await expect(prompt).toContainText("Weekly review · Pi · oak");
+    await expect(prompt).toContainText("Adding expenses · Pi · maple");
+    expect(saves).toHaveLength(3);
+    await editor.getByRole("button", { name: "Edit", exact: true }).click();
+    await editor.getByRole("button", { name: "Discard changes" }).click();
+    await expect(select).toHaveValue("7");
     await page.getByRole("button", { name: "Back to Explorer" }).click();
     await expect(page.getByRole("dialog")).toHaveCount(0);
     await expect(page).toHaveURL(original);

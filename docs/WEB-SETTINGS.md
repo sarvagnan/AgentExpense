@@ -69,15 +69,19 @@ list empty to wait for the primary. Fallbacks have their own effort settings.
 Each role has its own list. Add also
 handles receipt and statement readings. Review includes saved answers.
 
-Confirm only if each chosen provider may receive the private inputs for
-that role, including relevant attachments. A switch uses that provider's
-allowance. New selections are checked with a fictional ledger and the
-response formats for the role. Each check uses a model call. A failed
-check leaves the previous settings in place. OpenCode requires operator
-opt-in for Add and is unavailable for weekly review.
+Choose **Save and apply**. Changing the model, effort or fallback order
+within a role’s existing providers needs no extra confirmation. If a primary
+or fallback would give a new provider access to that role’s data, Settings
+lists the provider and what it can receive. Choose **Allow and apply** to
+continue or **Edit** to go back without making a model call. Add and Review
+have separate permissions, even when they use the same provider.
 
-Choose **Preview**, review both roles, then **Save and apply**. Once the
-checks pass, the next request uses the updated choices without restarting
+The server checks new choices with a fictional ledger and the response
+formats for the role. Each check uses model quota. If a check fails, both
+roles keep their previous settings. OpenCode requires operator opt-in for
+Add and is unavailable for weekly review.
+
+Once the checks pass, the next request uses the updated choices without restarting
 the server. A call in progress finishes with its original model. Work
 waiting on a usage limit can resume with an available replacement. You
 do not need to resubmit saved answers. Switching reviewers keeps completed

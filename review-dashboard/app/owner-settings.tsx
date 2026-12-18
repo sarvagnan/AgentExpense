@@ -787,7 +787,7 @@ function AgentProfiles({
       {d && (
         <p className="live-hint">
           {d.choices.length
-            ? "Saved choices apply to the next request. Work already in progress finishes with its current model."
+            ? "Checking new choices uses model quota and fictional data. If a check fails, your settings stay unchanged. Changes apply to the next request."
             : agent.profile_overrides?.length
               ? "Server overrides prevent model selection."
               : "The server has no approved alternatives. Ask the operator to configure availableAgents."}
@@ -1022,6 +1022,23 @@ function sameProfiles(data: LedgerSettings, b: Body) {
     JSON.stringify(b.reviewFallbacks) === JSON.stringify(data.fallbacks?.review ?? [])
   );
 }
+// A fallback can receive the same private inputs as a primary. Compare the
+// saved recipients for each role, independent of model, effort and order.
+function newProviderAccess(data: LedgerSettings, body: Body) {
+  function recipient(index: number) {
+    const p = data.choices[index];
+    if (p.adapter === "pi" || p.adapter === "opencode")
+      return connection(p) + " · " + p.model.split("/")[0];
+    return connection(p);
+  }
+  return (["add", "review"] as const).flatMap((role, slot) => {
+    const saved = [data.selected?.[slot] ?? slot, ...(data.fallbacks?.[role] ?? [])];
+    const next = [Number(body[role]), ...(body[role + "Fallbacks"] as number[])];
+    const existing = new Set(saved.map(recipient));
+    const providers = [...new Set(next.map(recipient))].filter((name) => !existing.has(name));
+    return providers.length ? [{ role, providers }] : [];
+  });
+}
 function confirmation(area: string, b: Body, d: LedgerSettings, previous: string | null) {
   if (area === "instructions")
     return (
@@ -1052,33 +1069,18 @@ function confirmation(area: string, b: Body, d: LedgerSettings, previous: string
   if (area === "agents")
     return (
       <>
-        {["add", "review"].map((key, i) => {
-          const from = d.choices[d.selected?.[i] ?? i],
-            to = d.choices[Number(b[key])];
-          const chain = b[key + "Fallbacks"] as number[];
-          return (
-            <div key={key}>
-              <strong>{i ? "Weekly review" : "Adding expenses"}</strong>
-              <p>
-                Primary · {from && from.index !== to.index ? profile(from) + " → " : ""}
-                {profile(to)}
-              </p>
-              <p>
-                Fallbacks ·{" "}
-                {chain.length ? chain.map((n) => profile(d.choices[n])).join(" → ") : "None"}
-              </p>
-            </div>
-          );
-        })}
-        <p>
-          Each changed profile is checked with fictional data and uses model quota. If a check
-          fails, both choices stay unchanged.
-        </p>
-        <p>
-          By confirming, you allow these providers to receive private ledger context, files and
-          saved answers for their role. New requests use these choices as soon as the checks pass.
-          Calls already in progress will finish with their current model.
-        </p>
+        <h4>Allow access to private data?</h4>
+        {newProviderAccess(d, b).map(({ role, providers }) => (
+          <p key={role}>
+            <strong>
+              {role === "add" ? "Adding expenses" : "Weekly review"} · {providers.join(", ")}
+            </strong>
+            <br />
+            {role === "add"
+              ? "This allows access to expense details, ledger records and attachments."
+              : "This allows access to ledger records, attachments and saved answers."}
+          </p>
+        ))}
       </>
     );
   if (area === "diagnostics") return <p>Request a snapshot at the configured destination?</p>;
@@ -1195,17 +1197,19 @@ export function OwnerSettings({
         );
       }
     }
-    if (area === "agents" && sameProfiles(data, b)) {
-      setMessage("These choices are already in use.");
-      onDirty(false);
-      return;
+    if (area === "agents") {
+      if (sameProfiles(data, b)) {
+        setMessage("These choices are already in use.");
+        onDirty(false);
+        return;
+      }
+      if (!newProviderAccess(data, b).length) return apply(f, b);
     }
     setPreview(b);
   }
-  async function apply(f: FormData) {
-    if (!preview) return;
+  async function apply(f: FormData, selection: Body) {
     if (area === "journal") {
-      const { journal } = await send<{ journal: string }>(preview);
+      const { journal } = await send<{ journal: string }>(selection);
       const a = document.createElement("a");
       a.href = URL.createObjectURL(new Blob([journal], { type: "text/plain" }));
       a.download = "journal.ledger";
@@ -1215,7 +1219,7 @@ export function OwnerSettings({
       setMessage("Journal download requested.");
       return;
     }
-    const body = bulk ? { ...preview, selected: f.getAll("selected") } : preview;
+    const body = bulk ? { ...selection, selected: f.getAll("selected") } : selection;
     await send(body);
     if (mounted.current) onDirty(false);
     clear();
@@ -1247,7 +1251,7 @@ export function OwnerSettings({
         e.preventDefault();
         if (disabled || (area === "agents" && !dirty)) return;
         const f = new FormData(e.currentTarget);
-        run(() => (preview ? apply(f) : prepare(f)));
+        run(() => (preview ? apply(f, preview) : prepare(f)));
       }}
     >
       <div className="settings-body">
@@ -1268,7 +1272,7 @@ export function OwnerSettings({
                         ? "Couldn’t refresh " +
                           data.unavailable.map(providerName).join(", ") +
                           ". Showing saved choices."
-                        : "Models reported by your providers. Save and apply checks access and compatibility."}
+                        : "Models reported by your configured providers."}
                     </p>
                     <button
                       type="button"
@@ -1353,26 +1357,28 @@ export function OwnerSettings({
             disabled={busy || (area === "agents" && !dirty)}
           >
             {busy
-              ? area === "agents" && preview
+              ? area === "agents" && dirty
                 ? "Checking models…"
                 : "Working…"
-              : preview
-                ? area === "journal"
-                  ? "Download journal"
-                  : area === "diagnostics"
-                    ? "Request snapshot"
-                    : area === "refresh"
-                      ? "Check prices"
-                      : area === "agents"
-                        ? "Save and apply"
+              : area === "agents"
+                ? preview
+                  ? "Allow and apply"
+                  : "Save and apply"
+                : preview
+                  ? area === "journal"
+                    ? "Download journal"
+                    : area === "diagnostics"
+                      ? "Request snapshot"
+                      : area === "refresh"
+                        ? "Check prices"
                         : "Confirm changes"
-                : area === "journal"
-                  ? "Export…"
-                  : area === "diagnostics"
-                    ? "Snapshot…"
-                    : area === "refresh"
-                      ? "Check now…"
-                      : "Preview"}
+                  : area === "journal"
+                    ? "Export…"
+                    : area === "diagnostics"
+                      ? "Snapshot…"
+                      : area === "refresh"
+                        ? "Check now…"
+                        : "Preview"}
           </button>
         )}
       </footer>

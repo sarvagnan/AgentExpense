@@ -18,6 +18,12 @@ that fails and keep its output.
   fallbacks. Refresh the list and choose a reasoning effort without
   restarting the server. Save and apply checks new choices on fictional data.
 
+### Changed
+
+- In **Agents & models**, choose **Save and apply** directly. Settings asks
+  for confirmation only when a new provider would receive private data for
+  Add or weekly review, including through a fallback.
+
 ### Upgrade notes
 
 1. If you use `availableAgents`, the picker now includes other models reported
