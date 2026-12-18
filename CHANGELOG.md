@@ -12,6 +12,8 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+## [0.3.14] - 2026-12-18
+
 ### Added
 
 - Settings groups models by provider for Add, weekly review and their
