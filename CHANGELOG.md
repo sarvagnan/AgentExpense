@@ -12,6 +12,8 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+## [0.3.12] - 2026-12-18
+
 ### Added
 
 - In **Settings → Agents & models**, choose separate fallback orders for
