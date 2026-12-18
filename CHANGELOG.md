@@ -12,6 +12,8 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+## [0.3.13] - 2026-12-18
+
 ### Security
 
 - Updated the Python bindings, bundled SQLite and JSON parser to versions
@@ -21,6 +23,11 @@ that fails and keep its output.
 
 - Added dependency checks, a ban on unsafe code in the application crates,
   generated accounting tests, Miri and fuzz tests for JSON and decimal input.
+
+### Upgrade notes
+
+1. Run the usual update procedure to install the patched Rust package.
+   No ledger migration or settings changes are required.
 
 ## [0.3.12] - 2026-12-18
 
