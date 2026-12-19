@@ -20,13 +20,13 @@ export async function modelSelection(page, expect, snap) {
     index,
     model,
     adapter: "fixture",
-    effort: "medium",
+    effort: index === 3 ? "low" : "medium",
     reviewAllowed: index !== 3,
     addAllowed: true,
   }));
   choices.push(
     { ...choices[2], index: 4, effort: "high" },
-    { ...choices[3], index: 5, effort: "low" },
+    { ...choices[3], index: 5, effort: "medium" },
   );
   const saves = [];
   let refreshed = false,
@@ -57,7 +57,7 @@ export async function modelSelection(page, expect, snap) {
       body.profileVersion !== "fixture" ||
       body.add !== 0 ||
       ![4, 7].includes(body.review) ||
-      JSON.stringify(body.addFallbacks) !== "[5]"
+      JSON.stringify(body.addFallbacks) !== "[3]"
     )
       return r.fulfill({ status: 400, json: { detail: "Unexpected profile change" } });
     if (!selected) {
@@ -115,18 +115,43 @@ export async function modelSelection(page, expect, snap) {
     await expect(select.locator('optgroup[label="Pi"] option')).toHaveText("maple/one");
     await expect(editor.getByText(/Couldn’t refresh fixture/)).toHaveCount(0);
     if (!refreshed) throw Error("Model discovery was not refreshed");
+    // West is listed low first. Switching away from a high-effort model and
+    // adding a fallback must both pick medium, with one option per model.
+    const addModel = editor.getByLabel("Add model");
+    const addEffort = editor.getByLabel("Add reasoning effort");
+    await expect(addModel.locator("option")).toHaveText([
+      "North",
+      "South",
+      "East",
+      "West",
+      "maple/one",
+    ]);
+    await addModel.selectOption({ label: "East" });
+    await addEffort.selectOption({ label: "High" });
+    await expect(addModel.locator("option:checked")).toHaveText("East");
+    await addModel.selectOption({ label: "West" });
+    await expect(addEffort.locator("option")).toHaveText(["Low", "Medium"]);
+    await expect(addEffort.locator("option:checked")).toHaveText("Medium");
+    await addEffort.selectOption({ label: "Low" });
     await select.selectOption("2");
     const effort = editor.getByLabel("Review reasoning effort");
-    await expect(effort.locator("option")).toHaveText(["medium", "high"]);
+    await expect(effort.locator("option")).toHaveText(["Medium", "High"]);
     await effort.selectOption("4");
     await expect(editor.getByRole("button", { name: "Refresh models" })).toBeDisabled();
     const add = editor.getByLabel("Add fallback"),
       review = editor.getByLabel("Review fallback");
     await expect(review.locator("option")).toHaveCount(4);
+    await add.selectOption({ label: "East" });
+    await expect(editor.getByLabel("Add East reasoning effort")).toHaveValue("2");
+    await editor.getByRole("button", { name: "Remove East" }).click();
+    await addModel.selectOption({ label: "North" });
+    await expect(addEffort).toHaveCount(0);
     await add.selectOption("1");
     await editor.getByRole("button", { name: "Remove South" }).click();
-    await add.selectOption("3");
-    await editor.getByLabel("Add West reasoning effort").selectOption("5");
+    await add.selectOption({ label: "West" });
+    const westEffort = editor.getByLabel("Add West reasoning effort");
+    await expect(westEffort.locator("option:checked")).toHaveText("Medium");
+    await westEffort.selectOption({ label: "Low" });
     await review.selectOption("0");
     await review.selectOption("1");
     await editor.getByRole("button", { name: "Move South up" }).click();
@@ -146,6 +171,8 @@ export async function modelSelection(page, expect, snap) {
     await expect(editor.locator(".model-card").last().locator(".model-heading")).toContainText(
       "East",
     );
+    await expect(effort.locator("option:checked")).toHaveText("High");
+    await expect(westEffort.locator("option:checked")).toHaveText("Low");
     await snap("owner-applied-models");
     // New fallback access must be explicit. Editing cancels without a request.
     await review.selectOption("6");

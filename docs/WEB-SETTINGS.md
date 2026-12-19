@@ -58,6 +58,9 @@ visible and the server retries on the next visit after a minute.
 
 Check the running profiles and their status. Choose a primary for each
 role, then select **Reasoning effort** when the model offers a choice.
+Each connection lists a model once. Newly chosen primary and fallback models
+start at **Medium** if supported, otherwise the provider default or the first
+available effort. Opening Settings preserves saved effort levels.
 A model can appear in the list even if your account lacks access or the
 model cannot use the required tools. Refreshing the list never changes
 your selections, including a saved model a provider stops listing.

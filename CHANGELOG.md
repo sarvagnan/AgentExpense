@@ -12,6 +12,12 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+### Changed
+
+- In **Agents & models**, choose the model and reasoning effort separately.
+  New primary and fallback choices start at Medium when available. Saved
+  choices keep their existing effort.
+
 ## [0.3.14] - 2026-12-18
 
 ### Added

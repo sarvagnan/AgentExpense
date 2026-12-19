@@ -543,24 +543,30 @@ const sameModel = (a: Profile, b: Profile) =>
   a.adapter === b.adapter && a.connection === b.connection && a.model === b.model;
 type Choice = LedgerSettings["choices"][number];
 
-function modelOptions(items: Choice[], selected: Choice) {
-  const groups = new Map<string, Map<string, Choice>>();
+// Model menus choose a starting profile. Only the effort control changes the
+// profile within that model, so choosing High never changes the model option.
+function initialProfile(options: Choice[]) {
+  return (
+    options.find((p) => p.effort === "medium") ??
+    options.find((p) => p.effort === "default") ??
+    options[0]
+  );
+}
+
+function modelOptions(items: Choice[]) {
+  const groups = new Map<string, Map<string, Choice[]>>();
   for (const item of items) {
-    const group = groups.get(connection(item)) ?? new Map<string, Choice>();
-    const previous = group.get(item.model);
-    if (
-      !previous ||
-      item.index === selected.index ||
-      (previous.index !== selected.index && item.effort === selected.effort)
-    )
-      group.set(item.model, item);
+    const group = groups.get(connection(item)) ?? new Map<string, Choice[]>();
+    const options = group.get(item.model) ?? [];
+    options.push(item);
+    group.set(item.model, options);
     groups.set(connection(item), group);
   }
   return Array.from(groups, ([id, models]) => (
     <optgroup label={id} key={id}>
-      {Array.from(models.values(), (item) => (
-        <option key={item.index} value={item.index}>
-          {item.model}
+      {Array.from(models, ([model, options]) => (
+        <option key={model} value={initialProfile(options).index}>
+          {model}
         </option>
       ))}
     </optgroup>
@@ -595,8 +601,9 @@ function ModelChoices({
   const unused = allowed.filter(
     (p) => !sameModel(p, current) && !chain.some((i) => sameModel(p, data.choices[i])),
   );
+  const levels = (choice: Choice) => allowed.filter((p) => sameModel(p, choice));
   function effort(choice: Choice, update: (index: number) => void, label: string) {
-    const options = allowed.filter((p) => sameModel(p, choice));
+    const options = levels(choice);
     if (options.length < 2) return null;
     return (
       <label className="model-choice">
@@ -609,7 +616,9 @@ function ModelChoices({
         >
           {options.map((p) => (
             <option key={p.index} value={p.index}>
-              {p.effort === "default" ? "Provider default" : p.effort}
+              {p.effort === "default"
+                ? "Provider default"
+                : p.effort[0].toUpperCase() + p.effort.slice(1)}
             </option>
           ))}
         </select>
@@ -628,17 +637,17 @@ function ModelChoices({
         {title} model
         <select
           className="field"
-          name={role}
-          value={primary}
+          value={initialProfile(levels(current))?.index ?? ""}
           onChange={(e) => {
             const index = Number(e.target.value);
             setPrimary(index);
             setChain(chain.filter((i) => !sameModel(data.choices[i], data.choices[index])));
           }}
         >
-          {modelOptions(allowed, current)}
+          {modelOptions(allowed)}
         </select>
       </label>
+      <input type="hidden" name={role} value={primary} />
       {effort(current, setPrimary, title)}
       <div className="fallback-options">
         <strong>When the usage limit is reached</strong>
@@ -647,10 +656,10 @@ function ModelChoices({
           const choice = data.choices[n];
           const route = status?.routing?.find((r) => profile(r) === profile(choice));
           return (
-            <div key={n} className="fallback-row">
+            <div key={connection(choice) + " · " + choice.model} className="fallback-row">
               <input name={role + "Fallbacks"} type="hidden" value={n} />
               <div>
-                {index + 1}. {profile(choice)}
+                {index + 1}. {connection(choice)} · {choice.model}
                 {effort(
                   choice,
                   (value) => setChain(chain.map((x, i) => (i === index ? value : x))),
@@ -704,7 +713,7 @@ function ModelChoices({
             <option value="" disabled>
               Add a fallback…
             </option>
-            {modelOptions(unused, current)}
+            {modelOptions(unused)}
           </select>
         )}
       </div>
