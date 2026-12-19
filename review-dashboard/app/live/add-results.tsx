@@ -1,3 +1,4 @@
+import { MatchButton, ForecastMatches } from "../payment-match";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { dashboard, dataStatus } from "../data";
 import { announce, money, useQueryState, Icon } from "../ui";
@@ -316,9 +317,12 @@ function ResultRow({
   const title =
     (r?.description || d.text || "Expense with an attachment") + (total ? ` · ${total}` : "");
   // The saved entry link comes first so it stays above the phone save bar; receipt and rule lines stay together below it.
-  const entryReady =
-    !!r?.entry_id &&
-    dashboard.transactions.some((entry) => entry.id === r.entry_id || entry.storeId === r.entry_id);
+  const savedEntry = r?.entry_id
+    ? dashboard.transactions.find(
+        (entry) => entry.id === r.entry_id || entry.storeId === r.entry_id,
+      )
+    : undefined;
+  const entryReady = !!savedEntry;
   const entryLink = r?.entry_id && (
     <a
       className="result-link"
@@ -385,6 +389,13 @@ function ResultRow({
         <p className="result-meta">The agent is working on it. You can keep adding.</p>
       )}
       {entryLink && <div>{entryLink}</div>}
+      {live.online &&
+        r?.entry_id &&
+        savedEntry?.kind === "Reimbursement" &&
+        !savedEntry.reimbursementGroup && <MatchButton target={r.entry_id} />}
+      {live.online && r?.entry_id && savedEntry?.kind === "Expense" && (
+        <ForecastMatches payment={r.entry_id} />
+      )}
       {d.receipt_reading && <ReceiptReading draft={d} onAction={live.refresh} compact />}
       {d.receipt_reading?.state !== "question" && (
         <RuleSaved draft={d} online={live.online} compact />

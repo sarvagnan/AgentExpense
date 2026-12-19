@@ -1,3 +1,4 @@
+import { MatchButton } from "../payment-match";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { api, request, upload } from "../live/api";
 import { rulesApi, type Rule } from "../live/rules-api";
@@ -778,6 +779,23 @@ function ReviewFinding({
                 </p>
               ) : current.confirmation_changed ? (
                 <p>The record changed. Check the current details before deciding.</p>
+              ) : current.can_match_repayment && current.heading && active ? (
+                <>
+                  <p>
+                    If you recorded the original costs as your own, select them and assign the
+                    repaid shares. This closes only this finding.
+                  </p>
+                  <MatchButton
+                    target={current.heading.id}
+                    issue={id}
+                    finding={title}
+                    disabled={busy || !!applying}
+                    onSaved={() => {
+                      onResolved([id]);
+                      void onChange();
+                    }}
+                  />
+                </>
               ) : outcome === "manual" ? (
                 <p>
                   Edit the record directly. After saving, choose which findings the change resolves.

@@ -37,6 +37,7 @@ ACTIONS = frozenset(
         "currency",
         "add-account",
         "weekly-schedule",
+        "payment-match",
         "add",
         "hand-add",
         "usual",

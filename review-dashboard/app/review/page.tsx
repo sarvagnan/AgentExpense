@@ -1,3 +1,4 @@
+import { MatchButton } from "../payment-match";
 import { dismissWrite, retryWrite, writeSnapshot, type DirectWrite } from "../live/direct-writes";
 import { useActionGuard } from "../live/interaction";
 import { ActionFeedback, PendingLabel } from "../live/pending-actions";
@@ -1185,9 +1186,16 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
                           <p>
                             {item.matches.length
                               ? "Select the purchase this transfer repaid. This records your decision without changing either amount."
-                              : "No matching purchase was found. Check this payment or record a follow-up."}
+                              : "If you paid the original costs yourself, select the purchases and enter the shares that were repaid."}
                           </p>
                           <div className="review-action-row">
+                            {!item.matches.length && (
+                              <MatchButton
+                                target={item.id}
+                                disabled={busy}
+                                onSaved={() => void refresh()}
+                              />
+                            )}
                             {item.matches.map((m) => (
                               <button
                                 className="button"

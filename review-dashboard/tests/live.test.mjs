@@ -759,3 +759,45 @@ test("merchant defaults use latest actual entry, forecast fallback and no patter
       "payback",
     );
 });
+
+test("one combined debit appears once in each rule history while its link is current", () => {
+  const occurrence = "2026-10-15";
+  const entry = {
+    id: "purchase",
+    date: occurrence,
+    description: "Willow membership and lessons",
+    rule: { id: "club", occurrence },
+    postings: [
+      { account: "Expenses:Food", amount: 140 },
+      { account: bank, amount: -140, currency: metadata[bank].currency },
+    ],
+  };
+  const rules = ["club", "lessons"].map((id) => ({
+    description: id,
+    postings: entry.postings,
+    id,
+    date: "2026-11-15",
+    rule: null,
+    lifecycle: "active",
+  }));
+  const combined = {
+    kind: "change",
+    note: "Combined recurring payment",
+    entries: [{ id: entry.id, changed_fields: { rule: { before: null, after: entry.rule } } }],
+    rules: rules.map(({ id, date }) => ({
+      id,
+      changed_fields: { date: { before: occurrence, after: date } },
+    })),
+  };
+  const history = (...lines) => buildPatterns([entry], metadata, {}, [], rules, lines).rules;
+  for (const rule of history(combined)) {
+    assert.deepEqual(rule.payments, [
+      { id: entry.id, date: occurrence, rule: { id: rule.id, occurrence } },
+    ]);
+  }
+  const detached = {
+    kind: "change",
+    entries: [{ id: entry.id, changed_fields: { rule: { before: entry.rule, after: null } } }],
+  };
+  assert.ok(!history(combined, detached)[1].payments.some((p) => p.rule?.id === "lessons"));
+});

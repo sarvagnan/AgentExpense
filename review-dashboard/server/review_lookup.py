@@ -1136,6 +1136,11 @@ class ReviewLookup:
             dict(
                 owner_decisions=self.owner_decisions(entry_id),
                 repayment_matches=self.repayment_matches(item),
+                **(
+                    {"settled_reimbursement": settlement}
+                    if (settlement := self.settlement(item))
+                    else {}
+                ),
                 cycle=self.entry_cycle(item),
             )
         )[1:-1]
@@ -1174,6 +1179,15 @@ class ReviewLookup:
             return snapshot.review_reply(wire_id, *(page or (None, None)))
 
         return self.core.read(query, lambda: None)
+
+    def settlement(self, item):
+        from review_checks import settled_group
+
+        return settled_group(
+            item,
+            self.entries_by_id.values(),
+            self.documents[self.ledger / "data/accounts.json"]["accounts"],
+        )
 
     def repayment_matches(self, item):
         from review_checks import available, possible_duplicates, share
@@ -1223,6 +1237,11 @@ class ReviewLookup:
                 else {},
                 owner_decisions=self.owner_decisions(entry_id),
                 repayment_matches=self.repayment_matches(item),
+                **(
+                    {"settled_reimbursement": settlement}
+                    if (settlement := self.settlement(item))
+                    else {}
+                ),
                 cycle=self.entry_cycle(item),
             ),
             cursor,

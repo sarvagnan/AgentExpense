@@ -1,3 +1,4 @@
+import { ForecastMatches } from "./payment-match";
 import "./styles/live.css";
 import {
   lazy,
@@ -103,6 +104,7 @@ const Forecast = memo(function Forecast({
   return (
     <>
       {sections}
+      {online && section === "overview" && <ForecastMatches />}
       {loading ? loading(section === "rules" ? "Rules" : "Forecast") : content}
     </>
   );

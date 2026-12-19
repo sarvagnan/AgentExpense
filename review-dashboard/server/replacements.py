@@ -262,12 +262,20 @@ def correction_rules(documents, root, before, after):
     planned = correction(root, documents, before, after, lines)
     if planned is not None:
         return planned
-    kept = same_payment(after, rule, accounts) and (
-        simple_payment(after, accounts)
-        and main_postings(after, accounts)[0]["commodity"]
-        == main_postings(rule, accounts)[0]["commodity"]
-        if varying
-        else signature(after) == signature(rule)
+    # A metadata-only correction preserves an explicit one-off payment match.
+    unchanged = before["date"] == after["date"] and signature(before) == signature(
+        after
+    )
+    kept = (
+        unchanged
+        or same_payment(after, rule, accounts)
+        and (
+            simple_payment(after, accounts)
+            and main_postings(after, accounts)[0]["commodity"]
+            == main_postings(rule, accounts)[0]["commodity"]
+            if varying
+            else signature(after) == signature(rule)
+        )
     )
     if kept:
         after["rule"] = dict(

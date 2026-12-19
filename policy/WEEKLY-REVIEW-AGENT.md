@@ -107,6 +107,13 @@ First settle anything the evidence answers. An observation that requires no
 decision belongs in an ok note. If a repayment check cites a waiting submission,
 look for its saved result before calling the purchase missing. Use repayment_matches
 on review_entry for possible purchases. Equal amounts alone never prove a match.
+When settled_reimbursement shows zero remaining, the linked purchases and
+repayment balance. Do not report a missing advance or count the receipt as income.
+For a repayment covering several purchases or part of a cost, identify the
+likely purchases and what remains unexplained. Guide the owner to Match
+repayment. Never propose deducting those costs again from the receipt.
+An explicit recurring link identifies the paid occurrence even when the
+amount, paying account or item breakdown differs from the template.
 Respect confirmed_fact in owner decisions on either entry while still_applies
 is true. Revisit only if new evidence contradicts it or relevant details changed.
 A follow-up marked “Repayment details” is the owner's explanation. Check it

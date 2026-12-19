@@ -32,7 +32,13 @@ from replacements import (
     statement_locked,
 )
 import format1
-from rules_service import policy, digest, rule_changes, ignored_entries
+from rules_service import (
+    policy,
+    digest,
+    rule_changes,
+    ignored_entries,
+    combined_payments,
+)
 from store import activated, load, load_readonly, entries
 from transactions import Transaction, LedgerBusy, clean, refresh
 from write_commands import plan_settings
@@ -158,6 +164,21 @@ def file_plan(documents, root, entry, reserved=(), *, evidence_root=None):
         else:
             owned.append(source)
     return owned, kept
+
+
+def paired_rule(lines, entry):
+    if entry.get("rule"):
+        pair = combined_payments(lines).get(entry["id"])
+        if pair and pair[0] == entry["rule"]:
+            return pair[1]
+    return None
+
+
+def payment_links(lines, entry):
+    if entry.get("rule"):
+        yield entry["rule"]
+        if other := paired_rule(lines, entry):
+            yield other
 
 
 def paid_bill(lines, entry_id):
@@ -777,6 +798,7 @@ class Retention:
             candidate = [e for e in entries(docs) if e["id"] != entry["id"]]
             if not any(e["rule"] == entry["rule"] for e in candidate):
                 facts["paid_bill"] = paid_bill(lines, entry["id"])
+            facts["paired_rule"] = paired_rule(lines, entry)
             facts["estimate"] = self.estimate_facts(docs, lines, entry, candidate)
         return facts
 
@@ -812,6 +834,7 @@ class Retention:
             rows = list(docs.get(path, []))
             rows.insert(restore_index(rows, entry, item["index"]), entry)
             facts["paid_bill"] = paid_bill(lines, entry["id"])
+            facts["paired_rule"] = paired_rule(lines, entry)
             facts["estimate"] = self.estimate_facts({**docs, path: rows}, lines, entry)
         return facts
 
@@ -1337,35 +1360,37 @@ class Retention:
                     entry
                 )
                 docs[root / f"data/expenses/{entry['date'][:4]}.json"].remove(entry)
-                link = entry.get("rule")
-                rule = next(
-                    (
-                        r
-                        for r in docs[root / "data/forecast.json"]
-                        if r["id"] == (link or {}).get("id")
-                    ),
-                    None,
-                )
-                if rule:
-                    others = [e for e in entries(docs) if e.get("rule") == link]
-                    if not others:
-                        rule["date"] = rule["schedule"]["from"] = min(
-                            rule["date"], link["occurrence"]
-                        )
-                        rule["date"] = rule["schedule"]["from"] = occurrence(rule)
-                        bill = paid_bill(lines, entry["id"])
-                        if bill:
-                            if rule["bill"] and rule["bill"] != bill:
-                                raise ValueError(
-                                    "A newer bill is saved; remove it before deleting this payment"
-                                )
-                            rule["bill"] = deepcopy(bill)
-                            rule["date"] = rule["schedule"]["from"] = bill["occurrence"]
-                            if occurrence(rule) != bill["occurrence"]:
-                                rule["schedule"]["anchor-day"] = int(
-                                    bill["occurrence"][-2:]
-                                )
-                    self.estimate(docs, rule, lines)
+                for link in payment_links(lines, entry):
+                    rule = next(
+                        (
+                            r
+                            for r in docs[root / "data/forecast.json"]
+                            if r["id"] == (link or {}).get("id")
+                        ),
+                        None,
+                    )
+                    if rule:
+                        others = [e for e in entries(docs) if e.get("rule") == link]
+                        if not others:
+                            rule["date"] = rule["schedule"]["from"] = min(
+                                rule["date"], link["occurrence"]
+                            )
+                            rule["date"] = rule["schedule"]["from"] = occurrence(rule)
+                            bill = paid_bill(lines, entry["id"])
+                            if bill:
+                                if rule["bill"] and rule["bill"] != bill:
+                                    raise ValueError(
+                                        "A newer bill is saved; remove it before deleting this payment"
+                                    )
+                                rule["bill"] = deepcopy(bill)
+                                rule["date"] = rule["schedule"]["from"] = bill[
+                                    "occurrence"
+                                ]
+                                if occurrence(rule) != bill["occurrence"]:
+                                    rule["schedule"]["anchor-day"] = int(
+                                        bill["occurrence"][-2:]
+                                    )
+                        self.estimate(docs, rule, lines)
                 # A restored bill can retain evidence formerly cited by its payment alone.
                 owned, kept = file_plan(docs, root, entry)
                 files = [
@@ -1468,20 +1493,20 @@ class Retention:
                                 }.values(),
                                 key=lambda p: p["id"],
                             )
-                    if entry["rule"]:
+                    for link in payment_links(lines, entry):
                         from recurring import advance
 
                         rule = next(
                             r
                             for r in docs[root / "data/forecast.json"]
-                            if r["id"] == entry["rule"]["id"]
+                            if r["id"] == link["id"]
                         )
                         bill = paid_bill(lines, entry["id"])
                         if bill and rule["bill"] == bill:
                             rule["bill"] = None
                         through = max(
                             [
-                                entry["rule"]["occurrence"],
+                                link["occurrence"],
                                 *[
                                     e["rule"]["occurrence"]
                                     for e in entries(docs)

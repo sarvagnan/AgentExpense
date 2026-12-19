@@ -12,11 +12,25 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+### Added
+
+- **Match repayment** assigns all or part of earlier purchases to the person
+  who paid you back. It shows how much of the repayment remains to match
+  and can resolve the selected Queue finding in the same save.
+- **Forecast** suggests saved payments when a charge differs from the rule.
+  Confirm one occurrence, or two when one payment covers both. Future fixed
+  amounts and paying accounts stay as planned.
+
 ### Changed
 
 - In **Agents & models**, choose the model and reasoning effort separately.
   New primary and fallback choices start at Medium when available. Saved
   choices keep their existing effort.
+
+### Upgrade notes
+
+1. No ledger migration is needed. Open Forecast to check existing payments.
+   A suggestion changes nothing until you confirm the match.
 
 ## [0.3.14] - 2026-12-18
 

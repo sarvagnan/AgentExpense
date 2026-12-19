@@ -285,11 +285,24 @@ export function buildPatterns(
     const r = audit[i];
     if (r.kind === "rule" && r.rule_action === "undone") undone.add(r.undoes);
   }
+  const combined = new Map();
   const ignored = new Set();
   const reviews = {},
     reviewStates = {};
   for (let i = 0; i < audit.length; i++) {
     const line = audit[i];
+    if (line.kind === "change")
+      for (const edit of line.entries || []) {
+        const field = edit.changed_fields?.rule;
+        if (!field) continue;
+        combined.delete(edit.id);
+        const link = field.after;
+        if (line.note !== "Combined recurring payment" || !link) continue;
+        for (const rule of line.rules || []) {
+          if (rule.id !== link.id && rule.changed_fields?.date?.before === link.occurrence)
+            combined.set(edit.id, { primary: link.id, id: rule.id, occurrence: link.occurrence });
+        }
+      }
     if (undone.has(line.id)) ignored.add(line.entry_id);
     if (line.kind === "rule" && line.rule_action === "undone") ignored.add(line.reversal_id);
     if (line.kind === "rule-review") {
@@ -327,6 +340,13 @@ export function buildPatterns(
         byRuleId.set(entry.rule.id, list);
       }
       list.push(item);
+      const pair = combined.get(entry.id);
+      if (pair && pair.primary === entry.rule.id && pair.occurrence === entry.rule.occurrence) {
+        if (!byRuleId.has(pair.id)) byRuleId.set(pair.id, []);
+        byRuleId
+          .get(pair.id)
+          .push({ idx, entry: { ...entry, rule: { id: pair.id, occurrence: pair.occurrence } } });
+      }
     }
     const main = mainAccounts(entry);
     if (main) {

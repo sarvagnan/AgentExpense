@@ -1122,6 +1122,29 @@ def snapshot(settings, clock=None, *, inputs=None):
         return _snapshot(settings.ledger, today(clock), documents, lines)
 
 
+def combined_payments(lines):
+    """The entry has one primary link. The same checked change records its second rule."""
+    pairs = {}
+    for row in lines:
+        if row["kind"] != "change":
+            continue
+        for edit in row.get("entries", []):
+            field = edit.get("changed_fields", {}).get("rule")
+            if not field:
+                continue
+            pairs.pop(edit["id"], None)
+            if row.get("note") != "Combined recurring payment" or not field.get(
+                "after"
+            ):
+                continue
+            link = field["after"]
+            for rule in row.get("rules", []):
+                due = rule.get("changed_fields", {}).get("date", {}).get("before")
+                if due == link["occurrence"] and rule["id"] != link["id"]:
+                    pairs[edit["id"]] = (link, dict(id=rule["id"], occurrence=due))
+    return pairs
+
+
 def _snapshot(root, day, documents, lines):
     accounts = documents[root / "data/accounts.json"]["accounts"]
     ignored = ignored_entries(lines)
@@ -1136,6 +1159,7 @@ def _snapshot(root, day, documents, lines):
         documents.get(root / "data/recurring-settings.json", {}),
         day,
     )
+    combined = combined_payments(lines)
     by_rule_id = {}
     by_identity = {}
     by_main_accounts = {}
@@ -1144,6 +1168,11 @@ def _snapshot(root, day, documents, lines):
         link = entry["rule"]
         if link:
             by_rule_id.setdefault(link["id"], []).append(pair)
+            extra = combined.get(entry["id"])
+            if extra and extra[0] == link:
+                by_rule_id.setdefault(extra[1]["id"], []).append(
+                    (idx, dict(entry, rule=extra[1]))
+                )
         ident = identity(entry, accounts)
         if ident is not None:
             by_identity.setdefault(ident, []).append(pair)
@@ -1189,8 +1218,8 @@ def _snapshot(root, day, documents, lines):
             elif not same_candidates:
                 paid = [entry for _, entry in linked]
             else:
-                merged = dict(linked)
-                merged.update(same_candidates)
+                merged = dict(same_candidates)
+                merged.update(linked)
                 paid = [merged[idx] for idx in sorted(merged)]
         last = max(paid, key=lambda e: e["date"]) if paid else None
         life = rule["lifecycle"]

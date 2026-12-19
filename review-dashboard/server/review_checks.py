@@ -137,11 +137,45 @@ def already_confirmed(proposal, review, line):
     )
 
 
+def settled_group(entry, actual, accounts):
+    """Recheck every member. A shared label by itself cannot settle a debt."""
+    group = entry and entry.get("reimbursement")
+    if not group:
+        return None
+    members = [
+        e
+        for e in actual
+        if (e.get("reimbursement") or {}).get("group") == group["group"]
+    ]
+    people = set()
+    amounts = []
+    for e in members:
+        if e["status"] != "confirmed" or e.get("possible-duplicate-of"):
+            return None
+        parts = [
+            p
+            for p in e["postings"]
+            if accounts.get(p["account"], {}).get("kind") == "person"
+        ]
+        if not parts or any(p["cost"] for p in parts):
+            return None
+        people.update((p["account"], p["commodity"]) for p in parts)
+        amounts.append(sum(Decimal(p["amount"]) for p in parts))
+    if len(people) == 1 and any(a > 0 for a in amounts) and not sum(amounts):
+        return dict(
+            purchases=sum(a > 0 for a in amounts),
+            payments=sum(a < 0 for a in amounts),
+            outstanding="0",
+        )
+    return None
+
+
 def candidates(payment, actual, accounts, used, paired=()):
     value = share(payment, accounts)
     if (
         not value
         or value[2] >= 0
+        or payment.get("reimbursement")
         or payment["id"] in paired
         or payment["id"] in used.values()
     ):
@@ -151,6 +185,7 @@ def candidates(payment, actual, accounts, used, paired=()):
         purchase
         for purchase in actual
         if purchase["id"] not in paired
+        and not purchase.get("reimbursement")
         and purchase["id"] not in used
         and purchase["date"] <= payment["date"]
         and share(purchase, accounts) == (person, code, -amount)
@@ -296,7 +331,11 @@ def observations(items, actual, accounts, paired, lines, at, *, pending=None):
                     doubts.remove(ROUNDING)
                 detail = "Printed total matches the payment. Only the components differ by one minor unit."
             if check.get("kind") == "repayment":
-                if key in matched:
+                if settled_group(entry, actual, accounts):
+                    detail = "The linked purchases and repayment balance in full."
+                    if REPAYMENT in doubts:
+                        doubts.remove(REPAYMENT)
+                elif key in matched:
                     detail = (
                         "Matched the transfer memo to "
                         + by_id[matched[key]]["description"]

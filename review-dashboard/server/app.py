@@ -305,6 +305,7 @@ def sniff(data, filename=None):
 RESERVED = "This attachment is being saved with a review message"
 # Format 3: routes that save one user action, and routes that change no ledger data.
 FORMAT3_ROUTES = {
+    "/api/payment-matches": "payment-match",
     "/api/settings/owner": "owner-settings",
     "/api/settings/name": "rename",
     "/api/settings/weekly-review": "weekly-schedule",
@@ -1759,6 +1760,24 @@ def create_app(
             )
         except ValueError as exc:
             raise HTTPException(404, str(exc)) from exc
+
+    @app.get("/api/payment-matches")
+    def payment_matches(target: str = "", issue: str = "", payment: str = ""):
+        from payment_matches import preview
+
+        try:
+            return preview(settings, target, issue, payment)
+        except ValueError as exc:
+            raise HTTPException(409, error_detail(exc)) from exc
+
+    @app.post("/api/payment-matches")
+    def save_match(body: dict):
+        from payment_matches import apply
+
+        try:
+            return worker.call(lambda: apply(settings, body), kind="payment-match")
+        except (ValueError, TypeError, KeyError, ArithmeticError) as exc:
+            raise HTTPException(409, error_detail(exc)) from exc
 
     @app.post("/api/rules/operations/{identity}")
     def rule_operation(identity: str, body: dict):

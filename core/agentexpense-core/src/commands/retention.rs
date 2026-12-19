@@ -124,6 +124,7 @@ pub struct DeleteFacts {
     expired: bool,
     coverage: Option<String>,
     files: FileChecks,
+    paired_rule: Option<Value>,
     paid_bill: Option<Value>,
     estimate: Option<Estimate>,
     receipt_readings: Vec<Reading>,
@@ -133,6 +134,7 @@ pub struct DeleteFacts {
 pub struct RestoreFacts {
     coverage: Option<String>,
     files: FileChecks,
+    paired_rule: Option<Value>,
     paid_bill: Option<Value>,
     estimate: Option<Estimate>,
 }
@@ -617,10 +619,15 @@ fn delete(
         .ok_or_else(missing_facts)?;
     rows.remove(index);
     let link = &entry["rule"];
-    let other_payment = entries(documents).any(|row| row["rule"] == *link);
     let mut rule_changes = vec![];
     let mut rule_date = "none".to_owned();
-    if let Some(rule) = rule_mut(documents, link)? {
+    for (link, bill, estimate) in std::iter::once((link, facts.paid_bill, facts.estimate))
+        .chain(facts.paired_rule.as_ref().map(|other| (other, None, None)))
+    {
+        let other_payment = entries(documents).any(|row| row["rule"] == *link);
+        let Some(rule) = rule_mut(documents, link)? else {
+            continue;
+        };
         let before = rule.clone();
         if !other_payment {
             let next = text(&rule["date"])?
@@ -629,7 +636,7 @@ fn delete(
             set_rule_date(rule, &next);
             let next = occurrence(rule, 0)?;
             set_rule_date(rule, &next);
-            if let Some(bill) = facts.paid_bill {
+            if let Some(bill) = bill {
                 if !rule["bill"].is_null() && rule["bill"] != bill {
                     return Err(Refusal::new(
                         "newer_bill",
@@ -645,8 +652,10 @@ fn delete(
                 rule["bill"] = bill;
             }
         }
-        apply_estimate(rule, facts.estimate)?;
-        rule_date = text(&rule["date"])?.to_owned();
+        apply_estimate(rule, estimate)?;
+        if link == &entry["rule"] {
+            rule_date = text(&rule["date"])?.to_owned();
+        }
         if before != *rule {
             rule_changes.push(RuleChange {
                 id: text(&rule["id"])?.into(),
@@ -866,10 +875,16 @@ fn restore(
 
     let mut rule_changes = vec![];
     let mut rule_date = "none".to_owned();
-    if !link.is_null() {
+    for (link, bill, estimate) in std::iter::once((link, facts.paid_bill, facts.estimate))
+        .chain(facts.paired_rule.as_ref().map(|other| (other, None, None)))
+    {
+        if link.is_null() {
+            continue;
+        }
         let through = entries(documents)
             .filter(|row| row["rule"]["id"] == link["id"])
             .filter_map(|row| row["rule"]["occurrence"].as_str())
+            .chain(link["occurrence"].as_str())
             .max()
             .ok_or_else(missing_facts)?
             .to_owned();
@@ -877,7 +892,7 @@ fn restore(
         // handle this case with its existing missing-rule behavior.
         let rule = rule_mut(documents, link)?.ok_or_else(missing_facts)?;
         let before = rule.clone();
-        if facts.paid_bill.as_ref() == Some(&rule["bill"]) {
+        if bill.as_ref() == Some(&rule["bill"]) {
             rule["bill"] = Value::Null;
         }
         let restore_schedule = item
@@ -896,8 +911,10 @@ fn restore(
         } else if text(&rule["date"])? <= through.as_str() {
             advance(rule, &through)?;
         }
-        apply_estimate(rule, facts.estimate)?;
-        rule_date = text(&rule["date"])?.into();
+        apply_estimate(rule, estimate)?;
+        if link == &entry["rule"] {
+            rule_date = text(&rule["date"])?.into();
+        }
         if before != *rule {
             rule_changes.push(RuleChange {
                 id: text(&rule["id"])?.into(),

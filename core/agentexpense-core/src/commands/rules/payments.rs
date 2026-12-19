@@ -958,12 +958,17 @@ pub fn correction(ledger: &mut Ledger, input: Correction) -> Result<Value, Refus
     let mut rule = ledger.rules[index].clone();
     let varying = rule["amount"] == "varies";
     let billed = |e: &Value| varying && input.bill_payments.contains(string(&e["id"]));
-    let kept = ledger.same(&after, &rule)
-        && if varying {
-            ledger.simple(&after).is_some() && ledger.commodity(&after) == ledger.commodity(&rule)
-        } else {
-            same_postings(&after, &rule)
-        };
+    // An owner can link a different actual charge to one occurrence. Editing
+    // its notes or references does not undo that decision.
+    let unchanged = before["date"] == after["date"] && same_postings(&before, &after);
+    let kept = unchanged
+        || ledger.same(&after, &rule)
+            && if varying {
+                ledger.simple(&after).is_some()
+                    && ledger.commodity(&after) == ledger.commodity(&rule)
+            } else {
+                same_postings(&after, &rule)
+            };
     after["rule"] = if kept {
         let occurrence = if before["date"] == after["date"] || billed(&before) {
             link["occurrence"].clone()

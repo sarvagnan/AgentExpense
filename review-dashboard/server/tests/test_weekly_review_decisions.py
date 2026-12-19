@@ -82,6 +82,134 @@ class WeeklyReviewDecisionTests(Fixture):
         dump(self.ledger / "data/expenses/2026.json", [item])
         return item
 
+    def test_match_repayment_multiple_partial_and_close(self):
+        from support import entry, metadata
+
+        person = "Assets:People:Willow"
+        path = self.ledger / "data/accounts.json"
+        accounts = json.loads(path.read_text())
+        accounts["accounts"][person] = metadata(person, kind="person", currency="INR")
+        accounts["accounts"]["Expenses:Travel"] = metadata("Expenses:Travel")
+        dump(path, accounts)
+        first = entry(
+            token_hex(8),
+            "2026-10-20",
+            "Train and lunch",
+            [
+                posting("Expenses:Travel", "6.00"),
+                posting("Expenses:Food", "4.00"),
+                posting("Assets:Cash", "-10.00"),
+            ],
+        )
+        second = entry(
+            token_hex(8),
+            "2026-10-22",
+            "Change fee",
+            [posting("Expenses:Travel", "2.00"), posting("Assets:Cash", "-2.00")],
+        )
+        paid = entry(
+            token_hex(8),
+            "2026-11-01",
+            "Willow repayment",
+            [posting("Assets:Cash", "9.00"), posting(person, "-9.00")],
+        )
+        dump(self.ledger / "data/expenses/2026.json", [first, second, paid])
+        source = self.add(entry_id=paid["id"])
+        issue = self.review_suggestions((source, {"kind": "question-only"}))[source][
+            "id"
+        ]
+        with self.client(worker=False) as client:
+            path = "/api/payment-matches"
+            params = dict(target=paid["id"], issue=issue)
+            preview = client.get(path, params=params)
+            self.assertEqual(preview.status_code, 200, preview.text)
+            shares = [
+                dict(id=e["id"], index=i, amount=a)
+                for e, i, a in [(first, 0, "6"), (first, 1, "1"), (second, 0, "2")]
+            ]
+            body = dict(
+                **params,
+                version=preview.json()["version"],
+                operation=token_hex(16),
+                selection=shares,
+            )
+            for invalid in [
+                shares[:2],
+                shares + [shares[0]],
+                [dict(shares[0], amount="7"), shares[2]],
+                [dict(shares[0], amount="NaN")],
+            ]:
+                self.assertEqual(
+                    client.post(path, json=dict(body, selection=invalid)).status_code,
+                    409,
+                )
+            self.assertEqual(
+                client.post(path, json=dict(body, issue=token_hex(16))).status_code, 409
+            )
+            self.assertEqual(
+                client.post(path, json=dict(body, version="old")).status_code, 409
+            )
+            # A failed verification must leave both the ledger and finding untouched.
+            from unittest.mock import patch
+            from payment_matches import apply
+
+            failure = (
+                "ledger_writer.Session.validate_documents"
+                if FORMAT3
+                else "transactions.Transaction.verified_commit"
+            )
+            before = audit.records(self.view)
+            with patch(failure, side_effect=ValueError("verification refused")):
+                with self.assertRaisesRegex(ValueError, "verification refused"):
+                    apply(self.settings, body)
+            self.assertEqual(audit.records(self.view), before)
+            self.assertEqual(
+                json.loads((self.view / "data/expenses/2026.json").read_text()),
+                [first, second, paid],
+            )
+            saved = client.post(path, json=body)
+            self.assertEqual(saved.status_code, 200, saved.text)
+            self.assertTrue(client.post(path, json=body).json()["replayed"])
+            remaining = client.get("/api/drafts?include_review=true").json()["review"][
+                "items"
+            ]
+            self.assertNotIn(issue, [row["id"] for row in remaining])
+            items = json.loads((self.view / "data/expenses/2026.json").read_text())
+            self.assertEqual(len({e["reimbursement"]["group"] for e in items}), 1)
+            from review_checks import settled_group
+
+            self.assertEqual(
+                settled_group(items[-1], items, accounts["accounts"])["purchases"], 2
+            )
+            self.assertIsNone(settled_group(items[-1], items[1:], accounts["accounts"]))
+            from review_checks import REPAYMENT, observations
+
+            card = dict(
+                id=paid["id"], kind="doubt", doubts=[REPAYMENT, "Check the date."]
+            )
+            source_row = dict(
+                kind="draft",
+                outcome="added",
+                entry_id=paid["id"],
+                time="2026-11-01T00:00:00Z",
+                proposal={"review-checks": [dict(kind="repayment")]},
+            )
+            history = observations(
+                [card], items, accounts["accounts"], set(), [source_row], self.clock
+            )
+            self.assertEqual(card["doubts"], ["Check the date."])
+            self.assertIn("balance in full", history[0]["detail"])
+            self.assertEqual(
+                client.get(path, params=dict(target=paid["id"])).status_code, 409
+            )
+            self.assertEqual(items[-1]["postings"], paid["postings"])
+            self.assertEqual(items[0]["postings"][2], first["postings"][2])
+            self.assertEqual(items[0]["postings"][1]["amount"], "3.00")
+            self.assertEqual(
+                sum(r["kind"] == "review-resolution" for r in audit.records(self.view)),
+                1,
+            )
+
     def test_train_repayment_only_exact_scoped_owner_match_closes(self):
         from support import entry, metadata
 

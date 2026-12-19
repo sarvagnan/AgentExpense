@@ -1,3 +1,4 @@
+import { MatchButton } from "./payment-match";
 import { showEntryChangedNotice } from "../scripts/edit-navigation.mjs";
 import { calendarDayAverage } from "../scripts/daily-average.mjs";
 import { lockModalPage, setPageNotice } from "./ui";
@@ -891,6 +892,12 @@ function EntryDetails({
               {transaction.status === "Pending" ? " · unclassified" : ""}
             </p>
             <p className={`amount-hero ${amountClass(transaction)}`}>{signedAmount(transaction)}</p>
+            {correctionOnline && transaction.kind === "Reimbursement" && !group && (
+              <MatchButton
+                key={transaction.id}
+                target={transaction.storeId || transaction.id.split("-")[0]}
+              />
+            )}
             {reimbursable && (
               <p>
                 Purchase amount

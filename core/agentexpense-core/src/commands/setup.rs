@@ -74,6 +74,11 @@ pub enum Command {
         message: String,
         paths_changed: Vec<Value>,
     },
+    MatchPayment {
+        documents: Map<String, Value>,
+        description: String,
+        resolution: Option<MatchResolution>,
+    },
     CommitSettings {
         description: String,
         documents: Map<String, Value>,
@@ -88,6 +93,14 @@ pub enum Command {
         rules: ItemVersions,
         note: Option<String>,
     },
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MatchResolution {
+    id: String,
+    review_issue_id: String,
+    time: String,
+    note: String,
 }
 
 #[derive(Debug, Deserialize, PartialEq)]
@@ -279,6 +292,78 @@ pub(super) fn plan(
         } => {
             let mut plan = output(snapshot, context, Map::new(), json!(paths_changed));
             plan.message = Some(message);
+            return Ok(plan);
+        }
+        Command::MatchPayment {
+            documents,
+            description,
+            resolution,
+        } => {
+            // Build the audit from the pinned rows, never from a caller-supplied plan.
+            if documents.keys().any(|p| p != FORECAST && !expense_path(p)) {
+                return Err(missing_facts());
+            }
+            let (paths_changed, entries, rules) = settings_facts(&snapshot.documents, &documents)?;
+            let repayment = !documents.contains_key(FORECAST);
+            let count = |rows: &ItemVersions, allowed: &[&str]| -> Result<usize, Refusal> {
+                if rows.before.keys().ne(rows.after.keys()) {
+                    return Err(missing_facts());
+                }
+                let mut changed = 0;
+                for (id, old) in &rows.before {
+                    let new = &rows.after[id];
+                    if old != new {
+                        if old
+                            .keys()
+                            .chain(new.keys())
+                            .any(|k| old.get(k) != new.get(k) && !allowed.contains(&k.as_str()))
+                        {
+                            return Err(missing_facts());
+                        }
+                        changed += 1;
+                    }
+                }
+                Ok(changed)
+            };
+            let charges = count(
+                &entries,
+                if repayment {
+                    &["reimbursement", "postings"]
+                } else {
+                    &["rule"]
+                },
+            )?;
+            let schedules = count(&rules, &["date", "schedule", "postings"])?;
+            if repayment {
+                if !(2..=101).contains(&charges) {
+                    return Err(missing_facts());
+                }
+            } else if charges != 1 || !(1..=2).contains(&schedules) || resolution.is_some() {
+                return Err(missing_facts());
+            }
+            let result = json!({"audit_id":context.audit_id});
+            let close = resolution.map(|item| {
+                json!({
+                    "version":1, "id":item.id, "time": item.time, "kind":"review-resolution",
+                    "actor":"user", "review_issue_id":item.review_issue_id,
+                    "operation_id":context.operation_id,"note":item.note,
+                })
+            });
+            let mut plan = self::plan(
+                Command::ChangeAudit {
+                    message: description,
+                    change_id: String::new(),
+                    paths_changed,
+                    entries,
+                    rules,
+                    note: (schedules == 2).then(|| "Combined recurring payment".into()),
+                },
+                snapshot,
+                context,
+            )?;
+            plan.audit.extend(close);
+            plan.documents = documents;
+            plan.receipt.result = result;
             return Ok(plan);
         }
         Command::CommitSettings {

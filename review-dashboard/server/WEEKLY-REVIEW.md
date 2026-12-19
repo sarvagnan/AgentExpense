@@ -72,10 +72,26 @@ requires a unique share for the person, amount and currency, the same date
 and a distinctive phrase in both submissions and the saved purchase description.
 Review reconstructs this history from the saved inputs. It leaves both entries intact.
 
-If only the amount matches, select the purchase yourself. If none fits, use
-**Add details** or **It was for something else** to send an explanation for
-the next weekly review. You can run it immediately with **Review now**.
-A separate edit is needed to change any financial details.
+If you recorded the other person's share when you paid, select that purchase
+to confirm the repayment. You do not need to split it again.
+
+If you recorded the whole cost as your own, open **Match repayment** from the
+saved repayment, Explorer, Review or its Queue finding. Choose one or more
+confirmed purchases on or before the repayment date in the same currency.
+For each item enter the amount the person repaid. For example, for a repayment
+of 35 you could select 30 of a 50 ticket and a 5 fee. Your spending falls by
+35 on the original purchase dates. The remaining 20 stays yours. The payment
+amounts, accounts and evidence stay in place.
+
+You can save once the shares exactly cover the repayment. The app moves the
+selected amounts to the person's account and groups the entries. Review checks
+that the group balances. In Queue, confirm which finding this resolves and
+use **Apply and resolve** to close just that finding in the same save.
+
+Already linked entries, possible duplicates and complex purchases such as
+currency conversions need a separate check. If none fits, use **Add details**
+or **It was for something else** to send an explanation for the next weekly
+review. You can run it immediately with **Review now**.
 
 ## Needs you
 

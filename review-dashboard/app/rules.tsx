@@ -1,3 +1,4 @@
+import { MatchButton } from "./payment-match";
 import { sortRules } from "../scripts/rule-sort.mjs";
 import { retryWrite, writeSnapshot, type DirectWrite } from "./live/direct-writes";
 import { useActionGuard, useInteractionSnapshot } from "./live/interaction";
@@ -386,6 +387,14 @@ export function RuleRow({
         <button className="button" disabled={readonly || busy} onClick={() => onEdit(rule)}>
           Edit rule
         </button>
+        {life === "active" && !rule.bill && (
+          <MatchButton
+            key={rule.date}
+            target={rule.id}
+            label="Match saved payment"
+            disabled={readonly || busy}
+          />
+        )}
         {(life === "active" || life === "paused") && (
           <button
             className="button"

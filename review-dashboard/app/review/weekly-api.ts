@@ -117,6 +117,7 @@ export type ReviewItem = {
   confirmation_changed?: boolean;
   legacy_receipt_reference?: boolean;
   manual_edit_only?: boolean;
+  can_match_repayment?: boolean;
   remaining_question?: boolean;
   owner_answer?: string | null;
   latest_reply?: string | null;

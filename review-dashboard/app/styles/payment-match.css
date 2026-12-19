@@ -1,0 +1,123 @@
+.payment-match {
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--separator);
+  border-radius: 16px;
+  padding: 0;
+  width: min(38rem, 94vw);
+  max-height: 90dvh;
+  margin: auto;
+  overflow-wrap: anywhere;
+}
+.payment-match[open] {
+  display: flex;
+  flex-direction: column;
+}
+.payment-match::backdrop {
+  background: rgb(0 0 0 / 0.5);
+}
+.payment-match > header,
+.payment-match > footer,
+.match-options,
+.forecast-matches {
+  padding: 16px 20px;
+}
+.payment-match h2 {
+  margin: 0 0 8px;
+  font: var(--text-headline);
+}
+.payment-match p,
+.payment-match small {
+  display: block;
+  margin: 4px 0;
+  color: var(--text-secondary);
+  font-size: 0.92rem;
+  line-height: 1.45;
+}
+.match-options {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--surface-raised);
+}
+.match-options section {
+  border-top: 1px solid var(--separator);
+  padding: 12px 0;
+}
+.match-options label,
+.payment-match footer label,
+.payment-match footer div,
+.forecast-matches > div {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+}
+.match-options input[type="search"],
+.match-share input {
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--separator);
+  border-radius: 8px;
+  padding: 9px;
+  min-width: 0;
+  width: 100%;
+  font: inherit;
+}
+.match-options input[type="search"] {
+  margin: 8px 0 12px;
+}
+.payment-match input:is([type="radio"], [type="checkbox"]) {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  accent-color: var(--accent);
+}
+.match-share,
+.payment-match footer div,
+.forecast-matches > div {
+  flex-wrap: wrap;
+}
+.match-share input {
+  max-width: 9em;
+}
+.payment-match footer div {
+  justify-content: flex-end;
+}
+.payment-match [role="alert"] {
+  color: var(--negative);
+}
+.forecast-matches {
+  margin-block: 12px;
+}
+.forecast-matches > div {
+  justify-content: space-between;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 540px), (max-height: 530px) {
+  .payment-match > header,
+  .payment-match > footer,
+  .match-options,
+  .forecast-matches {
+    padding: 12px;
+  }
+  .payment-match[open] {
+    max-height: 94dvh;
+    overflow-y: auto;
+  }
+  .payment-match > * {
+    flex-shrink: 0;
+  }
+  .match-options {
+    overflow: visible;
+  }
+}
+.match-options fieldset {
+  min-width: 0;
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-control);
+  margin: 12px 0 0;
+  padding: 12px;
+}
+.match-options legend {
+  font-weight: 600;
+}

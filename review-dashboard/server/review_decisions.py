@@ -1140,6 +1140,10 @@ def queue_projection(settings, revision, snapshot, documents, rows, history):
             details["heading"] = primary
             if primary["kind"] == "entry":
                 entry = actual[primary["id"]]
+                from payment_matches import repayment
+
+                if repayment(entry, accounts):
+                    details["can_match_repayment"] = True
                 if (
                     entry["id"] in untyped
                     and untyped[entry["id"]]

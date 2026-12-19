@@ -35,6 +35,13 @@ with its checks passing for every fixture ledger.
 
 ## Queue and Review in the 0.3 series
 
+### Implemented locally
+
+- Allocate a repayment across saved purchases and close its Queue finding
+  together. Review can check the balance of the connected entries.
+- Reconcile changed payments from Add, Forecast and Rules. One combined
+  charge can settle two occurrences with the owner's confirmation.
+
 ### Released in 0.3.11
 
 - **Give Add and Review the right context.** Distinguish an earlier submission

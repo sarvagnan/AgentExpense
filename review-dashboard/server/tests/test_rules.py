@@ -83,6 +83,161 @@ class RuleTests(Fixture):
         drafts.completed(draft, result)
         return drafts, draft, result
 
+    def test_match_changed_categories_and_payer(self):
+        from payment_matches import rule_candidates
+        from support import metadata
+
+        rule = payment_rule()
+        accounts = {
+            a: metadata(a, kind="cash", currency="INR")
+            for a in ["Assets:Cash", "Assets:Travel"]
+        }
+        paid = store_entry(
+            "d000000000000002",
+            rule["date"],
+            "Willow club",
+            [
+                posting("Expenses:Food", "88.00"),
+                posting("Expenses:Travel", "20.00"),
+                posting("Assets:Travel", "-108.00"),
+            ],
+        )
+        hits = rule_candidates(rule, [paid], accounts)
+        self.assertEqual(hits[0]["changes"], ["amount", "paying account", "categories"])
+        for bad in [
+            dict(paid, date="2026-09-15"),
+            dict(paid, status="pending"),
+            dict(paid, rule=dict(id=rule["id"], occurrence=rule["date"])),
+        ]:
+            self.assertFalse(rule_candidates(rule, [bad], accounts))
+        for bad in [
+            dict(rule, lifecycle="paused"),
+            dict(rule, bill={"amount": "10.00"}),
+        ]:
+            self.assertFalse(rule_candidates(bad, [paid], accounts))
+
+    def test_match_combined_keeps_one_charge_and_two_histories(self):
+        first = payment_rule()
+        second = payment_rule(amount="40.00")
+        second.update(id="f000000000000002", description="Willow club lessons")
+        paid = store_entry(
+            "d000000000000002",
+            first["date"],
+            "Willow club and lessons",
+            [posting("Expenses:Food", "140.00"), posting("Assets:Cash", "-140.00")],
+        )
+        dump(self.ledger / "data/forecast.json", [first, second])
+        self.seed(False, [paid])
+        with self.client(worker=False) as client:
+            path = "/api/payment-matches"
+            result = client.get(path, params=dict(target=first["id"])).json()
+            self.assertEqual(result["candidates"][0]["also"][0]["id"], second["id"])
+            body = dict(
+                operation=secrets.token_hex(16),
+                target=first["id"],
+                issue="",
+                version=result["version"],
+                selection=dict(payment=paid["id"], also=second["id"]),
+            )
+            self.assertEqual(
+                client.post(
+                    path,
+                    json=dict(
+                        body, selection=dict(payment=paid["id"], also=first["id"])
+                    ),
+                ).status_code,
+                409,
+            )
+            saved = client.post(path, json=body)
+            self.assertEqual(saved.status_code, 200, saved.text)
+            self.assertTrue(client.post(path, json=body).json()["replayed"])
+            self.assertEqual(len(entries(load(self.view))), 1)
+            state = snapshot(self.settings)
+            for rule in state["rules"]:
+                self.assertEqual(rule["next_due"], "2026-11-15")
+                self.assertEqual(rule["last_payment"]["id"], paid["id"])
+                self.assertEqual(
+                    rule["payments"],
+                    [
+                        dict(
+                            id=paid["id"],
+                            date=paid["date"],
+                            rule=dict(id=rule["id"], occurrence=paid["date"]),
+                        )
+                    ],
+                )
+            self.assertFalse(client.get(path).json()["rules"])
+            from replacements import entry_hash
+
+            def retention(**request):
+                url = "/api/retention/operations/" + secrets.token_hex(16)
+                response = client.post(url, json=request)
+                self.assertEqual(response.status_code, 200, response.text)
+                return response.json()
+
+            current = entries(load(self.view))[0]
+            deleted = retention(
+                action="delete", entry_id=paid["id"], version=entry_hash(current)
+            )
+            for rule in snapshot(self.settings)["rules"]:
+                self.assertEqual(rule["next_due"], paid["date"])
+                self.assertFalse(rule["payments"])
+            retention(action="restore", item_id=deleted["item_id"])
+            self.assertEqual(snapshot(self.settings)["rules"], state["rules"])
+
+    def test_match_changed_payment_once(self):
+        rule = payment_rule()
+        paid = store_entry(
+            "d000000000000002",
+            rule["date"],
+            "Willow club with lunch",
+            [
+                posting("Expenses:Food", "88.00"),
+                posting("Expenses:Food", "20.00"),
+                posting("Assets:Cash", "-108.00"),
+            ],
+        )
+        self.seed(rule, [paid])
+        with self.client(worker=False) as client:
+            path = "/api/payment-matches"
+            preview = client.get(path, params=dict(target=rule["id"]))
+            self.assertEqual(preview.status_code, 200, preview.text)
+            self.assertIn("amount", preview.json()["candidates"][0]["changes"])
+            body = dict(
+                target=rule["id"],
+                issue="",
+                operation=secrets.token_hex(16),
+                version=preview.json()["version"],
+                selection=paid["id"],
+            )
+            self.assertEqual(
+                client.post(path, json=dict(body, selection="unknown")).status_code, 409
+            )
+            saved = client.post(path, json=body)
+            self.assertEqual(saved.status_code, 200, saved.text)
+            self.assertTrue(client.post(path, json=body).json()["replayed"])
+            self.assertEqual(
+                client.post(
+                    path, json=dict(body, operation=secrets.token_hex(16))
+                ).status_code,
+                409,
+            )
+            updated = load(self.view)
+            self.assertEqual(
+                entries(updated)[0]["rule"],
+                dict(id=rule["id"], occurrence=rule["date"]),
+            )
+            new = updated[self.view / "data/forecast.json"][0]
+            self.assertEqual(new["date"], "2026-11-15")
+            self.assertEqual(new["postings"], rule["postings"])
+            from replacements import correction_rules
+
+            original = entries(updated)[0]
+            edited = dict(original, notes=["Receipt checked"])
+            outcome = correction_rules(updated, self.view, original, edited)
+            self.assertEqual(outcome["status"], "kept")
+            self.assertEqual(edited["rule"], original["rule"])
+
     def test_usual_payment_keeps_history_on_rule(self):
         template = payment_rule()
         template["notes"] = ["First payment in April", "Check the annual price"]

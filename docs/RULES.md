@@ -51,6 +51,32 @@ The schedule retains `anchor-day`, so January 31 → February 28 → March 31.
 The generator emits a bounded set of yearly phases for anchors 29–31; February
 uses `4 / gcd(year_step, 4)` leap phases. Node expansion uses the same anchor.
 
+## Match an existing payment
+
+If the date, amount, paying account or categories changed, check **Possible
+payments already recorded** on Forecast or **Match saved payment** on a rule.
+Add also offers a check after a matching expense has been saved. Compare
+the due date, planned amount and account with the actual charge. Choose
+**Link payment** only if this was the payment for that occurrence.
+
+The current occurrence of an active rule without a saved bill can match a
+confirmed, unassigned payment in the same currency within 14 days of the due
+date. It must belong to that occurrence. A shared payee needs a matching
+destination, amount or exact day. Without a shared payee the destination and
+amount must match within three days. Varying rules also need a shared payee
+and a simple payment. Unresolved duplicates are excluded.
+
+If two eligible fixed rules have the same due date and the amounts add up
+exactly, choose whether the charge covered both or just the selected rule.
+**Link both rules** advances both schedules in one save. The actual entry
+keeps one primary rule link. The checked change records both schedule changes
+and identifies the second link for history, Delete and Restore.
+
+A match records no new charge. Each schedule advances from its planned date.
+A fixed rule keeps its usual payment details. A varying rule recalculates its
+estimate. Editing a note or reference keeps the link. The server rechecks
+the current payments and rules under the ledger lock before saving.
+
 ## API
 
 Paths are relative to the configured base path. Existing write access checks
