@@ -364,6 +364,59 @@ class WeeklyReviewBatchTests(Fixture):
         self.assertEqual(sum(r.get("line_id") == line for r in rows), 1)
         self.assertEqual(sum(r.get("status") == "batch" for r in rows), 1)
 
+    def test_compare_pages_can_be_resolved_by_the_final_review(self):
+        from weekly_review_batch import freeze_run
+
+        line = self.large_statement(count=0, pages=8)
+        plan = freeze_run(self.settings)
+        adapter = self.reviewer(None)
+
+        def inspect(task):
+            result = self.inspect_pass(task)
+            if "findings" in result.answer:
+                first = result.answer["findings"][0]
+                first.update(
+                    status="compare",
+                    note="The payment breakdown differs from the total.",
+                )
+            else:
+                self.assertIn("Filed statement credits", task.prompt)
+                self.assertIn("payment breakdown differs", task.prompt)
+                self.assertIn("saved notes", task.prompt)
+                result.answer["lines"][0]["note"] = (
+                    "The saved note explains the discount and the card amount agrees."
+                )
+            return result
+
+        adapter.run.side_effect = inspect
+        for expected in ("progress", "progress", "prepared", "committed"):
+            result = self.run_batch(plan, adapter, one_turn=True)
+            self.assertEqual(result["status"], expected, result)
+        [verdict] = [r for r in audit.records(self.view) if r.get("line_id") == line]
+        self.assertEqual(verdict["verdict"], "ok")
+
+    def test_compare_cannot_bypass_missing_context(self):
+        from weekly_review_batch import freeze_run
+
+        self.large_statement(count=0, pages=8)
+        plan = freeze_run(self.settings)
+        adapter = self.reviewer(None)
+
+        def inspect(task):
+            result = self.inspect_pass(task)
+            for item in result.answer["findings"]:
+                item["status"] = "compare"
+            return result
+
+        adapter.run.side_effect = inspect
+        with patch(
+            "review_lookup.ReviewLookup.statement",
+            side_effect=ValueError("Unavailable"),
+        ):
+            result = self.run_batch(plan, adapter, one_turn=True)
+        self.assertEqual(result["status"], "retry")
+        self.assertIn("Unavailable statement context", result["error"])
+
     def test_statement_checkpoint_concerns_cannot_be_passed_as_ok(self):
         from weekly_review_batch import freeze_run
 

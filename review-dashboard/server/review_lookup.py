@@ -702,6 +702,8 @@ class ReviewLookup:
                     )
                     if k in row
                 }
+                if question := self.answered_questions.get(row["id"]):
+                    item["in_reply_to"] = question
                 item["evidence_ids"] = []
                 for file in row.get("message_evidence", []):
                     handle = hashlib.sha256(file["path"].encode()).hexdigest()[:32]
@@ -992,6 +994,26 @@ class ReviewLookup:
         ]
         return changes
 
+    @cached_property
+    def answered_questions(self):
+        """Keep a short answer with the exact earlier turn it answers, within one issue."""
+        prompts, answers = {}, {}
+        for row in self.audit_rows:
+            kind = row["kind"]
+            if kind == "review" and row.get("verdict") == "issue":
+                prompts[row["id"]] = (row["id"], row.get("decide"))
+            elif kind == "review-carry-over":
+                prompts[row["id"]] = (row["review_issue_id"], row["decide"])
+            elif kind == "review-message":
+                issue = row["review_issue_id"]
+                if row["actor"] == "reviewer":
+                    prompts[row["id"]] = (issue, row["text"])
+                elif row["actor"] == "user" and row.get("reply_to") in prompts:
+                    parent, text = prompts[row["reply_to"]]
+                    if issue == parent and text:
+                        answers[row["id"]] = text
+        return answers
+
     def owner_decisions(self, entry_id):
         """All committed owner decisions for this entry, independent of batch selection.
 
@@ -1049,6 +1071,8 @@ class ReviewLookup:
                 )
                 if key in row
             }
+            if question := self.answered_questions.get(row["id"]):
+                item["in_reply_to"] = question
             if row["id"] in decisions:
                 fact, question = decisions[row["id"]]
                 item["confirmed_fact"] = dict(
@@ -1330,19 +1354,64 @@ class ReviewLookup:
             cursor,
         )
 
+    def statement_allowed(self, summary):
+        return any(
+            source["path"] == summary["source"] and source.get("entry_ids")
+            for source in self.grant.evidence.values()
+        ) or any(statement_matches(line, summary) for line in self.lines.values())
+
+    @cached_property
+    def statement_credits(self):
+        """Keep filed credit rows independent of the reviewer's short page notes."""
+        from decimal import Decimal
+        from reconcile_statement import filed_details, validate_rows
+
+        facts = []
+        for summary in self.documents[self.ledger / "data/card-statements.json"]:
+            if summary["kind"] != "card" or not self.statement_allowed(summary):
+                continue
+            handles = [
+                handle
+                for handle, source in self.grant.evidence.items()
+                if source["path"] == summary["source"]
+                and source.get("revision") == self.grant.revision
+                and not source.get("pages")
+            ]
+            if not handles:
+                continue
+            try:
+                rows = validate_rows(
+                    filed_details(self.ledger, self.documents, summary)["rows"]
+                )
+            except (ValueError, KeyError, OSError, TypeError):
+                # Supplemental only. The regular statement lookup and its
+                # required receipts still handle unreadable reconciliations.
+                continue
+            credits = [r for r in rows if r["direction"] == "Credit"]
+            total = sum((Decimal(r["amount"]) for r in credits), Decimal(0))
+            fact = dict(
+                evidence=handles,
+                statement_id=summary["id"],
+                printed_credits=summary["credits"],
+                filed_credit_sum=str(total),
+                credit_count=len(credits),
+                all_rows_present=len(rows) == summary["rows"],
+            )
+            # Large statements can still be read in full with review_statement.
+            if len(credits) <= 50:
+                fact["credits"] = [
+                    dict(page=r["page"], date=r["date"], amount=r["amount"])
+                    for r in credits
+                ]
+            facts.append(fact)
+        return facts
+
     def statement(self, statement_id, cursor=None):
         from reconcile_statement import filed_details
 
         summaries = self.documents[self.ledger / "data/card-statements.json"]
         summary = next((s for s in summaries if s["id"] == statement_id), None)
-        associated = summary and any(
-            source["path"] == summary["source"] and source.get("entry_ids")
-            for source in self.grant.evidence.values()
-        )
-        if not summary or not (
-            associated
-            or any(statement_matches(line, summary) for line in self.lines.values())
-        ):
+        if not summary or not self.statement_allowed(summary):
             return {"status": "outside_grant"}
         result = filed_details(self.ledger, self.documents, summary)
         result["evidence"] = self.evidence_handles(summary)

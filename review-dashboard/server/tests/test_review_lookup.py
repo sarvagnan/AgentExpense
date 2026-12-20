@@ -184,6 +184,67 @@ class ReviewLookupTests(Fixture):
             ],
         )
 
+    def test_filed_credits_span_pages_but_stay_with_the_granted_statement(self):
+        from review_lookup import ReviewGrant, ReviewLookup
+
+        summary = dict(
+            kind="card", id="a" * 16, source="Bills/card.pdf", credits="10.30", rows=4
+        )
+        other = dict(summary, id="b" * 16, source="Bills/other.pdf")
+        rows = [
+            dict(
+                serial=str(i),
+                page=page,
+                date="2026-01-02",
+                description="Fictional row",
+                direction=direction,
+                amount=amount,
+            )
+            for i, (page, direction, amount) in enumerate(
+                [
+                    (1, "Credit", "10.00"),
+                    (1, "Debit", "10.30"),
+                    (2, "Credit", "0.10"),
+                    (2, "Credit", "0.20"),
+                ]
+            )
+        ]
+
+        def credits(**options):
+            source = dict(
+                path=summary["source"], revision="current", entry_ids=["linked"]
+            )
+            source.update(options)
+            grant = ReviewGrant(
+                str(self.ledger), "current", (), (), {"handle": source}, 0, ""
+            )
+            review = ReviewLookup(self.ledger, grant)
+            review.documents = {
+                self.ledger / "data/card-statements.json": [summary, other]
+            }
+            with patch(
+                "reconcile_statement.filed_details", return_value=dict(rows=rows)
+            ) as read:
+                facts = review.statement_credits
+                if facts:
+                    read.assert_called_once_with(self.ledger, review.documents, summary)
+                else:
+                    read.assert_not_called()
+            return facts
+
+        [fact] = credits()
+        self.assertEqual(fact["filed_credit_sum"], "10.30")
+        self.assertEqual([c["page"] for c in fact["credits"]], [1, 2, 2])
+        self.assertNotIn("Fictional row", json.dumps(fact))
+        self.assertEqual(credits(entry_ids=[]), [])
+        self.assertEqual(credits(revision="historical"), [])
+        self.assertEqual(credits(pages=[1]), [])
+        rows.pop()
+        [partial] = credits()
+        self.assertFalse(partial["all_rows_present"])
+        self.assertEqual(partial["filed_credit_sum"], "10.10")
+        self.assertEqual(partial["printed_credits"], "10.30")
+
     def test_review_lookup_refuses_forged_grants_and_paths(self):
         from audit import records
         from review_lookup import ReviewLookup

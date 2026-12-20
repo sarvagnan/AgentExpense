@@ -37,6 +37,8 @@ with its checks passing for every fixture ledger.
 
 ### Unreleased
 
+- Check card credits across pages and compare discrepancies with recorded
+  explanations, including the question behind each owner reply.
 - Use the settled debit for converted purchases in variable forecasts.
   Check suggested estimates against the amount saving would produce.
 - File older exports by explicit selection and read native SQLite changes

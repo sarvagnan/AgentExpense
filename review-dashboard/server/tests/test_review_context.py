@@ -280,6 +280,43 @@ class ReviewContextTests(Fixture):
         )
         self.assertEqual(context["owner_decisions"][-1]["action"], "resolve")
 
+    def test_short_answer_keeps_its_question_without_borrowing_other_turns(self):
+        from review_lookup import ReviewGrant
+
+        grant = ReviewGrant(str(self.ledger), "revision", (), (), {}, 0, "")
+        lookup = ReviewLookup(self.ledger, grant)
+        issue = dict(
+            kind="review",
+            id="issue",
+            verdict="issue",
+            entry_id="one",
+            decide="Was this a shared cost?",
+        )
+        reply = dict(
+            kind="review-message", review_issue_id="issue", actor="user", text="Yes"
+        )
+        prompt = dict(
+            reply, id="prompt", actor="reviewer", text="Was 12.50 your share?"
+        )
+        lookup.audit_rows = [
+            issue,
+            dict(reply, id="first", reply_to="issue"),
+            prompt,
+            dict(
+                prompt, id="other", review_issue_id="unrelated", text="Other purchase"
+            ),
+            dict(reply, id="second", reply_to="prompt"),
+            dict(reply, id="wrong", reply_to="other"),
+            dict(reply, id="missing", reply_to="unknown"),
+            dict(reply, id="third", reply_to="second"),
+        ]
+        first, second, *detached = lookup.owner_decisions("one")
+        self.assertEqual(first["in_reply_to"], issue["decide"])
+        self.assertEqual(second["in_reply_to"], prompt["text"])
+        self.assertEqual(second["text"], "Yes")
+        self.assertTrue(all("in_reply_to" not in row for row in detached))
+        self.assertEqual(lookup.owner_decisions("two"), [])
+
     def test_owner_context_invalidates_entry_version_without_changing_entry(self):
         first, _ = self.seed()
         source = audit.event(

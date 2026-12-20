@@ -14,6 +14,11 @@ that fails and keep its output.
 
 ### Fixed
 
+- Weekly Review checks filed card credits across statement pages. It compares
+  readable discrepancies with entry notes and other evidence before asking a
+  question. Missing evidence and definite concerns still require attention.
+- Short owner replies now include the original question during review, so
+  later checks can distinguish a confirmed share from the entire cost.
 - Variable forecasts count eligible foreign purchases at the amount charged.
   Review checks estimates against the calculation used when saving a rule.
 - Weekly review can check the before and after values of native SQLite hand
