@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import secrets
 import shutil
+import stat
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -68,9 +69,11 @@ def find(root, required=False):
     return found[0] if found else None
 
 
-def write_base(tree, session, files):
+def write_base(tree, session, files, *, export_diff=None):
     versions = session.store.snapshot([])[0]
     base = dict(revision=session.revision, versions=versions, files=files)
+    if export_diff:
+        base["export_diff"] = export_diff
     temporary = tree / (BASE + ".tmp")
     temporary.write_text(json.dumps(base, indent=2, sort_keys=True) + "\n")
     temporary.replace(tree / BASE)
@@ -83,14 +86,126 @@ def copy(source, target):
     shutil.copyfile(source, target)
 
 
-def open_edit(root, session):
+def export_selection(tree, name, *, review_change=None, all_citations=False):
+    """Preview exact citations, or select only the group requested by the owner."""
+    from store import read_json
+
+    if (
+        not name
+        or name.startswith(".")
+        or Path(name).name != name
+        or "\\" in name
+        or Path(name).suffix.lower() not in (".xlsx", ".xls", ".csv")
+    ):
+        raise ValueError(
+            "Choose a single CSV, XLS or XLSX filename at the ledger root."
+        )
+    matches = {}
+    for path in sorted((tree / "data/expenses").glob("*.json")):
+        rows = read_json(path)
+        selected = [row for row in rows if name in row["evidence"]]
+        if selected:
+            matches[path] = rows, selected
+    linked = [row for _, selected in matches.values() for row in selected]
+    if not linked:
+        raise ValueError("No entries cite this exact export name.")
+
+    if not all_citations:
+        from audit import records
+
+        pending = {row["id"] for row in linked if row["status"] == "pending"}
+        groups = {}
+        for action in records(tree):
+            if (
+                action["kind"] == "review-action"
+                and action["action"] == "keep-pending"
+                and (number := action.get("change_number"))
+            ):
+                selected_ids = {c["entry_id"] for c in action["changes"]} & pending
+                if selected_ids:
+                    groups.setdefault(number, set()).update(selected_ids)
+        if review_change is None:
+            print(f"{len(linked)} entries cite this export. Nothing staged.")
+            for number, ids in groups.items():
+                print(f"Use --review-change {number} for {len(ids)} pending entries.")
+            print(
+                "Use --all-citations to link every matching entry. The full export will be readable during review."
+            )
+            return None
+        if review_change not in groups:
+            raise ValueError("That change has no matching pending entries.")
+        chosen = groups[review_change]
+        matches = {
+            p: (rows, [row for row in selected if row["id"] in chosen])
+            for p, (rows, selected) in matches.items()
+            if any(row["id"] in chosen for row in selected)
+        }
+        linked = [row for row in linked if row["id"] in chosen]
+
+    return matches, linked
+
+
+def stage_export(root, tree, name, *, review_change=None, all_citations=False):
+    """File one owner-selected root export in the open hand edit."""
+    from store import dump
+    from format3_review import SOURCE
+
+    selection = export_selection(
+        tree, name, review_change=review_change, all_citations=all_citations
+    )
+    if not selection:
+        raise ValueError("Choose an export scope before staging.")
+    matches, linked = selection
+    day = max(row["date"] for row in linked)
+    source = root / name
+
+    # Never open paths supplied by ledger text. Refuse links and special files.
+    def regular(path, flags):
+        fd = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
+            raise ValueError("Select a regular file.")
+        return fd
+
+    with open(source, "rb", opener=regular) as stream:
+        data = stream.read(SOURCE + 1)
+    if not data or len(data) > SOURCE:
+        raise ValueError("The export is empty or too large for review.")
+    relative = (
+        f"Bills/{day}/import-{sha256(data).hexdigest()[:12]}{source.suffix.lower()}"
+    )
+    target = tree / relative
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if target.exists():
+        if target.read_bytes() != data:
+            raise ValueError("Another file already occupies the export path.")
+    else:
+        with target.open("xb") as output:
+            output.write(data)
+    for path, (rows, selected) in matches.items():
+        for row in selected:
+            row["evidence"] = [relative if s == name else s for s in row["evidence"]]
+        dump(path, rows, root=tree)
+    print(
+        f"Staged one export for {len(linked)} entries. The original file is unchanged."
+    )
+
+
+def open_edit(
+    root, session, *, file_export=None, review_change=None, all_citations=False
+):
     if tree := find(root):
+        if file_export is not None:
+            raise ValueError("Finish or discard the open hand edit first.")
         print(
             f"A hand edit is already open in {tree}. Edit the files there and {NEXT}, "
             "or drop it with make hand-edit ARGS=--discard."
         )
         return
     export, hand = session.export(), root / HAND
+    if file_export is not None and review_change is None and not all_citations:
+        export_selection(export, file_export)
+        return
     hand.mkdir(parents=True, exist_ok=True)
     for leftover in [*hand.glob(".*.partial"), *hand.glob(".*.done")]:
         shutil.rmtree(leftover)
@@ -105,7 +220,22 @@ def open_edit(root, session):
             ".no-evidence",
         ):
             copy(path, partial / rel)
-    write_base(partial, session, digests(partial))
+    original = digests(partial)
+    export_diff = None
+    if file_export is not None:
+        try:
+            stage_export(
+                root,
+                partial,
+                file_export,
+                review_change=review_change,
+                all_citations=all_citations,
+            )
+            export_diff = changed(original, digests(partial))
+        except BaseException:
+            shutil.rmtree(partial)
+            raise
+    write_base(partial, session, original, export_diff=export_diff)
     partial.rename(hand / name)
     print(
         f"Opened a hand edit of {session.revision} in {hand / name}. Edit the ledger files "
@@ -136,7 +266,7 @@ def rebase(root, session):
             (tree / path).unlink(missing_ok=True)
         else:
             copy(export / path, tree / path)
-    write_base(tree, session, current)
+    write_base(tree, session, current, export_diff=base.get("export_diff"))
     print(
         f"Moved the hand edit in {tree} onto {session.revision}, keeping your changes to "
         f"{', '.join(mine) or 'nothing'}. Check it, {NEXT}."
@@ -294,6 +424,8 @@ def commit(root, session, message, actor):
     if session.versions("ledger") != pinned:
         raise stale(session, tree, base)
     row = audit_row(session, documents, rows, message, actor)
+    if row and diff == base.get("export_diff"):
+        row["note"] = "Filed historical export"
     try:
         check(tree)
     except (ValueError, OSError) as exc:
@@ -358,10 +490,20 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("edit", "commit"))
     choice = parser.add_mutually_exclusive_group()
+    choice.add_argument("--file-export", metavar="NAME")
     choice.add_argument("--rebase", action="store_true")
     choice.add_argument("--discard", action="store_true")
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument("--review-change", type=int)
+    scope.add_argument("--all-citations", action="store_true")
     parser.add_argument("--root", type=Path, default=None)
     args = parser.parse_args(argv)
+    if args.file_export is None and (
+        args.review_change is not None or args.all_citations
+    ):
+        parser.error("Export scope requires --file-export")
+    if args.file_export is not None and args.action != "edit":
+        parser.error("--file-export requires edit")
     root = (args.root or ledger_root()).resolve()
     from ledger_writer import LedgerWriter
 
@@ -387,7 +529,13 @@ def main(argv=None):
         elif args.rebase:
             rebase(root, session)
         else:
-            open_edit(root, session)
+            open_edit(
+                root,
+                session,
+                file_export=args.file_export,
+                review_change=args.review_change,
+                all_citations=args.all_citations,
+            )
 
 
 if __name__ == "__main__":

@@ -34,6 +34,7 @@ from recurring import (
     match_text,
     paying,
     payee_match,
+    payment_history,
     period_for,
     same_payment,
     stale_rules,
@@ -1193,24 +1194,7 @@ def _snapshot(root, day, documents, lines):
                 else ()
             )
         if rule["amount"] == "varies":
-            currency = main_postings(rule, accounts)[0]["commodity"]
-            matched = [
-                (idx, entry)
-                for idx, entry in by_rule_id.get(rule_id, ())
-                if simple_payment(entry, accounts)
-                and main_postings(entry, accounts)[0]["commodity"] == currency
-            ]
-            for idx, entry in same_candidates:
-                if (
-                    not entry["rule"]
-                    and entry["status"] == "confirmed"
-                    and simple_payment(entry, accounts)
-                    and main_postings(entry, accounts)[0]["commodity"] == currency
-                    and payee_match(entry, rule)
-                ):
-                    matched.append((idx, entry))
-            matched.sort(key=lambda pair: (pair[1]["date"], pair[0]), reverse=True)
-            paid = [entry for _, entry in matched]
+            paid = payment_history(rule, actual, accounts)
         else:
             linked = by_rule_id.get(rule_id, ())
             if not linked:

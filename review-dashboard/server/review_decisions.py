@@ -3,6 +3,7 @@
 from collections import OrderedDict
 from copy import deepcopy
 from dataclasses import replace
+from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -696,7 +697,19 @@ def preview(settings, kind, target, form, *, check_source=safe_evidence):
         [e for e in entries(documents) if e["id"] not in ignored],
         documents[root / "data/accounts.json"]["accounts"],
     )
+    if (
+        rule["amount"] == "varies"
+        and "postings" in form
+        and any(
+            Decimal(offered["amount"]) != Decimal(saved["amount"])
+            for offered, saved in zip(form["postings"], rule["postings"], strict=True)
+        )
+    ):
+        raise ValueError(VARIABLE_ESTIMATE)
     return version, baseline
+
+
+VARIABLE_ESTIMATE = "Saving recalculates this estimate from payment history. Use the calculated amount or ask about the payment history."
 
 
 def frozen_preview(settings, review, suggestion, form):
@@ -875,7 +888,11 @@ def check_suggestion(settings, review, item, *, incomplete=None):
     except REFUSALS as exc:
         reason = "The proposed entry did not pass the correction checks."
         if kind == "rule":
-            reason = "The proposed rule did not pass the forecast checks."
+            reason = (
+                VARIABLE_ESTIMATE
+                if str(exc) == VARIABLE_ESTIMATE
+                else "The proposed rule did not pass the forecast checks."
+            )
         elif str(exc) == "attachment-names must have one name per attachment":
             reason = "Keep existing evidence on the entry. Do not include new attachment names."
         elif str(exc) == "A complete ready entry is required":

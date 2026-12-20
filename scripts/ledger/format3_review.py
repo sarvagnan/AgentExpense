@@ -200,6 +200,67 @@ def revision_info(root, audit_id):
     return connect(root).review_revision(audit_id)
 
 
+def native_revision(root, pinned, line):
+    """Resolve one granted hand change, including the pre-restore parent token."""
+    number = line.get("change_number")
+    if (
+        line["kind"] != "change"
+        or not isinstance(number, int)
+        or not 1 < number <= int(pinned.rsplit("-", 1)[1])
+    ):
+        return None
+    store = connect(root)
+    change = store.change(number)
+    if not change or change["incarnation"] != line.get("incarnation"):
+        return None
+    # Several objects can share a transaction, including unrelated rows moved
+    # by insertion. Limit disclosure to this audit event's named subjects.
+    if not any(
+        item["kind"] == "audit" and item["id"] == line["id"] and item["after"] == line
+        for item in change["items"]
+    ):
+        return None
+    subjects = {("entry", x["id"]) for x in line["entries"]} | {
+        ("rule", x["id"]) for x in line["rules"]
+    }
+    files = {p["path"] for p in line["paths"]}
+    parts = [
+        item
+        for item in change["items"]
+        if (item["kind"], item["id"]) in subjects
+        or (
+            item["path"] in files
+            and (
+                (item["kind"] == "evidence" and item["path"].startswith("Bills/"))
+                or (
+                    item["kind"] == "document"
+                    and item["path"]
+                    in {
+                        "ledger.json",
+                        "data/accounts.json",
+                        "data/recurring-settings.json",
+                    }
+                )
+            )
+        )
+    ]
+    if not parts or subjects - {(part["kind"], part["id"]) for part in parts}:
+        return None
+    parent = store.change(number - 1)
+    if not parent:
+        return None
+
+    def token(row):
+        return f"{row['incarnation']}-{row['number']:020}"
+
+    return dict(
+        commit=token(change),
+        parents=[token(parent)],
+        message=change["message"],
+        native_changes=parts,
+    )
+
+
 def parent_diff(root, audit_id, position):
     return connect(root).review_diff(audit_id, position)
 

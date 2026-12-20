@@ -259,9 +259,18 @@ two-posting payments in one currency with one paying account can vary. Costs,
 split postings and assertions are refused. Automatic detection and matching
 rank/tolerance remain unchanged. Existing rule notes remain untouched.
 
+A past purchase in another currency qualifies when the expense records its
+conversion to the currency of the single paying account. Use the amount actually
+debited from that account. A split, a balance assertion, an investment conversion
+or a debit in another currency stays outside this calculation. This does not
+change which payments can be linked automatically.
+
 The estimate is stored in the postings. The payment effects compute
 the exact decimal median of the latest three payments (or all available payments;
-none keeps the existing amount). Explicit links count; older unlinked history
+none keeps the existing amount). Two payments can give a midpoint with an
+extra decimal place. This is valid for an estimate. The reviewer sees the
+calculated amount and the sample size. A proposed variable amount that saving
+would overwrite is refused. Explicit links count; older unlinked history
 requires the same main category, payer, commodity and shared payee words. Entries
 linked to another rule and explicitly undone payments are excluded. No amount
 tolerance excludes an outlier. Link, correction and switching to Varies call the

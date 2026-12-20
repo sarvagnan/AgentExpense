@@ -645,6 +645,22 @@ and a build publishes only while its revision is still wanted).
   through a symbolic link, and the jj wrappers
   refuse its history. Exports under `.format3/exports/` read normally. In format 3 test mode
   the harness also makes those root files unreadable outside `checkpoint()` seeding.
+- **File an older export on format 3.** If entries cite a CSV, XLS or XLSX
+  by filename and the original is in the ledger root, select that file explicitly.
+  For example, run `make hand-edit ARGS="--file-export history.xlsx"`.
+  The first run lists matching pending groups and counts without staging changes.
+  Repeat with `ARGS="--file-export history.xlsx --review-change 7"`, substituting
+  the reported change number, to link the still-pending entries in that decision.
+  To link every exact citation instead, choose `--all-citations`.
+  The command stages one copy under `Bills/` dated to the latest matching entry
+  and leaves the original in place.
+  Check the staged changes, including which entries will share the full export.
+  The reviewer can read the whole spreadsheet when any linked entry is in scope.
+  Run `make commit m="File the historical export" by=user` to save or
+  `make hand-edit ARGS=--discard` to cancel. No payment is confirmed or reconciled.
+  Filing alone preserves a previous Keep pending decision. A later change to
+  the entry still brings it back into Review. The reviewer has no direct access
+  to loose files in the ledger root.
 - **Hand changes** (`scripts/ledger/hand_commit.py`). `make hand-edit` writes the current
   revision's export to `drafts/hand/<id>/`, with evidence copied rather than linked to the live
   `Bills/`, and `base.json` (revision, store versions, file digests). A second `make hand-edit`

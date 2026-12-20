@@ -128,6 +128,136 @@ class Format3HandTests(Fixture):
     def describe(self, text):
         return lambda item: item.update(description=text)
 
+    def test_native_review_reads_the_granted_change_after_later_edits(self):
+        from review_lookup import ReviewLookup, issue_grant, recorded_revision
+
+        self.activate()
+        before = self.revision()
+        self.edit(self.open(), "2026", self.describe("First correction"))
+        self.run_hand("commit", message="Correct the lunch", actor="user")
+        saved = self.revision()
+        line = self.export()["audit"][-1]
+        self.edit(self.open(), "2026", self.describe("Later correction"))
+        self.run_hand("commit", message="Correct lunch again", actor="user")
+        grant = issue_grant(self.ledger, self.base, self.revision(), [line["id"]])
+        review = ReviewLookup(self.ledger, grant)
+        self.assertEqual(review.revision("outside")["status"], "outside_grant")
+        self.assertEqual(review.revision(line["id"], 1)["status"], "invalid_parent")
+        self.assertIsNone(recorded_revision(self.ledger, before, line))
+        self.assertIsNone(recorded_revision(self.ledger, saved, dict(line, id="wrong")))
+        page = review.revision(line["id"])
+        self.assertEqual(page["status"], "available")
+        data = json.loads(page["data"])
+        self.assertEqual((data["commit"], data["parents"]), (saved, [before]))
+        [diff] = json.loads(data["diff"])
+        self.assertEqual(diff["before"]["value"]["description"], "Fictional lunch")
+        self.assertEqual(diff["after"]["value"]["description"], "First correction")
+
+    def test_file_export_links_exact_labels_across_years_and_opens_for_review(self):
+        import openpyxl
+        from review_lookup import ReviewLookup, issue_grant
+
+        name = "Imported rows.xlsx"
+        for year in ("2025", "2026"):
+            self.edit(self.ledger, year, lambda row: row["evidence"].append(name))
+        self.checkpoint("Cite an older export by name")
+        self.activate()
+        book = openpyxl.Workbook()
+        book.active.append(["Fictional lunch", "Tea"])
+        book.save(self.ledger / name)
+        before = self.export()
+        self.run_hand("edit", "--file-export", name, "--all-citations")
+        self.assertEqual(self.export(), before)
+        with self.assertRaisesRegex(ValueError, "open hand edit"):
+            self.run_hand("edit", "--file-export", name, "--all-citations")
+        self.run_hand("commit", message="File older export", actor="user")
+        after = self.export()
+        [path] = set(after["bills"]) - set(before["bills"])
+        self.assertEqual(
+            (self.ledger / path).read_bytes(), (self.ledger / name).read_bytes()
+        )
+        for year in ("2025", "2026"):
+            expected = before[year][0]
+            expected["evidence"][-1] = path
+            self.assertEqual(after[year], [expected])
+        grant = issue_grant(
+            self.ledger, self.base, self.revision(), [after["audit"][-1]["id"]]
+        )
+        [handle] = [h for h, s in grant.evidence.items() if s["path"] == path]
+        result = ReviewLookup(self.ledger, grant).evidence(handle)
+        self.assertIn("Fictional lunch", json.loads(result["data"])["text"])
+        with self.assertRaisesRegex(ValueError, "No entries cite"):
+            self.run_hand("edit", "--file-export", name, "--all-citations")
+        self.assertIsNone(hand_commit.find(self.ledger))
+
+    def test_scope_export_to_one_pending_decision(self):
+        import review
+        from secrets import token_hex
+
+        name = "History.csv"
+        for year in ("2025", "2026"):
+            self.edit(
+                self.ledger,
+                year,
+                lambda row: row.update(
+                    status="pending", evidence=[*row["evidence"], name]
+                ),
+            )
+        self.checkpoint("Cite shared export")
+        self.activate()
+        (self.ledger / name).write_text("Date,Debit\n")
+        key = lunch()["id"]
+        with pinned_export(self.ledger) as tree:
+            snapshot = review.snapshot(tree)
+        review.apply(
+            self.settings,
+            dict(
+                action="keep-pending",
+                request_id=token_hex(16),
+                entry_id=key,
+                entry_ids=[key],
+                versions={key: snapshot["entries"][key]["version"]},
+            ),
+        )
+        before = self.export()
+        number = str(before["audit"][-1]["change_number"])
+        output = self.run_hand("edit", "--file-export", name)
+        self.assertIn("2 entries cite", output)
+        self.assertIn(f"--review-change {number}", output)
+        self.assertIsNone(hand_commit.find(self.ledger))
+        with self.assertRaisesRegex(ValueError, "no matching pending"):
+            self.run_hand("edit", "--file-export", name, "--review-change", "0")
+        self.run_hand("edit", "--file-export", name, "--review-change", number)
+        self.run_hand("commit", message="File selected export", actor="user")
+        after = self.export()
+        self.assertEqual(after["2025"], before["2025"])
+        self.assertEqual(after["2026"][0]["status"], "pending")
+        self.assertNotIn(name, after["2026"][0]["evidence"])
+        with pinned_export(self.ledger) as tree:
+            self.assertNotIn(key, [i["id"] for i in review.snapshot(tree)["items"]])
+        self.edit(self.open(), "2026", self.describe("New details"))
+        self.run_hand("commit", message="Change the description", actor="user")
+        with pinned_export(self.ledger) as tree:
+            self.assertIn(key, [i["id"] for i in review.snapshot(tree)["items"]])
+
+    def test_export_refuses_paths_links_and_uncited_files(self):
+        self.edit(self.ledger, "2026", lambda row: row["evidence"].append("link.csv"))
+        self.checkpoint("Cite older export")
+        self.activate()
+        (self.ledger / "link.csv").symlink_to(self.ledger / LUNCH)
+        old = self.revision()
+        for name in (
+            "../link.csv",
+            "/tmp/export.csv",
+            "link.csv",
+            "ledger.json",
+            "unknown.csv",
+        ):
+            with self.assertRaises((ValueError, OSError)):
+                self.run_hand("edit", "--file-export", name, "--all-citations")
+            self.assertIsNone(hand_commit.find(self.ledger))
+        self.assertEqual(self.revision(), old)
+
     def test_open_copies_evidence_and_a_second_open_names_the_folder(self):
         self.activate()
         tree = self.open()

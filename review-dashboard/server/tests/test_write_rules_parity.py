@@ -13,6 +13,7 @@ from rules_service import (
     AmountCheck,
     queue_bill,
     queue_usual,
+    snapshot,
     statement_effects,
 )
 from store import dump, empty_entry, load, posting
@@ -525,6 +526,37 @@ class RuleCases:
 
 class AshaRuleWrites(RuleCases, WriteParity):
     persona = "asha"
+
+    def test_varying_edit_includes_foreign_purchase_at_settlement(self):
+        foreign = self.entry(OLD, "2026-08-30", "53.00")
+        foreign["postings"][0].update(
+            commodity="USD",
+            amount="8.00",
+            cost=dict(commodity=self.currency, amount="53.00", per="total"),
+        )
+        self.seed(
+            varying=True,
+            actual=[
+                foreign,
+                self.entry("b5" * 8, "2026-09-30", "49.00"),
+                self.entry("b6" * 8, "2026-10-30", "48.01"),
+            ],
+        )
+
+        def edit(settings):
+            saved = next(r for r in snapshot(settings)["rules"] if r["id"] == RULE)
+            self.assertEqual(
+                [r["amount"] for r in saved["varying"]["history"]],
+                ["48.01", "49.00", "53.00"],
+            )
+            return self.op(
+                settings, "edited", rule_id=RULE, rule={"notes": ["Check history"]}
+            )
+
+        result = self.compare_write(edit, plans=1)["result"]
+        self.assertEqual(
+            result["changes"][0]["after"]["postings"][0]["amount"], "49.00"
+        )
 
     def test_payment_effect_error_falls_back_before_publication(self):
         self.seed()

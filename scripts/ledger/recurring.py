@@ -251,7 +251,7 @@ def _amounts_fast(entry, points, investments):
     return result
 
 
-def _simple_info(entry, points, investments, payers, points_accts):
+def _simple_info(entry, points, investments, payers, points_accts, *, history=False):
     """Return (main_posting, payer_posting) if simple_payment holds, else None."""
     count = 0
     main_p = None
@@ -263,7 +263,7 @@ def _simple_info(entry, points, investments, payers, points_accts):
         if points and p["commodity"] in points:
             continue
         count += 1
-        if count > 2 or p["cost"] or p["assert"]:
+        if count > 2 or p["assert"] or (p["cost"] and (not history or acct in payers)):
             return None
         amt = p["amount"]
         if amt[0] == "-":
@@ -276,6 +276,16 @@ def _simple_info(entry, points, investments, payers, points_accts):
                 if main_p is not None:
                     return None
                 main_p = p
+    # Historical purchases can carry a conversion on the expense. Only the
+    # settled debit is comparable to a variable rule in the payer currency.
+    if history and count == 2 and main_p and payer_p and main_p["cost"]:
+        if (
+            main_p["account"] not in investments
+            and main_p["commodity"] != payer_p["commodity"]
+            and main_p["cost"]["commodity"] == payer_p["commodity"]
+        ):
+            return main_p, payer_p
+        return None
     if (
         count == 2
         and main_p is not None
@@ -367,11 +377,13 @@ def _payment_history_index(actual, accounts, memo):
     unlinked_by_ident = {}
     unlinked_by_main = {}
     for i, entry in enumerate(actual):
-        simple = _simple_info(entry, points, investments, payers, points_accts)
+        simple = _simple_info(
+            entry, points, investments, payers, points_accts, history=True
+        )
         if simple is None:
             continue
         main_p, payer_p = simple
-        currency = main_p["commodity"]
+        currency = payer_p["commodity"]
         link = entry["rule"]
         if link:
             by_rule.setdefault(link["id"], []).append((i, entry, currency))
@@ -427,8 +439,10 @@ def payment_history(rule, actual, accounts):
             link = entry["rule"]
             if entry["status"] != "confirmed" and not (link and link["id"] == rule_id):
                 continue
-            simple = _simple_info(entry, points, investments, payers, points_accts)
-            if simple is None or simple[0]["commodity"] != currency:
+            simple = _simple_info(
+                entry, points, investments, payers, points_accts, history=True
+            )
+            if simple is None or simple[1]["commodity"] != currency:
                 continue
             if link:
                 if link["id"] == rule_id:
@@ -450,6 +464,11 @@ def payment_history(rule, actual, accounts):
     return [e for _, e in matched]
 
 
+def history_amount(entry, accounts):
+    """A payment_history row has exactly one debit in the settlement currency."""
+    return paying(entry, accounts)["amount"].removeprefix("-")
+
+
 def recompute_estimate(rule, actual, accounts):
     """Shared mutation for link/correction/switch and future Delete/Restore callers.
 
@@ -463,7 +482,7 @@ def recompute_estimate(rule, actual, accounts):
     history = payment_history(rule, actual, accounts)[:3]
     if not history:
         return
-    value = median([Decimal(main_postings(e, accounts)[0]["amount"]) for e in history])
+    value = median([Decimal(history_amount(e, accounts)) for e in history])
     # A two-payment median can need one additional decimal place; retain it
     # exactly rather than choosing a currency or silently rounding it.
     value = format(value, "f")
@@ -477,11 +496,10 @@ def varying_details(rule, actual, accounts, *, paid=None):
     if rule["amount"] != "varies":
         return {}
     history = (payment_history(rule, actual, accounts) if paid is None else paid)[:12]
-    points, investments, _, _ = _acct_info(accounts)
     rows = []
     recent = []
     for idx, e in enumerate(history):
-        amount = _main_postings_fast(e, points, investments)[0]["amount"]
+        amount = history_amount(e, accounts)
         rows.append(dict(id=e["id"], date=e["date"], amount=amount))
         if idx < 3:
             recent.append(Decimal(amount))
@@ -499,7 +517,7 @@ def amount_check(rule, value, actual, accounts):
         return None
     # Six payments reflect recent variation. The wide range asks only about outliers.
     recent = [
-        Decimal(main_postings(e, accounts)[0]["amount"])
+        Decimal(history_amount(e, accounts))
         for e in payment_history(rule, actual, accounts)[:6]
     ]
     value = Decimal(value)

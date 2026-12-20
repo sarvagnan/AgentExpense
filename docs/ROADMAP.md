@@ -35,6 +35,13 @@ with its checks passing for every fixture ledger.
 
 ## Queue and Review in the 0.3 series
 
+### Unreleased
+
+- Use the settled debit for converted purchases in variable forecasts.
+  Check suggested estimates against the amount saving would produce.
+- File older exports by explicit selection and read native SQLite changes
+  during weekly review.
+
 ### Released in 0.3.16
 
 - Weekly review recognises merchant order numbers recorded on receipts.

@@ -60,7 +60,10 @@ checks below to the final reviewer.
   at the pinned revision, including files attached after the audit line.
   Check every applicable page. Spreadsheet cells are quoted by sheet and
   address. A formula alone does not establish a payment. Distinguish a file
-  the reader cannot open from one that is missing. Report missing, oversize, password-protected
+  the reader cannot open from one that is missing. A filename without an
+  issued file may refer to an older unfiled export. Ask the owner to link
+  the original, without assuming it was lost or requesting another download.
+  Report missing, oversize, password-protected
   and unreadable sources as issues. Never infer a classification from amount alone.
 - Use `review_statement` to check row membership, serials, source pages, dates,
   signed amounts, conversions, owner decisions, printed totals and the chain.
@@ -70,14 +73,24 @@ checks below to the final reviewer.
   A fee, tax, discount or rounding posting alone cannot justify a rule.
   An unpaid bill only affects forecasts. Check retained evidence, clearing on
   payment, the latest three amounts for the estimate and six for unusual amounts.
+  For variable rules use the settlement amounts in varying.history and compare
+  the stored estimate with varying.estimate_on_save. Use up to three eligible
+  payments, including converted purchases at the amount actually charged.
+  The exact midpoint of two payments may contain a fraction of a minor unit.
+  This is valid in a forecast. A note is not the calculation. If the calculated
+  amount is right, flag only consequential errors. Never propose an amount
+  that saving would overwrite or switch to fixed to bypass recalculation.
   Give the source line its own verdict and explain each required rule verdict.
 - For corrections and retention, check before and after values, retained ID,
   locks and statement coverage, evidence moves, rule consequences, owner choice,
   reasons and expiry. Check first-commit protection and the Delete window.
 - Use `review_revision` for hand changes and read every parent diff. Judge the
-  recorded change and flag relevant differences in a moved revision. For a ledger
-  name change, check the old and new names in the manifest diff. For format
-  baselines check the format boundary, checkpoint and verification references.
+  recorded change and flag relevant differences in a moved revision.
+  A native SQLite diff lists changed objects with before and after values.
+  Compare these with the audit fields and current entries. It needs no separate
+  source-control commit. For a ledger name change, check the old and new names
+  in the manifest diff. For format baselines check the format boundary,
+  checkpoint and verification references.
   Report unavailable history or attribution. Only the owner supplies the actor.
 
 When the final pass supplies checked findings, compare them with the ledger

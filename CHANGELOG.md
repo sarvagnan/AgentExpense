@@ -12,6 +12,24 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+### Fixed
+
+- Variable forecasts count eligible foreign purchases at the amount charged.
+  Review checks estimates against the calculation used when saving a rule.
+- Weekly review can check the before and after values of native SQLite hand
+  changes, including corrections recorded after migration.
+- Owners can [file a historical export](docs/SAVES.md) that entries reference
+  by filename, preserving their dates, amounts, status and Keep pending decisions.
+
+### Upgrade notes
+
+1. No migration is required. Existing variable forecasts recalculate on the
+   next rule save or payment update.
+2. For a loose export, use `make hand-edit ARGS="--file-export history.xlsx"`
+   with its actual filename on format 3. Repeat with the selected
+   `--review-change` number or `--all-citations`. Inspect the links and run
+   `make commit m="File the historical export" by=user` to save them.
+
 ## [0.3.16] - 2026-12-20
 
 ### Added

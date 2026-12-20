@@ -757,6 +757,46 @@ class WeeklyReviewDecisionTests(Fixture):
         self.assertIn("form", review["suggestion"], review["suggestion"])
         self.assertEqual(review["suggestion"]["form"]["entry"], form["entry"])
 
+    def test_variable_suggestion_must_match_the_actual_save(self):
+        from review_decisions import EDIT_FIELDS, VARIABLE_ESTIMATE, preview
+        from review_lookup import issue_grant, ReviewLookup
+        from ledger_writer import revision
+        from format3_review import activated
+
+        payment = self.purchase()
+        recurring = rule(
+            "a" * 16,
+            "2026-12-01",
+            payment["description"],
+            [posting("Expenses:Food", "10.00"), posting("Assets:Cash", "-10.00")],
+            amount="varies",
+        )
+        dump(self.ledger / "data/forecast.json", [recurring])
+        identity = recurring["id"]
+        line = self.add(rule_id=identity)
+        form = {k: deepcopy(recurring[k]) for k in EDIT_FIELDS}
+        result = self.review_suggestions(
+            (line, dict(kind="rule", target=identity, form=form)),
+            rules=[dict(rule=identity, verdict="confirm", reason="Monthly renewal")],
+        )
+        self.assertEqual(result[line]["suggestion"]["kind"], "question-only")
+        self.assertEqual(result[line]["suggestion"]["reason"], VARIABLE_ESTIMATE)
+        grant = issue_grant(
+            self.ledger,
+            self.base,
+            revision(self.ledger, activated(self.ledger)),
+            [line],
+            rules=[identity],
+        )
+        lookup = ReviewLookup(self.ledger, grant)
+        info = json.loads(lookup.rule(identity)["data"])["varying"]
+        self.assertEqual(info["estimate_on_save"], "12.50")
+        self.assertEqual(info["sample_size"], 1)
+        form["postings"] = payment["postings"]
+        from dataclasses import replace
+
+        preview(replace(self.settings, ledger=lookup.ledger), "rule", identity, form)
+
     def test_review_suggestion_reuses_entry_and_rule_checks(self):
         rows = test_review.ReviewTests.seed(self, statement=True)
         locked, ordinary = rows[2:4]

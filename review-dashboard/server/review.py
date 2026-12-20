@@ -103,6 +103,33 @@ def version(entry, touched):
     return digest([entry, touched.get(entry["id"])])
 
 
+def pending_versions(lines, actual, touched):
+    """Carry a keep decision across filing the cited export only.
+    Compare the entire entry with its original evidence restored. A later
+    financial edit, note, replacement file or decision still invalidates it.
+    """
+    kept = {}
+    for line in lines:
+        if line["kind"] == "review-action" and line["action"] == "keep-pending":
+            for change in line["changes"]:
+                kept[change["entry_id"]] = change["after_version"]
+        elif line["kind"] == "change" and line.get("note") == "Filed historical export":
+            for edit in line["entries"]:
+                key = edit["id"]
+                fields = edit.get("changed_fields", {})
+                entry = actual.get(key)
+                if key not in kept or not entry or set(fields) != {"evidence"}:
+                    continue
+                evidence = fields["evidence"]
+                if (
+                    entry["evidence"] == evidence["after"]
+                    and version(dict(entry, evidence=evidence["before"]), touched)
+                    == kept[key]
+                ):
+                    kept[key] = version(entry, touched)
+    return kept
+
+
 def review_postings(entry, points):
     rows = [
         p
@@ -406,15 +433,10 @@ def snapshot(
     actual = entries(documents)
     lines = records(root) if lines is None else lines
     decisions, touched = decision_state(lines)
-    kept_pending = {
-        change["entry_id"]: change["after_version"]
-        for line in lines
-        if line["kind"] == "review-action" and line["action"] == "keep-pending"
-        for change in line["changes"]
-    }
     accounts = documents[root / "data/accounts.json"]["accounts"]
     points = points_codes(accounts)
     by_id = {e["id"]: e for e in actual}
+    kept_pending = pending_versions(lines, by_id, touched)
     bank_members = statement_members(documents, root)
     public = {}
 
@@ -632,12 +654,7 @@ def snapshot(
 def _target_state(root, documents, actual, lines, target_ids, *, clock=None):
     """Build only the entry summaries and waiting items needed for ``target_ids``."""
     _, touched = decision_state(lines)
-    kept_pending = {
-        change["entry_id"]: change["after_version"]
-        for line in lines
-        if line["kind"] == "review-action" and line["action"] == "keep-pending"
-        for change in line["changes"]
-    }
+    kept_pending = pending_versions(lines, actual, touched)
     accounts = documents[root / "data/accounts.json"]["accounts"]
     points = points_codes(accounts)
     bank_members = statement_members(documents, root)

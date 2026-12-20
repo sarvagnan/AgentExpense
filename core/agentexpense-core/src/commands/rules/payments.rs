@@ -235,6 +235,25 @@ impl Ledger {
         totals
     }
 
+    // Only history accepts a converted expense. Keep the rule itself simple
+    // and use the actual debit, never the foreign quantity or a fresh rate.
+    fn settlement(&self, entry: &Value) -> Option<usize> {
+        if let Some((_, payer)) = self.simple(entry) {
+            return Some(payer);
+        }
+        let payer = self.payer(entry)?;
+        let debit = &entry["postings"][payer];
+        let (_, expense) = self.main(entry).next()?;
+        (self.postings(entry).count() == 2
+            && self.kind(&expense["account"]) != "investment"
+            && expense["commodity"] != debit["commodity"]
+            && expense["cost"]["commodity"] == debit["commodity"]
+            && debit["cost"].is_null()
+            && debit["assert"].is_null()
+            && expense["assert"].is_null())
+        .then_some(payer)
+    }
+
     fn history(&self, rule: &Value, actual: &[Value], limit: usize) -> Vec<Decimal> {
         let mut matched: Vec<_> = actual
             .iter()
@@ -244,12 +263,11 @@ impl Ledger {
                 if entry["status"] != "confirmed" && !linked {
                     return None;
                 }
-                let (main, _) = self.simple(entry)?;
-                let posting = &entry["postings"][main];
+                let posting = &entry["postings"][self.settlement(entry)?];
                 (posting["commodity"] == self.commodity(rule)
                     && (linked
                         || link.is_null() && self.same(entry, rule) && self.payee(entry, rule)))
-                .then(|| (string(&entry["date"]), number(&posting["amount"])))
+                .then(|| (string(&entry["date"]), number(&posting["amount"]).negate()))
             })
             .collect();
         matched.sort_by_key(|(date, _)| *date);

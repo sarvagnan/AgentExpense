@@ -1250,6 +1250,7 @@ class ReviewLookup:
     def rule(self, rule_id, cursor=None):
         from recurring import (
             payment_history,
+            recompute_estimate,
             read_only_pass,
             same_payment,
             varying_details,
@@ -1294,6 +1295,18 @@ class ReviewLookup:
                 ]
             )
             details = varying_details(rule, actual, accounts, paid=paid) if rule else {}
+            if "varying" in details:
+                from copy import deepcopy
+                from recurring import paying
+
+                projected = deepcopy(rule)
+                recompute_estimate(projected, actual, accounts)
+                debit = paying(projected, accounts)
+                details["varying"].update(
+                    estimate_on_save=debit["amount"].removeprefix("-"),
+                    currency=debit["commodity"],
+                    sample_size=min(3, len(paid)),
+                )
         return self.page(
             "rule",
             [rule_id],
@@ -1363,7 +1376,11 @@ class ReviewLookup:
             return {"status": "revision_unavailable"}
         if not 0 <= parent_index < len(info["parents"]):
             return {"status": "invalid_parent"}
-        if archive.activated(self.root):
+        if "native_changes" in info:
+            patch = encode(info.pop("native_changes"))
+            if len(patch.encode()) > HISTORY_BYTES:
+                return {"status": "history_limit"}
+        elif archive.activated(self.root):
             patch = archive.parent_diff(self.root, line_id, parent_index)
             if patch is None:
                 return {"status": "revision_unavailable"}
@@ -1763,7 +1780,10 @@ class ReviewLookup:
 
 def recorded_revision(root, pinned, line):
     if archive.activated(root):
-        return archive.revision_info(root, line["id"])
+        legacy = archive.revision_info(root, line["id"])
+        if legacy or not re.fullmatch(SQLITE_REVISION, pinned):
+            return legacy
+        return archive.native_revision(root, pinned, line)
     for candidate, pattern in (
         (line.get("commit"), COMMIT),
         (line.get("change_id"), "[k-z]{32}"),

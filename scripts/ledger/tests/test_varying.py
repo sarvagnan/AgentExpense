@@ -16,6 +16,8 @@ from recurring import (
     payment_history,
     varying_details,
     amount_check,
+    read_only_pass,
+    simple_payment,
     advance,
 )
 from generate_ledger import forecast_templates, render_entry
@@ -90,6 +92,40 @@ class VaryingTests(unittest.TestCase):
             varying_details(r, [], ACCOUNTS, paid=paid),
             varying_details(r, rows, ACCOUNTS),
         )
+
+    def test_foreign_purchase_counts_only_its_settled_debit(self):
+        r = rule()
+        foreign = payment(1, "2026-08-12", "53.00")
+        foreign["postings"][0].update(
+            commodity="USD",
+            amount="8.00",
+            cost=dict(commodity="EUR", amount="53.00", per="total"),
+        )
+        rows = [
+            foreign,
+            payment(2, "2026-09-12", "49.00"),
+            payment(3, "2026-10-12", "48.01"),
+        ]
+        self.assertFalse(simple_payment(foreign, ACCOUNTS))
+        recompute_estimate(r, rows, ACCOUNTS)
+        self.assertEqual(r["postings"][0]["amount"], "49.00")
+        with read_only_pass():
+            stats = varying_details(r, rows, ACCOUNTS)["varying"]
+            self.assertEqual(stats["history"][-1]["amount"], "53.00")
+            self.assertEqual(stats["max"], "53.00")
+            self.assertIsNone(amount_check(r, "104.00", rows, ACCOUNTS))
+        for bad in ("cost", "payer", "assert", "split"):
+            other = deepcopy(foreign)
+            main, payer = other["postings"]
+            if bad == "cost":
+                main["cost"]["commodity"] = "GBP"
+            elif bad == "payer":
+                payer["commodity"] = main["cost"]["commodity"] = "GBP"
+            elif bad == "assert":
+                main["assert"] = {"amount": "8.00"}
+            else:
+                other["postings"].append(deepcopy(main))
+            self.assertEqual(payment_history(r, [other], ACCOUNTS), [], bad)
 
     def test_last_six_strict_amount_boundaries_and_fixed_noop(self):
         r = rule()
