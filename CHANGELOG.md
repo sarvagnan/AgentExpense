@@ -12,6 +12,8 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+## [0.3.15] - 2026-12-20
+
 ### Added
 
 - **Match repayment** assigns all or part of earlier purchases to the person

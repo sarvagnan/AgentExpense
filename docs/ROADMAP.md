@@ -35,7 +35,7 @@ with its checks passing for every fixture ledger.
 
 ## Queue and Review in the 0.3 series
 
-### Implemented locally
+### Released in 0.3.15
 
 - Allocate a repayment across saved purchases and close its Queue finding
   together. Review can check the balance of the connected entries.
@@ -123,8 +123,9 @@ data migrations, service restarts and the approved sources and destinations.
   status. Since 0.3.12, owners can select primary and fallback models
   for Add and weekly review, test them on fictional data and apply them
   on the next request without a service restart.
-- **Model discovery (unreleased).** Refresh the model and effort choices
-  from configured providers in Settings. Keep saved choices through outages.
+- **Model discovery.** Version 0.3.14 added refreshable model choices.
+  Since 0.3.15, pick a model and then its reasoning effort. New choices
+  default to Medium when available. Saved choices keep their effort.
 - **[1–6. Everyday preferences](WEB-CLIENT-GAPS.md#first-priority-for-owners).**
   Personal instructions, account names and aliases, statement readers,
   column mappings, automatic rule exclusions and regional formatting.
