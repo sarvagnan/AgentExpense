@@ -35,7 +35,7 @@ with its checks passing for every fixture ledger.
 
 ## Queue and Review in the 0.3 series
 
-### Unreleased
+### Released in 0.3.17
 
 - Check card credits across pages and compare discrepancies with recorded
   explanations, including the question behind each owner reply.

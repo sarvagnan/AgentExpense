@@ -12,6 +12,8 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+## [0.3.17] - 2026-12-20
+
 ### Fixed
 
 - Weekly Review checks filed card credits across statement pages. It compares
