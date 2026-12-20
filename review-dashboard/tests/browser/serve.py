@@ -2786,6 +2786,9 @@ def recent_doubts(body: dict | None = None):
     if body and body.get("structured"):
         from review_checks import REPAYMENT, ROUNDING
 
+        # The fixture starts settled. This scenario asks the owner to match an unlinked pair.
+        rows["Advance for Dev Sen shared supplies"]["reimbursement"] = None
+        rows["Dev Sen reimbursement"]["reimbursement"] = None
         # Split a shared purchase into the owner's expense and the other person's share.
         split = rows["Advance for Dev Sen shared supplies"]["postings"]
         split[1]["amount"] = "-660.00"
