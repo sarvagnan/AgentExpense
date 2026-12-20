@@ -12,6 +12,8 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+## [0.3.16] - 2026-12-20
+
 ### Added
 
 - Daily and manual Rust safety runs now use Kani to check decimal arithmetic,

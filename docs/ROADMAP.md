@@ -35,6 +35,12 @@ with its checks passing for every fixture ledger.
 
 ## Queue and Review in the 0.3 series
 
+### Released in 0.3.16
+
+- Weekly review recognises merchant order numbers recorded on receipts.
+  If an internal ID remains in a rewritten “OK” note, review removes it
+  and keeps the rest of the explanation.
+
 ### Released in 0.3.15
 
 - Allocate a repayment across saved purchases and close its Queue finding
