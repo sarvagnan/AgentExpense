@@ -226,7 +226,8 @@ up the release's commit SHA or archive digest and change both together.
   The Rust jobs run the property tests with 1,024 cases per property on Linux and macOS.
 - **Rust safety** (`rust-safety.yml`) checks both Rust dependency graphs on every
   push, pull request, daily schedule and manual run. Daily and manual runs also
-  run Miri and both fuzz targets. See [Rust checks](#rust-checks) below.
+  run Kani in a separate job alongside Miri and both fuzz targets.
+  See [Rust checks](#rust-checks) below.
 - **Browsers and update** (`browsers.yml`), on `v*` tags, by hand (`workflow_dispatch`,
   before each release) and weekly: one `make test-update` job, and the headless browser suites with
   Playwright 1.64.1 in Chromium, Firefox and WebKit, every persona and size, in Light
@@ -266,6 +267,8 @@ PROPTEST_CASES=1024 cargo test --locked --offline --manifest-path core/Cargo.tom
 make rust-nightly
 make miri
 make fuzz FUZZ_SECONDS=60
+make kani-setup
+make kani
 ```
 
 - cargo-deny reads `core/deny.toml` for both lockfiles. It blocks known
@@ -277,6 +280,19 @@ make fuzz FUZZ_SECONDS=60
 - `make rust-nightly` installs the pinned development toolchain, Miri and
   cargo-fuzz. Miri interprets the pure Rust ledger unit tests. The SQLite and
   Python tests run natively in `make test-core` and the Linux writer parity job.
+- `make kani-setup` installs the pinned Kani verifier and fetches the locked
+  dependencies. Run it once and again when the pin or dependencies change.
+  `make kani` checks the pure Rust library offline, one proof at a time.
+  Normal builds and tests do not require Kani.
+- The [money proofs](../core/agentexpense-core/src/money/proofs.rs) check
+  addition and multiplication from −99 to +99 cents, mixed scales for
+  single-digit coefficients and ties-to-even rounding from two digits to one.
+  The [calendar proofs](../core/agentexpense-core/src/commands/rules/payments/proofs.rs)
+  check month lengths, consecutive month boundaries and monthly and annual
+  occurrences. They cover years 1–9999, anchor days 1–31 and signed 32-bit
+  offsets. The occurrence proof checks a returned date or refusal and excludes
+  destruction of the error's recursive JSON payload. Keep unwinding checks
+  enabled when adjusting these bounds.
 - Each fuzz target gets the time budget in seconds. Use fictional seeds only.
   The first corpus directory is writable and ignored. Tracked examples in
   `core/fuzz/seeds/` are read-only inputs. CI uploads crash inputs on failure.

@@ -12,6 +12,12 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+### Added
+
+- Daily and manual Rust safety runs now use Kani to check decimal arithmetic,
+  rounding and recurring payment dates. Developers can run the same proofs
+  with `make kani-setup` and `make kani`.
+
 ### Fixed
 
 - Weekly review now recognises saved merchant order numbers even when the

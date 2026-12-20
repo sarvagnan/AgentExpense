@@ -3,7 +3,7 @@ export PYTHONDONTWRITEBYTECODE = 1
 export npm_config_update_notifier = false
 # Resolve the installed project Node once; helpers never install or download it.
 # These targets leave Node resolution to the commands they call.
-ifneq ($(MAKECMDGOALS),$(filter doctor check-version update update-checks core test-core check-rust-deps rust-nightly miri fuzz bench-core bench-reads rehearse-sqlite snapshot,$(MAKECMDGOALS)))
+ifneq ($(MAKECMDGOALS),$(filter doctor check-version update update-checks core test-core check-rust-deps rust-nightly miri fuzz kani-setup kani bench-core bench-reads rehearse-sqlite snapshot,$(MAKECMDGOALS)))
 NODE_BIN := $(shell python3 "$(dir $(abspath $(firstword $(MAKEFILE_LIST))))scripts/node_toolchain.py")
 ifeq ($(strip $(NODE_BIN)),)
 $(error Cannot resolve .node-version; install its version with fnm install $$(cat .node-version))
@@ -85,8 +85,9 @@ test-core:
 	uv run --locked --offline --project review-dashboard/server python -m unittest discover -s core/tests -v
 
 # Development checks only. Normal builds and releases stay on rust-toolchain.toml.
-.PHONY: check-rust-deps rust-nightly miri fuzz
+.PHONY: check-rust-deps rust-nightly miri fuzz kani-setup kani
 RUST_NIGHTLY := nightly-2026-11-15
+KANI_VERSION := 0.68.0
 FUZZ_SECONDS ?= 60
 
 check-rust-deps:
@@ -100,6 +101,15 @@ rust-nightly:
 
 miri:
 	cargo +$(RUST_NIGHTLY) miri test --locked --offline --manifest-path core/Cargo.toml -p agentexpense-core --lib
+
+kani-setup:
+	cargo install --locked kani-verifier --version $(KANI_VERSION)
+	cargo kani setup
+	cargo fetch --locked --manifest-path core/Cargo.toml
+
+# Keep the proofs sequential to bound peak memory on small machines.
+kani:
+	cd core && CARGO_NET_OFFLINE=true cargo kani --lib -p agentexpense-core --output-format terse
 
 fuzz:
 	@set -eu; cd core; \

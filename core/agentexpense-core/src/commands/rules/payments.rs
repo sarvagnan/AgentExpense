@@ -1036,6 +1036,9 @@ pub fn correction(ledger: &mut Ledger, input: Correction) -> Result<Value, Refus
     Ok(json!({"entry": after, "result": result}))
 }
 
+#[cfg(kani)]
+mod proofs;
+
 #[cfg(test)]
 mod tests {
     use super::*;

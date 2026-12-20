@@ -322,6 +322,9 @@ pub fn unbalanced<'a>(postings: impl IntoIterator<Item = BalanceLine<'a>>) -> Op
     Some(message)
 }
 
+#[cfg(kani)]
+mod proofs;
+
 #[cfg(test)]
 mod tests {
     use super::Decimal;
