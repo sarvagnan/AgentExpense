@@ -15,7 +15,9 @@ def record_ids(value):
     """Exclude real identifiers even when a payment reference collides with one."""
     if isinstance(value, dict):
         for key, child in value.items():
-            if key == "order-id":
+            # A receipt reading may repeat the order number saved on the
+            # expense. Only the scoped references below can authorize it.
+            if key in {"order-id", "merchant_order_ids"}:
                 continue
             if key in {"id", "commit", "version", "digest"} or key.endswith(
                 ("_id", "-id", "_ids", "-ids", "_hash")

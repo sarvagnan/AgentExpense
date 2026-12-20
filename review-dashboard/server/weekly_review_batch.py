@@ -697,6 +697,14 @@ def validate(
             identity = item[identifier]
             if kind == "rules" or item["verdict"] == "ok":
                 field = "reason" if kind == "rules" else "note"
+                # Only a repeated refusal of an internal OK note can be
+                # repaired here. Never rewrite reasons for a rule decision.
+                if field == "note" and feedback.startswith(
+                    "note must not contain record or change IDs"
+                ):
+                    cleaned = redact_note_ids(item[field], references)
+                    if re.search(r"\w", cleaned):
+                        item[field] = cleaned
                 check_review_note(field, item[field], references=references)
             if item["verdict"] == "issue":
                 # A later reply or carry can use only this finding's source lines.
@@ -807,14 +815,18 @@ FINDINGS_SCHEMA = object_schema(
 )
 
 
-def evidence_note(text, references):
-    """Keep page facts without copying unrecognized codes into a checkpoint."""
-    cleaned = re.sub(
+def redact_note_ids(text, references):
+    return re.sub(
         ID_PROSE,
         lambda m: m[0] if m[0].casefold() in references else "[…]",
         text,
         flags=re.I,
     )
+
+
+def evidence_note(text, references):
+    """Keep page facts without copying unrecognized codes into a checkpoint."""
+    cleaned = redact_note_ids(text, references)
     if cleaned != text and len(re.findall(r"\w+", cleaned)) < 3:
         raise EvidencePassError("Describe the page without identifiers")
     check_review_note("note", cleaned, references=references)

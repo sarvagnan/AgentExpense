@@ -12,6 +12,17 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+### Fixed
+
+- Weekly review now recognises saved merchant order numbers even when the
+  receipt reader also recorded them. If a rewritten “OK” note still contains
+  an internal ID, review omits the ID and keeps the remaining explanation.
+
+### Upgrade notes
+
+1. No migration is needed. If review stopped on an ID in a note, choose
+   **Retry** to resume at the unfinished batch.
+
 ## [0.3.15] - 2026-12-20
 
 ### Added

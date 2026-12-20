@@ -1176,6 +1176,43 @@ class WeeklyReviewBatchTests(Fixture):
                 self.assertNotIn("private", problem)
                 self.assertNotIn(line, problem)
 
+    def test_repeated_id_in_ok_note_commits_redacted_after_one_rewrite(self):
+        from weekly_review_batch import freeze_run
+
+        first, second = self.add(), self.add()
+        self.checkpoint("Two fictional review lines")
+        plan = freeze_run(self.settings)
+        answer = self.answer(first, second)
+        code = "af" * 10
+        answer["lines"][1]["note"] = f"Receipt matches saved payment {code}."
+        adapter = self.reviewer(answer)
+        result = self.run_batch(plan, adapter, one_turn=True)
+        self.assertEqual(result["status"], "retry", result)
+        self.assertNotIn(code, (plan.parent / "1/attempt.json").read_text())
+        result = self.run_batch(plan, adapter, one_turn=True)
+        self.assertEqual(result["status"], "prepared", result)
+        self.assertIn(
+            "note must not contain record or change IDs",
+            adapter.run.call_args.args[0].prompt,
+        )
+        self.assertNotIn(code, adapter.run.call_args.args[0].prompt)
+        self.assertNotIn(code, (plan.parent / "1/attempt.json").read_text())
+        result = self.run_batch(plan, adapter, one_turn=True)
+        self.assertEqual(result["status"], "committed", result)
+        self.assertEqual(adapter.run.call_count, 2)
+        notes = {
+            r["line_id"]: r["note"]
+            for r in audit.records(self.view)
+            if r.get("verdict") == "ok"
+        }
+        self.assertEqual(
+            notes,
+            {
+                first: "Checked audit record",
+                second: "Receipt matches saved payment […].",
+            },
+        )
+
     def test_long_point_keeps_every_word_or_requests_a_shorter_answer(self):
         from weekly_review_batch import freeze_run
 

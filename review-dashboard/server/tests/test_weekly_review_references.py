@@ -366,6 +366,59 @@ class ReviewReferenceTests(TestCase):
         self.review.lines = {}  # Carry-only batch has no issued audit-line reads.
         self.assertIn(self.reference, issue_references(self.issue, self.review))
 
+    def test_receipt_order_number_is_not_a_record_id_or_a_grant(self):
+        order = "AB12CD34"
+        correction = self.review.audit_rows[-1]
+        correction["receipt"] = dict(answer=dict(merchant_order_ids=[order]))
+        # Reading a number alone cannot authorize it. Saving it on the
+        # expense does, even after a later edit removes it.
+        self.assertNotIn(order.lower(), owner_references(self.batch, self.review))
+        correction["after"]["references"]["order-id"] = [order]
+        refs = issue_references(self.issue, self.review)
+        self.assertIn(order.lower(), refs)
+        check_review_note("note", f"Invoice matches {order}", references=refs)
+        check_owner_prose("title", f"Check invoice {order}", references=refs)
+        other = dict(lines=[self.unrelated], rules={})
+        self.assertNotIn(order.lower(), owner_references(other, self.review))
+        # An actual internal ID still wins, even in a different audit row.
+        self.review.audit_rows[0]["operation_id"] = order.lower()
+        self.assertNotIn(order.lower(), issue_references(self.issue, self.review))
+
+    def test_note_retry_redacts_only_unknown_ids_and_keeps_all_other_checks(self):
+        self.review.grant = SimpleNamespace(evidence={})
+        receipts = Path("/tmp/nonexistent-review-reference-receipts")
+        note = f"Order {self.reference} matches {self.identity} and {self.line}."
+        answer = dict(lines=[dict(line=self.line, verdict="ok", note=note)], rules=[])
+
+        def check(feedback="", **kwargs):
+            return validate(
+                answer,
+                self.batch,
+                self.review,
+                {},
+                receipts,
+                set(),
+                feedback=feedback,
+                **kwargs,
+            )
+
+        with self.assertRaises(OwnerProseError) as first:
+            check()
+        feedback = str(first.exception)
+        self.assertNotIn(self.identity, feedback)
+        with self.assertRaises(OwnerProseError):
+            check(feedback.replace("note", "reason"))
+        self.assertEqual(
+            check(feedback)["lines"][0]["note"],
+            f"Order {self.reference} matches […] and […].",
+        )
+        with self.assertRaisesRegex(ValueError, "require an issue"):
+            check(feedback, concerns={self.line})
+        for invalid in (self.identity, "Bills/file.pdf", note + "x" * 600):
+            answer["lines"][0]["note"] = invalid
+            with self.assertRaises(ValueError):
+                check(feedback)
+
     def test_notes_and_rule_only_reasons_validate_ids_without_owner_language_rules(
         self,
     ):
