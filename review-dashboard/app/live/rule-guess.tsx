@@ -22,10 +22,12 @@ import { type MatchResult, type Rule, rulesApi, useRules } from "./rules-api";
 export function RuleGuess({
   composer: c,
   online,
+  hidden = false,
   checkingFiles = false,
 }: {
   composer: Composer;
   online: boolean | null;
+  hidden?: boolean;
   checkingFiles?: boolean;
 }) {
   const source = useRules(online),
@@ -135,7 +137,7 @@ export function RuleGuess({
     !!c.form.text.trim() &&
     !mentionsPoints(c.form.text) &&
     !c.form.declined_rules?.includes(selected || result.rule_id || "");
-  const card = shown && rule ? (rule.amount === "varies" ? "varies" : "fixed") : "";
+  const card = shown && !hidden && rule ? (rule.amount === "varies" ? "varies" : "fixed") : "";
   useEffect(() => {
     c.setUsualCard?.(card);
     return () => c.setUsualCard?.("");

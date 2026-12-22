@@ -20,6 +20,8 @@ that fails and keep its output.
 
 ### Fixed
 
+- Adding a receipt to a usual payment keeps the payment date, account and amount
+  choice already made. They went back to their defaults, so the date became today.
 - `make build-dashboard` works when a SQLite ledger is selected.
 - `make commit` saves a hand edit after `make format` has run on it.
 - `make extension-update` works on SQLite ledgers. It adds an extension listed in

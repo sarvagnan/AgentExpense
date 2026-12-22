@@ -101,12 +101,17 @@ export function AddUnderstood({
                 </div>
               )
             )}
-            {!statement && (!hasUploads || files.length > 0) && (
-              <RuleGuess
-                composer={c}
-                online={online}
-                checkingFiles={hasUploads && !c.interpretation.value}
-              />
+            {!statement && (
+              // Hidden, not removed, until the file's details are in: the date, account and
+              // amount choices made on the card must survive adding a receipt.
+              <div className="rule-guess-slot" hidden={hasUploads && !files.length}>
+                <RuleGuess
+                  composer={c}
+                  online={online}
+                  hidden={hasUploads && !files.length}
+                  checkingFiles={hasUploads && !c.interpretation.value}
+                />
+              </div>
             )}
             {hasUploads ? (
               <div className="file-check-status" role="status">

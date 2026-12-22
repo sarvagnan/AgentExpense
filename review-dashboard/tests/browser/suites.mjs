@@ -859,6 +859,13 @@ export async function runSuite({
             await expect(page.locator(".pending-upload")).toHaveCount(0);
             const paymentOnly = page.getByRole("radio", { name: "This payment only", exact: true });
             if (await paymentOnly.isVisible()) await paymentOnly.check();
+            // The card hides while the receipt is checked, and keeps the date chosen on it.
+            await expect(
+              page.getByRole("button", { name: "Add as usual", exact: true }),
+            ).toBeEnabled();
+            await expect(page.getByLabel("Payment date", { exact: true })).toHaveValue(
+              "2026-11-14",
+            );
             await clickButton("Add as usual");
             let usual;
             await expect

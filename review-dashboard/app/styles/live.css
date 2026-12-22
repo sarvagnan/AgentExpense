@@ -1459,6 +1459,9 @@
 :is(.forecast, .forecast-heading) .page-header {
   align-items: flex-start;
 }
+.rule-guess-slot:not([hidden]) {
+  display: contents;
+}
 .rule-guess {
   margin: 16px 0;
   padding: 18px;
@@ -1505,7 +1508,7 @@
 }
 /* A card beside the words never stretches the words box past its idle height. */
 @media (min-width: 1001px) {
-  .add-page .add-layout:has(.rule-guess) > .composer-panel {
+  .add-page .add-layout:has(.rule-guess-slot:not([hidden]) > .rule-guess) > .composer-panel {
     align-self: start;
     min-height: 320px;
   }

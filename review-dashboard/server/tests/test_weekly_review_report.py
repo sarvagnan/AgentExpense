@@ -3,6 +3,7 @@
 from secrets import token_hex
 from unittest.mock import Mock, patch
 import json
+import time
 
 from support import Fixture, posting, rule
 import audit
@@ -23,9 +24,19 @@ class WeeklyReviewReportTests(Fixture):
     )
     url = "/api/review/weekly"
 
+    def step(self, weekly):
+        weekly.waiting = None
+        return weekly.tick()
+
     def drain(self, weekly):
         for _ in range(30):
-            if not weekly.tick() and weekly.delay():
+            if self.step(weekly):
+                continue
+            # Background work held the ledger lock; the app retries later.
+            if weekly.waiting:
+                time.sleep(0.1)
+                weekly.reschedule()
+            elif weekly.delay():
                 return
         self.fail("Weekly review did not yield")
 

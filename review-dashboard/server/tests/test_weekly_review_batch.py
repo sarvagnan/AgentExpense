@@ -1434,7 +1434,7 @@ class WeeklyReviewBatchTests(Fixture):
             ("decide", "Should references.order-id change?", "field paths"),
             ("decide", 'Is "original-amount": missing?', "JSON keys"),
             ("decide", "Should the order-id change?", "JSON keys"),
-            ("decide", "Was DA19A88F the payment reference?", "IDs"),
+            ("decide", "Was AB12CD34 the payment reference?", "IDs"),
             ("decide", "Does ledger.json have the date?", "file names"),
             ("decide", "Was it paid? What date?", "one question"),
             (

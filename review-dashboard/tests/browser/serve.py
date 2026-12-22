@@ -2996,7 +2996,7 @@ def weekly_review_issue(body: dict | None = None):
     note = "Confirm the shop on the receipt."
     if options.get("legacy_text"):
         note += (
-            f" The hand change 68ab56ef moves {entry['description']} {entry_id} and "
+            f" The hand change 12ab34ef moves {entry['description']} {entry_id} and "
             "assertion a67bcd1234567890 to the next day."
         )
     finding = event(
