@@ -182,12 +182,15 @@ tools' official releases, Node's distribution, Playwright's distribution and the
 npm/PyPI registries required by the package locks. Application package lifecycle
 scripts are disabled. These downloads happen only in the builder. The alias
 `browser-box-<hash>` includes `.node-version`, the server's `.python-version`,
-`package-lock.json`, `uv.lock`, the
+`package-lock.json`, `uv.lock`, `rust-toolchain.toml`, `core/Cargo.lock`, the
 installer and tool pins. An unchanged hash reuses the image. The builder is
 deleted after publishing; build failures also clean it up. Node, Python and
 package dependencies remain at stable absolute paths in the image.
 
-fnm, uv and jj archives are checked before extraction against SHA-256 values
+The image holds the pinned Rust toolchain, maturin and the locked crates. Each case
+builds the Rust core from its own source, offline, before its tests start (about a minute).
+
+The fnm, uv, jj and rustup downloads are checked before use against SHA-256 values
 pinned beside the tool versions, as hledger already is. Pin/installer changes
 change the image hash; unchanged inputs still reuse the image.
 

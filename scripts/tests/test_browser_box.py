@@ -181,8 +181,11 @@ class BrowserBoxTests(unittest.TestCase):
             ("fnm", "unzip fnm.zip"),
             ("uv", "tar -xzf uv.tar.gz"),
             ("jj", "tar -xzf jj.tar.gz"),
+            ("rustup", "./rustup-init"),
         ]:
-            archive_name = "fnm.zip" if name == "fnm" else name + ".tar.gz"
+            archive_name = {"fnm": "fnm.zip", "rustup": "rustup-init"}.get(
+                name, name + ".tar.gz"
+            )
             self.assertRegex(box.PINS[name + "_sha256"], r"^[0-9a-f]{64}$")
             self.assertLess(
                 script.index("verify_download " + archive_name), script.index(extract)

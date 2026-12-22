@@ -61,8 +61,11 @@ PINS = {
     "hledger": "1.52.4",
     "jj": "0.47.1",
     "playwright": "1.64.1",
+    "rustup": "1.29.4",
+    "maturin": "1.16.0",
     "fnm_sha256": "7807664f39d39fc518da1c35ba0181e4b3267603c4b1dedeb4b5fc6ae440a224",  # pragma: allowlist secret (public release checksum)
     "uv_sha256": "bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c",  # pragma: allowlist secret (public release checksum)
+    "rustup_sha256": "dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13",  # pragma: allowlist secret (public release checksum)
     "jj_sha256": "d4b657f622ee50929c8916466dfa3d6a6c17a0a32b50e7b2c793707ec9ebcad7",  # pragma: allowlist secret (public release checksum)
 }
 LOCKS = (
@@ -70,12 +73,18 @@ LOCKS = (
     "review-dashboard/package-lock.json",
     "review-dashboard/server/.python-version",
     "review-dashboard/server/uv.lock",
+    "rust-toolchain.toml",
+    "core/Cargo.lock",
 )
 IMAGE_HASH_INPUTS = (*LOCKS, "scripts/node_toolchain.py", "scripts/project_paths.py")
 BUILD_INPUTS = (
     *IMAGE_HASH_INPUTS,
     "review-dashboard/package.json",
     "review-dashboard/server/pyproject.toml",
+    "core/Cargo.toml",
+    "core/agentexpense-core/Cargo.toml",
+    "core/agentexpense-store/Cargo.toml",
+    "core/agentexpense-py/Cargo.toml",
 )
 COLLECT_SCRIPT = """from pathlib import Path
 import fcntl
@@ -1134,6 +1143,10 @@ class Incus:
                 "-p",
                 "/opt/agentexpense/review-dashboard/server",
                 "/opt/agentexpense/scripts",
+                *[
+                    f"/opt/agentexpense/core/agentexpense-{crate}/src"
+                    for crate in ("core", "store", "py")
+                ],
                 "/opt/browser-box",
             )
             for path in BUILD_INPUTS:
@@ -1219,7 +1232,7 @@ def case_script(case, target, focus, capture_prefix):
     assignments = " ".join(f"{key}={shlex.quote(value)}" for key, value in env.items())
     return f"""#!/bin/bash
 set -eu
-export PATH=/usr/local/bin:$PATH
+export PATH=/usr/local/bin:/root/.cargo/bin:$PATH
 mkdir -p /tmp/browser-box/artifacts
 cd /opt/agentexpense
 tar -xzf /opt/browser-box/source.tar.gz --no-same-owner
@@ -1227,6 +1240,8 @@ export {assignments}
 test "$(cat .node-version)" = "$(cat /opt/browser-box/node-version)"
 # The detached supervisor owns all output and the watchdog, independently of exec.
 touch /tmp/browser-box/test.started
+# Every test ledger is SQLite, so the case builds the Rust core from its own source.
+fnm exec --using=.node-version -- make core
 exec fnm exec --using=.node-version -- make {target}
 """
 
