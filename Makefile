@@ -3,7 +3,7 @@ export PYTHONDONTWRITEBYTECODE = 1
 export npm_config_update_notifier = false
 # Resolve the installed project Node once; helpers never install or download it.
 # These targets leave Node resolution to the commands they call.
-ifneq ($(MAKECMDGOALS),$(filter doctor check-version update update-checks core test-core check-rust-deps rust-nightly miri fuzz kani-setup kani bench-core bench-reads rehearse-sqlite snapshot,$(MAKECMDGOALS)))
+ifneq ($(MAKECMDGOALS),$(filter doctor check-version update update-checks core test-core check-rust-deps rust-nightly miri fuzz kani-setup kani bench-core rehearse-sqlite snapshot,$(MAKECMDGOALS)))
 NODE_BIN := $(shell python3 "$(dir $(abspath $(firstword $(MAKEFILE_LIST))))scripts/node_toolchain.py")
 ifeq ($(strip $(NODE_BIN)),)
 $(error Cannot resolve .node-version; install its version with fnm install $$(cat .node-version))
@@ -62,7 +62,7 @@ check-version:
 lint:
 	@uv run --locked --offline --project review-dashboard/server python scripts/lint.py
 
-.PHONY: core test-core bench-core bench-reads rehearse-sqlite
+.PHONY: core test-core bench-core rehearse-sqlite
 # Keep the development wheel separate from the packages managed by uv sync.
 core:
 	@set -eu; \
@@ -120,12 +120,9 @@ fuzz:
 			-max_total_time=$(FUZZ_SECONDS) -max_len=4096 -timeout=15; \
 	done
 
-# Compare validated format 2 store and indexed read projections, offline.
+# Compare the Python and Rust readers of the ledger documents, offline.
 bench-core:
 	uv run --locked --offline --project review-dashboard/server python scripts/bench/bench_core.py $(ARGS)
-
-bench-reads:
-	uv run --locked --offline --project review-dashboard/server python scripts/bench/bench_reads.py $(ARGS)
 
 rehearse-sqlite:
 	uv run --locked --offline --project review-dashboard/server python scripts/ledger/rehearse_sqlite.py
@@ -163,8 +160,8 @@ test-migrations-inside:
 
 # Saves validate data only; development verify and dashboard also test the code.
 # The JSON strict check (in check_store.py) is the gate. hledger is the optional second
-# check: run here at once, unless EXPENSES_HLEDGER_CHECK=background (set by make commit,
-# so every save), when the server checks each commit in the background instead.
+# check: run here at once, unless EXPENSES_HLEDGER_CHECK=background; the server checks
+# each save in the background.
 # Format 3 runs the store's validation, then both checks on a leased export (second_check.py).
 check:
 ifeq ($(FORMAT3),1)
@@ -233,13 +230,9 @@ verify-data: ledger
 verify: test-ledger verify-data
 
 commit:
-ifeq ($(FORMAT3),1)
 	@$(LEDGER_PYTHON) scripts/ledger/hand_commit.py commit
-else
-	$(LEDGER_PYTHON) scripts/ledger/commit.py
-endif
 
-# Format 3: open an editable copy of the store in drafts/hand/ for make commit
+# Open an editable copy of the store in drafts/hand/ for make commit
 # (ARGS=--rebase onto later saves, ARGS=--discard to drop it).
 .PHONY: hand-edit
 hand-edit:
@@ -341,8 +334,8 @@ new-ledger:
 	@test -n "$(DIR)" -a -n "$(NAME)" -a -n "$(CURRENCY)" || (echo 'Usage: make new-ledger DIR=/path/to/ledger NAME="Your name" CURRENCY=USD [LOCALE=en-US]' >&2; exit 2)
 	$(LEDGER_PYTHON) scripts/setup/new_ledger.py --dir "$(abspath $(DIR))" --name "$(NAME)" --currency "$(CURRENCY)" $(if $(LOCALE),--locale "$(LOCALE)")
 
-# Accounts and opening balances during setup (scripts/ledger/setup_ledger.py). Format 3 commits and audits
-# the change itself; on format 2, commit the staged files with make commit.
+# Accounts and opening balances during setup (scripts/ledger/setup_ledger.py).
+# Each saves the change itself, with an audit line.
 .PHONY: add-account opening-balances
 add-account:
 	uv run --locked --directory review-dashboard/server python ../../scripts/ledger/setup_ledger.py account $(ARGS) \
@@ -385,7 +378,7 @@ bench-save:
 bench-save-inside: node-modules
 	uv run --locked --directory review-dashboard/server python bench_save.py
 
-# After listing, changing or removing an extension: bring every entry in line, in one verified commit.
+# After listing, changing or removing an extension: bring every entry in line, in one save.
 .PHONY: extension-update
 extension-update:
 	@test -n "$(NAME)" || (echo 'Usage: make extension-update NAME=<extension> by=user|agent' >&2; exit 2)

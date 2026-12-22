@@ -1,8 +1,6 @@
-"""One complete save for both ledger formats (docs/SAVES.md, "Format 3 saves").
+"""One complete save (docs/SAVES.md, "The save path").
 
-Format 2 keeps today's checked writer: `plan` returns `plan_format2`'s
-callable (or None for the Python path) unchanged. Format 3 plans eagerly from the
-store snapshot, checks runtime pins and the family's checks on the inspected plan
+A save plans eagerly from the store snapshot, checks runtime pins and the family's checks on the inspected plan
 just before the native write, and applies with the GIL released; SQLite is the final
 judge. A save is found again by its intake key: the key is the receipt's request hash.
 """
@@ -16,9 +14,9 @@ from threading import local
 import time
 
 from ledger_lock import LedgerBusy, ledger_lock, lock_progress
-from ledger_manifest import ACTIVATION, sqlite_identity
+from ledger_manifest import ACTIVATION, require_sqlite
 from step_timings import commit_observer
-from write_format2 import WriteRefusal, plan_format2
+from write_plan import make_plan
 
 
 def evidence_progress(stage):
@@ -26,8 +24,9 @@ def evidence_progress(stage):
         progress(stage)
 
 
-# Complete user actions that save on format 3. Every other action refuses in its route
-# before any side effect, and its queued items stay pending (`supported`).
+# Every user action that saves. A route whose action is not listed refuses before any
+# side effect. ledger-fix: a Ledger check fix proposal saved through Edit.
+# review-suggestion: an Edit or rule save that applies a reviewer suggestion.
 ACTIONS = frozenset(
     {
         "owner-settings",
@@ -66,44 +65,18 @@ ACTIONS = frozenset(
         "review-suggestion",
     }
 )
-# Every user action that saves. Activation waits until ACTIONS covers them all.
-# ledger-fix: a Ledger check fix proposal saved through Edit.
-# review-suggestion: an Edit or rule save that applies a reviewer suggestion.
-ALL_ACTIONS = ACTIONS | frozenset({"ledger-fix", "review-suggestion"})
-NEEDS_WRITER = "This operation needs a format 3 writer."
+NEEDS_WRITER = "This operation is not available."
 
 
 class StoreBusy(LedgerBusy):
-    """Format 3 only: evidence files stayed busy past the store's bounded wait. Retry the save."""
+    """Evidence files stayed busy past the store's bounded wait. Retry the save."""
 
 
-def supported(action, format3):
-    return not format3 or action in ACTIONS
+def revision(root):
+    """The committed revision: the store's '<incarnation>-<number>'."""
+    from format3_store import revision as store_revision
 
-
-def activation_gate():
-    """Why `upgrade_ledger --to 3` refuses: [] when it may activate (`--disposable` overrides)."""
-    reasons = []
-    if missing := sorted(ALL_ACTIONS - ACTIONS):
-        noun = "action" if len(missing) == 1 else "actions"
-        reasons.append(
-            f"Format 3 cannot save {len(missing)} {noun} yet ({', '.join(missing)})"
-        )
-    return reasons
-
-
-def revision(root, format3=None):
-    """The committed revision: the store's '<incarnation>-<number>', or jj's main commit."""
-    root = Path(root)
-    if format3 is None:
-        format3 = sqlite_identity(root) is not None
-    if format3:
-        from format3_store import revision as store_revision
-
-        return store_revision(root)
-    from audit_changes import identity
-
-    return identity(root, "main")["commit"]
+    return store_revision(Path(root))
 
 
 _thread = local()
@@ -147,7 +120,7 @@ class Pins:
 class LedgerWriter:
     def __init__(self, root, *, post_commit=()):
         self.root = Path(root)
-        self.format3 = sqlite_identity(self.root) is not None
+        require_sqlite(self.root)
         self.post_commit = tuple(post_commit)
 
     @contextmanager
@@ -178,17 +151,16 @@ def receipt_result(row):
 class Session:
     def __init__(self, writer, fd, leases):
         self.writer, self.fd, self.ledger, self.leases = writer, fd, writer.root, leases
-        self.format3 = writer.format3
         self.pins = Pins()
-        self.store = store(self.ledger) if self.format3 else None
+        self.store = store(self.ledger)
         self._snapshots = {}
         self._versions = self._export = None
         self._data_version = None
 
     @cached_property
     def revision(self):
-        """The committed revision under the session's lock (format 2 asks jj only when read)."""
-        return revision(self.ledger, self.format3)
+        """The committed revision under the session's lock."""
+        return revision(self.ledger)
 
     def snapshot(self, *paths):
         """Read a planner's document paths and their tokens at the session's pinned revision."""
@@ -220,26 +192,14 @@ class Session:
         return versions, documents
 
     def versions(self, *names):
-        """Format 3 store domain tokens for a plan's versions."""
+        """Store domain tokens for a plan's versions."""
         if self._versions is None:
             self._read_snapshot([])
         return {name: self._versions[name] for name in names}
 
     def documents(self, *paths):
-        """Store documents by ledger-relative path: the format 3 snapshot, or the format 2 files."""
-        if self.format3:
-            return self.snapshot(*paths)[1]
-        from store import load
-
-        documents = {
-            path.relative_to(self.ledger).as_posix(): value
-            for path, value in load(self.ledger).items()
-        }
-        return (
-            {path: documents[path] for path in paths if path in documents}
-            if paths
-            else documents
-        )
+        """Store documents by ledger-relative path."""
+        return self.snapshot(*paths)[1]
 
     def absolute_documents(self, *paths):
         return {
@@ -247,9 +207,7 @@ class Session:
         }
 
     def export(self):
-        """The session revision as format 2 files, leased until the session ends (format 2: the root)."""
-        if not self.format3:
-            return self.ledger
+        """The session revision as JSON files, leased until the session ends."""
         if self._export is None:
             from format3_store import pinned_export
 
@@ -260,10 +218,6 @@ class Session:
 
     def audit_lines(self):
         """The audit lines committed at the session's revision."""
-        if not self.format3:
-            from audit import records
-
-            return records(self.ledger)
         from agentexpense_core import WriteConflict, format3_committed_read
         from audit import decode_record
         from ledger_manifest import SQLITE_DATABASE
@@ -306,9 +260,9 @@ class Session:
         mismatch="This operation id was used for a different action",
         imported_match=None,
     ):
-        """Format 3's one replay predicate: the saved result for (operation, key), None, or a refusal.
+        """The one replay predicate: the saved result for (operation, key), None, or a refusal.
 
-        Native receipts record the intake key; imported receipts keep the format 2 request hash,
+        Native receipts record the intake key; imported receipts keep the older request hash,
         which is the same body digest for the families that use one."""
         rows = self.store.receipts(operation)
         for row in rows:
@@ -328,16 +282,12 @@ class Session:
         context,
         *,
         key,
-        read_versions=None,
         checks=(),
         no_op=None,
     ):
         """Plan eagerly (a refusal raises WriteRefusal here) and return the apply callable.
 
-        Format 3 calls `apply()`; a plan with no message may save its own sidecar.
-        Format 2 passes its checked persist callback as today."""
-        if not self.format3:
-            return plan_format2(family, command, snapshot, context, read_versions)
+        A plan with no message may save its own sidecar (`no_op`)."""
         plan, operation = self._plan(family, command, snapshot(), context())
         if no_op is not None and (inspected := plan.inspect())["message"] is None:
             return lambda: no_op(inspected)
@@ -348,7 +298,7 @@ class Session:
             for check in checks:
                 check(inspected)
 
-        def apply(_persist_format2=None):
+        def apply():
             from agentexpense_core import EvidenceBusy
 
             observe_commit = commit_observer.get()
@@ -378,7 +328,7 @@ class Session:
         return apply
 
     def compute(self, family, command, snapshot, context):
-        """Compute one part of a format 3 save without applying it."""
+        """Compute one part of a save without applying it."""
         plan, _ = self._plan(family, command, snapshot(), context())
         return plan.inspect()
 
@@ -392,7 +342,7 @@ class Session:
             models = snapshot_models(manifest, self.store)
         except KeyError as missing:
             raise ValueError(
-                f"The format 3 store is missing the extension definition {missing.args[0]}."
+                f"The ledger store is missing the extension definition {missing.args[0]}."
             ) from None
         if listed:
             self._read_snapshot(
@@ -401,14 +351,7 @@ class Session:
         return validate(documents, self.ledger, manifest=manifest, models=models)
 
     def _plan(self, family, command, snapshot, context):
-        from agentexpense_core import plan_write
-
-        plan, refusal = plan_write(
-            dict(family=family, command=command), snapshot, context
-        )
-        if refusal:
-            raise WriteRefusal(refusal)
-        return plan, context["operation_id"]
+        return make_plan(family, command, snapshot, context), context["operation_id"]
 
     def saved(self, operation, key):
         """The native receipt this writer recorded for (operation, key), with its commit."""
@@ -424,7 +367,7 @@ class Session:
             return result
         if current is None:
             try:
-                current = revision(self.ledger, True)
+                current = revision(self.ledger)
             except Exception:
                 current = result.get("commit_id")
         for hook in self.writer.post_commit:

@@ -372,7 +372,7 @@ class SettingsWrites(SetupCase):
         self.assertEqual(observed["refusal"], ("transaction_currency", error, None))
         self.assert_unchanged(observed)
 
-    def test_an_interrupted_currency_command_restores_the_hand_edit(self):
+    def test_the_currency_command_refuses_an_open_hand_edit(self):
         """`make set-account-currency` with LEDGER_DIR at an open hand edit."""
         import set_account_currency
 
@@ -380,31 +380,14 @@ class SettingsWrites(SetupCase):
         with redirect_stdout(io.StringIO()):
             hand_commit.main(["edit", "--root", str(self.ledger)])
         tree = hand_commit.find(self.ledger)
+        before = hand_commit.digests(tree)
         command = ["set_account_currency", "--root", str(tree), "Assets:Cash", "EUR"]
-        before, actual, written = hand_commit.digests(tree), dump, []
-
-        def fail_after_the_second_file(path, value):
-            actual(path, value)
-            written.append(path)
-            if len(written) == 2:
-                raise RuntimeError("interrupted currency change")
-
         with (
             patch.object(sys, "argv", command),
-            patch.object(
-                set_account_currency, "dump", side_effect=fail_after_the_second_file
-            ),
-            self.assertRaisesRegex(RuntimeError, "interrupted currency change"),
+            self.assertRaisesRegex(SystemExit, "older JSON storage"),
         ):
             set_account_currency.main()
         self.assertEqual(hand_commit.digests(tree), before)
-        with patch.object(sys, "argv", command), redirect_stdout(io.StringIO()):
-            set_account_currency.main()
-        (opening,) = read_json(tree / "data/expenses/2026.json")
-        self.assertEqual(
-            [(row["amount"], row["commodity"]) for row in opening["postings"]],
-            [("15.00", "EUR"), ("-15.00", "EUR")],
-        )
 
     def test_currency_commands_change_the_ledger(self):
         self.activate_format3()

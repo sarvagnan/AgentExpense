@@ -15,9 +15,7 @@ import zoneinfo
 from support import Fixture, ready
 from agent import prompt_for
 from draft_time import client_context, saved_local, server_zone
-from transactions import message_for, to_store
 from outcomes import draft_event
-from store import read_json
 from test_agent import pdf_bytes
 
 
@@ -164,19 +162,6 @@ class DraftTimeTests(Fixture):
                         "draft's original Saved time",
                     ):
                         self.assertIn(instruction, " ".join(prompt.split()))
-                    proposal = ready()
-                    entry, _, _ = to_store(
-                        proposal, view, len(proposal["attachment-names"] or ())
-                    )
-                    message = message_for(
-                        self.settings,
-                        draft,
-                        entry,
-                        [],
-                        proposal,
-                        accounts=read_json(view / "data/accounts.json")["accounts"],
-                    )
-                    self.assertIn("\nSaved: " + expected + "\n", message)
                     audit = draft_event(draft, "added")
                     self.assertEqual({k: audit[k] for k in context}, context)
                     draft["state"] = "failed"

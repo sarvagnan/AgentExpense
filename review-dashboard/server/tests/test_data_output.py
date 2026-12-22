@@ -6,7 +6,6 @@ import json
 import os
 from unittest.mock import patch
 from support import Fixture
-from transactions import refresh
 
 
 class DataOutputTests(Fixture):
@@ -72,15 +71,13 @@ class DataOutputTests(Fixture):
         published.parent.mkdir(parents=True)
         published.write_bytes(b"existing")
         before = {p: p.read_bytes() for p in output.rglob("*") if p.is_file()}
-        with patch("transactions.subprocess.run") as run:
-            result = refresh(settings, {})
-        run.assert_not_called()
-        self.assertTrue(result["data_stale"])
-        self.assertIn("DASHBOARD_DATA_REPLACE=1", result["refresh_error"])
-        self.assertEqual(
-            {p: p.read_bytes() for p in output.rglob("*") if p.is_file()}, before
-        )
         with self.client(worker=False, dashboard_data=output) as client:
+            job = client.app.state.data_refresh
+            self.assertTrue(job.wait_idle(60))
+            result = job.result({})
+            self.assertTrue(result["data_stale"])
+            self.assertIn("DASHBOARD_DATA_REPLACE=1", result["refresh_error"])
+            self.assertEqual({p: p.read_bytes() for p in before}, before)
             self.assertEqual(client.get("/data/dashboard.json.gz").content, b"existing")
             self.assertEqual(client.get("/data/.source-ledger.json").status_code, 404)
 
@@ -115,26 +112,12 @@ class DataOutputTests(Fixture):
         self.assertEqual(int(response.headers["content-length"]), len(response.content))
         self.assertEqual(response.headers["cache-control"], "no-store")
 
-    def test_refresh_sets_explicit_paths_pinned_node_and_offline_npm_environment(self):
+    def test_dashboard_data_dir_selects_the_output_root(self):
         with patch.dict(
             os.environ, {"DASHBOARD_DATA_DIR": str(self.base / "redirected")}
         ):
             settings = replace(self.settings, dashboard_data=None)
         self.assertEqual(settings.dashboard_data, self.base / "redirected")
-        with (
-            patch("transactions.subprocess.run") as run,
-            patch(
-                "transactions.node_environment",
-                return_value={**os.environ, "npm_config_update_notifier": "false"},
-            ),
-        ):
-            run.return_value.returncode = 0
-            self.assertFalse(refresh(settings, {})["data_stale"])
-        env = run.call_args.kwargs["env"]
-        self.assertEqual(env["npm_config_update_notifier"], "false")
-        self.assertEqual(env["DASHBOARD_DATA_DIR"], str(settings.dashboard_data))
-        self.assertEqual(env["LEDGER_DIR"], str(self.ledger.resolve()))
-        self.assertEqual(os.environ["npm_config_update_notifier"], "false")
 
     def test_server_refresh_override_replaces_the_other_source(self):
         # The server's background build, which reads the store.

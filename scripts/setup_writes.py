@@ -1,8 +1,8 @@
-"""Project facts for the locked W6 format 2 planners."""
+"""Project setup and settings facts to the native write planner."""
 
 import secrets
 
-from write_format2 import plan_format2
+from write_plan import make_plan
 
 
 def file_versions(paths):
@@ -19,50 +19,21 @@ def file_versions(paths):
     return versions
 
 
-def plan_setup(
-    root,
-    action,
-    documents=None,
-    *,
-    paths=(),
-    versions=None,
-    expected=None,
-    context=None,
-    inputs=None,
-    session=None,
-    **fields,
-):
-    """Plan from a pinned snapshot. The caller still owns locking and persistence."""
+def plan_setup(root, action, documents, *, session=None, **fields):
+    """The computed plan as plain values; the caller saves its documents.
 
-    def snapshot():
-        return dict(
-            versions=expected,
-            documents={
-                str(
-                    path.relative_to(root) if path.is_relative_to(root) else path
-                ): value
-                for path, value in (documents or {}).items()
-            },
-        )
-
-    command = dict(action=action, **fields)
-    context = context or (
-        lambda: dict(time="", actor="user", operation_id="", audit_id="")
+    Without a session (a hand edit's folder) the plan has no store versions."""
+    snapshot = dict(
+        versions=session.versions("ledger") if session else {},
+        documents={
+            str(path.relative_to(root) if path.is_relative_to(root) else path): value
+            for path, value in documents.items()
+        },
     )
-    if session is not None:
-        expected = session.versions("ledger")
-        computed = session.compute("setup", command, snapshot, context)
-        return lambda consume: consume(computed)
-    if inputs is not None:
-        versions, expected = inputs.read, inputs.expected
-    if versions is None:
-
-        def versions():
-            return file_versions(paths)
-
-    if expected is None:
-        expected = versions()
-    return plan_format2("setup", command, snapshot, context, lambda _: versions())
+    context = dict(time="", actor="user", operation_id="", audit_id="")
+    return make_plan(
+        "setup", dict(action=action, **fields), snapshot, context
+    ).inspect()
 
 
 def documents_at(root, plan):

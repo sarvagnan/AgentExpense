@@ -113,7 +113,7 @@ class RuleWrites(WriteCase):
         """Save a queued payment as the worker does, without its queue."""
         with LedgerWriter(settings.ledger).session() as session:
             return Transaction(settings, drafts, draft).apply(
-                draft["proposal"], session.fd, session=session
+                draft["proposal"], session
             )
 
     def run_usual(self, settings, **fields):
@@ -265,7 +265,6 @@ class RuleWrites(WriteCase):
     def save_bill_upload(self, settings):
         drafts, draft = self.queue_bill_upload(settings)
         worker = Worker(settings, drafts)
-        worker.active_sqlite = True
         worker.sqlite_ready = threading.Event()
         worker.process(draft)
         return drafts.get(draft["id"])["result"]

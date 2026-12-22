@@ -14,16 +14,15 @@ import re
 import secrets
 from urllib.parse import quote, urlencode
 
-from audit_changes import HistoryUnavailable, identity, unrecorded
+from audit_changes import HistoryUnavailable, unrecorded
 from corrections import wire_entry
 from jsonschema import Draft202012Validator
-from ledger_lock import ledger_lock
 from ledger_writer import revision as committed_revision
 from read_cache import main_commit
 from replacements import entry_hash, safe_evidence
 from rules_service import EDIT_FIELDS, digest, ignored_entries, prepare_edit
 from store import entries, load
-from transactions import LedgerBusy, Transaction, reject_invisible
+from transactions import Transaction, reject_invisible
 
 import answers
 import audit
@@ -670,17 +669,17 @@ def preview(settings, kind, target, form, *, check_source=safe_evidence):
     documents = load(root)
     if kind == "entry":
         entry = next(e for e in entries(documents) if e["id"] == target)
-        version = entry_hash(entry)
+        version, baseline = entry_hash(entry), wire_entry(settings, entry)
         draft = dict(
             id=target,
             files=[],
             hand_form=form,
             correction=dict(entry_id=target, version=version),
         )
-        Transaction(settings, None, draft, journal=root / "unused").prepare(
-            form, person=True, check_source=check_source
+        Transaction(settings, None, draft).prepare(
+            form, person=True, check_source=check_source, documents=documents
         )
-        return version, wire_entry(settings, entry)
+        return version, baseline
     rule = next(
         r
         for r in documents[root / "data/forecast.json"]
@@ -1306,37 +1305,6 @@ def queue_projection(settings, revision, snapshot, documents, rows, history):
     )
 
 
-def owner_transaction(settings):
-    path = settings.ledger / "drafts/weekly-review/owner-transaction.json"
-    return Transaction(settings, None, {"id": "review-owner"}, journal=path)
-
-
-def recover_owner(tx):
-    if not tx.journal.exists():
-        return
-    root = tx.root
-    revision = identity(root, "main")["commit"]
-    journal = json.loads(tx.journal.read_text())
-    pending = {
-        json.loads(line)["id"]
-        for suffix in journal.get("audit_suffix", {}).values()
-        for line in suffix.splitlines()
-    }
-    if pending and pending <= {row["id"] for row in published(root, revision)}:
-        tx.finish_commit()
-    else:
-        tx.recover_audit(revision)
-
-
-def owner_records(tx):
-    root = tx.root
-    recover_owner(tx)
-    if not tx.clean(on_main=True):
-        raise LedgerBusy("Waiting for a clean ledger before saving the decision")
-    tx.journal.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    return audit.records(root)
-
-
 def match_key(proposal, evidence):
     return digest(
         [
@@ -1512,7 +1480,7 @@ def keep(
         ):
             raise ValueError("Supply the saved correction for this decision")
         note = "The same correction was approved for both findings."
-    from review_write import audit_key, plan_review, save_format3
+    from review_write import save_format3
 
     def checked_note(root, rows):
         if confirm is not None:
@@ -1529,80 +1497,34 @@ def keep(
         return note
 
     writer = review_writer(settings)
-    if writer.format3:
-        with writer.session() as session:
-            rows = session.audit_lines()
-            # Only a confirmation note reads the ledger's documents.
-            note = checked_note(
-                session.export() if confirm is not None else settings.ledger, rows
-            )
-            if not any(
-                r["kind"] == "review-resolution"
-                and r.get("operation_id") == operation_id
-                for r in rows
-            ):
-                check_covered_edit(rows, issue_id, covered_by)
-                check_manual_edit(rows, issue_id, corrected_by)
-            return save_format3(
-                session,
-                dict(action="keep", issue=issue_id, note=note),
-                key=digest([issue_id, note]),
-                operation=operation_id,
-                row=audit.event("review-resolution"),
-                actor="user",
-                state=lambda: dict(open=issue_id in open_issues(rows)),
-                imported=lambda row: (
-                    (
-                        (row["audit"] or {}).get("review_issue_id"),
-                        (row["audit"] or {}).get("note", ""),
-                    )
-                    == (issue_id, note)
-                ),
-            )
-    tx = owner_transaction(settings)
-
-    with ledger_lock(settings.ledger) as fd:
-        rows = owner_records(tx)
-        note = checked_note(settings.ledger, rows)
-        for row in rows:
-            if (
-                row["kind"] == "review-resolution"
-                and row["operation_id"] == operation_id
-            ):
-                if (row["review_issue_id"], row.get("note", "")) != (issue_id, note):
-                    raise ValueError(
-                        "This operation id was used for a different payload"
-                    )
-                return dict(audit_id=row["id"], replayed=True)
-        check_covered_edit(rows, issue_id, covered_by)
-        check_manual_edit(rows, issue_id, corrected_by)
-        opened = issue_id in open_issues(rows)
-        row = audit.event(
-            "review-resolution",
-            operation_id=operation_id,
-            review_issue_id=issue_id,
-            actor="user",
-            **({"note": note} if note else {}),
+    with writer.session() as session:
+        rows = session.audit_lines()
+        # Only a confirmation note reads the ledger's documents.
+        note = checked_note(
+            session.export() if confirm is not None else settings.ledger, rows
         )
-        command = dict(action="keep", issue=issue_id, note=note)
-        if planned := plan_review(
-            command,
-            inputs=tx.inputs,
-            key=audit_key(row),
-            state=lambda: dict(open=opened),
-            operation=operation_id,
-            actor="user",
+        if not any(
+            r["kind"] == "review-resolution" and r.get("operation_id") == operation_id
+            for r in rows
         ):
-
-            def publish(plan):
-                tx.publish_audit(plan["audit"], plan["message"], fd, lines=rows)
-                return plan["receipt"]["result"]
-
-            return planned(publish)
-        if not opened:
-            raise ValueError("This review issue is already closed or unavailable")
-        tx.publish_audit([row], "Keep as is after weekly review", fd, lines=rows)
-        return dict(audit_id=row["id"])
+            check_covered_edit(rows, issue_id, covered_by)
+            check_manual_edit(rows, issue_id, corrected_by)
+        return save_format3(
+            session,
+            dict(action="keep", issue=issue_id, note=note),
+            key=digest([issue_id, note]),
+            operation=operation_id,
+            row=audit.event("review-resolution"),
+            actor="user",
+            state=lambda: dict(open=issue_id in open_issues(rows)),
+            imported=lambda row: (
+                (
+                    (row["audit"] or {}).get("review_issue_id"),
+                    (row["audit"] or {}).get("note", ""),
+                )
+                == (issue_id, note)
+            ),
+        )
 
 
 def attribute(settings, commit, actor):
@@ -1610,28 +1532,7 @@ def attribute(settings, commit, actor):
     if not re.fullmatch("[0-9a-f]{40}", commit) or actor not in ("user", "agent"):
         raise ValueError(stale)
     writer = review_writer(settings)
-    if writer.format3:
-        return attribute_format3(writer, commit, actor, stale)
-    tx = owner_transaction(settings)
-    with ledger_lock(tx.root) as fd:
-        rows = owner_records(tx)
-        if prior := next(
-            (r for r in rows if r["kind"] == "change" and r["commit"] == commit), None
-        ):
-            return dict(audit_id=prior["id"], actor=prior["actor"], replayed=True)
-        if not any(
-            r["commit"] == commit and not r.get("reason")
-            for r in unrecorded(tx.root, rows)
-        ):
-            raise ValueError(stale)
-        _, (audit_id,) = audit.record(
-            tx.root,
-            [dict(commit=commit, actor=actor)],
-            lock_fd=fd,
-            publish=tx.publish_audit,
-            inputs=tx.inputs,
-        )
-        return dict(audit_id=audit_id, actor=actor)
+    return attribute_format3(writer, commit, actor, stale)
 
 
 def review_writer(settings):

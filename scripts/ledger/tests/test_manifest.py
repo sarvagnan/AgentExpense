@@ -4,9 +4,7 @@ from contextlib import redirect_stdout
 from copy import deepcopy
 import io
 import json
-from pathlib import Path
 import subprocess
-import sys
 
 from test_ledger import Fixture, entry, rule, write
 from account_metadata import complete

@@ -35,16 +35,14 @@ relabels its opening amounts and assertions, preserving the numbers. Shared open
 entries split only the corresponding equity amount. Ordinary transactions, forecast
 rules and filed statements fix an account's currency; refusal identifies the cause.
 Opening equity entries and zero-amount balance assertions on `startDate` do not fix it.
-On a SQLite ledger each command saves its change itself. On readable files, such as an
-open hand edit, it holds the shared ledger lock and leaves the change for `make commit`.
+Each command saves its change itself, with an audit line. Neither works on an open hand
+edit: save or discard that first, then run the command on the ledger.
 
 The server provides `POST /api/settings/default-currency` with `{"currency":"EUR"}`
 and `POST /api/accounts/currency` with `{"account":"Assets:Bank:Willow Travel","currency":"EUR"}`.
-Both use the existing login, host and Origin rules, require a clean ledger, take its
-lock, and commit through `make commit` with verification. Durable rollback journals
-live under `drafts/settings/`. A failed verification restores the previous state.
-A successful response includes the commit id and whether dashboard data refreshed.
-The Settings screen itself belongs to a later phase.
+Both use the existing login, host and Origin rules, take the ledger's lock and save
+through the [one save path](SAVES.md). A refused change leaves the ledger as it was.
+A successful response includes the new revision and whether dashboard data refreshed.
 
 ## Generated data
 

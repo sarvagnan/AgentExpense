@@ -1,14 +1,10 @@
 """Account-currency changes relabel opening balances, never convert transactions."""
 
 from decimal import Decimal
-from copy import deepcopy
 from pathlib import Path
 import re
-from subprocess import CalledProcessError
-from store import commodities, commodity_directive, load, read_json
+from store import commodities, load, read_json
 from setup_writes import documents_at, plan_setup
-from write_commands import store_versions, working_copy
-from write_format2 import WriteInputs, planner
 
 
 CURRENCY_CODE = re.compile(r"[A-Z]{3}")
@@ -17,34 +13,6 @@ CURRENCY_CODE = re.compile(r"[A-Z]{3}")
 def check_code(code):
     if not isinstance(code, str) or not CURRENCY_CODE.fullmatch(code):
         raise ValueError("Currency must be a three-letter uppercase code")
-
-
-def can_skip_currency_change(root, baseline=None):
-    """Check for a clean published baseline under the ledger lock."""
-    if baseline is None:
-        repository = root / ".jj"
-        if not repository.is_dir() or repository.is_symlink():
-            return False
-        try:
-            baseline = working_copy(root)
-        except (OSError, ValueError, CalledProcessError):
-            return False
-    if not baseline["empty"] or baseline["parents"] != [baseline["main"]]:
-        return False
-    drafts = root / "drafts"
-    journals = (
-        "*/transaction.json",
-        "*/audit-*.json",
-        "corrections/*/transaction.json",
-        "retention/*/transaction.json",
-        "review/*/transaction.json",
-        "rules/*/transaction.json",
-        "settings/*/transaction.json",
-        "statements/*/transaction.json",
-        "weekly-review/owner-transaction.json",
-        "weekly-review/*/*/transaction.json",
-    )
-    return not any(path for pattern in journals for path in drafts.glob(pattern))
 
 
 def _opening_delta(postings, old):
@@ -140,125 +108,40 @@ def can_change_currency(documents, root, account, *, manifest=None):
     return True, None
 
 
-def currency_changes(
-    root,
-    code,
-    account=None,
-    *,
-    native=True,
-    inputs=None,
-    session=None,
-    skip_unchanged=False,
-    documents=None,
-):
-    """Return changed documents, or None for an unchanged settings request."""
+def currency_changes(root, code, account=None, *, session=None):
+    """The changed documents, or None when the currency is already `code`."""
     if account is None:
         check_code(code)
     path = root / "ledger.json"
-    if session is None and inputs is None and native and planner():
-        inputs = WriteInputs(lambda: store_versions(root))
     if session:
         documents = (
             session.absolute_documents("ledger.json")
             if account is None
             else session.absolute_documents()
         )
-    if documents is None:
-        documents = load(root)
-        manifest = read_json(path)
+        manifest = documents[path]
     else:
-        manifest = documents[path] if path in documents else read_json(path)
-    if session or skip_unchanged:
-        current = (
-            manifest["defaultCurrency"]
-            if account is None
-            else (
-                documents[root / "data/accounts.json"]["accounts"]
-                .get(account, {})
-                .get("currency")
-            )
+        documents, manifest = load(root), read_json(path)
+    current = (
+        manifest["defaultCurrency"]
+        if account is None
+        else (
+            documents[root / "data/accounts.json"]["accounts"]
+            .get(account, {})
+            .get("currency")
         )
-        if (
-            current is not None
-            and code == current
-            and (session or CURRENCY_CODE.fullmatch(current))
-        ):
-            return None
-    if session or (inputs and native and planner()):
-        snapshot = {path: manifest}
-        if account is not None:
-            snapshot.update(documents)
-            snapshot[Path("commodity_symbols")] = sorted(
-                commodities(documents[root / "data/accounts.json"])
-            )
-        native = plan_setup(
-            root,
-            "currency",
-            snapshot,
-            inputs=inputs,
-            session=session,
-            code=code,
-            account=account,
+    )
+    if current is not None and code == current:
+        return None
+    snapshot = {path: manifest}
+    if account is not None:
+        snapshot.update(documents)
+        snapshot[Path("commodity_symbols")] = sorted(
+            commodities(documents[root / "data/accounts.json"])
         )
-        if native:
-            return native(lambda plan: documents_at(root, plan))
-    if account is None:
-        manifest = deepcopy(manifest)
-        manifest["defaultCurrency"] = code
-        return {root / "ledger.json": manifest}
-    touched = _check_account_currency(documents, root, manifest, account, code)
-    declared = deepcopy(documents[root / "data/accounts.json"])
-    metadata = declared["accounts"][account]
-    old = metadata["currency"]
-    changed = {}
-    for doc_path in touched:
-        rows = deepcopy(documents[doc_path])
-        for entry in rows:
-            postings = [p for p in entry["postings"] if p["account"] == account]
-            if not postings:
-                continue
-            equity = [
-                p
-                for p in entry["postings"]
-                if p["account"] == "Equity:Opening Balances"
-                and p["commodity"] == old
-                and not p.get("cost")
-            ]
-            delta = Decimal(0)
-            for posting in postings:
-                if posting["commodity"] == old:
-                    delta += Decimal(posting["amount"])
-                    posting["commodity"] = code
-                elif (posting.get("cost") or {}).get("commodity") == old:
-                    cost = posting["cost"]
-                    quantity = Decimal(posting["amount"])
-                    value = abs(Decimal(cost["amount"])) * (
-                        abs(quantity) if cost["per"] == "unit" else 1
-                    )
-                    delta += value * (-1 if quantity < 0 else 1)
-                    cost["commodity"] = code
-                if (posting.get("assert") or {}).get("commodity") == old:
-                    posting["assert"]["commodity"] = code
-            if delta:
-                # A shared opening entry may also open other accounts. Split only
-                # this account's equity counterpart; keep every other amount/unit.
-                remainder = Decimal(equity[0]["amount"]) + delta
-                if remainder == 0 and not equity[0].get("assert"):
-                    equity[0]["commodity"] = code
-                else:
-                    equity[0]["amount"] = format(remainder, ".2f")
-                    entry["postings"].append(
-                        {
-                            "account": "Equity:Opening Balances",
-                            "amount": format(-delta, ".2f"),
-                            "commodity": code,
-                            "cost": None,
-                            "assert": None,
-                            "notes": [],
-                        }
-                    )
-            changed[doc_path] = rows
-    metadata["currency"] = code
-    if code not in commodities(declared):
-        declared["commodities"].append(commodity_directive(code))
-    return {root / "data/accounts.json": declared, **changed}
+    return documents_at(
+        root,
+        plan_setup(
+            root, "currency", snapshot, session=session, code=code, account=account
+        ),
+    )

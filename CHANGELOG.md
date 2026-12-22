@@ -24,6 +24,18 @@ that fails and keep its output.
 - Removed the command-line tools that read or filed a folder of statements at once
   (`extract_statements.py`, `organize_statement_pdfs.py`, `statement_batch.py`), which
   could not read SQLite ledgers. Add statements in Statements or during setup.
+- The server and the ledger commands read and save SQLite ledgers only. On an older
+  ledger of JSON files they stop and name the command that converts it. `make doctor`
+  warns about such a ledger.
+- The server always needs the native engine. `EXPENSES_STORE_READS` and
+  `make bench-reads` are gone.
+- `make set-default-currency`, `make set-account-currency`, `make add-account` and
+  `make opening-balances` change the ledger itself and no longer work on an open hand
+  edit.
+- Removed `audit.py record` and `audit.py review`. The weekly review in the app records
+  verdicts, and **Who made this change?** in Queue records a missing author.
+- The scheduled price update saves in one step, and running
+  `fetch_fund_navs.py` by hand saves too.
 
 ### Fixed
 
@@ -59,12 +71,14 @@ that fails and keep its output.
 - `make commit` saves a hand edit after `make format` has run on it.
 - `make extension-update` works on SQLite ledgers. It adds an extension listed in
   the open hand edit to every entry and saves both as one change.
+- `make browser-box` builds the native engine that its test ledgers need.
 
 ### Upgrade notes
 
-1. Existing ledgers are unchanged. Importing statements before the first entry
-   stays closed on SQLite ledgers: record an opening balance first, then
-   upload statements on the Add page.
+1. Run `make doctor`. If its Ledger row says `format 3`, the ledger needs no change.
+2. If it says `format 2`, the ledger is still JSON files, which this version no longer
+   serves. Stop the server, run `make upgrade-ledger ARGS="--dry-run --to 3 --rehearsal"`,
+   then `make upgrade-ledger ARGS="--to 3"`, and start the server again.
 
 ## [0.3.17] - 2026-12-20
 

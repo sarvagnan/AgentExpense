@@ -11,15 +11,7 @@ import re
 import shlex
 from decimal import Decimal
 
-from store import (
-    ROOT,
-    canonical,
-    entries,
-    load_parsed,
-    ordered_manifest,
-    read_json,
-    serialize,
-)
+from store import ROOT, canonical, entries, load_parsed, read_json, serialize
 from audit import records, missing_entries
 from ledger_manifest import has_extension, read_manifest, module_settings, price_source
 
@@ -309,27 +301,16 @@ def review_file_digest(path):
         return file_digest(stream, "sha256").hexdigest()
 
 
-def check_review_file(root, file, cache=None):
+def check_review_file(root, file):
     target = root / file["path"]
     if not target.is_file() or any(
         p.is_symlink() for p in [target, *target.parents] if p.is_relative_to(root)
     ):
         raise ValueError("Missing or unsafe weekly review evidence")
-    info = target.stat()
-    stamp = (
-        file["digest"],
-        info.st_size,
-        info.st_mtime_ns,
-        info.st_ctime_ns,
-        info.st_ino,
-    )
-    if info.st_size != file["size"] or (
-        (cache is None or cache.get(target) != stamp)
-        and review_file_digest(target) != file["digest"]
+    if target.stat().st_size != file["size"] or (
+        review_file_digest(target) != file["digest"]
     ):
         raise ValueError("Missing or changed weekly review evidence")
-    if cache is not None:
-        cache[target] = stamp
 
 
 def _check(
@@ -340,16 +321,13 @@ def _check(
     membership_checker=None,
     price_checker=None,
     evidence_checker=None,
-    canonical_cache=None,
     emit=print,
 ) -> None:
     print = emit
     from step_timings import timed
 
     with timed("schema"):
-        documents, parsed = (
-            loaded if loaded is not None else load_parsed(root, readonly=True)
-        )
+        documents, parsed = loaded if loaded is not None else load_parsed(root)
     if has_extension(read_manifest(root), "fuel"):
         fuel = read_json(root / "data/fuel-log.json")
         if not isinstance(fuel, dict) or not isinstance(fuel.get("entries"), list):
@@ -360,17 +338,10 @@ def _check(
         )
     manifest_path = root / "ledger.json"
     manifest_raw = manifest_path.read_bytes()
-    manifest_verdict = (ordered_manifest, manifest_raw)
-    manifest_known = (
-        canonical_cache is not None
-        and canonical_cache.get(manifest_path) == manifest_verdict
-    )
-    if not manifest_known and manifest_raw != serialize(
+    if manifest_raw != serialize(
         manifest_path, read_json(manifest_path, raw=manifest_raw)
     ).encode("utf-8"):
         raise ValueError("ledger.json is not canonical; run make format")
-    if canonical_cache is not None:
-        canonical_cache[manifest_path] = manifest_verdict
     audit_records = records(root)
     print(f"Verified {len(audit_records)} audit lines")
     entry_ids = {
@@ -387,20 +358,15 @@ def _check(
             folder = f"Bills/Reviews/{row['review_issue_id']}/{row['id']}/"
             if not file["path"].startswith(folder) or file["path"] in evidence:
                 raise ValueError("Invalid weekly review evidence reference")
-            check_review_file(root, file, canonical_cache)
+            check_review_file(root, file)
             evidence.add(file["path"])
     root_prefix = str(root) + os.sep
     isfile = os.path.isfile
     for path, document in documents.items():
-        raw = path.read_bytes()
-        verdict = (type(parsed[path]), raw)
-        known = canonical_cache is not None and canonical_cache.get(path) == verdict
-        if not known and raw != canonical(parsed[path]).encode("utf-8"):
+        if path.read_bytes() != canonical(parsed[path]).encode("utf-8"):
             raise ValueError(
                 f"{path.relative_to(root)} is not canonical; run make format"
             )
-        if canonical_cache is not None:
-            canonical_cache[path] = verdict
         if evidence_checker is not None:
             evidence.update(evidence_checker(documents, root, path))
             continue

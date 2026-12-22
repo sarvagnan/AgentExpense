@@ -20,14 +20,13 @@ from fastapi import HTTPException, Response
 from bookkeeping_policy import entry_rules
 from currency_settings import update_settings
 from format3_documents import ACCOUNTS, FUEL, PRICE_OPTIONS, PRICES, SETTINGS
-from ledger_manifest import activated, manifest_schema, validate_manifest
+from ledger_manifest import manifest_schema, validate_manifest
 from setup_ledger import account_changes, opening_changes
 from statement_readers import Registry
 from settings import APPLICATION
 from store import commodity_symbol, read_json, write_text, load
 from ledger_lock import ledger_lock
 from ledger_manifest import old_ledger_path, module_settings, price_source
-from transactions import clean
 from settings import profile_ids, profile_selection, profile_allowed
 from prices.fetch_fund_navs import parse_directives, publish_download
 
@@ -185,23 +184,20 @@ def configure_reader(settings, meta, b):
     )
 
 
-def change(settings, b, inputs, session):
+def change(settings, b, session):
     root = settings.ledger
-    docs = documents(session.export() if session else root)
+    docs = documents(session.export())
     if fingerprint(docs) != b.get("version"):
         raise ValueError("Settings changed. Reload and check your choices.")
     action = b["action"]
-    ledger = (
-        deepcopy(session.documents(MANIFEST)[MANIFEST]) if session else docs[MANIFEST]
-    )
+    ledger = deepcopy(session.documents(MANIFEST)[MANIFEST])
     account = b.get("account", "")
     accounts = docs[ACCOUNTS]["accounts"]
     if action in ("create", "opening"):
         kwargs = dict(
-            inputs=inputs,
             session=session,
             manifest=ledger,
-            documents=session.absolute_documents() if session else None,
+            documents=session.absolute_documents(),
         )
         if action == "opening":
             if date.fromisoformat(b["start"]) > date.fromisoformat(
@@ -306,7 +302,7 @@ def save(settings, b):
         raise ValueError("Missing request ID.")
     return update_settings(
         settings,
-        lambda inputs, session=None: change(settings, b, inputs, session),
+        lambda session: change(settings, b, session),
         {"saved": True},
         "Change owner settings via dashboard",
         b["request_id"],
@@ -318,8 +314,7 @@ def service_view(settings, root, ledger):
     from format3_snapshot import MIRRORED
     from format3_store import revision
 
-    sqlite = activated(settings.ledger)
-    folder = settings.snapshot_folder if sqlite else None
+    folder = settings.snapshot_folder
     last = None
     if folder:
         try:
@@ -372,7 +367,7 @@ def service_view(settings, root, ledger):
         refresh = price_jobs.get(settings.ledger)
     return dict(
         appVersion=(APPLICATION / "VERSION").read_text().strip(),
-        format=3 if sqlite else 2,
+        format=3,
         priceStatus=refresh,
         latest=latest,
         history="off" if disabled else "on" if source else "missing",
@@ -475,10 +470,9 @@ def check_profiles(settings, body, reader):
 
 def preferences(settings, b):
     from bookkeeping_policy import ENTRY_RULES_SECTION
-    from commit import commit
 
     root = settings.ledger
-    with ledger_lock(root) as fd:
+    with ledger_lock(root):
         if b["action"] == "instructions":
             path = safe(root, "AGENTS.md")
             old = path.read_bytes().decode()
@@ -500,24 +494,8 @@ def preferences(settings, b):
                 + "\n\n"
                 + old[match.end(1) :]
             )
-            sqlite = activated(root)
-            if not sqlite and not clean(root):
-                raise ValueError(
-                    "Finish the pending ledger changes before editing instructions."
-                )
             if new != old:
                 write_text(path, new)
-                if not sqlite:
-                    try:
-                        commit(
-                            root,
-                            "Change personal entry rules via dashboard",
-                            lock_fd=fd,
-                            actor="user",
-                        )
-                    except BaseException:
-                        write_text(path, old)
-                        raise
         elif b["action"] == "history":
             path = safe(root, "drafts/history-disabled")
             if b.get("previouslyDisabled") is not path.exists():
@@ -535,7 +513,7 @@ def preferences(settings, b):
                     safe(root, "drafts/agent-selection.json"),
                     json.dumps(approved_selection(settings.profile_snapshot(), b)),
                 )
-    if activated(root) and b["action"] in ("history", "instructions"):
+    if b["action"] in ("history", "instructions"):
         from format3_server import sync_snapshot
 
         sync_snapshot(settings, retry=True)
@@ -642,9 +620,7 @@ def save_price(settings, b):
     from format3_server import after_commit, read_settings
 
     root = settings.ledger
-    with (
-        read_settings(settings) if activated(root) else nullcontext(settings) as current
-    ):
+    with read_settings(settings) as current:
         previous, fetched, old = price_input(current.ledger, b)
     if old != b["previous"]:
         raise ValueError("This price changed. Preview it again.")
@@ -691,11 +667,7 @@ def install(app, settings, reader, write):
                 "refresh",
             ):
                 with (
-                    (
-                        nullcontext()
-                        if activated(settings.ledger)
-                        else ledger_lock(settings.ledger)
-                    ),
+                    nullcontext(),
                     reader() as current,
                 ):
                     root = current.ledger
@@ -735,8 +707,6 @@ def install(app, settings, reader, write):
                     if action == "journal" and body.get("confirm") is True:
                         from generate_ledger import render
 
-                        if not activated(settings.ledger) and not clean(root):
-                            raise ValueError("Finish pending ledger changes first.")
                         journal = render(load(root), root)
                         include = "include " + PRICES
                         if include in journal.splitlines():
@@ -746,11 +716,7 @@ def install(app, settings, reader, write):
                             )
                         return {"journal": journal}
                     raise ValueError("Confirm this operation first.")
-            if (
-                action == "snapshot"
-                and settings.snapshot_folder
-                and activated(settings.ledger)
-            ):
+            if action == "snapshot" and settings.snapshot_folder:
                 from format3_server import sync_snapshot
 
                 sync_snapshot(settings, retry=True)

@@ -81,16 +81,14 @@ the current payments and rules under the ledger lock before saving.
 
 Paths are relative to the configured base path. Existing write access checks
 apply. Rule operations use the same per-ledger FIFO as additions and Review,
-re-read policy under the ledger lock, require a clean ledger, keep recovery
-journals, validate, audit and commit through the shared transaction service.
+re-read policy under the ledger lock, validate, audit and save through the
+[one save path](SAVES.md).
 
-With the optional Rust wheel enabled, the checked format 2 writer uses Rust
-plans for rule operations, saved bills and Usual commits. Add, Edit and
+Rust plans rule operations, saved bills and Usual saves. Add, Edit and
 statement Apply share the Rust payment effects in
 [the recurring payment module](../core/agentexpense-core/src/commands/rules/payments.rs).
 The server prepares editable forms, resolves upload paths, and applies the
-plans through the ledger's existing lock, validation and recovery journal.
-Set `EXPENSES_CORE=0` to run the Python implementation.
+plans under the ledger lock.
 
 | Method/path | Contract |
 | --- | --- |
@@ -239,11 +237,11 @@ independent of Add's current two-panel layout.
 Weekly review shows rule-removal proposals under **Queue › Needs you**. Open the
 linked rule and choose **Remove** or **Keep**. See [weekly review help](../review-dashboard/server/WEEKLY-REVIEW.md#needs-you).
 
-For recovery, `audit.py review --verdicts FILE --reviewer NAME` accepts outcome verdicts
+A weekly review batch holds outcome verdicts
 `{line, verdict: ok|issue, note}` and rule verdicts
-`{rule, verdict: confirm|propose-removal, reason}` in one batch. Every rule verdict
-names an existing rule and needs a concrete reason. The single locked, verified
-commit appends verdicts only. It never changes rules or entries. Owner Remove/Keep
+`{rule, verdict: confirm|propose-removal, reason}`. Every rule verdict
+names an existing rule and needs a concrete reason. The save
+appends verdicts only. It never changes rules or entries. Owner Remove/Keep
 is a separate rule-operation line. Both review kinds are excluded from
 `list --unreviewed`; rule-operation outcomes remain included until reviewed.
 
@@ -292,7 +290,7 @@ occurrence does not consume that following estimate.
 It accepts an optional `date` (received),
 `pay_by`, `amount_anyway`, `client_time` and `client_zone`. The draft ID is the
 operation ID. Its files use ordinary evidence filing/compression. The FIFO runs
-`operate`, the ledger lock, rollback journal, strict checks and `make commit`.
+`operate` under the ledger lock, with the strict checks, as one save.
 Identical retries recover the same bill result even after it is paid; changed
 payloads are refused. Completed bill items expire like
 other completed drafts, without expiring the stored bill.
@@ -323,7 +321,7 @@ matching tolerance or permanently block saving. With no history there is no chec
 
 Version-1 `kind: rule` adds `bill-saved`, `bill-removed`, `bill-paid` actions,
 optional `bill` and `amount_check`. Bill events retain typed words, evidence and
-doubts. Paying appends its bill event in the same verified commit as the existing
+doubts. Paying appends its bill event in the same save as the existing
 addition audit. Rule changes retain complete before/after snapshots. Existing
 audit lines remain valid.
 
@@ -343,7 +341,7 @@ statement covers it with its period or confirmed balance. A card's billed total 
 not a confirmed balance on its closing date; see [statement readers](READERS.md).
 
 Payment removal uses the shared retention service (`make retention`), with the
-ordinary FIFO, ledger lock, rollback journal, strict verification and commit.
+ordinary FIFO, ledger lock and strict checks.
 A deleted linked payment makes that occurrence due again. A paid saved bill
 returns with its evidence. Restore pays the same occurrence and clears that bill.
 Both call `recurring.recompute_estimate` on the final actual entries, excluding

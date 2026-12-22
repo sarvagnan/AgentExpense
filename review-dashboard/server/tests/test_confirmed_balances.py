@@ -232,7 +232,7 @@ class ConfirmedBalanceTests(Fixture):
     def test_correction_locks_range_metadata_and_same_day_boundary(self):
         paid, close, proposal = self.seed()
         drafts = Drafts(self.ledger)
-        d = open_form(self.reader, drafts, paid["id"])
+        d = open_form(self.settings, drafts, paid["id"])
         locks = d["correction"]["balance_locks"]
         self.assertEqual(len(locks), 1)
         self.assertEqual(

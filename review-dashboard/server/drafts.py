@@ -5,7 +5,6 @@ from datetime import datetime, timedelta, timezone
 from hashlib import file_digest
 import json
 import os
-from pathlib import Path
 import re
 import secrets
 import shutil
@@ -239,10 +238,7 @@ class Drafts:
                     continue
                 if draft["state"] == "added":
                     folder = self.folder(draft["id"])
-                    if (
-                        draft.get("statement_file")
-                        or (folder / "transaction.json").exists()
-                    ):
+                    if draft.get("statement_file"):
                         continue
                     retained = draft.get("audit_pending") or draft.get(
                         "receipt_reading", {}

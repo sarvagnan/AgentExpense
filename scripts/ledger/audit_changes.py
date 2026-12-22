@@ -11,7 +11,7 @@ from pathlib import Path
 import re
 import subprocess
 
-from store import _unique_object, read_bytes
+from store import _unique_object
 
 
 class HistoryUnavailable(ValueError):
@@ -147,53 +147,6 @@ def file_text(root, revision, path):
     return read_jj(root, "file", "show", "-r", revision, path)
 
 
-def own_lines(root, info, changed=None):
-    """Inspect historical backfill candidates; declared saves use append receipts."""
-    changed = (
-        paths(root, info["commit"], "glob:data/additions/**")
-        if changed is None
-        else changed
-    )
-    result = []
-    for row in changed:
-        if not touches(row, audit_path):
-            continue
-        if row["status"] not in ("added", "modified") or not audit_path(row["path"]):
-            raise ValueError("An audit log may only be appended to.")
-        before = (
-            ""
-            if row["status"] == "added"
-            else file_text(root, info["parents"][0], row["path"])
-        )
-        after = file_text(root, info["commit"], row["path"])
-        if not after.startswith(before) or before and not before.endswith("\n"):
-            raise ValueError("An audit log may only be appended to.")
-        result.extend(
-            json.loads(line, object_pairs_hook=_unique_object)
-            for line in after[len(before) :].splitlines()
-        )
-    return result
-
-
-def audit_restore_hint(root, names=None):
-    import shlex
-
-    if names is None and not (root / ".jj").is_dir():
-        return ""
-    names = (
-        names
-        if names is not None
-        else read_jj(root, "diff", "--name-only", "glob:data/additions/**").splitlines()
-    )
-    if not names:
-        return ""
-    return (
-        " Remove the leftover audit edits with: "
-        + shlex.join(["jj", "-R", str(root), "restore", "--from", "@-", "--", *names])
-        + ". This leaves the other edits in place; then retry."
-    )
-
-
 def snapshots(root, revision, names):
     result = {}
     for name in sorted(names):
@@ -213,6 +166,18 @@ def snapshots(root, revision, names):
     return result
 
 
+def _normal_paths(rows):
+    rows = [json.loads(row) if isinstance(row, str) else row for row in rows]
+    return [
+        {
+            k: v
+            for k, v in row.items()
+            if k != "source" or row["status"] in ("renamed", "copied")
+        }
+        for row in rows
+    ]
+
+
 def item_changes(before, after, actions):
     result = []
     for key in sorted(before.keys() | after.keys()):
@@ -229,36 +194,6 @@ def item_changes(before, after, actions):
             }
             result.append(dict(id=key, action=actions[1], changed_fields=fields))
     return result
-
-
-def change_line(
-    root, revision, actor, *, message=None, recorded=False, note=None, inputs=None
-):
-    from audit import event
-
-    fields, groups = change_inputs(
-        root, revision, actor, message=message, recorded=recorded, note=note
-    )
-    if inputs and not recorded:
-        from audit import stamp
-        from setup_writes import change_context, plan_setup
-
-        native_plan = plan_setup(
-            root,
-            "change_audit",
-            expected=inputs.expected,
-            versions=inputs.read,
-            context=lambda: change_context(actor, stamp()),
-            message=fields["message"],
-            change_id=fields["change_id"],
-            paths_changed=fields["paths"],
-            entries=groups[0],
-            rules=groups[1],
-            note=note,
-        )
-        if native_plan:
-            return native_plan(lambda plan: plan["audit"][0])
-    return event("change", **changed_items(fields, groups))
 
 
 def change_fields(root, revision, actor, *, message=None, recorded=False, note=None):
@@ -339,11 +274,6 @@ def rule_changes(items):
     return item_changes(items["before"], items["after"], ("made", "edited", "removed"))
 
 
-def main_history(root):
-    # jj returns reverse topological order; reverse it to append ancestors first.
-    return list(reversed(identities(root, "::main")))
-
-
 # One process reads committed path metadata and audit additions; no expense blobs.
 HISTORY = (
     'commit_id ++ " " ++ change_id ++ " " ++ json({"commit" => commit_id, '
@@ -371,8 +301,6 @@ def batched_history(root, revision="main"):
         commit, change, payload = prefix.groups()
         try:
             info = json.loads(payload)
-            from commit import _normal_paths
-
             info["paths"] = _normal_paths(info["paths"])
         except (ValueError, TypeError, KeyError) as exc:
             info = dict(
@@ -472,48 +400,3 @@ def _document_versions(images):
 
         groups.append(dict(before=by_id(before), after=by_id(after)))
     return groups[0], groups[1], changed
-
-
-def document_facts(root, documents):
-    from store import serialize
-
-    def images():
-        for path in sorted(documents):
-            if path.is_symlink():
-                raise ValueError(f"Refusing to replace symlink: {path}")
-            yield (
-                str(path.relative_to(root)),
-                read_bytes(path) if path.exists() else None,
-                serialize(path, documents[path], root).encode("utf-8"),
-            )
-
-    return _document_versions(images())
-
-
-def document_change(root, documents, journal, message, time):
-    """Settings already own these before-images and writes; no jj diff is needed."""
-    import base64
-    from audit import event
-
-    def images():
-        for path in sorted(documents):
-            rel = str(path.relative_to(root))
-            saved = journal["files"][rel]
-            yield (
-                rel,
-                base64.b64decode(saved["bytes"]) if saved else None,
-                path.read_bytes(),
-            )
-
-    entries, rules, changed = _document_versions(images())
-    return event(
-        "change",
-        actor="user",
-        message=message,
-        change_id=journal["change_id"],
-        commit=None,
-        entries=entry_changes(entries),
-        rules=rule_changes(rules),
-        paths=changed,
-        note="Settings via dashboard",
-    ) | {"time": time}

@@ -209,27 +209,15 @@ class AuditTests(unittest.TestCase):
             records(self.root)
 
     def test_a_missing_ledger_is_an_error_not_an_empty_log(self):
-        for command in (
-            ["list", "--unreviewed"],
-            [
-                "review",
-                "--verdicts",
-                str(self.root / "v.json"),
-                "--reviewer",
-                "Offline reviewer",
-            ],
+        err = io.StringIO()
+        missing = str(self.root / "application-worktree/ledger")
+        with (
+            self.assertRaises(SystemExit),
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(err),
         ):
-            err = io.StringIO()
-            with (
-                self.subTest(command=command[0]),
-                self.assertRaises(SystemExit),
-                redirect_stdout(io.StringIO()),
-                redirect_stderr(err),
-            ):
-                main(
-                    ["--root", str(self.root / "application-worktree/ledger"), *command]
-                )
-            self.assertIn("No ledger at", err.getvalue())
+            main(["--root", missing, "list", "--unreviewed"])
+        self.assertIn("No ledger at", err.getvalue())
 
     def test_incomplete_log_not_repaired_or_rewritten(self):
         one = draft()
@@ -396,12 +384,10 @@ class SqliteAuditTests(SqliteCase):
     def review(self, *verdicts, operation="1" * 32):
         with LedgerWriter(self.root).session() as session:
             return review(
-                self.root,
+                session,
                 list(verdicts),
                 "Offline reviewer",
                 "Review the week",
-                lock_fd=session.fd,
-                session=session,
                 operation=operation,
             )
 

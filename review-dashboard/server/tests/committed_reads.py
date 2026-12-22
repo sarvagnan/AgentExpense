@@ -17,7 +17,7 @@ class CommittedReads(Retention):
         return dict(
             documents=documents,
             lines=lines,
-            history=history_from_origins(root, origins),
+            history=history_from_origins(origins),
             before=limits(documents[root / "ledger.json"]),
         )
 

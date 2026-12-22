@@ -1570,7 +1570,7 @@ class RuleTests(Fixture):
         b["rule"] = dict(id=r["id"], occurrence=b["date"])
         link_pair({a["id"]: a, b["id"]: b}, a["id"], b["id"], "several-candidates")
         self.seed(r, [a, b])
-        state = review_snapshot(self.ledger)
+        state = review_snapshot(self.view)
         result = review_apply(
             self.settings,
             dict(

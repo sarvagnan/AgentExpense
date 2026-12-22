@@ -1,7 +1,6 @@
 """Varying-payment arithmetic and real hledger forecast contracts."""
 
 from copy import deepcopy
-from datetime import date, timedelta
 from decimal import Decimal
 import os
 from pathlib import Path

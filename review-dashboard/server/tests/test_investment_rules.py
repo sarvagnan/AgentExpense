@@ -310,7 +310,7 @@ class InvestmentRules(Fixture):
 
     def test_legacy_undone_payment_is_skipped_and_direct_link_refusal_is_plain(self):
         from audit import append, event
-        from rules_service import addition_effects, statement_effects
+        from rules_service import addition_effects
 
         r = self.seed()
         payment = store_entry(
@@ -349,12 +349,6 @@ class InvestmentRules(Fixture):
                     dict(client_time="2026-11-01T00:00:00+00:00", text=""),
                     documents=docs,
                 )
-            self.assertEqual(
-                statement_effects(
-                    self.ledger, [payment["id"]], dict(id="c" * 32), documents=docs
-                ),
-                [],
-            )
         self.assertIsNone(entries(self.load())[0]["rule"])
 
     def test_unit_contribution_usual_amount_is_its_money_cost(self):

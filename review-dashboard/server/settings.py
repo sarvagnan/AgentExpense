@@ -14,7 +14,8 @@ if TYPE_CHECKING:
 import sys
 
 APPLICATION = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(APPLICATION / "scripts"))
+# Every server module that imports the ledger code relies on this path.
+sys.path[:0] = [str(APPLICATION / "scripts"), str(APPLICATION / "scripts/ledger")]
 from project_paths import ledger_root
 from dashboard_data import dashboard_data_root
 

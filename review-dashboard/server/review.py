@@ -11,16 +11,14 @@ from decimal import Decimal
 from functools import lru_cache
 from hashlib import sha256
 import json
-import os
 import re
-import secrets
-import subprocess
 
-from transactions import Transaction, jj, refresh, reject_invisible, payment_value
+from transactions import reject_invisible, payment_value
 from currency_settings import SettingsRecords
-from store import load, load_readonly, entries, validate, points_codes
-from read_cache import activated, committed_inputs, revision_signature
-from audit import records, event, append, audit_path
+from store import load, entries, points_codes
+from ledger_manifest import activated
+from read_cache import committed_inputs, revision_signature
+from audit import records, event
 
 REASONS = {
     "amount-date-gap": "Same amount, but the dates are more than three days apart.",
@@ -974,198 +972,7 @@ class ReviewRecords(SettingsRecords):
         self.root.mkdir(parents=True, exist_ok=True)
 
 
-def plan_acknowledgement(
-    root,
-    body,
-    documents,
-    state,
-    actual,
-    expected,
-    identity,
-    request_hash,
-    time,
-    key,
-    inputs,
-):
-    from review_write import plan_review
-
-    entry_id = body.get("entry_id")
-    statement_id = body.get("statement_id") or None
-    statements_path = "data/card-statements.json"
-    entries_path = None
-    facts = {}
-    if entry_id in actual:
-        entry = actual[entry_id]
-        entries_path = f"data/expenses/{entry['date'][:4]}.json"
-        original = state["entries"][entry_id]
-        facts["acknowledgement"] = dict(
-            document=entries_path,
-            original=original,
-            before_version=original["version"],
-            waiting=any(
-                item["kind"] == "doubt" and item["id"] == entry_id
-                for item in state["items"]
-            ),
-        )
-    paths = ([entries_path] if entries_path else []) + (
-        [statements_path] if statement_id else []
-    )
-    return plan_review(
-        dict(
-            action="acknowledge",
-            entry_id=entry_id,
-            expected=expected.get(entry_id),
-            statement_id=statement_id,
-            serial=body.get("row_serial"),
-            request_hash=request_hash,
-            updated_at=time,
-        ),
-        inputs=inputs,
-        key=key,
-        state=lambda: facts,
-        documents={path: documents[root / path] for path in paths},
-        operation=identity,
-        actor="user",
-    )
-
-
-def plan_action(
-    root,
-    body,
-    documents,
-    state,
-    actual,
-    lines,
-    expected,
-    preview,
-    request_hash,
-    key,
-    inputs,
-):
-    from ledger_manifest import read_manifest
-    from review_write import plan_review
-
-    action = body["action"]
-    request = dict(kind=action)
-
-    def needs_checked_edit(decision, entry_id):
-        return (
-            "postingTarget" in decision
-            or "noteEdits" in decision
-            or (
-                entry_id in actual
-                and actual[entry_id]["status"] == "pending"
-                and decision.get("status") == "followup"
-                and added_notes(decision["notes"], actual[entry_id])
-                != decision["notes"]
-            )
-        )
-
-    if action == "import":
-        if any(
-            needs_checked_edit(item["decision"], item["entry_id"])
-            for item in preview["decisions"]
-        ):
-            return None  # Replay explicit posting and note targets through decide().
-        request.update(
-            preview_token=body.get("preview_token"), decisions=preview["decisions"]
-        )
-        identities = [item["entry_id"] for item in preview["decisions"]]
-    else:
-        request["entry_id"] = body.get("entry_id")
-        identities = [request["entry_id"]]
-        if action in ("resolve", "followup"):
-            request["decision"] = {**body.get("decision", {})}
-        else:
-            request["other_id"] = body.get("other_id")
-            identities.append(request["other_id"])
-        if any(i is not None and not isinstance(i, str) for i in identities):
-            return None  # Preserve legacy errors for malformed IDs.
-        if action in ("resolve", "followup"):
-            decision = request["decision"]
-            if "postingTarget" in decision or "noteEdits" in decision:
-                return None
-            entry = actual.get(request["entry_id"])
-            if (
-                action == "followup"
-                and entry
-                and entry["status"] == "pending"
-                and isinstance(decision.get("notes"), str)
-            ):
-                decision["notes"] = added_notes(decision["notes"].strip(), entry)
-
-    waiting = {item["id"] for item in state["items"] if item["kind"] == "doubt"}
-    selected = {i: actual[i] for i in identities if i in actual}
-    facts = dict(
-        entries={
-            i: dict(original=state["entries"][i], waiting=i in waiting)
-            for i in selected
-        },
-        currency=read_manifest(root)["defaultCurrency"],
-    )
-    paths = {
-        "data/accounts.json",
-        *(f"data/expenses/{e['date'][:4]}.json" for e in selected.values()),
-    }
-    if action == "merge":
-        paths.update(
-            str(path.relative_to(root))
-            for path in documents
-            if path.parent.name == "expenses"
-        )
-        paths.update(("data/forecast.json", "data/card-statements.json"))
-        if (
-            len(selected) == 2
-            and not any(state["entries"][i]["statement"] for i in selected)
-            and any(
-                link["id"] in selected
-                for entry in selected.values()
-                for link in entry["possible-duplicate-of"]
-            )
-        ):
-            imported, additions = merge_history(selected, lines, root)
-            facts.update(imported=imported, additions=additions)
-    return plan_review(
-        dict(
-            action="apply_action",
-            action_request=request,
-            request_hash=request_hash,
-            expected=expected,
-        ),
-        inputs=inputs,
-        key=key,
-        state=lambda: dict(review_action=facts),
-        documents={
-            str(path.relative_to(root)): value
-            for path, value in documents.items()
-            if str(path.relative_to(root)) in paths
-        },
-        operation=body["request_id"],
-        actor="user",
-    )
-
-
-def check_merge(root, documents, candidate, change, actual):
-    from confirmed_balances import enforce_locks, enforce_order
-    from replacements import enforce_statement
-
-    before = actual[change["kept_id"]]
-    year = root / "data/expenses" / f"{before['date'][:4]}.json"
-    after = next(entry for entry in candidate[year] if entry["id"] == before["id"])
-    locks = enforce_locks(before, after, documents, root)
-    enforce_statement(before, after, documents, root)
-    enforce_order(before, after, candidate, root, locks)
-
-
 def apply(settings, body, *, clock=None):
-    result = _apply(settings, body, clock)
-    # Format 3 saves publish through the seam's post-commit hook (`commit_id`).
-    if result.get("replayed") or not result.get("audit_id") or "commit_id" in result:
-        return result
-    return refresh(settings, result)
-
-
-def _apply(settings, body, clock):
     if not isinstance(body, dict) or not re.fullmatch(
         "[0-9a-f]{32}", str(body.get("request_id", ""))
     ):
@@ -1176,18 +983,10 @@ def _apply(settings, body, clock):
     from review_decisions import review_writer
 
     with review_writer(settings).session() as session:
-        fd, format3 = session.fd, session.format3
         # Read the selected ledger policy on every run, including recovery.
         import bookkeeping_policy
 
         bookkeeping_policy.read(settings)
-        for folder in [] if format3 else store.root.iterdir():
-            if (folder / "transaction.json").exists():
-                draft = json.loads((folder / "record.json").read_text())
-                transaction = Transaction(settings, store, draft)
-                transaction.marker = "Review: " + draft["id"]
-                transaction.recover()
-        draft = dict(id=identity)
         receipt = store.folder(identity) / "record.json"
         if receipt.is_file():
             saved = json.loads(receipt.read_text())
@@ -1197,53 +996,20 @@ def _apply(settings, body, clock):
                         "This request id was already used for a different action"
                     )
                 return dict(saved["refusal_result"], replayed=True)
-        if format3:
-            if prior := session.prior(
-                identity,
-                request_hash,
-                mismatch="This request id was already used for a different action",
-            ):
-                return dict(session.committed(prior), replayed=True)
-            transaction, ready = None, True
-        else:
-            transaction = Transaction(settings, store, draft)
-            transaction.marker = "Review: " + identity
-            ready = transaction.clean()
+        if prior := session.prior(
+            identity,
+            request_hash,
+            mismatch="This request id was already used for a different action",
+        ):
+            return dict(session.committed(prior), replayed=True)
         lines = session.audit_lines()
-        prior = (
-            None
-            if format3
-            else next((r for r in lines if r.get("request_id") == identity), None)
-        )
-        if prior:
-            if prior["request_hash"] != request_hash:
-                raise ValueError(
-                    "This request id was already used for a different action"
-                )
-            if prior.get("action") in PENDING_ACTIONS:
-                return dict(
-                    audit_id=prior["id"],
-                    action=prior["action"],
-                    changes=prior["changes"],
-                    refused_entries=prior.get("refused_entries", {}),
-                    replayed=True,
-                )
-            return dict(audit_id=prior["id"], replayed=True)
-        if not ready:
-            raise ValueError(
-                "The ledger has uncommitted changes; finish them before reviewing"
-            )
         action = body.get("action")
         if action == "merge":
-            documents = (
-                deepcopy(session.absolute_documents()) if format3 else load(root)
-            )
+            documents = deepcopy(session.absolute_documents())
             rules_before = deepcopy(documents[root / "data/forecast.json"])
             changed_paths = None
         else:
-            documents = dict(
-                session.absolute_documents() if format3 else load_readonly(root)
-            )
+            documents = dict(session.absolute_documents())
             rules_before = None
             changed_paths = set()
         actual = {e["id"]: e for e in entries(documents)}
@@ -1364,114 +1130,6 @@ def _apply(settings, body, clock):
                 if not match or expected.get(match["id"]) != match["version"]:
                     raise ValueError("The repayment match changed. Reload Review.")
 
-        def publish(
-            planned_documents,
-            record,
-            result,
-            message,
-            moves=(),
-            *,
-            checked_changes=None,
-        ):
-            if format3:
-                return save_decided(
-                    session, root, planned_documents, record, result, message, moves
-                )
-            assert transaction is not None  # Format 2 only.
-            transaction.publish(
-                planned_documents,
-                record,
-                result,
-                fd,
-                message,
-                moves=moves,
-                audit_lines=lines,
-                checked_changes=checked_changes,
-                before_write=lambda: store.put(draft),
-            )
-
-        key = None
-        acknowledged_at = None
-        if (
-            action
-            in ("acknowledge", "resolve", "followup", "import", "separate", "merge")
-            and os.environ.get("EXPENSES_CORE") != "0"
-            and not format3
-            and not match
-        ):
-            from review_write import audit_key
-
-            assert transaction is not None  # Format 2 only.
-            if action == "acknowledge":
-                acknowledged_at = datetime.now(timezone.utc).isoformat()
-            key = audit_key(event("review-action"))
-            if action == "acknowledge":
-                planned = plan_acknowledgement(
-                    root,
-                    body,
-                    documents,
-                    state,
-                    actual,
-                    expected,
-                    identity,
-                    request_hash,
-                    acknowledged_at,
-                    key,
-                    transaction.inputs,
-                )
-            else:
-                planned = plan_action(
-                    root,
-                    body,
-                    documents,
-                    state,
-                    actual,
-                    lines,
-                    expected,
-                    preview,
-                    request_hash,
-                    key,
-                    transaction.inputs,
-                )
-            if planned:
-
-                def persist(plan):
-                    replacements = {
-                        root / path: value for path, value in plan["documents"].items()
-                    }
-                    candidate = {**documents, **replacements}
-                    result = plan["receipt"]["result"]
-                    if action in ("resolve", "import"):
-                        pending_ids = {
-                            change["entry_id"]
-                            for change in result["changes"]
-                            if actual[change["entry_id"]]["status"] == "pending"
-                        }
-                        accounts = candidate[root / "data/accounts.json"]["accounts"]
-                        for entry in entries(replacements):
-                            if (
-                                entry["id"] in pending_ids
-                                and entry["status"] == "confirmed"
-                            ):
-                                require_resolved_categories(entry, accounts)
-                    if action == "merge":
-                        check_merge(
-                            root, documents, candidate, result["changes"][0], actual
-                        )
-                    from replacements import check_documents
-
-                    check_documents(candidate, root)
-                    publish(
-                        candidate,
-                        plan["audit"][0],
-                        result,
-                        plan["message"],
-                        checked_changes=replacements,
-                    )
-                    return result
-
-                return planned(persist)
-
         def require(entry_id):
             if (
                 entry_id not in actual
@@ -1510,7 +1168,6 @@ def _apply(settings, body, clock):
                     raise ValueError("Choose a valid ledger account")
                 if account not in declarations:
                     from account_metadata import empty, infer_kind, is_balance_sheet
-                    from ledger_manifest import read_manifest
 
                     metadata = empty(account)
                     if is_balance_sheet(account):
@@ -1522,11 +1179,7 @@ def _apply(settings, body, clock):
                         metadata = empty(
                             account,
                             kind,
-                            (
-                                documents[root / "ledger.json"]
-                                if format3
-                                else read_manifest(root)
-                            )["defaultCurrency"],
+                            (documents[root / "ledger.json"])["defaultCurrency"],
                         )
                     declarations = mutable_accounts()
                     declarations[account] = metadata
@@ -1670,7 +1323,9 @@ def _apply(settings, body, clock):
                     refused[entry_id] = str(exc)
             if not changes:
                 result = dict(action=action, changes=[], refused_entries=refused)
-                store.put(dict(draft, request_hash=request_hash, refusal_result=result))
+                store.put(
+                    dict(id=identity, request_hash=request_hash, refusal_result=result)
+                )
                 return result
         elif action in ("resolve", "followup"):
             decision = {
@@ -1753,8 +1408,7 @@ def _apply(settings, body, clock):
                             notes=("Repayment for " + match["description"])
                             if match
                             else "",
-                            updatedAt=acknowledged_at
-                            or datetime.now(timezone.utc).isoformat(),
+                            updatedAt=datetime.now(timezone.utc).isoformat(),
                         ),
                         original=state["entries"][entry["id"]],
                         **(
@@ -1907,16 +1561,6 @@ def _apply(settings, body, clock):
             changes.append(change)
         else:
             raise ValueError("Unknown review action")
-        checked_changes = None
-        if not format3:  # Format 3 validates the candidate in before_apply.
-            if changed_paths is not None:
-                if changed_paths:
-                    from replacements import check_documents
-
-                    check_documents(documents, root)
-                checked_changes = {p: documents[p] for p in changed_paths}
-            else:
-                validate(documents, root)
         fields = dict(
             action=action,
             request_id=identity,
@@ -1925,17 +1569,7 @@ def _apply(settings, body, clock):
         )
         if refused:
             fields["refused_entries"] = refused
-        record = (
-            dict(
-                version=1,
-                id=key["id"],
-                kind="review-action",
-                time=key["time"],
-                **fields,
-            )
-            if key
-            else event("review-action", **fields)
-        )
+        record = event("review-action", **fields)
         if rules_before is not None:
             from rules_service import rule_changes
 
@@ -1972,15 +1606,9 @@ def _apply(settings, body, clock):
             message = correction_message(before, after, identity).replace(
                 f"Draft: {identity}\n", f"Draft: {identity}\nReview: {identity}\n"
             )
-        saved = publish(
-            documents,
-            record,
-            result,
-            message,
-            moves=evidence_moves,
-            checked_changes=checked_changes,
+        return save_decided(
+            session, root, documents, record, result, message, evidence_moves
         )
-        return saved or result
 
 
 def save_decided(session, root, planned, record, result, message, moves):
@@ -2034,7 +1662,10 @@ def entry_ranks(root):
     """The position of the old-format commit that first contained each imported entry."""
     if activated(root):
         return committed_ranks(root, revision_signature(root).rsplit("-", 1)[0])
-    tables = json.loads((root / "ledger-format3.json").read_bytes())["tables"]
+    history = root / "ledger-format3.json"
+    if not history.is_file():
+        return {}  # The reviewer's frozen copy leaves the history out.
+    tables = json.loads(history.read_bytes())["tables"]
     positions = {
         row["commit_id"]: row["position"] for row in tables["legacy_revisions"]
     }
@@ -2056,15 +1687,7 @@ def merge_history(identities, lines, root):
     }
     imported = {}
     if root is not None and any(i not in additions for i in identities):
-        # The server primes this cached read-only history at startup; maintenance
-        # refreshes it. Comparing a pair never scans the repository per request.
-        from retention_service import history_for
-
-        ranks = (
-            entry_ranks(root)
-            if activated(root) or (root / "ledger-format3.json").is_file()
-            else history_for(root).first_commits
-        )
+        ranks = entry_ranks(root)
         imported = {i: ranks[i] for i in identities if i in ranks}
     return imported, additions
 

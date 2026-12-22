@@ -4,8 +4,6 @@ import os
 from copy import deepcopy
 import json
 from pathlib import Path
-import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -14,21 +12,13 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 CARD = "Liabilities:Credit Cards:Example Card"
 
-from store import (
-    canonical_text,
-    dump,
-    entries,
-    load,
-    read_json,
-    serialize,
-    store_paths,
-)
+from store import canonical_text, dump, load, read_json, serialize, store_paths
 from project_paths import APPLICATION_ROOT
 from ledger_manifest import CURRENT_FORMAT
 from generate_ledger import render_entry
 from check_store import check_card_statements
 from add_entry import add_entry
-from reconcile_statement import extract_rows, reconcile, text_report, validate_rows
+from reconcile_statement import reconcile, text_report, validate_rows
 import store_models
 from format1 import POLICY
 
@@ -182,7 +172,7 @@ class Fixture(unittest.TestCase):
             if p.is_file()
         }
 
-    def cli(self, script, *args, text=None):
+    def cli(self, script, *args, text=None, check=True):
         return subprocess.run(
             [
                 sys.executable,
@@ -194,7 +184,7 @@ class Fixture(unittest.TestCase):
             input=text,
             text=True,
             capture_output=True,
-            check=True,
+            check=check,
         )
 
 

@@ -3,7 +3,6 @@
 from copy import deepcopy
 from datetime import date
 from decimal import Decimal
-import json
 import re
 
 import audit
@@ -22,18 +21,10 @@ from recurring import (
     read_only_pass,
     simple_payment,
 )
-from rules_service import (
-    RuleRecords,
-    decimal_text,
-    digest,
-    ignored_entries,
-    policy,
-    snapshot_inputs,
-)
+from rules_service import decimal_text, digest, ignored_entries, policy, snapshot_inputs
 from setup_ledger import minor_units
 from review_checks import automatic_matches, checks_for, possible_duplicates, settled
-from store import dump, entries, load
-from transactions import Transaction
+from store import entries
 
 STALE = "The payment or its matches changed. Reopen the match and check the details."
 
@@ -397,51 +388,6 @@ def prepare(root, docs, lines, body):
     return "Link saved payment to one forecast occurrence"
 
 
-def publish_files(tx, fd, changes, events, message, result):
-    root = tx.root
-    tx.drafts.put(tx.draft)
-    paths = {audit.audit_path(root, row) for row in events}
-    journal = tx.snapshot([*changes, *paths, root / "expense_ledger.ledger"])
-    try:
-        for path, value in changes.items():
-            dump(path, value)
-        events[0]["change_id"] = journal["change_id"]
-        for row in events:
-            audit.append(root, row)
-        journal["result"] = result
-        tx.save_journal(journal)
-        result["commit_id"] = tx.verified_commit(fd, message)
-    except BaseException:
-        tx.rollback(journal)
-        raise
-    tx.save_result(result)
-    tx.finish_commit()
-    return result
-
-
-def file_transaction(settings, operation, key):
-    store = RuleRecords(settings.ledger)
-    for folder in store.root.iterdir():
-        if (folder / "transaction.json").exists():
-            pending = json.loads((folder / "record.json").read_text())
-            tx = Transaction(settings, store, pending)
-            tx.marker = pending.get("marker", "Rule operation: " + pending["id"])
-            tx.recover()
-    record = store.folder(operation) / "record.json"
-    if record.exists():
-        old = json.loads(record.read_text())
-        if old.get("request_hash") != key:
-            raise ValueError(STALE)
-        if old.get("committed_result"):
-            return None, dict(old["committed_result"], replayed=True)
-    draft = dict(id=operation, request_hash=key, marker="Payment match: " + operation)
-    tx = Transaction(settings, store, draft)
-    tx.marker = draft["marker"]
-    if not tx.clean(on_main=True):
-        raise ValueError("Finish the outstanding ledger changes before matching.")
-    return tx, None
-
-
 def apply(settings, body):
     from confirmed_balances import raise_failure
     from check_store import check_card_statements
@@ -463,17 +409,10 @@ def apply(settings, body):
     operation = body["operation"]
     key = digest(body)
     with LedgerWriter(root, post_commit=(after_commit(settings),)).session() as session:
-        if session.format3:
-            if saved := session.prior(operation, key):
-                return session.committed(dict(saved, replayed=True))
-            docs = session.absolute_documents()
-            lines = session.audit_lines()
-        else:
-            tx, saved = file_transaction(settings, operation, key)
-            if saved:
-                return saved
-            docs = load(root)
-            lines = audit.records(root)
+        if saved := session.prior(operation, key):
+            return session.committed(dict(saved, replayed=True))
+        docs = session.absolute_documents()
+        lines = session.audit_lines()
         policy(settings)
         # Keep the writer’s pinned snapshot intact for the native before/after check.
         before, docs = docs, deepcopy(docs)
@@ -518,11 +457,6 @@ def apply(settings, body):
                     operation_id=operation,
                     note="Matched this repayment to the selected purchases. The full repayment is accounted for.",
                 )
-            )
-        result = dict(audit_id=change["id"])
-        if not session.format3:
-            return publish_files(
-                tx, session.fd, changes, events, message + "\n\n" + tx.marker, result
             )
         session.validate_documents(docs)
         documents = {p.relative_to(root).as_posix(): v for p, v in changes.items()}

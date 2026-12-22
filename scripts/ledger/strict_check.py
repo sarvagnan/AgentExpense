@@ -31,7 +31,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from datetime import date
-from decimal import Decimal, localcontext
+from decimal import localcontext
 from pathlib import Path
 import re
 from typing import Any

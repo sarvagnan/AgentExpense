@@ -5,7 +5,6 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import json
 import re
 from settings import APPLICATION
-from store import activated, load
 
 
 def positive(value):
@@ -25,12 +24,9 @@ def currency_request(answer, root):
     entry = answer.get("entry")
     if answer.get("status") != "question" or not entry or len(entry["postings"]) != 2:
         return None
-    if activated(root):
-        from read_cache import committed_inputs
+    from read_cache import committed_inputs
 
-        documents = committed_inputs(root, ["data/accounts.json"])[1]
-    else:
-        documents = load(root)
+    documents = committed_inputs(root, ["data/accounts.json"])[1]
     accounts = documents[root / "data/accounts.json"]["accounts"]
     postings = entry["postings"]
     try:

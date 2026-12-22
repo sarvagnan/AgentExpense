@@ -33,7 +33,6 @@ if args.review_grant or args.review_probe:
             config["visuals"],
             Path(config["receipts"]) if config.get("receipts") else None,
             omitted=config.get("omitted"),
-            sqlite_enabled=config.get("sqlite"),
         )
     else:
         review = ReviewLookup(args.ledger, probe_grant(args.ledger))

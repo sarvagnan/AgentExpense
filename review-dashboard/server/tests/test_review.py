@@ -311,22 +311,21 @@ class ReviewTests(Fixture):
         ]
         dump(path, [row])
         self.checkpoint("Pending fictional wallet transfer")
-        with patch("review.refresh", side_effect=lambda _, result: result):
-            body = self.body(
-                "confirm-pending",
-                entry_id,
-                entry_ids=[entry_id],
-                decision=self.decide(account="Income:Unknown"),
-            )
-            with self.assertRaisesRegex(ValueError, "category"):
-                apply(self.settings, body)
-            body = self.body(
-                "confirm-pending",
-                entry_id,
-                entry_ids=[entry_id],
-                decision=self.decide(account="Assets:Wallet"),
-            )
+        body = self.body(
+            "confirm-pending",
+            entry_id,
+            entry_ids=[entry_id],
+            decision=self.decide(account="Income:Unknown"),
+        )
+        with self.assertRaisesRegex(ValueError, "category"):
             apply(self.settings, body)
+        body = self.body(
+            "confirm-pending",
+            entry_id,
+            entry_ids=[entry_id],
+            decision=self.decide(account="Assets:Wallet"),
+        )
+        apply(self.settings, body)
         updated = entries(self.load())[0]
         self.assertEqual(updated["status"], "confirmed")
         self.assertEqual(updated["postings"][0]["account"], "Assets:Wallet")
@@ -365,45 +364,44 @@ class ReviewTests(Fixture):
 
         corrected = first["notes"][0] + " (corrected)"
         expected_notes = [corrected, "Checked receipt", "Confirmed category"]
-        with patch("review.refresh", side_effect=lambda _, result: result):
+        apply(
+            self.settings,
+            self.body(
+                "followup",
+                entry_id,
+                decision={
+                    **self.decide("followup"),
+                    "notes": first["notes"][0] + "\nRequest receipt",
+                },
+            ),
+        )
+        self.assertEqual(
+            snapshot(self.view)["decisions"][entry_id]["notes"], "Request receipt"
+        )
+        for row, account, text, replacement in (
+            (
+                first,
+                "Expenses:Made Up",
+                "Checked receipt\nConfirmed category",
+                corrected,
+            ),
+            (second, "Expenses:Food", "", ""),
+        ):
             apply(
                 self.settings,
                 self.body(
-                    "followup",
-                    entry_id,
+                    "confirm-pending",
+                    row["id"],
+                    entry_ids=[row["id"]],
                     decision={
-                        **self.decide("followup"),
-                        "notes": first["notes"][0] + "\nRequest receipt",
+                        **self.decide(account=account),
+                        "notes": text,
+                        "noteEdits": [
+                            dict(index=0, before=row["notes"][0], after=replacement)
+                        ],
                     },
                 ),
             )
-            self.assertEqual(
-                snapshot(self.view)["decisions"][entry_id]["notes"], "Request receipt"
-            )
-            for row, account, text, replacement in (
-                (
-                    first,
-                    "Expenses:Made Up",
-                    "Checked receipt\nConfirmed category",
-                    corrected,
-                ),
-                (second, "Expenses:Food", "", ""),
-            ):
-                apply(
-                    self.settings,
-                    self.body(
-                        "confirm-pending",
-                        row["id"],
-                        entry_ids=[row["id"]],
-                        decision={
-                            **self.decide(account=account),
-                            "notes": text,
-                            "noteEdits": [
-                                dict(index=0, before=row["notes"][0], after=replacement)
-                            ],
-                        },
-                    ),
-                )
         updated = entries(self.load())
         self.assertEqual(updated[0]["notes"], expected_notes)
         self.assertEqual(updated[1]["notes"], second["notes"])
@@ -434,11 +432,10 @@ class ReviewTests(Fixture):
         dump(self.ledger / "data/expenses/2026.json", rows)
         preview = import_preview(self.view, payload)
         self.assertEqual(preview["valid"], 1)
-        with patch("review.refresh", side_effect=lambda _, result: result):
-            apply(
-                self.settings,
-                self.body("import", payload=payload, preview_token=preview["token"]),
-            )
+        apply(
+            self.settings,
+            self.body("import", payload=payload, preview_token=preview["token"]),
+        )
         self.assertEqual(entries(self.load())[0], updated[0])
 
     def test_fully_refused_bulk_replay_does_not_act_after_entry_recovers(self):
@@ -466,10 +463,7 @@ class ReviewTests(Fixture):
         rows = self.seed()
         ids = [row["id"] for row in rows]
         for action in ("keep-pending", "confirm-pending"):
-            with (
-                self.subTest(action=action),
-                patch("review.refresh", side_effect=lambda _, result: result),
-            ):
+            with self.subTest(action=action):
                 count = len(self.changes())
                 body = self.body(action, *ids, entry_ids=ids)
                 body["versions"][ids[1]] = "stale"
@@ -532,7 +526,7 @@ class ReviewTests(Fixture):
         rows = self.seed(pair=True)
         one, two, third = [r["id"] for r in rows]
         # Both were imported in the same baseline; lower ID is only the tie break.
-        self.assertEqual(merge_order(rows[0], rows[1], [], self.ledger)[0]["id"], one)
+        self.assertEqual(merge_order(rows[0], rows[1], [], self.view)[0]["id"], one)
         lines = [
             dict(
                 kind="draft", outcome="added", entry_id=one, time="2026-10-30T00:00:00Z"
@@ -1339,7 +1333,7 @@ class ReviewTests(Fixture):
             transaction = StatementTransaction(
                 self.settings, sessions, session, writing
             )
-            result = transaction.apply_statement(writing.fd)
+            result = transaction.apply_statement()
         actual = entries(self.load())
         pairs = [(e, l) for e in actual for l in e.get("possible-duplicate-of", [])]
         self.assertEqual(len(pairs), 1)

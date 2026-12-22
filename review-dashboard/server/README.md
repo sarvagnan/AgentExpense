@@ -138,11 +138,10 @@ checks for queued work between weekly steps. Review state writes use a revision
 check to preserve owner actions during a step. The state mutex never spans a
 model run or acquisition of the ledger lock.
 Queued and interrupted working drafts resume on restart. A ready proposal waits
-for a clean ledger, retrying every 30 seconds and exposing `waiting` in the draft.
-Do not edit ledger files concurrently outside the shared `.lock` protocol.
-Transaction journals recover interrupted uncommitted writes or recognise a
-completed dashboard commit before repeating work. Commit failures restore store,
-evidence and jj state. Saves answer after commit with `data_stale` and `data_pending` while a coalesced
+while another writer holds the ledger lock, retrying and exposing `waiting` in the draft.
+Every writer takes the shared `.lock`. A save is one SQLite transaction with its
+receipt, so a stopped save left nothing or everything: startup finds the receipt and
+completes the item before repeating work ([SAVES.md](../../docs/SAVES.md)). Saves answer after commit with `data_stale` and `data_pending` while a coalesced
 background rebuild runs. A failed rebuild retains the previous generation and
 `refresh_error`. The page polls `api/data-status` while stale and automatically
 loads one immutable generation. `POST api/data-refresh` retries a failed build.
@@ -286,8 +285,8 @@ terminal `make commit`/`make verify-data` invocations reuse its dependencies eve
 the same environment explicitly while using its Python directly; neither path
 needs pre-filled caches or a venv resync.
 
-The suite uses unittest, TestClient, temporary fixture ledgers with their own jj
-repositories and `tests/fake_agent.py`. It never runs a model or contacts an external network. Direct API protocols use
+The suite uses unittest, TestClient, temporary fixture ledgers in SQLite
+and `tests/fake_agent.py`. It never runs a model or contacts an external network. Direct API protocols use
 local loopback fake HTTP servers.
 Complete discovery runs in two isolated worker processes by default. Whole test classes
 stay together; modules with module fixtures stay together as well. Each worker
@@ -307,7 +306,7 @@ files. `tests/test_isolation.py` tests these cases with git fixtures under `/tmp
 Browser fixture APIs likewise receive disposable
 application copies for data refresh and serving; production settings are unchanged.
 Commit verification skips only the server suite to avoid recursive integration
-tests; `make verify` runs the ledger suite plus data verification. Saves call the shared Python verifier/commit service in-process under the lock, with incremental checks and without code tests or hledger (`make commit` sets `EXPENSES_HLEDGER_CHECK=background`; see "The second check" below). `EXPENSES_FAKE_CONFIG` belongs to tests
+tests; `make verify` runs the ledger suite plus data verification. Saves run the JSON strict check in-process under the lock, without code tests or hledger (see "The second check" below). `EXPENSES_FAKE_CONFIG` belongs to tests
 only and has no effect on the production agent runner.
 
 Nested verification in the offline server suite shares a temporary, immutable
@@ -316,8 +315,8 @@ the fixture helper creates and cleans it for the test process. The key includes
 the exact journal, CLI arguments, executable path and executable bytes. Only a
 successful hledger result is cached: every verification still renders all 3,534
 schedules, recomputes expected dates and runs every header/date assertion. Every
-test retains its own writable application and ledger repository, real checked
-commits, rollback and data refresh. Standalone ledger tests, without this explicit
+test retains its own writable application and ledger, with real checked
+saves and data refresh. Standalone ledger tests, without this explicit
 test variable, always run hledger afresh. No production verification is skipped.
 For per-test wall timings, run
 `EXPENSES_TEST_TIMINGS='/tmp/server-{persona}.json' make personas` (or set an
@@ -332,29 +331,22 @@ process group, and runs the remaining tests in a fresh worker. A fixture timeout
 counts the remaining tests in that batch under one error. Shutdown after a batch
 has at most 30 seconds, subject to the configured limit.
 
-The daily price job holds the shared lock through its update, `make verify-data`
-and partial jj commit. The running server refreshes dashboard data after the
-price commit. Schedule the job externally when desired. From the application root,
+The daily price job downloads without the lock, then merges and saves under it. The
+running server refreshes dashboard data when it sees the new revision. Schedule the job externally when desired. From the application root,
 manual writers can take the same lock with
 `uv run --locked --project review-dashboard/server python scripts/ledger/ledger_lock.py -- COMMAND`.
-
-If an interrupted transaction encounters later human edits or commits, automatic
-rollback stops with an error and preserves `transaction.json` for reconciliation.
-Compare its backups and the jj history before resuming; recovery must preserve
-work made after the interruption.
 
 ## Structured audit and Statements
 
 Live actions append version 1 records to `LEDGER_DIR/data/additions/YYYY.jsonl`.
 `schema/additions.schema.json` and `scripts/ledger/audit.py` define and check every
 line. An addition and its audit line share one commit. Failed and not-expense
-outcomes get record-only commits; a discarded draft is recorded after its
-Trash lifetime, before its record is purged. These commits wait for a clean
-ledger and use the same lock and rollback journal. Failed audit commits remain
+outcomes get record-only saves; a discarded draft is recorded after its
+Trash lifetime, before its record is purged. They use the same lock and save path.
+Failed audit saves remain
 pending in the draft, with `audit_error`, for the worker to retry. See
 [weekly review help](WEEKLY-REVIEW.md) for the schedule, reports and owner actions.
-`audit.py list --unreviewed`, `record` and `review` remain available for diagnostics,
-backfill and recovery.
+`audit.py list --unreviewed` remains available for diagnostics.
 
 Statement Apply links only entries it creates to their unique recurring
 rule, including investment contributions, and advances it within the same locked,
@@ -366,7 +358,7 @@ matching currency and payee; its recorded occurrence owns early and late payment
 Ambiguity leaves the rule unchanged and does not fail Apply. Recurring effects
 reuse one ordered actual/signature/history index and locked audit snapshot,
 updating linked buckets as rows advance rules. Typed validation and strict checks
-remain within the existing rollback journal and checked commit.
+remain within the same checked save.
 
 Statements uses the same FIFO worker and ledger lock. A version-1 reader registry
 loads built-ins from the application and trusted personal readers from the ledger.
@@ -403,21 +395,16 @@ from session metadata, audit events, subprocess arguments, logs and responses.
 A failed password response is generic, including malformed password values.
 The encrypted original is kept only for this session. Applying files the readable
 statement, membership and explicitly approved conversion changes, new entries, summary, reconciliation rows
-and audit line in one verified commit. A failure restores file bytes and jj state.
+and audit line in one save. A failure changes nothing.
 Balance-style Apply adds a closing hledger assertion and explicit per-row membership;
 ambiguous overlaps remain important Review items without booking a second movement.
-Apply waits for a clean ledger; changed store or manifest contents invalidate an old checklist.
+Changed entries, accounts, rules or statements invalidate an old checklist.
 Completed uploads are removed, and completed session records expire after 24 hours.
 
 Add detects statement text before running the expense agent. A locked PDF can be
 opened in Statements to establish its contents. An agent `not_expense` statement
 result also offers handover. Statement attachments remain until handover/discard;
-Handover moves the file to a statement session in Queue. Once checked Apply starts, wait for its commit or rollback.
-
-Checked commits explicitly allow large new evidence in Jujutsu snapshots. The
-cleanliness check also sees large unrelated files and waits for them to be
-resolved. This avoids jj's default new-file limit silently omitting a readable
-PDF from an otherwise successful commit. No repository/global jj setting changes.
+Handover moves the file to a statement session in Queue. Once checked Apply starts, wait for it to finish.
 
 ### Statements recovery and cancellation
 
@@ -445,7 +432,7 @@ and recorded notes establish them; no historical matching rule is inferred.
 
 ## Currency settings
 
-The currency endpoints, opening-balance lock rules and generated amount contracts are documented in [Account currencies](../../docs/CURRENCIES.md). Both settings writes use the existing write-access checks and the locked, verified commit path.
+The currency endpoints, opening-balance lock rules and generated amount contracts are documented in [Account currencies](../../docs/CURRENCIES.md). Both settings writes use the existing write-access checks and the one save path.
 
 Optional fuel fields, investment price sources, history tools and the weekly review
 schedule follow the selected manifest. See [module settings](../../docs/MODULES.md).
@@ -469,8 +456,8 @@ checks are rerun so corrected configuration can recover. Unavailable checks retr
 with the next draft.
 
 `POST /api/settings/name` accepts `{"name":"River Ledger"}`. Names are trimmed,
-nonblank, single-line and at most 200 characters. It shares the clean-copy guard,
-ledger lock, recovery journal, verification, commit and dashboard refresh used by
+nonblank, single-line and at most 200 characters. It shares the
+ledger lock, checks, save path and dashboard refresh used by
 currency writes. The Settings dialog saves changed fields through their respective
 endpoints; each field makes its own verified commit. A failed later field leaves
 the dialog open and reloads the committed state before retrying.
@@ -515,7 +502,7 @@ A printed currency mismatch produces a blocked `currency_mismatch` session, neve
 an agent reinterpretation. `POST /api/statements/{id}/account` only accepts a declared
 bank/card account in that printed currency, then rereads and validates the PDF.
 `POST /api/accounts` takes kind, name and currency, and uses the settings writer's
-ledger lock, clean-copy guard, recovery snapshot, verification, commit and refresh.
+ledger lock, checks, save path and refresh.
 The inline form creates an account before assigning the session. These two actions
 can be retried independently; an account that was created remains available if
 assignment fails.
@@ -529,7 +516,7 @@ still requires its original opening/statement chain.
 Draft storage exposes a condition notified after each durable write. Offline lifecycle
 tests synchronize on states and audit completion through that condition; the timeout
 is solely a deadlock guard. They still check the HTTP response and every commit,
-evidence, refresh, rollback and purge assertion.
+evidence, refresh and purge assertion.
 
 ### Server Review
 
@@ -557,11 +544,9 @@ order and retargets other unresolved links. Both-statement pairs are refused unt
 their membership is reconciled. The confirmation identifies both entries by
 merchant, date, account and amount, and lists moved sources/notes.
 
-Every action re-reads policy, holds the ledger lock, requires a clean working copy,
-validates expected hashes, atomically publishes JSON, appends a version-1
-`review-action` audit event, verifies and commits through `make commit`. Durable
-rollback journals live in ignored `drafts/review/`; interrupted operations recover
-before the next action. Reusing an identical request ID returns its audit receipt;
+Every action re-reads policy, holds the ledger lock,
+validates expected hashes and saves its documents with a version-1
+`review-action` audit event. Reusing an identical request ID returns its audit receipt;
 reusing it with a different payload is refused. Original audit lines remain intact. Decision changes retain their original export identity so a resolved decision can still be imported into an unchanged ledger copy.
 
 `POST /api/review/import-preview` accepts the existing reviewVersion-2 export and
@@ -605,13 +590,11 @@ including metadata and attachment names; the audit reader recomputes it.
 `Transaction.prepare(answer)` is the shared side-effect-free interface for 6c/6d:
 it returns the converted `entry`, `declarations`, `new_accounts`, `accounts_requiring_consent` and
 `proposal_hash`, after the models and the JSON strict check (`scripts/ledger/strict_check.py`) in scratch files.
-`Transaction.apply(answer, lock_fd)` repeats preparation under the ledger lock,
-checks exact consent, files/compresses evidence, appends audit, journals rollback,
-verifies/commits and durably saves its receipt. Callers own FIFO selection and the
-clean-ledger wait. `Worker.call(operation)` schedules checked human services on the
+`Transaction.apply(answer, session)` repeats preparation under the ledger lock,
+checks exact consent, compresses evidence and saves the entry, audit line and receipt
+together. Callers own FIFO selection. `Worker.call(operation)` schedules checked human services on the
 same FIFO independently of agent readiness; Review actions use it. Offline hosts
-without a worker invoke the identical service synchronously. `verified_commit(lock_fd, message)` is shared with Review (including
-merge); snapshot/recover/rollback remain the common mutation foundation. Human
+without a worker invoke the identical service synchronously. Human
 proposals follow the same worker and apply method. `finished_by` retains actor and
 reason; the commit trailer identifies the human. No agent runs for a human save.
 
@@ -627,7 +610,7 @@ Review has its own provider pause. Preparation and inference share a 180-second
 deadline or the configured timeout when lower. A deadline splits independent
 work into smaller batches. Related entry lines stay together and can retry up
 to three consecutive times.
-Publication waits for a clean ledger and takes the writer lock nonblocking.
+Publication takes the writer lock nonblocking and waits while it is held.
 
 The reviewer reads source files up to 25 MiB, the same cap as receipt and
 statement uploads, so an accepted file is eligible for reading. Each batch
@@ -676,7 +659,7 @@ the model request.
 
 The FIFO worker also checks the dashboard's `meta.today` at startup and every
 30 seconds. A stale or missing date triggers the existing data-refresh path only
-when a nonblocking ledger lock is available and the ledger is clean. The worker
+when a nonblocking ledger lock is available. The worker
 cannot run this maintenance during one of its transactions; external writers
 share the same lock. Build/read failures are logged, leave the worker running,
 and defer the next attempt for ten minutes. Production dates use the server's
@@ -712,7 +695,7 @@ Data refresh and `/data/` use the `DASHBOARD_DATA_DIR` captured at server startu
 
 See [Recurring rules](../../docs/RULES.md#varying-recurring-rules-and-saved-bills-6f-b)
 for store/API/CLI and audit contracts. `POST api/drafts/{id}/bill` uses the same
-FIFO worker, lock, rollback journal and verified commit as rule operations, filing
+FIFO worker, lock and save path as rule operations, filing
 uploads as evidence. It saves no actual entry. Paying a bill
 uses the usual transaction, retaining its sources and appending `bill-paid` in
 the addition commit. The stored postings are the median estimate; link,
@@ -732,8 +715,8 @@ fixed payment matching remain unchanged.
 wire `proposal`, existing `sources`, optional `reason`, `approved_accounts` and an
 optional upload `draft_id`. Corrections and Review merges share the replacement
 service and transaction publication: hash checks, preserved IDs/hidden membership,
-strict checks, evidence move planning, rollback of both file ends, audit and one
-verified commit in the FIFO worker. A changed date moves exclusively cited evidence
+strict checks, evidence move planning, audit and one
+save in the FIFO worker. A changed date moves exclusively cited evidence
 from its old date folder, using a fresh filename on collision. Files are never
 removed without retaining them at their new location. Statement payment fields
 are locked; correcting again provides the way back.
@@ -842,10 +825,8 @@ stay in ignored `drafts/`; they survive restarts and restore as Saved for later.
 Delete needs no statement membership/covering paying-account assertion, a known
 addition time and an unexpired window. The first ledger commit's IDs stay
 protected, including imports with retained audit lines. For other entries, audit
-addition time wins; startup and maintenance cache first committed appearance as
-the fallback. History reads use `jj --ignore-working-copy` and
-read-only git commands; no request scans history. No-history fixtures use only
-audit addition times. Restore is refused and audited when a statement now covers
+addition time wins; the store keeps the first revision of each entry as
+the fallback. No request scans history. Restore is refused and audited when a statement now covers
 the date without that entry. A removed entry cancels receipt work before it can
 apply details. Delete/Restore recompute linked varying estimates through the shared
 service and restore/consume the original saved bill.
@@ -858,18 +839,15 @@ service and restore/consume the original saved bill.
 | POST `api/settings/retention-preview` | Complete candidate limits. Returns a `confirmation_token` when items would expire immediately. |
 | POST `api/retention/operations/{32-hex id}` | `delete` + entry_id/version; `restore` + item_id; `remove` + items; `queue-discard` / `queue-restore` + item_id; `settings` + limits and `confirmation_token` if required by the preview. Optional reason/client_time/client_zone. |
 
-Operations use the FIFO, runtime policy, clean-ledger wait, standard ledger lock,
-rollback journal and `make commit`. Audit lines retain version 1 and kind
+Operations use the FIFO, runtime policy, ledger lock and save path. Audit lines retain version 1 and kind
 `retention`, action, request hash/operation, selected IDs, details and result.
 Identical retries replay; changed payloads are refused. Runtime changes recover
 from committed receipts after a restart. Historical payment reversal audit lines
 remain valid; the old operation and eligibility/countdown API are removed.
 
-With the optional Rust wheel enabled, the retention commands plan the store,
-evidence and Queue changes from facts collected under the ledger lock. The
-format 2 writer rechecks the ledger and relevant Queue records before applying
-the plan. Confirmed time-limit changes and periodic sweeps invoke those same
-commands. `EXPENSES_CORE=0` selects the Python planner.
+The retention commands plan the store, evidence and Queue changes in Rust from facts
+collected under the ledger lock, and recheck the relevant Queue records before saving.
+Confirmed time-limit changes and periodic sweeps invoke those same commands.
 
 Operator commands use these same services, never a model:
 
@@ -897,24 +875,23 @@ the condition never waits for drafts or statements. Fix-worker answers merge und
 the draft mutex and cannot undo a passing check's resolution.
 
 hledger is optional; the JSON strict check is the gate every save waits for.
-[`ledger_check.py`](ledger_check.py) checks each commit with hledger afterwards, when
+[`ledger_check.py`](ledger_check.py) checks each save with hledger afterwards, when
 hledger is installed (`HLEDGER_BIN`, `HLEDGER` or `hledger` on `PATH`). Without it no
 check runs, nothing is recorded, no banner shows and `GET api/ledger-check` answers
 `available: false`.
 
-- **Triggers:** every successful `make commit` the server runs
-  (`save_timing.make_commit` calls `ledger_check.committed`), start-up, Check again, and
-  the worker's tick, which compares the `main` bookmark with the last checked commit at
-  most every 30 seconds (commits from a terminal or a sync).
+- **Triggers:** every save the server makes (`format3_server.py` calls
+  `ledger_check.committed`), start-up, Check again, and the worker's tick, which compares
+  the current revision with the last checked one at most every 30 seconds (saves from a
+  terminal or the price job).
 - **Coalescing:** one check runs and at most one waits; the waiting one reads the newest
-  commit when it starts, so many quick saves cost at most two runs and the last covers
-  the latest commit.
+  revision when it starts, so many quick saves cost at most two runs and the last covers
+  the latest save.
 - **Snapshot:** `scripts/ledger/second_check.py snapshot` runs in its own process with
-  the server's Python. It reads the store files at the commit with
-  `jj --ignore-working-copy file show` into a temporary folder, renders the journal,
-  runs `hledger check -s ordereddates`, and on a failure also runs the JSON strict check
+  the server's Python. It exports the committed revision with its journal into a
+  temporary folder, runs `hledger check -s ordereddates`, and on a failure also runs the JSON strict check
   on that snapshot and lists the entries changed since the last good check. It never
-  takes the ledger lock and never reads the working copy.
+  takes the ledger lock.
 - **Record:** `LEDGER_DIR/drafts/ledger-check.json` (ignored, temporary): `commit`,
   `checked_at`, `outcome`, `good` (the last passing commit and time), `failure`
   (finding, hledger's text, `app_problem`, the JSON check's reason, changed entries) and
@@ -953,9 +930,8 @@ commit has left the history (a rollback), the item says so and the record forget
 Each save writes one line to the server log (stderr, so the service journal), never
 into the ledger: `save-timing {"operation": …, "outcome": "ok"|"error", "total": …,
 "steps": {…}}`, in seconds. [`save_timing.py`](save_timing.py) lists the steps (pickup,
-agent, prepare, lock wait, commit with verify, journal, store check, schema, the
-JSON strict check and jj; background data builds have separate timing lines; `hledger` only when `EXPENSES_HLEDGER_CHECK=now`
-keeps it in the commit). The in-process verifier reports steps directly; terminal commands can still
+agent, prepare, lock wait, commit, store check, schema and the
+JSON strict check; background data builds have separate timing lines). The in-process checks report steps directly; terminal commands can
 write steps to `EXPENSES_STEP_TIMINGS`. Save lines include the actual commit
 boundary; the bench reports the separate background build and commit-to-fresh time. `EXPENSES_TIMING_LOG=0`
 keeps the lines out of stderr; the offline tests set it.
@@ -1021,8 +997,8 @@ discovered/executed counts and elapsed seconds.
 ### First run
 
 A ledger with no entries and no accounts opens the first-run screens
-(`app/first-run.tsx`). Their endpoints live in `first_run.py`; each write is one locked,
-verified commit through the settings transaction, and account names and opening balances
+(`app/first-run.tsx`). Their endpoints live in `first_run.py`; each write is one
+save under the ledger lock, and account names and opening balances
 come from `scripts/ledger/setup_ledger.py` (the same code as `make add-account` and
 `make opening-balances`). Every write refuses once the ledger holds an entry or a filed
 statement.
@@ -1077,7 +1053,7 @@ Apply returns the real review session without an error. The initiating page
 shows a quiet checklist-kept acknowledgement, while review with an error remains
 a refusal. First-run replanning reads into a private session copy and publishes
 once, preserving applying throughout the rebuild. Typing interpretation catches
-rollback-time account/manifest read errors and returns an empty expense hint.
+account/manifest read errors and returns an empty expense hint.
 
 Unsupported ledger formats retain their normal rejection, including typing hints.
 Only transient document-read/JSON-parse failures take the blank-hint path.
@@ -1133,15 +1109,13 @@ submission. Startup recovers accepted-save markers after obtaining the worker
 lease; Cancel can reclaim an expired unowned edit rather than silently succeed.
 
 
-### Hand commits and audit declarations
+### Hand changes and the audit
 
-The shared in-process commit declares `carries_audit=True`: covered ledger data
-changes must append an audit line. Settings and first-run changes append `change` records from their own before-images. Ordinary saves pass their validated append receipts and retain their
-operation-specific lines. Terminal changes use `make commit m="…" by=user|agent`;
-see [SAVES](../../docs/SAVES.md) for covered paths and rollback, and
+Every save of covered ledger data carries an audit line. Settings and first-run changes
+append `change` records from their own before-images; other saves keep their
+operation-specific lines. Hand changes use `make hand-edit` and
+`make commit m="…" by=user|agent`; see [SAVES](../../docs/SAVES.md) for covered paths and
 [weekly review](WEEKLY-REVIEW.md#hand-changes) for review.
-`audit.py record --changes FILE` accepts a JSON list of `{commit, actor, note?}`
-and records it oldest first in one record-only commit. Declaration is in-process only; terminal writers cannot declare an audit line.
 
 ### Reviewer isolation
 

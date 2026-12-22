@@ -73,7 +73,7 @@ class VaryingTests(Fixture):
         from corrections import open_form, apply
 
         drafts = Drafts(self.ledger)
-        form = open_form(self.reader, drafts, result["entry_id"])
+        form = open_form(self.settings, drafts, result["entry_id"])
         proposal = deepcopy(form["hand_form"])
         proposal["entry"]["postings"][0]["amount"] = "130.00"
         proposal["entry"]["postings"][1]["amount"] = "-130.00"
@@ -500,7 +500,7 @@ class VaryingTests(Fixture):
                 from corrections import open_form, apply
 
                 drafts = Drafts(self.ledger)
-                form = open_form(self.reader, drafts, result["entry_id"])
+                form = open_form(self.settings, drafts, result["entry_id"])
                 proposal = deepcopy(form["hand_form"])
                 proposal["entry"]["postings"][0]["amount"] = "130.00"
                 proposal["entry"]["postings"][1]["amount"] = "-130.00"

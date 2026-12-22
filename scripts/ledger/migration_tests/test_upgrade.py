@@ -2,7 +2,6 @@
 
 from argparse import Namespace
 from contextlib import redirect_stdout
-from copy import deepcopy
 import io
 import json
 import os
@@ -544,7 +543,6 @@ class MigrationTests(Repository0):
 
     def test_legacy_card_summary_membership_and_all_outputs_survive_unchanged(self):
         from test_ledger import CARD
-        from generate_ledger import render
         from check_store import check_card_statements
 
         opening = entry(day="2026-01-01")

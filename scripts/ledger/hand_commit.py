@@ -509,11 +509,6 @@ def main(argv=None):
     from ledger_writer import LedgerWriter
 
     writer = LedgerWriter(root)
-    if not writer.format3:
-        raise ValueError(
-            "make hand-edit is for format 3 ledgers; on format 2 edit the ledger files "
-            "and run make commit."
-        )
     with writer.session() as session:
         if args.action == "commit":
             message = os.getenv("EXPENSES_COMMIT_MESSAGE", "")

@@ -1,9 +1,8 @@
-"""Coalesced dashboard builds from locked snapshots; whole generations publish last.
+"""Coalesced dashboard builds from committed revisions; whole generations publish last.
 
 Lock order: ledger lock -> this condition (a leaf). The builder never holds the
-condition while taking a ledger/draft/statement lock. Publication reads no working
-copy. Its durable record is written before committing, so a killed server repairs
-an unfinished build on its next start.
+condition while taking a ledger/draft/statement lock. A killed server repairs an
+unfinished build on its next start.
 """
 
 from __future__ import annotations
@@ -21,7 +20,7 @@ import subprocess
 import threading
 import time
 
-from dashboard_data import check_source, public_data, write_source
+from dashboard_data import check_source, write_source
 from ledger_lock import ledger_lock
 from node_toolchain import node_environment
 from second_check import committed as current_commit
@@ -113,7 +112,7 @@ def plain_output_digests(folder):
 
 
 def newer(wanted, revision):
-    """Format 3 revisions ('<incarnation>-<number>') only move forward within one incarnation."""
+    """Store revisions ('<incarnation>-<number>') only move forward within one incarnation."""
     if wanted and revision and wanted[:-21] == revision[:-21]:
         return max(wanted, revision)
     return revision
@@ -132,7 +131,7 @@ class DataRefresh:
         self.snapshot_folder = self.root / "drafts/dashboard-inputs"
         self.condition = threading.Condition()
         self.thread = None
-        self.pending = self.prepared = None
+        self.pending = None
         self.running = self.closed = False
         self.ready = self.wanted = None
         self.generation = None
@@ -155,11 +154,7 @@ class DataRefresh:
         self.today = local_today
         self.builder = None
         self.runtime = None
-        # Format 3 publishes through one preparer thread (request); format 2 prepares under the save's lock.
-        from ledger_manifest import sqlite_identity
-
-        self.format3 = bool(sqlite_identity(self.root))
-        # Format 3: the one desired request (revision, force version, day) and the request the queued
+        # The one desired request (revision, force version, day) and the request the queued
         # or running candidate serves. Every preparer and builder outcome is compared with `desired`.
         self.preparer = self.desired = self.scheduled = None
         self._spawned = threading.Event()
@@ -334,9 +329,7 @@ class DataRefresh:
                 ready=self.ready,
                 generation=self.generation,
                 data_stale=self.stale,
-                updating=bool(
-                    self.running or self.pending or self.prepared or self.preparer
-                ),
+                updating=bool(self.running or self.pending or self.preparer),
                 refresh_error=self.error,
                 seconds=self.fresh_seconds,
             )
@@ -416,33 +409,11 @@ class DataRefresh:
             or self.provenance != provenance
             or self.force_version > self.satisfied_force
         )
-        if self.stale and not self.dirty():
+        if self.stale:
             self.prepare_current()
 
-    def dirty(self):
-        from ledger_manifest import sqlite_identity
-
-        return (
-            not sqlite_identity(self.root)
-            and subprocess.check_output(
-                [
-                    "jj",
-                    "--config",
-                    "snapshot.max-new-file-size=0",
-                    "-R",
-                    str(self.root),
-                    "diff",
-                    "--summary",
-                ],
-                text=True,
-            ).strip()
-        )
-
     def prepare_current(self, **options):
-        if self.format3:
-            return self.request(current_commit(self.root), **options)
-        pinned = self.prepare(**options)
-        self.activate(self.committed(pinned or current_commit(self.root)))
+        return self.request(current_commit(self.root), **options)
 
     def close(self):
         with self.condition:
@@ -455,18 +426,8 @@ class DataRefresh:
         if _active.get(self.root) is self:
             _active.pop(self.root, None)
 
-    def prepare(self, *, force=False, day=None):
-        """Caller owns ledger lock. Snapshot only builder inputs, never evidence/auth."""
-        candidate = self.snapshot(force=force, day=day)
-        with self.condition:
-            self.prepared = candidate
-            self.error = None
-            self.stale = True
-            self.write()  # durable before jj commit
-        return candidate.pop("revision")
-
     def snapshot(self, *, force=False, day=None):
-        """A candidate from committed inputs, pinned to one SQLite revision on format 3."""
+        """A candidate from committed inputs, pinned to one store revision."""
         check_source(self.settings.dashboard_data, self.root)
         builder = self.builder_identity()
         with self.condition:
@@ -486,64 +447,21 @@ class DataRefresh:
         # dashboard output root uses its application-directory default.
         source = self.snapshot_folder / identity
         from format3_store import connect
-        from ledger_manifest import sqlite_identity
 
-        active_sqlite = bool(sqlite_identity(self.root))
         work.mkdir(parents=True)
         source.mkdir(parents=True, mode=0o700)
         revision = None
-        if active_sqlite:
-            try:
-                revision = connect(self.root).dashboard_inputs(source)
-            except Exception:
-                shutil.rmtree(source, ignore_errors=True)
-                shutil.rmtree(work, ignore_errors=True)
-                raise
-            inputs = {
-                str(path.relative_to(source)): hashlib.sha256(
-                    path.read_bytes()
-                ).hexdigest()
-                for path in source.rglob("*")
-                if path.is_file()
-            }
-        else:
-            base = self.root
-            inputs = {}
-
-            def copy_and_hash(src, rel):
-                dst = source / rel
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                if shutil.copyfile is _REAL_COPYFILE:
-                    data = src.read_bytes()
-                    dst.write_bytes(data)
-                else:
-                    shutil.copyfile(src, dst)
-                    data = dst.read_bytes()
-                inputs[rel] = hashlib.sha256(data).hexdigest()
-
-            copy_and_hash(base / "ledger.json", "ledger.json")
-            (source / "data").mkdir(exist_ok=True)
-            for path in (base / "data").glob("*.json"):
-                copy_and_hash(path, f"data/{path.name}")
-            for name in ("expenses", "prices", "additions"):
-                folder = base / "data" / name
-                if folder.exists():
-                    (source / "data" / name).mkdir(parents=True, exist_ok=True)
-                    for path in folder.rglob("*"):
-                        if path.is_file():
-                            copy_and_hash(
-                                path,
-                                f"data/{name}/{path.relative_to(folder).as_posix()}",
-                            )
-            ext_folder = base / "extensions"
-            if ext_folder.exists():
-                (source / "extensions").mkdir(parents=True, exist_ok=True)
-                for path in ext_folder.rglob("*"):
-                    if path.is_file():
-                        copy_and_hash(
-                            path,
-                            f"extensions/{path.relative_to(ext_folder).as_posix()}",
-                        )
+        try:
+            revision = connect(self.root).dashboard_inputs(source)
+        except Exception:
+            shutil.rmtree(source, ignore_errors=True)
+            shutil.rmtree(work, ignore_errors=True)
+            raise
+        inputs = {
+            str(path.relative_to(source)): hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in source.rglob("*")
+            if path.is_file()
+        }
         changed = {
             name
             for name in inputs.keys() | previous_inputs.keys()
@@ -621,29 +539,8 @@ class DataRefresh:
             rename_inputs=reusable,
         )
 
-    def committed(self, identity, *, at=None):
-        with self.condition:
-            self.wanted = identity
-            self.committed_at = time.perf_counter() if at is None else at
-            candidate = self.prepared
-            self.prepared = None
-            if candidate is None:
-                self.latest_candidate = None
-                self.stale = True
-                self.write()
-                return
-            candidate.update(commit=identity, at=self.committed_at, eligible=False)
-            self.latest_candidate = candidate["id"]
-            # At most one run and one waiting snapshot. Drop superseded inputs.
-            if self.pending:
-                shutil.rmtree(self.pending["source"], ignore_errors=True)
-                shutil.rmtree(self.pending["work"])
-            self.pending = candidate
-            self.write()
-            return candidate["id"]
-
     def request(self, revision, *, force=False, day=None):
-        """Format 3, after a commit (and for Retry, startup and the day change): publish this revision.
+        """After a commit (and for Retry, startup and the day change): publish this revision.
 
         One preparer thread snapshots the current revision into its own candidate and hands it to the
         builder only if it still matches the desired request; otherwise, also after a failure, it
@@ -740,7 +637,7 @@ class DataRefresh:
                 if installed:
                     self.desired = self.scheduled = revision, force, day
                     self.wanted = revision
-                    candidate.update(commit=revision, at=at, eligible=True)
+                    candidate.update(commit=revision, at=at)
                     superseded, self.pending, self.latest_candidate = (
                         self.pending,
                         candidate,
@@ -762,14 +659,6 @@ class DataRefresh:
         shutil.rmtree(candidate["work"], ignore_errors=True)
         self.cleanup(candidate)
 
-    def activate(self, candidate_id):
-        """Acknowledge exactly this candidate after its durable receipt boundary."""
-        with self.condition:
-            if self.pending is not None and self.pending["id"] == candidate_id:
-                self.pending["eligible"] = True
-                self.start_builder()
-        self.warm_rules()
-
     def wait_before_warm(self, timeout=0.5):
         """Let the dashboard builder spawn Node before CPU-bound rules warmup competes for the GIL."""
         with self.condition:
@@ -786,14 +675,8 @@ class DataRefresh:
             self.changed()
 
     def start_builder(self):
-        # Caller owns the condition. Eligibility is specific to the candidate;
-        # even a running thread cannot consume an unacknowledged replacement.
-        if (
-            self.running
-            or self.closed
-            or not self.pending
-            or not self.pending["eligible"]
-        ):
+        # Caller owns the condition.
+        if self.running or self.closed or not self.pending:
             return
         self.running = True
         if self.runner == self.build:
@@ -809,33 +692,7 @@ class DataRefresh:
             self._spawned.set()
             self.error, self.stale = str(exc), True
             self.safe_write()
-            (self.discard if self.format3 else self.cleanup)(candidate)
-
-    def failed_prepare(self, error):
-        with self.condition:
-            self.prepared = None
-            self.error = error
-            self.stale = True
-            self.write()
-
-    def rolled_back(self):
-        identity = current_commit(self.root)
-        with self.condition:
-            if self.prepared:
-                shutil.rmtree(self.prepared["source"], ignore_errors=True)
-                shutil.rmtree(self.prepared["work"])
-                self.prepared = None
-            if self.pending:
-                shutil.rmtree(self.pending["source"], ignore_errors=True)
-                shutil.rmtree(self.pending["work"])
-                self.pending = None
-            self.wanted = identity
-            self.latest_candidate = None
-            self.stale = self.wanted != self.ready
-            self.write()
-        if self.stale and identity is not None:
-            self.prepare()
-            self.activate(self.committed(identity))
+            self.discard(candidate)
 
     def result(self, result):
         # Read routes may ask about an older result while another save is still
@@ -868,8 +725,6 @@ class DataRefresh:
     def retry(self):
         # No draft/statement mutex is held by this endpoint.
         with ledger_lock(self.root):
-            if self.dirty():
-                raise ValueError("Finish the ledger changes before refreshing views")
             self.prepare_current(force=True)
         return self.status()
 
@@ -879,19 +734,11 @@ class DataRefresh:
             if (
                 self.error
                 or identity == self.wanted
-                and (
-                    not self.stale
-                    or self.running
-                    or self.pending
-                    or self.prepared
-                    or self.preparer
-                )
+                and (not self.stale or self.running or self.pending or self.preparer)
             ):
                 return
         try:
             with ledger_lock(self.root, blocking=False):
-                if self.dirty():
-                    return
                 self.prepare_current()
         except BlockingIOError:
             return
@@ -901,7 +748,7 @@ class DataRefresh:
         env.update(
             LEDGER_DIR=str(candidate["source"]),
             DASHBOARD_DATA_DIR=str(candidate["work"]),
-            EXPENSES_PINNED_EXTENSIONS="1" if self.format3 else "0",
+            EXPENSES_PINNED_EXTENSIONS="1",
             EXPENSES_BUILD_SNAPSHOT="1",
             EXPENSES_DATA_REPORT_RUNTIME="1",
         )
@@ -1019,7 +866,7 @@ class DataRefresh:
         while True:
             with self.condition:
                 candidate = self.pending
-                if candidate is None or not candidate["eligible"] or self.closed:
+                if candidate is None or self.closed:
                     return
                 self.pending = None
             try:
@@ -1028,10 +875,8 @@ class DataRefresh:
                 with self.condition:
                     self.runs += 1
                     if (
-                        candidate["eligible"]
-                        and not self.closed
+                        not self.closed
                         and candidate["id"] == self.latest_candidate
-                        and not self.prepared
                         and candidate["force_version"] == self.force_version
                         and self.serves_desired(candidate)
                     ):
@@ -1086,16 +931,15 @@ class DataRefresh:
                     ):
                         self.error = str(exc)
                         self.stale = True
-                        if self.format3:
-                            self.scheduled = None  # A later request for this revision builds it again.
+                        self.scheduled = (
+                            None  # A later request for this revision builds it again.
+                        )
                         self.safe_write()
             finally:
                 self.cleanup(candidate)
 
     def serves_desired(self, candidate):
-        """Caller owns the condition. A format 3 build counts only for the desired revision, force and day."""
-        if not self.format3:
-            return True
+        """Caller owns the condition. A build counts only for the desired revision, force and day."""
         revision, force, day = self.desired or (None, None, None)
         return (candidate["commit"], candidate["force_version"]) == (
             revision,
@@ -1114,7 +958,6 @@ class DataRefresh:
                 retained = {
                     self.generation,
                     (self.pending or {}).get("id"),
-                    (self.prepared or {}).get("id"),
                 }
             for folder in (self.folder, self.snapshot_folder):
                 if not folder.exists():

@@ -292,7 +292,7 @@ def install(application=APPLICATION, environ=None):
         KeyError,
     ) as exc:
         print(
-            f"Could not install the optional Rust core ({exc}). Format 2 can use Python. "
+            f"Could not install the Rust core ({exc}). The server needs it. "
             "Retry make install with a verified CORE_WHEEL if needed.",
             file=sys.stderr,
             flush=True,

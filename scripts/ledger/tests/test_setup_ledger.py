@@ -2,7 +2,6 @@
 
 from datetime import date
 from importlib.util import find_spec
-import json
 import os
 import shutil
 from pathlib import Path
@@ -11,7 +10,6 @@ import sys
 import tempfile
 import unittest
 from unittest import skipUnless
-from unittest.mock import patch
 
 sys.path[:0] = [
     str(Path(__file__).resolve().parents[1]),
@@ -19,9 +17,9 @@ sys.path[:0] = [
 ]
 from project_paths import APPLICATION_ROOT
 from ledger_manifest import read_manifest, sqlite_identity
-from store import load, read_json
+from store import dump, load, read_json
 import setup_ledger
-from setup_ledger import account_changes, apply, opening_changes
+from setup_ledger import account_changes, opening_changes
 
 sys.path.insert(0, str(APPLICATION_ROOT / "scripts/setup"))
 from new_ledger import SetupError, check_target, new_documents, write_ledger
@@ -42,15 +40,18 @@ class SetupFixture(unittest.TestCase):
         self.root = Path(temp.name) / "ledger"
         write_format2(self.root, "Fictional Owner", "USD", date(2026, 11, 5))
 
+    def write(self, changes):
+        for path, value in changes.items():
+            dump(path, value)
+        load(self.root)
+
     def add(self, **values):
-        return apply(
-            self.root, lambda: account_changes(self.root, readers=READERS, **values)
-        )
+        changes, name = account_changes(self.root, readers=READERS, **values)
+        self.write(changes)
+        return name
 
     def opening(self, start, *balances):
-        return apply(
-            self.root, lambda: opening_changes(self.root, start, list(balances))
-        )
+        self.write(opening_changes(self.root, start, list(balances)))
 
     def entries(self):
         return read_json(self.root / "data/expenses/2026.json")
@@ -72,6 +73,25 @@ class NewLedgerTests(unittest.TestCase):
             *new_documents(" Fictional Owner ", currency, locale, date(2026, 11, 5)),
         )
         return root
+
+    def test_cli_reports_refusals_without_a_traceback(self):
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(APPLICATION_ROOT / "scripts/ledger/setup_ledger.py"),
+                "--root",
+                str(self.create()),
+                "opening",
+                "--date",
+                "2026-11-05",
+                "nobody=1",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("matches no declared account", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
 
     def test_a_new_ledger_is_an_empty_valid_store_beside_its_own_files(self):
         from format3_store import connect, pinned_export
@@ -383,43 +403,6 @@ class OpeningTests(SetupFixture):
             {p: p.read_bytes() for p in self.root.rglob("*.json")}, snapshot
         )
 
-    def test_a_failed_write_restores_files_already_written(self):
-        before = {p: p.read_bytes() for p in self.root.rglob("*.json")}
-        real = setup_ledger.dump
-        written = []
-
-        def failing(path, value):
-            if written:
-                raise OSError("fictional disk failure")
-            written.append(path)
-            real(path, value)
-
-        with (
-            patch.object(setup_ledger, "dump", failing),
-            self.assertRaisesRegex(OSError, "fictional"),
-        ):
-            self.opening("2026-11-05", "checking=100")
-        self.assertEqual({p: p.read_bytes() for p in self.root.rglob("*.json")}, before)
-
-    def test_cli_reports_refusals_without_a_traceback(self):
-        result = subprocess.run(
-            [
-                sys.executable,
-                str(APPLICATION_ROOT / "scripts/ledger/setup_ledger.py"),
-                "--root",
-                str(self.root),
-                "opening",
-                "--date",
-                "2026-11-05",
-                "nobody=1",
-            ],
-            capture_output=True,
-            text=True,
-        )
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("matches no declared account", result.stderr)
-        self.assertNotIn("Traceback", result.stderr)
-
     def test_cli_names_ledger_dir_when_the_ledger_is_missing(self):
         with self.assertRaisesRegex(SystemExit, "Set LEDGER_DIR"):
             setup_ledger.main(["--root", str(self.root / "missing"), "account"])
@@ -485,8 +468,7 @@ class FirstRunChangesTests(SetupFixture):
             dict(amount="-20.00", commodity="USD"),
         )
         self.assertEqual(changes[self.root / "ledger.json"]["startDate"], "2026-11-05")
-        apply(self.root, lambda: changes)
-        load(self.root)
+        self.write(changes)
 
     def test_an_account_declared_earlier_is_opened_once_and_conflicts_are_refused(self):
         self.add(kind="bank", label="Example Checking", aliases=["checking"])

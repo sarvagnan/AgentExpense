@@ -15,12 +15,10 @@ import time
 from adapters.base import AdapterError, review_json
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import best_match
-from transactions import Transaction
 
 import audit
 import audit_changes
 from format3_review import unattributed
-from ledger_lock import ledger_lock
 from ledger_writer import revision as committed_revision
 from review_lookup import (
     ReviewLookup,
@@ -29,7 +27,6 @@ from review_lookup import (
     committed_snapshot,
     encode,
     evidence_paths,
-    git,
     issue_grant,
     line_entry_ids,
     lookup_calls,
@@ -56,7 +53,7 @@ from review_decisions import (
 )
 from review_references import owner_references
 from rules_service import digest
-from store import activated, entries, ledger_models, load, read_json
+from store import entries, ledger_models, load, read_json
 from weekly_review_report import (
     carry_answers,
     carry_events,
@@ -166,8 +163,7 @@ def freeze_run(
     root, run = settings.ledger, run or secrets.token_hex(16)
     folder = root / "drafts" / "weekly-review" / run
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    format3 = activated(root)
-    revision = committed_revision(root, format3)
+    revision = committed_revision(root)
     for abandoned in folder.glob("work-*"):
         shutil.rmtree(abandoned)
     with TemporaryDirectory(dir=folder, prefix="work-") as scratch:
@@ -179,13 +175,7 @@ def freeze_run(
             key=lambda r: (datetime.fromisoformat(r["time"]), r["id"]),
         )
         try:
-            history = (
-                [dict(commit=row[0]) for row in unattributed(root)]
-                if format3
-                else audit_changes.unrecorded(
-                    root, records, snapshot=snapshot, revision=revision
-                )
-            )
+            history = [dict(commit=row[0]) for row in unattributed(root)]
         except audit_changes.HistoryUnavailable as exc:
             history = [dict(reason=str(exc))]
         documents = load(snapshot)
@@ -325,7 +315,6 @@ def scope(root, work, revision, snapshot, batch, *, documents=None, history=None
                     len(revision_info["parents"]) if revision_info else 1
                 )
             )
-    format3 = activated(root)
 
     def content(path, at):
         # Format 3 signs the bytes themselves: its revisions have no git trees.
@@ -336,17 +325,11 @@ def scope(root, work, revision, snapshot, batch, *, documents=None, history=None
                 else review.source(path, at)
             )
         except (OSError, ValueError):
-            if format3:  # Unreadable is not empty: never sign it as empty bytes.
-                return "unavailable"
-            data = None  # Missing, like an empty ls-tree.
+            return "unavailable"
         return hashlib.sha256(data or b"").hexdigest()
 
     versions = {
         "policy": "".join(content(p, None) for p in ("AGENTS.md", "ledger.json"))
-        if format3
-        else git(
-            root, "ls-tree", "-z", revision, "--", "AGENTS.md", "ledger.json"
-        ).hex()
     }
     for name, args in [
         *(item for needs in required.values() for item in needs),
@@ -365,13 +348,7 @@ def scope(root, work, revision, snapshot, batch, *, documents=None, history=None
             pass
         versions[key] = review.version
     for handle, source in grant.evidence.items():
-        versions[handle] = (
-            content(source["path"], source["revision"])
-            if format3
-            else git(
-                root, "ls-tree", "-lz", source["revision"], "--", source["path"]
-            ).hex()
-        )
+        versions[handle] = content(source["path"], source["revision"])
     versions["statement_credits"] = digest(review.statement_credits)
     return review, required, versions
 
@@ -1181,17 +1158,13 @@ def _run_batch(settings, plan_path, batch_number, batch, one_turn, cancel, deadl
     folder.mkdir(mode=0o700, exist_ok=True)
     path = folder / "attempt.json"
     state: dict = safe_review_diagnostics(read_json(path)) if path.exists() else {}
-    tx = Transaction(
-        settings, None, {"id": plan["run_id"]}, journal=folder / "transaction.json"
-    )
     reviewer = settings.for_role("review")
     timeout = min(reviewer.timeout, 180)
     for abandoned in folder.glob("work-*"):
         shutil.rmtree(abandoned)
     with TemporaryDirectory(dir=folder, prefix="work-") as scratch:
         work = Path(scratch)
-        format3 = activated(root)
-        revision = committed_revision(root, format3)
+        revision = committed_revision(root)
         snapshot = committed_snapshot(root, work, revision)
         records = audit.records(snapshot)
         marker = next(
@@ -1204,22 +1177,8 @@ def _run_batch(settings, plan_path, batch_number, batch, one_turn, cancel, deadl
             ),
             None,
         )
-        if marker and format3:
+        if marker:
             return dict(status="committed", marker=marker)
-        if tx.journal.exists() or marker:
-            try:
-                with ledger_lock(root, blocking=False):
-                    if audit_changes.identity(root, "main")["commit"] != revision:
-                        return dict(status="busy")
-                    if marker:
-                        if tx.journal.exists():
-                            tx.finish_commit()
-                    else:
-                        tx.recover_audit(revision)
-            except BlockingIOError:
-                return dict(status="busy")
-            if marker:
-                return dict(status="committed", marker=marker)
         documents = load(snapshot)
         selected = remaining(
             batch, records, documents[snapshot / "data/forecast.json"], plan
@@ -1637,17 +1596,8 @@ def _run_batch(settings, plan_path, batch_number, batch, one_turn, cancel, deadl
                 if one_turn:
                     return dict(status="prepared")
         try:
-            with (
-                review_writer(settings).session(blocking=False)
-                if format3
-                else ledger_lock(root, blocking=False)
-            ) as fd:
-                if format3:
-                    current = fd.revision
-                else:
-                    current = audit_changes.identity(root, "main")["commit"]
-                    if not tx.clean() or tx.baseline["parents"] != [current]:
-                        return dict(status="dirty")
+            with review_writer(settings).session(blocking=False) as fd:
+                current = fd.revision
                 if current != revision:
                     with TemporaryDirectory(dir=work) as latest:
                         latest = Path(latest)
@@ -1693,16 +1643,12 @@ def _run_batch(settings, plan_path, batch_number, batch, one_turn, cancel, deadl
                     issues=sum(r["verdict"] == "issue" for r in answer["lines"]),
                 )
                 audit.review(
-                    root,
+                    fd,
                     answer["lines"] + answer["rules"],
                     f"{reviewer.adapter}/{reviewer.model}",
                     "Weekly review batch",
-                    lock_fd=fd.fd if format3 else fd,
                     marker=marker,
                     rule_sources=state["rules"],
-                    publish=None if format3 else tx.publish_audit,
-                    inputs=None if format3 else tx.inputs,
-                    session=fd if format3 else None,
                     # Replayed by (run, batch): the intake key outlives this attempt's audit IDs.
                     operation=digest([plan["run_id"], "batch", batch_number])[:32],
                     carry=carry_events(

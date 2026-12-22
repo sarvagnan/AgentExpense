@@ -30,6 +30,7 @@ from agent_check import (
     main,
 )
 from settings import Settings
+from support import build
 from persona_guard import persona_sensitive
 
 
@@ -402,7 +403,7 @@ class AgentIsolationTests(unittest.TestCase):
             )
             settings = replace(settings, codex=str(Path(folder) / "missing"))
             with (
-                patch("agent_check.Settings.from_env", return_value=settings),
+                patch.object(Settings, "from_env", return_value=settings),
                 redirect_stdout(io.StringIO()) as output,
             ):
                 self.assertEqual(main(), 1)
@@ -631,6 +632,7 @@ class AgentIsolationTests(unittest.TestCase):
             (ledger / "AGENTS.md").write_text(
                 "## Before adding\nFixture policy.\n## Rebuild and verify\n"
             )
+            build(ledger)
             fake = work / "fake-codex"
             source = (
                 Path(__file__).with_name("fake_agent.py").read_text().split("\n", 1)[1]

@@ -3,15 +3,13 @@
 The JSON strict check (`strict_check.py`) is the gate every save waits for. hledger is
 optional. When it is installed it checks the exported journal a second time:
 
-- `make verify` and `make verify-data` run it at once (`verify` below) and stop on a failure;
-- `make commit` (and so every server save) sets EXPENSES_HLEDGER_CHECK=background, which
-  skips it in `make verify-data`; the server then checks each commit in the background
-  (`snapshot`, called by `review-dashboard/server/ledger_check.py`).
+- `make verify`, `make verify-data` and `make commit` run it at once (`verify` below) and
+  stop on a failure, unless EXPENSES_HLEDGER_CHECK=background;
+- the server checks each save in the background (`snapshot`, called by
+  `review-dashboard/server/ledger_check.py`).
 
 `finding()` reads hledger's error text and says what it found in plain words, with the
-entry and accounts it names. On format 2 the verify path uses only the standard library, so
-`make verify-data` runs it with python3; the snapshot path and format 3's verify (a leased
-export of the store, `verify_format3`) load the store with the models.
+entry and accounts it names. `verify_format3` checks a leased export of the store.
 """
 
 from __future__ import annotations

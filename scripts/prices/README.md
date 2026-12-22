@@ -10,7 +10,7 @@ to the dispatcher. A source never updates the ledger directly.
 
 The dispatcher validates directives, dates, positive finite values and declared
 commodities, merges on `(date, commodity, quote currency)`, retains existing
-comments and writes atomically. Without `--from`, it starts seven days before the
+comments and saves the result. Without `--from`, it starts seven days before the
 oldest latest stored price across the selected commodities. A source with no
 stored history needs `--from YYYY-MM-DD` for its first fetch.
 
@@ -30,24 +30,15 @@ code. Example shape, using fictional identifiers:
 ```
 
 Use `scripts/prices/update_fund_prices.sh` for scheduled updates. Downloads can
-retry for minutes, so they run outside the ledger lock and other writers can
-continue. The dispatcher takes the lock to recheck the configured source and
-merge into the current price file. Prices changed during the download take
-precedence. It holds the same lock through `make verify-data` and the price
-commit. If verification or publication fails, it restores the prior price file
-under the lock when the job can undo its commit and the file still contains the
-job's bytes. The running server refreshes the affected dashboard data when it
-sees the commit. For a static dashboard, run `make build-dashboard` from
-the application root with the same ledger selected after the scheduled job.
-
-On an activated format 3 ledger the download reads a pinned export of the committed
-store (the source's options too), outside the lock. The merge then saves through the
-ledger writer under the lock, with the same merge rules, file text and commit message
-and, as on format 2, no audit line. The store verifies the change before it commits,
-so the `--ledger-locked` phase is not used, and a direct run commits as a scheduled one
-does. The save's key is the download, so a rerun of the same download after a stop
-finds the saved change and reports no new prices instead of saving again. The server
-publishes the new revision when its maintenance check sees it, as on format 2.
+retry for minutes, so they run outside the ledger lock, against a pinned export of the
+committed ledger, and other writers can continue. The dispatcher then takes the lock to
+recheck the configured source, merges into the current prices and saves through the
+ledger writer, without an audit line. Prices changed during the download take
+precedence, and a refused merge changes nothing. The save's key is the download, so a
+rerun of the same download after a stop finds the saved change and reports no new
+prices. The running server refreshes the affected dashboard data when it sees the new
+revision. For a static dashboard, run `make build-dashboard` from the application root
+with the same ledger selected after the scheduled job.
 
 For an initial dated fetch, use an explicit date range.
 
@@ -55,7 +46,5 @@ For an initial dated fetch, use an explicit date range.
 LEDGER_DIR=/absolute/path/to/ledger uv run --locked --project review-dashboard/server python scripts/prices/fetch_fund_navs.py --from YYYY-MM-DD --to YYYY-MM-DD
 ```
 
-The direct dispatcher also merges under the shared lock. The shell entry
-point's `--ledger-locked` phase is reserved for the dispatcher to verify the
-ledger and commit while it holds that lock. Offline tests inject a fake source
+A direct run saves as a scheduled one does. Offline tests inject a fake source
 and exercise the NAV parser with [fictional response text](fixtures/nav-response.txt).

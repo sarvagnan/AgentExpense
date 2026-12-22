@@ -32,7 +32,7 @@ from audit_changes import (
 from read_cache import main_commit
 from store import entries, load_readonly
 import format3_review as archive
-from core_reads import PinnedCore, SqliteReads, prepare_review_shadow, sqlite_backend
+from core_reads import PinnedCore
 
 PAGE, HISTORY_BYTES, PIXELS = 24 * 1024, 16 * 1024 * 1024, 4_000_000
 SOURCE = UPLOAD_FILE_BYTES
@@ -428,7 +428,6 @@ def issue_grant(
             if "entry_ids" in evidence[handle]:
                 source["entry_ids"] = evidence[handle]["entry_ids"]
             del evidence[handle]
-    prepare_review_shadow(snapshot)
     return ReviewGrant(
         str(snapshot),
         revision,
@@ -573,7 +572,6 @@ class ReviewLookup:
         receipts=None,
         *,
         omitted=None,
-        sqlite_enabled=None,
     ):
         self.root, self.grant = root, grant
         self.ledger = Path(grant.snapshot)
@@ -584,18 +582,10 @@ class ReviewLookup:
         self.version = None
         self._workbook = None
         self._revision_page = None
-        self.sqlite_enabled = sqlite_enabled
-
-    def uses_sqlite(self):
-        return sqlite_backend(self.sqlite_enabled) is not None
 
     @cached_property
     def core(self):
         return PinnedCore(self.ledger)
-
-    @cached_property
-    def sqlite(self):
-        return SqliteReads(self.ledger)
 
     @cached_property
     def audit_rows(self):
@@ -1173,22 +1163,6 @@ class ReviewLookup:
         changes = self.entry_changes(entry_id)
         if changes is None:
             return None
-        if backend := sqlite_backend(self.sqlite_enabled):
-
-            def sqlite_query(view):
-                raw, statements, accounts = self.sqlite.review(view, entry_id)
-                handles = self.evidence_handles_text(
-                    entry_id if raw is not None else None, raw or "{}"
-                )
-                body = (
-                    f'{{"entry":{raw or "null"},"changes":{encode(changes)},'
-                    f'"statements":{statements},"evidence":{encode(handles)},"accounts":{accounts},'
-                    f"{self.entry_context_text(raw, entry_id)}}}"
-                )
-                page = self.page_slice("entry", [entry_id], body, cursor)
-                return backend.review_reply(wire_id, *(page or (None, None)))
-
-            return self.sqlite.read(backend, sqlite_query, lambda: None, sealed=True)
 
         def query(snapshot):
             raw = snapshot.entry_text(entry_id)

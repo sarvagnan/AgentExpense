@@ -90,13 +90,6 @@ class HistoryReplay(Fixture):
         self.history.mkdir()
         self.git("init", "--quiet")
         self.runs = 0
-        for name in (
-            "statements.refresh",
-            "retention_service.refresh",
-            "corrections.refresh",
-            "rules_service.refresh",
-        ):
-            self.enterContext(patch(name, side_effect=lambda _, result: result))
 
     def git(self, *args):
         identity = [
@@ -485,10 +478,21 @@ class LegacyHistoryReplay(unittest.TestCase):
             text=True,
         ).stdout.strip()
 
+    def hand_commit(self, message):
+        """A hand change with its audit line, as the app committed it on format 2."""
+        from audit import append, event
+        from audit_changes import change_fields
+
+        subprocess.run(
+            ["jj", "status"], cwd=self.ledger, check=True, capture_output=True
+        )
+        fields = change_fields(self.ledger, "@", "user", message=message)
+        append(self.ledger, event("change", **fields))
+        self.jj_commit(message)
+
     def build_history(self):
         from argparse import Namespace
         import format1
-        from commit import commit
         from store import dump, read_json
         from upgrade_ledger import upgrade
 
@@ -590,20 +594,10 @@ class LegacyHistoryReplay(unittest.TestCase):
             {**documents[0], "id": "0000000000000005", "date": "2026-02-01"}
         )
         dump(year, documents)
-        commit(
-            self.ledger,
-            "Add a fictional second visit",
-            actor="user",
-            emit=lambda *_: None,
-        )
+        self.hand_commit("Add a fictional second visit")
         documents[-1]["description"] = "Fictional groceries — second visit"
         dump(year, documents)
-        commit(
-            self.ledger,
-            "Edit the fictional second visit",
-            actor="user",
-            emit=lambda *_: None,
-        )
+        self.hand_commit("Edit the fictional second visit")
 
     def replay(self, *args):
         import format3_replay

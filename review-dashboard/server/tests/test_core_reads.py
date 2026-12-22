@@ -52,7 +52,7 @@ class ReadsFixture(unittest.TestCase):
             create_app(settings, start_worker=False, agent_clock=lambda: NOW)
         )
 
-    def mcp(self, root, enabled, options, calls, source="snapshot"):
+    def mcp(self, root, enabled, options, calls):
         requests = "".join(
             json.dumps(
                 dict(id=i, method="tools/call", params=dict(name=name, arguments=args))
@@ -74,7 +74,6 @@ class ReadsFixture(unittest.TestCase):
             env={
                 **os.environ,
                 "EXPENSES_CORE": enabled,
-                "EXPENSES_STORE_READS": source,
             },
         )
         self.assertEqual(process.stderr, b"")

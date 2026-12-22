@@ -5,10 +5,9 @@ import gzip
 import json
 import logging
 import os
-import subprocess
 import time
 
-from transactions import clean, command_failure, ledger_lock, refresh
+from ledger_lock import ledger_lock
 from dashboard_data import check_source, public_data
 
 logger = logging.getLogger(__name__)
@@ -42,24 +41,25 @@ class DailyRefresh:
             from data_refresh import get
 
             job = get(self.settings.ledger)
-            if job:
-                status = job.status()
-                # A running or acknowledged queued build belongs to its caller;
-                # maintenance must not replace a person's Retry.
-                if status["updating"]:
-                    return
-                if status["refresh_error"] and status["version"] != self.failed_version:
-                    self.failed_version = status["version"]
-                    self.retry_failed = True
-                    self.next_check = now + self.failure_backoff
-                    logger.error(
-                        "Daily dashboard refresh failed; retrying in 10 minutes: %s",
-                        status["refresh_error"],
-                    )
-                    return
-                if not status["data_stale"]:
-                    self.retry_failed = False
-                    self.failed_version = None
+            if not job:
+                return
+            status = job.status()
+            # A running or acknowledged queued build belongs to its caller;
+            # maintenance must not replace a person's Retry.
+            if status["updating"]:
+                return
+            if status["refresh_error"] and status["version"] != self.failed_version:
+                self.failed_version = status["version"]
+                self.retry_failed = True
+                self.next_check = now + self.failure_backoff
+                logger.error(
+                    "Daily dashboard refresh failed; retrying in 10 minutes: %s",
+                    status["refresh_error"],
+                )
+                return
+            if not status["data_stale"]:
+                self.retry_failed = False
+                self.failed_version = None
             source_matches = check_source(
                 self.settings.dashboard_data, self.settings.ledger
             )
@@ -73,18 +73,9 @@ class DailyRefresh:
                 return
             try:
                 with ledger_lock(self.settings.ledger, blocking=False):
-                    from ledger_manifest import sqlite_identity
-
-                    if not sqlite_identity(self.settings.ledger) and not clean(
-                        self.settings.ledger
-                    ):
-                        return
-                    if job:
-                        # A local-day change affects every date-sensitive builder.
-                        job.prepare_current(force=True, day=today)
-                        result = job.result({})
-                    else:
-                        result = refresh(self.settings, {})
+                    # A local-day change affects every date-sensitive builder.
+                    job.prepare_current(force=True, day=today)
+                    result = job.result({})
                     if result.get("data_stale") and not result.get("data_pending"):
                         raise RuntimeError(
                             result.get("refresh_error", "Dashboard refresh failed")
@@ -92,14 +83,6 @@ class DailyRefresh:
                     self.retry_failed = False
             except BlockingIOError:
                 return
-        except subprocess.CalledProcessError as exc:
-            # jj could not read the ledger: one line, not a traceback, and the same retry.
-            self.retry_failed = True
-            self.next_check = self.clock() + self.failure_backoff
-            logger.warning(
-                "Daily dashboard refresh deferred; retrying in 10 minutes: %s",
-                command_failure(exc),
-            )
         except Exception:
             self.retry_failed = True
             self.next_check = self.clock() + self.failure_backoff

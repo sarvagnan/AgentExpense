@@ -21,7 +21,7 @@ import uuid
 from jsonschema import ValidationError, validate
 
 from agent import codex_environment, command_for, lookup_names
-from settings import Settings, command_settings
+from settings import command_settings
 
 LOOKUPS = {"search_entries", "entries_near", "list_accounts", "search_old_ledger"}
 NESTED_TOOLS = {

@@ -1,20 +1,17 @@
-"""hledger as the background second check of every commit.
+"""hledger as the background second check of every save.
 
-The JSON strict check is the gate every save waits for (`make commit` sets
-EXPENSES_HLEDGER_CHECK=background). hledger, when installed, checks each commit
-afterwards, here:
+The JSON strict check is the gate every save waits for. hledger, when installed, checks
+each save afterwards, here:
 
-- **When:** after every commit through `make commit` (`save_timing.make_commit` calls
-  `committed`), at start-up, on "Check again", and when the worker's tick sees that the
-  main bookmark moved (a commit made outside the server, such as `make commit` in a
-  terminal). Without hledger nothing runs, nothing is recorded and no banner shows.
+- **When:** after every save by the server (`format3_server` calls `committed`), at
+  start-up, on "Check again", and when the worker's tick sees a new revision (a save made
+  outside the server, such as `make commit` in a terminal). Without hledger nothing runs, nothing is recorded and no banner shows.
 - **Coalesced:** at most one check runs and at most one waits. A waiting check reads the
-  newest commit when it starts, so the last check always covers the latest commit.
-- **Snapshot, no lock:** `second_check.py snapshot` reads the store at the commit with
-  read-only jj commands, renders the journal in a temporary folder and runs hledger
-  there. It never takes the ledger lock and never reads the working copy, so a save in
-  progress is never seen half-written.
-- **Record:** `drafts/ledger-check.json` (ignored, temporary): the commit checked, the
+  newest revision when it starts, so the last check always covers the latest save.
+- **Snapshot, no lock:** `second_check.py snapshot` exports the committed revision with
+  its journal into a temporary folder and runs hledger there. It never takes the ledger
+  lock.
+- **Record:** `drafts/ledger-check.json` (ignored, temporary): the revision checked, the
   time, pass or fail, hledger's finding and the entries changed since the last good check.
 - **When it fails:** the banner and the "Ledger check" item in Queue › Needs you; statement
   Apply (which also confirms a balance) is refused for the accounts involved; "Ask the
@@ -49,7 +46,7 @@ _active_mutex = threading.Lock()
 
 
 def committed(root) -> None:
-    """A commit through `make commit` finished: check it in the background."""
+    """A save finished: check it in the background."""
     with _active_mutex:
         check = _active.get(Path(root).resolve())
     if check:
@@ -136,7 +133,7 @@ class LedgerCheck:
             return self.condition.wait_for(lambda: not self.running, timeout=timeout)
 
     def tick(self):
-        """From the worker loop: notice a commit made outside the server, at most every 30 s."""
+        """From the worker loop: notice a save made outside the server, at most every 30 s."""
         if self.closed or not self.available:
             return
         at = self.clock()

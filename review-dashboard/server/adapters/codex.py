@@ -1,9 +1,7 @@
 """The established Codex flags, renderer and probe behind interface v1."""
 
-from dataclasses import replace
 import json
 import os
-from pathlib import Path
 import signal
 import subprocess
 import time
@@ -66,13 +64,10 @@ class Codex:
         started = time.monotonic()
         task.remaining()
         (task.work / "schema.json").write_text(json.dumps(task.schema))
-        config = (
-            {"lookups": task.lookups}
-            if self.settings.role == "review" or agent.activated(self.settings.ledger)
-            else {}
-        )
         process = subprocess.Popen(
-            agent.command_for(self.settings, task.prompt, task.images, **config),
+            agent.command_for(
+                self.settings, task.prompt, task.images, lookups=task.lookups
+            ),
             cwd=task.work,
             env=self.environment(),
             stdin=subprocess.PIPE,

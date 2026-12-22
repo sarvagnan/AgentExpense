@@ -1,8 +1,7 @@
 """Step durations of one save, for the server log only; never written into a ledger.
 
-The server names a temporary file in EXPENSES_STEP_TIMINGS when it runs `make commit`.
-Each verification step in that process tree appends one JSON line, and the server
-adds them to the save's timing line. Without the variable nothing is recorded.
+The server's saves report each step to an observer. A terminal command appends one JSON
+line per step to the file that EXPENSES_STEP_TIMINGS names; without it nothing is recorded.
 
 As a wrapper: `python3 step_timings.py STEP -- COMMAND [ARG ...]` runs COMMAND and
 records its wall time as STEP, exiting with its status.

@@ -1,6 +1,6 @@
 # Ledger migrations
 
-The application reads format 2. A ledger without `ledger.json` uses format 0. Select an absolute `LEDGER_DIR` pointing to a separate, clean jj-colocated or plain git ledger repository, then run from the application root:
+These tools bring an older ledger of files to format 2, then `ARGS="--to 3"` converts it to SQLite, the only storage the server reads and saves. A ledger without `ledger.json` uses format 0. Select an absolute `LEDGER_DIR` pointing to a separate, clean jj-colocated or plain git ledger repository, then run from the application root:
 
 ```sh
 make upgrade-ledger ARGS="--dry-run"
@@ -277,15 +277,12 @@ The only additional dashboard difference is `meta.ledger.auditStart`.
 
 ## Format 3 rehearsals
 
-Format 2 is still the default. To rehearse Format 3, build the native wheel
-with `make core` and select a quiesced disposable Format 2 copy that includes
+The server saves only to Format 3. To rehearse the conversion, build the native
+wheel with `make core` and select a quiesced disposable Format 2 copy that includes
 its own repository history. Run `make upgrade-ledger ARGS="--dry-run --to 3 --rehearsal"`
 to compare the candidate, journal, hledger reports and dashboard. Run
 `make upgrade-ledger ARGS="--to 3 --disposable"` to test the switch on that copy.
-Without `--disposable` the switch refuses until every dashboard action can
-save on Format 3 (`ACTIONS` in `scripts/ledger/ledger_writer.py`) and setup is
-finished: the ledger has an entry or a filed statement, because statement import
-during setup stays on Format 2.
+Without `--disposable` it converts the selected ledger.
 The switch keeps the Format 2 tree and its repository in `.format3/recovery`.
 Matching historical evidence can share bytes inside `.format3/`. The recovery
 copy has its own bytes independent of live filed evidence.
@@ -308,11 +305,11 @@ old store, and checking out or restoring a legacy revision can overwrite the
 active format marker.
 
 Once Format 3 records any change, including audit-only work, switch-back
-refuses. To keep current financial data in Format 2, publish a verified
+refuses. The switch-back serves an earlier application version, because this one
+no longer saves JSON files. To keep current financial data in Format 2, publish a verified
 snapshot as described below. Apply its Format 2 projection (the manifest,
 `data/`, extensions and filed evidence) to a separate checkout of the frozen
-repository. Leave its `data/additions/` in place so `make commit` can add the
-Format 2 audit record for the import. Keep the SQLite snapshot with the
+repository, and use an application version up to 0.3 to save there. Keep the SQLite snapshot with the
 projected audit log, numbered history and historical review evidence.
 For disaster recovery, snapshot the current ledger first and list every
 post-activation change that would be discarded using

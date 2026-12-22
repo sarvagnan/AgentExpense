@@ -3,9 +3,9 @@
 import os
 import secrets
 
-from add_edit_commands import copy_facts, evidence_for, plan_save, relative_documents
-from store import entries, new_id, validate
-from write_format2 import WriteRefusal, log
+from add_edit_commands import copy_facts, relative_documents
+from store import entries, new_id
+from write_plan import WriteRefusal, log
 
 
 def core_enabled():
@@ -211,14 +211,11 @@ def operate(
     action_day,
     client,
     review,
-    lock_fd,
     *,
     clock,
     session,
     key,
 ):
-    if not session.format3 and not core_enabled():
-        return None
     from audit import event
     from draft_time import client_context, saved_local
     from rules_service import (
@@ -228,7 +225,6 @@ def operate(
         digest,
         from_entry,
         prepare_bill,
-        publish_operation,
         today,
     )
 
@@ -242,7 +238,7 @@ def operate(
             from_entry(
                 settings,
                 body["entry_id"],
-                documents=documents if session.format3 else None,
+                documents=documents,
             )["rule"]
             if body.get("entry_id")
             else None
@@ -301,9 +297,7 @@ def operate(
                 raise ValueError("The suggestion evidence changed; reload rules")
         detected = effect({"detect": today(clock)}, facts)
         if detected is None:
-            if session.format3:
-                raise ValueError("Could not plan the recurring rule change")
-            return None
+            raise ValueError("Could not plan the recurring rule change")
         if action == "backfill":
             backfilled = detected["result"]["rules"]
             if selected:
@@ -345,9 +339,9 @@ def operate(
                 body,
                 facts=facts,
                 pin_payment_uploads=tx.pin_payment_uploads,
-                session=session if session.format3 else None,
+                session=session,
             )
-        if session.format3 and copies:
+        if copies:
             copies = session.leases.enter_context(
                 session.stage(op_id, copies, tx.file_upload, tx.check_inputs)
             )
@@ -404,11 +398,8 @@ def operate(
             } != wanted or len(changes) != len(wanted):
                 raise ValueError(changed_preview)
         updated = {root / path: value for path, value in plan["documents"].items()}
-        if session.format3:
-            tx.check_inputs()
-            session.validate_documents(updated)
-        else:
-            validate(updated, root)
+        tx.check_inputs()
+        session.validate_documents(updated)
         if action == "edited":
             from store import commodities
             from strict_check import check_forecast
@@ -421,21 +412,6 @@ def operate(
             )
             check_forecast([changed], set(accounts["accounts"]), commodities(accounts))
         return updated
-
-    def publish(plan):
-        if plan["message"] is None:
-            return save_no_op(plan)
-        updated = checked_documents(plan)
-        copies, _ = evidence_for(root, plan)
-        return publish_operation(
-            tx,
-            updated,
-            plan["audit"][0],
-            plan["receipt"]["result"],
-            plan["message"],
-            copies,
-            lock_fd,
-        )
 
     command = dict(
         operate=dict(
@@ -461,33 +437,21 @@ def operate(
         )
 
     try:
-        if session.format3:
-            planned = session.plan(
-                "rules",
-                command,
-                lambda: dict(
-                    versions=session.versions("ledger"),
-                    documents=relative_documents(root, documents),
-                    rules=state(),
-                ),
-                context,
-                key=key,
-                checks=(checked_documents,),
-                no_op=save_no_op if action in ("backfill", "catch-up") else None,
-            )
-        else:
-            planned = plan_save(
-                tx,
-                command,
-                context,
-                state=state,
-                documents=lambda: documents,
-                family="rules",
-            )
+        planned = session.plan(
+            "rules",
+            command,
+            lambda: dict(
+                versions=session.versions("ledger"),
+                documents=relative_documents(root, documents),
+                rules=state(),
+            ),
+            context,
+            key=key,
+            checks=(checked_documents,),
+            no_op=save_no_op if action in ("backfill", "catch-up") else None,
+        )
     except WriteRefusal as refusal:
         if refusal.code == "amount_check":
             raise AmountCheck(refusal.details) from None
         raise
-    if session.format3:
-        return planned()
-    return planned(publish) if planned else None
+    return planned()

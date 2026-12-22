@@ -10,7 +10,7 @@ Opening balances are positive amounts: what is in a bank, cash, wallet or invest
 account, what is owed on a card or loan (including unbilled charges), and for a person
 what they owe you (negative when you owe them). Each becomes a balance assertion on the
 start date against Equity:Opening Balances, and the start date is saved as startDate.
-Format 3 saves commit at once. On format 2, run `make commit m="…" by=user|agent` afterwards.
+Each save commits at once.
 """
 
 from __future__ import annotations
@@ -26,27 +26,21 @@ from secrets import token_hex
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from ledger_lock import ledger_lock
-from ledger_manifest import activated, ordered_manifest
+from ledger_manifest import ordered_manifest
 from strict_check import account_problem
 from project_paths import APPLICATION_ROOT
 from store import (
     ROOT,
     commodities,
     commodity_directive,
-    dump,
-    empty_entry,
     load,
     new_id,
-    posting,
     read_json,
     validate,
 )
 from store_models import check_points_code
 from account_metadata import empty
 from setup_writes import change_context, documents_at, plan_setup
-from write_format2 import WriteInputs, planner
-from write_commands import store_versions
 
 KINDS = ("bank", "card", "cash", "wallet", "loan", "investment", "person", "points")
 PARENTS = {
@@ -108,7 +102,6 @@ def account_changes(
     documents=None,
     manifest=None,
     mode="setup",
-    inputs=None,
     session=None,
 ):
     """The changed accounts document for one new account, validated, not yet written.
@@ -117,8 +110,6 @@ def account_changes(
     one write (the first-run screens); by default both are read from the ledger.
     """
     path = root / "data/accounts.json"
-    if session is None and inputs is None and planner():
-        inputs = WriteInputs(lambda: store_versions(root))
     documents = load(root) if documents is None else documents
     declared = deepcopy(documents[path])
     manifest = read_json(root / "ledger.json") if manifest is None else manifest
@@ -179,55 +170,31 @@ def account_changes(
                 "options": None,
             }
     check_account_name(name)
-    if session or (inputs and planner()):
-        directive = (
-            commodity_directive(meta["currency"])
-            if meta.get("currency") and meta["currency"] not in commodities(declared)
-            else None
-        )
-        native = plan_setup(
-            root,
-            "declare",
-            {path: declared},
-            inputs=inputs,
-            session=session,
-            account=name,
-            metadata=meta,
-            directive=directive,
-            mode=mode,
-        )
-        if native:
+    directive = (
+        commodity_directive(meta["currency"])
+        if meta.get("currency") and meta["currency"] not in commodities(declared)
+        else None
+    )
+    plan = plan_setup(
+        root,
+        "declare",
+        {path: declared},
+        session=session,
+        account=name,
+        metadata=meta,
+        directive=directive,
+        mode=mode,
+    )
+    changes = documents_at(root, plan)
+    check_changes(root, documents | changes, session)
+    return changes, plan["receipt"]["result"]
 
-            def checked(plan):
-                changes = documents_at(root, plan)
-                if session:
-                    session.validate_documents(documents | changes)
-                else:
-                    validate(documents | changes, root)
-                return changes, plan["receipt"]["result"]
 
-            return native(checked)
-    if name in declared["accounts"]:
-        if mode == "first_run":
-            raise ValueError(
-                f"An account called {meta['label']} already exists. Choose it, or use another name."
-            )
-        raise ValueError(f"{name} is already declared.")
-    if meta.get("kind") and any(
-        existing.startswith(name + ":") or name.startswith(existing + ":")
-        for existing, other in declared["accounts"].items()
-        if other.get("kind")
-    ):
-        raise ValueError(
-            f"{name} would nest inside or around another balance-sheet account."
-        )
-    declared["accounts"][name] = meta
-    if meta.get("currency") and meta["currency"] not in commodities(declared):
-        declared["commodities"].append(commodity_directive(meta["currency"]))
-    checked = dict(documents)
-    checked[root / "data/accounts.json"] = declared
-    validate(checked, root)
-    return {root / "data/accounts.json": declared}, name
+def check_changes(root, documents, session):
+    if session:
+        session.validate_documents(documents)
+    else:
+        validate(documents, root)
 
 
 def reader_ids(root):
@@ -269,15 +236,13 @@ def amount_text(value, currency, *, points=False):
 
 
 def opening_changes(
-    root, start, balances, *, documents=None, manifest=None, inputs=None, session=None
+    root, start, balances, *, documents=None, manifest=None, session=None
 ):
     """Changed documents for opening balances on `start`; validated, not yet written.
 
     Each balance is "ACCOUNT=AMOUNT" or an (account, amount) pair.
     """
     date.fromisoformat(start)
-    if session is None and inputs is None and planner():
-        inputs = WriteInputs(lambda: store_versions(root))
     documents = deepcopy(load(root) if documents is None else documents)
     accounts_path = root / "data/accounts.json"
     manifest_path = root / "ledger.json"
@@ -340,66 +305,27 @@ def opening_changes(
                 id=identity, account=name, currency=currency, held=text, equity=negated
             )
         )
-    if session or (inputs and planner()):
-        native = plan_setup(
-            root,
-            "opening",
-            {accounts_path: declared, path: entries, manifest_path: manifest},
-            inputs=inputs,
-            session=session,
-            start=start,
-            balances=prepared,
-        )
-        if native:
-
-            def checked(plan):
-                changes = documents_at(root, plan)
-                changes[manifest_path] = ordered_manifest(changes[manifest_path])
-                if session:
-                    session.validate_documents(documents | changes)
-                else:
-                    validate(documents | changes, root)
-                return changes
-
-            return native(checked)
-    for row in prepared:
-        name, text, currency = row["account"], row["held"], row["currency"]
-        held = posting(
-            name, text, currency, assertion={"amount": text, "commodity": currency}
-        )
-        entries.append(
-            empty_entry(
-                root,
-                id=row["id"],
-                date=start,
-                status="confirmed",
-                description="Opening balance",
-                postings=[held, posting(OPENING, row["equity"], currency)],
-            )
-        )
-    entries.sort(key=lambda entry: entry["date"])
-    if OPENING not in declared["accounts"]:
-        declared["accounts"][OPENING] = {}
-    validate(documents, root)
-    manifest["startDate"] = start
-    return {
-        accounts_path: declared,
-        path: entries,
-        manifest_path: ordered_manifest(manifest),
-    }
+    plan = plan_setup(
+        root,
+        "opening",
+        {accounts_path: declared, path: entries, manifest_path: manifest},
+        session=session,
+        start=start,
+        balances=prepared,
+    )
+    changes = documents_at(root, plan)
+    changes[manifest_path] = ordered_manifest(changes[manifest_path])
+    check_changes(root, documents | changes, session)
+    return changes
 
 
-def first_run_changes(
-    root, start, accounts, *, name=None, currency=None, inputs=None, session=None
-):
+def first_run_changes(root, start, accounts, *, name=None, currency=None, session=None):
     """Every change for the first-run "Start from today" screen, validated, not yet written.
 
     `accounts` holds dicts with kind, label, currency and balance (as the person
     typed it: owed for cards and loans). Accounts are declared, then opened on
     `start` in one set of documents, so the caller can commit them together.
     """
-    if session is None and inputs is None and planner():
-        inputs = WriteInputs(lambda: store_versions(root))
     documents = deepcopy(session.absolute_documents() if session else load(root))
     manifest = deepcopy(
         documents[root / "ledger.json"] if session else read_json(root / "ledger.json")
@@ -435,7 +361,6 @@ def first_run_changes(
                 aliases=[label],
                 documents=documents,
                 manifest=manifest,
-                inputs=inputs,
                 session=session,
             )
             documents.update(changed)
@@ -447,36 +372,12 @@ def first_run_changes(
         balances,
         documents=documents,
         manifest=manifest,
-        inputs=inputs,
         session=session,
     )
     return changes
 
 
-def apply(root, compute):
-    """Compute and write changes under the ledger lock, restoring every file on failure."""
-    with ledger_lock(root):
-        inputs = WriteInputs(lambda: store_versions(root))
-        changes = compute()
-        changes, result = changes if isinstance(changes, tuple) else (changes, None)
-        before = {
-            path: path.read_bytes() if path.exists() else None for path in changes
-        }
-        inputs.check()
-        try:
-            for path, value in changes.items():
-                dump(path, value)
-            load(root)
-        except BaseException:
-            for path, value in before.items():
-                path.unlink(missing_ok=True) if value is None else path.write_bytes(
-                    value
-                )
-            raise
-    return result
-
-
-def apply_format3(root, compute, description=None):
+def save_changes(root, compute, description=None):
     """Save what `compute` returns as one change; None saves nothing and returns False."""
     from audit import stamp
     from ledger_writer import LedgerWriter
@@ -558,11 +459,9 @@ def main(argv=None):
         raise SystemExit(
             f"Ledger directory {root} does not exist. Set LEDGER_DIR to your ledger directory."
         )
-    format3 = activated(root)
-    write = apply_format3 if format3 else apply
     try:
         if args.command == "account":
-            name = write(
+            name = save_changes(
                 root,
                 partial(
                     account_changes,
@@ -576,19 +475,11 @@ def main(argv=None):
                     account=args.account,
                 ),
             )
-            message, description = f"Declared {name}.", f"Add account {name}"
+            message = f"Declared {name}."
         else:
-            write(root, partial(opening_changes, root, args.date, args.balances))
+            save_changes(root, partial(opening_changes, root, args.date, args.balances))
             message = f"Recorded {len(args.balances)} opening balance(s) on {args.date} and set startDate."
-            description = "Record opening balances"
-        print(
-            message
-            + (
-                " Committed."
-                if format3
-                else f' Commit with make commit m="{description}" by=user.'
-            )
-        )
+        print(message + " Committed.")
     except ValueError as exc:
         raise SystemExit(str(exc))
 

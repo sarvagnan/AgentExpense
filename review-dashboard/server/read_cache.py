@@ -10,7 +10,7 @@ from threading import Lock
 import audit_changes
 import ledger_lock
 from route_timing import cache_lookup
-from store import activated, file_signature, require_jj_history, store_signature
+from store import file_signature, load, read_json, require_jj_history, store_signature
 
 TYPING_PATHS = ("data/forecast.json", "data/accounts.json", "ledger.json")
 _REAL_IDENTITY = audit_changes.identity
@@ -63,24 +63,12 @@ def main_commit(root):
     return commit
 
 
-def typing_signature(root):
-    return file_signature(root / path for path in TYPING_PATHS)
-
-
-def typing_stamp(root, signature=None, documents=None):
+def typing_stamp(root, documents=None):
     """Changes with the rules, accounts or settings a suggestion used, and with nothing else."""
-    if activated(root):
-        if documents is None:
-            _, documents, *_ = committed_inputs(root, paths=TYPING_PATHS)
-        used = [documents[root / path] for path in TYPING_PATHS]
-        return sha256(json.dumps(used, sort_keys=True).encode()).hexdigest()
-    if signature is None:
-        signature = typing_signature(root)
-    return (
-        signature
-        if isinstance(signature, str)
-        else sha256(repr(signature).encode()).hexdigest()
-    )
+    if documents is None:
+        _, documents, *_ = committed_inputs(root, paths=TYPING_PATHS)
+    used = [documents[root / path] for path in TYPING_PATHS]
+    return sha256(json.dumps(used, sort_keys=True).encode()).hexdigest()
 
 
 def audit_signature(root):
@@ -98,10 +86,22 @@ def revision_signature(root):
 
 
 def committed_inputs(root, paths=None, audit=False, entry_origins=False, cutover=False):
+    """One committed revision: its key, documents, audit lines, unrecorded lines and entry origins.
+    An export or a review's frozen copy has files and no database, and no origins here."""
     from agentexpense_core import format3_committed_read
-    from audit import decode_record
-    from ledger_manifest import SQLITE_DATABASE
+    from audit import decode_record, records
+    from ledger_manifest import SQLITE_DATABASE, activated
 
+    if not activated(root):
+        documents = {}
+        if paths is None or paths:
+            documents = {
+                **load(root),
+                root / "ledger.json": read_json(root / "ledger.json"),
+            }
+        if paths:
+            documents = {root / path: documents[root / path] for path in paths}
+        return None, documents, records(root) if audit else [], [], []
     revision, documents, lines, unrecorded, origins = format3_committed_read(
         root / SQLITE_DATABASE, paths, audit, entry_origins, cutover
     )
@@ -124,10 +124,9 @@ def live_then_committed(root, read_live, read_committed):
 
 
 class ReadCache:
-    def __init__(self, root, *, signature=store_signature):
+    def __init__(self, root):
         self.root = root
-        # Format 3 root files are frozen at activation: the store revision is the signature.
-        self.signature = revision_signature if activated(root) else signature
+        self.signature = revision_signature
         self.latest = None
         self.rebuild = Lock()
 

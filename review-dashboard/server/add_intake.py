@@ -12,8 +12,6 @@ import tempfile
 from pypdf import PdfReader
 from statements import write_unlocked_pdf
 from statement_readers import Registry
-from store import load
-from ledger_manifest import activated, read_manifest
 from settings import APPLICATION
 
 
@@ -149,14 +147,10 @@ def interpret(
     passwords = passwords or {}
     if words_context is None:
         root = settings.ledger
-        if activated(root):
-            from read_cache import committed_inputs
+        from read_cache import committed_inputs
 
-            documents = committed_inputs(root, ["data/accounts.json", "ledger.json"])[1]
-            manifest = documents[root / "ledger.json"]
-        else:
-            documents = load(root)
-            manifest = read_manifest(root)
+        documents = committed_inputs(root, ["data/accounts.json", "ledger.json"])[1]
+        manifest = documents[root / "ledger.json"]
         metadata = documents[root / "data/accounts.json"]["accounts"]
         locale = manifest.get("locale", "en")
     else:

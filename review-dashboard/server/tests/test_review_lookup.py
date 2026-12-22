@@ -350,6 +350,7 @@ class ReviewLookupTests(Fixture):
         from app import create_app
         from fastapi.testclient import TestClient
 
+        self.activate_format3()
         status = (
             TestClient(create_app(distinct, start_worker=False))
             .get("/api/agent-status")

@@ -16,6 +16,7 @@ import unittest
 from unittest.mock import patch
 from jsonschema import ValidationError
 
+from account_metadata import empty
 from adapters import get_adapter, require_isolation, status_details
 from adapters.base import AdapterError, LookupTools, Task
 from adapters.cli import inspect_inventory
@@ -24,6 +25,7 @@ from agent_check import fixture, OfflineFailure, PolicyFailure
 from agent_gate import AgentGate, fingerprint
 from run_events import RunEvents, read_events
 from settings import Settings
+from support import build, entry, posting
 
 ANSWER = {
     "status": "not_expense",
@@ -59,6 +61,7 @@ class AdapterTests(unittest.TestCase):
             ledger=ledger,
             old_ledger=old,
             state_dir=self.work / "state",
+            dashboard_data=self.work / "dashboard",
             model="anthropic/fixture",
             effort="high",
             timeout=5,
@@ -646,6 +649,7 @@ class AdapterTests(unittest.TestCase):
             self.assertEqual(gate.status()["state"], "signed out")
 
     def test_all_cli_adapters_use_shared_production_runner(self):
+        build(self.settings.ledger)
         draft = dict(
             files=[],
             text="Fictional document",
@@ -668,6 +672,21 @@ class AdapterTests(unittest.TestCase):
         evidence = self.settings.ledger / "Bills/receipt.png"
         evidence.parent.mkdir(exist_ok=True)
         Image.new("RGB", (8, 8), "white").save(evidence)
+        accounts = self.settings.ledger / "data/accounts.json"
+        declared = json.loads(accounts.read_text())
+        declared["accounts"]["Expenses:Fictional"] = empty("Expenses:Fictional")
+        accounts.write_text(json.dumps(declared))
+        paid = entry(
+            "a" * 16,
+            "2026-10-01",
+            "Fictional cafe",
+            [posting("Expenses:Fictional", "10.00"), posting(self.account, "-10.00")],
+            evidence=["Bills/receipt.png"],
+            extensions={},
+        )
+        year = self.settings.ledger / "data/expenses/2026.json"
+        year.write_text(json.dumps([paid]))
+        build(self.settings.ledger)
         answer = dict(
             read_ok=True,
             payment_references=["fictional-payment"],
@@ -714,12 +733,11 @@ class AdapterTests(unittest.TestCase):
             )
 
     def test_cited_statement_task_through_every_builtin_protocol(self):
+        build(self.settings.ledger)
         from cited_statement_fixtures import answer, file_bytes
         from statement_reading import SCHEMA as CITED_SCHEMA
 
-        currency = json.loads((self.settings.ledger / "ledger.json").read_text())[
-            "defaultCurrency"
-        ]
+        currency = "INR"  # The probe ledger's.
         evidence = self.settings.ledger / "unknown.pdf"
         evidence.write_bytes(file_bytes(currency, "pdf"))
         expected = answer(currency, pdf=True)
@@ -758,6 +776,7 @@ class AdapterTests(unittest.TestCase):
             )
 
     def test_status_endpoint_reports_each_adapter_without_starting_a_read_check(self):
+        build(self.settings.ledger)
         from app import create_app
         from fastapi.testclient import TestClient
 
@@ -790,6 +809,7 @@ class AdapterTests(unittest.TestCase):
             self.assertEqual(status["adapter"]["id"], "openai")
 
     def test_worker_shutdown_cancels_and_preserves_fifo_draft_for_restart(self):
+        build(self.settings.ledger)
         from app import create_app
         from fastapi.testclient import TestClient
 

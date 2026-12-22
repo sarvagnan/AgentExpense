@@ -52,12 +52,11 @@ make install                         # dashboard and server packages and the pin
 `make install` installs missing or changed packages from the lockfiles. uv uses
 `review-dashboard/server/.python-version` and can download that managed Python
 if needed during installation. On a release checkout it also installs the
-verified Rust wheel for macOS arm64 or Linux x86_64. Format 2 uses Python when
-the wheel is unavailable. See [release wheels](docs/CORE.md#release-wheels)
+verified Rust wheel for macOS arm64 or Linux x86_64. See [release wheels](docs/CORE.md#release-wheels)
 for the local wheel option. A new ledger keeps its data in SQLite and needs that
 wheel, or `make core` in a development checkout. Install missing tools (system Python,
 uv, and hledger if they want it) with the person's usual package manager. Jujutsu (jj)
-is needed only for an older ledger that still keeps JSON files (format 2). hledger is
+is needed only to convert an older ledger that still keeps JSON files (format 2). hledger is
 optional: AgentExpense's own JSON strict check guards every save, and the app works
 fully without it. Without hledger only two things are missing: the hledger reports (`hledger -f expense_ledger.ledger …`) and the
 second check, which re-checks each save with hledger in the background and opens a

@@ -7,7 +7,7 @@ remain exact decimals in their posting commodities; preferences come from the le
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
-from datetime import date, timedelta
+from datetime import date
 from decimal import Decimal
 from statistics import median
 from calendar import monthrange

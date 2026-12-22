@@ -1,4 +1,4 @@
-"""Project checked reader facts and persist one statement plan under the lock."""
+"""Project checked reader facts and save one statement plan under the lock."""
 
 from decimal import Decimal
 from functools import cache
@@ -9,7 +9,6 @@ from audit import event, records
 from rules_commands import ledger_facts
 from statement_readers import movement_start
 from store import commodities, currency_codes, empty_entry, entries, new_id, validate
-from write_format2 import plan_format2
 
 
 def file_version(path):
@@ -78,45 +77,6 @@ def confirmation_refusal(entry, item, accounts, currency, prior_members):
     return None
 
 
-def confirm_match(
-    entry,
-    item,
-    accounts,
-    currency,
-    confirmed,
-    pending,
-    *,
-    prior_members=(),
-    entry_date=None,
-):
-
-    if entry["status"] != "pending":
-        return
-    row = item["row"]
-    detail = dict(
-        id=entry["id"],
-        description=entry["description"],
-        date=entry_date or row["date"],
-        amount=row["amount"],
-        currency=currency,
-    )
-    reason = confirmation_refusal(entry, item, accounts, currency, prior_members)
-    if reason:
-        pending.append(dict(detail, reason=reason))
-    else:
-        entry["status"] = "confirmed"
-        confirmed.append(detail)
-
-
-def confirmation_summary(record, result, confirmed, pending):
-    if confirmed:
-        result["confirmed"] = confirmed
-        record["confirmed_entry_ids"] = [entry["id"] for entry in confirmed]
-    if pending:
-        result["pending_matches"] = pending
-    return ", ".join(record.get("confirmed_entry_ids", [])) or "none"
-
-
 def conversion_facts(item, entry, account, bank):
     from statement_rules import conversion_allocation
 
@@ -145,7 +105,7 @@ def conversion_facts(item, entry, account, bank):
 
 
 def apply_plan(
-    tx, documents, lock_fd, *, account, label, currency, upload, target, reconciliation
+    tx, documents, *, account, label, currency, upload, target, reconciliation
 ):
     from ledger_manifest import read_manifest
     from rules_service import ignored_entries
@@ -155,8 +115,8 @@ def apply_plan(
     statement, checklist = session["statement"], session["plan"]["items"]
     source = str(target.relative_to(root))
     reconciliation_name = str(reconciliation.relative_to(root))
-    # Format 3 reads an export; the upload stays in the ledger's draft workspace.
-    upload_name = str(upload.relative_to(writer.ledger if writer else root))
+    # The root is an export; the upload stays in the ledger's draft workspace.
+    upload_name = str(upload.relative_to(writer.ledger))
     bank = statement.get("kind") == "bank"
 
     @cache
@@ -264,9 +224,7 @@ def apply_plan(
             points=payment["points"],
         )
         return dict(
-            versions=writer.versions("ledger")
-            if writer
-            else tx.apply_versions(expected=True),
+            versions=writer.versions("ledger"),
             documents=relative_documents(root, documents),
             statements=state,
         )
@@ -285,47 +243,17 @@ def apply_plan(
         planned_documents[reconciliation] = planned_reconciliation
         return planned_documents, result
 
-    def persist(plan):
-        audit_lines = audit_snapshot()
-        planned_documents, result = checked(plan)
-        (intent,) = plan["evidence"]
-        return tx.publish_statement(
-            lock_fd,
-            planned_documents,
-            plan["audit"],
-            audit_lines,
-            result,
-            plan["message"],
-            upload=root / intent["upload"],
-            target=root / intent["target"],
-        )
-
-    if writer:
-        from agentexpense_core import WriteConflict
-
-        try:
-            return writer.plan(
-                "statements",
-                "apply",
-                snapshot,
-                context,
-                key=tx.key,
-                checks=(lambda _: tx.check_inputs(), checked),
-            )()
-        except WriteConflict as error:
-            raise StaleChecklist(
-                "The ledger changed. Upload this statement again to rebuild the checklist."
-            ) from error
-    planned = plan_format2(
-        "statements", "apply", snapshot, context, lambda _: tx.apply_versions()
-    )
-    if planned is None:
-        tx.check_inputs()
-        return None
     from agentexpense_core import WriteConflict
 
     try:
-        return planned(persist)
+        return writer.plan(
+            "statements",
+            "apply",
+            snapshot,
+            context,
+            key=tx.key,
+            checks=(lambda _: tx.check_inputs(), checked),
+        )()
     except WriteConflict as error:
         raise StaleChecklist(
             "The ledger changed. Upload this statement again to rebuild the checklist."

@@ -1,9 +1,8 @@
 """Live expense backend. Run from this directory with uv run app.py."""
 
-from collections import OrderedDict
 from compression import zstd
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, asynccontextmanager, contextmanager, nullcontext
+from contextlib import asynccontextmanager
 import asyncio
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
@@ -61,24 +60,16 @@ from drafts import Drafts
 from run_events import read_events
 from settings import Settings, UPLOAD_FILE_BYTES
 from dashboard_data import public_data
-from ledger_manifest import (
-    ACTIVATION,
-    SQLITE_DATABASE,
-    ManifestReadError,
-    app_version,
-    read_manifest,
-    sqlite_identity,
-)
-from worker import Worker, draft_kind
-from transactions import BalanceRefusal, ledger_lock
+from ledger_manifest import app_version, read_manifest, sqlite_identity
+from worker import Worker
+from transactions import BalanceRefusal
 from ledger_lock import (
     LedgerLockTimeout,
     REQUEST_LOCK_WAIT,
     ledger_contended,
-    ledger_read,
     request_deadline,
 )
-from ledger_writer import NEEDS_WRITER, supported
+from ledger_writer import ACTIONS, NEEDS_WRITER
 from save_progress import SaveProgress, observe_lock
 from statements import Statements
 
@@ -139,7 +130,7 @@ COMMITTED_GET = re.compile(
     r"/api/(?:accounts/details|drafts|entries/[^/]+/retention|review(?:/details|/weekly|/sources/[^/]+)?"
     r"|settings/retention|statements|trash)"
 )
-FORMAT2_GET = re.compile(r"/api/(drafts|review(/details)?|statements|trash)")
+
 TRUE_QUERY = {"1", "on", "t", "true", "y", "yes"}
 RULES_QUEUE_WAIT = 8
 TYPING_ROUTES = {
@@ -712,27 +703,22 @@ def create_app(
     settings=None, *, start_worker=True, review_clock=None, agent_clock=None
 ):
     settings = settings or Settings.from_env()
-    active_sqlite = bool(sqlite_identity(settings.ledger))
-    if not active_sqlite:
-        read_manifest(settings.ledger)
     from format3_server import read_settings
+    from ledger_manifest import require_sqlite
+
+    require_sqlite(settings.ledger)
 
     def committed_reader():
-        return read_settings(settings) if active_sqlite else nullcontext(settings)
+        return read_settings(settings)
 
     def settings_write(write, *args, **kwargs):
-        if active_sqlite:
-            return worker.call(
-                lambda: write(settings, *args, **kwargs), kind="settings"
-            )
-        return write(settings, *args, **kwargs)
+        return worker.call(lambda: write(settings, *args, **kwargs), kind="settings")
 
     import save_timing
 
     save_timing.configure_log()
     drafts = Drafts(settings.ledger, clock=agent_clock)
     worker = Worker(settings, drafts)
-    worker.active_sqlite = active_sqlite
     from retention_service import RETENTION_ACTIONS, Retention
 
     retention = Retention(settings, drafts, agent_clock)
@@ -758,77 +744,36 @@ def create_app(
     ledger_check.drafts = drafts
     worker.ledger_check = statements.ledger_check = ledger_check
     ledger_check.on_finished = lambda: worker.wake.set()
-    from save_service import SaveService
-    from data_refresh import DataRefresh
-    from core_reads import (
-        SqliteReads,
-        core_loader,
-        core_status,
-        read_live,
-        sqlite_backend,
-    )
+    from core_reads import core_status
     from read_cache import (
         ReadCache,
-        audit_signature,
         committed_inputs,
-        ledger_signature,
         live_then_committed,
-        main_commit,
         TYPING_PATHS,
-        typing_signature,
         typing_stamp,
     )
-    from audit import records
-    from store import (
-        check_document,
-        entries,
-        file_signature,
-        load_readonly,
-        read_json,
-    )
+    from store import check_document, entries, load_readonly, read_json
 
-    def trash_signature(root):
-        trash_path = root / "data/trash.json"
-        paths = [root / "ledger.json", *([trash_path] if trash_path.exists() else [])]
-        return file_signature(paths)
+    from data_refresh import DataRefresh
 
-    def statement_metadata_signature(root):
-        return file_signature(
-            [root / "data/accounts.json", root / "data/card-statements.json"]
-        )
-
-    saves, data_refresh = SaveService(settings), DataRefresh(settings)
+    data_refresh = DataRefresh(settings)
     progress = SaveProgress(drafts, statements, data_refresh.status)
     drafts.save_progress = statements.save_progress = progress
     data_refresh.on_publication = lambda: progress.notify("data")
-    rules_cache = ReadCache(settings.ledger, signature=ledger_signature)
-    review_cache = ReadCache(
-        settings.ledger,
-        signature=lambda root: (ledger_signature(root), retention.history.head),
-    )
-    review_details_cache = OrderedDict()
-    review_details_lock = Lock()
-    receipt_audit_cache = ReadCache(settings.ledger, signature=audit_signature)
+    rules_cache = ReadCache(settings.ledger)
+    review_cache = ReadCache(settings.ledger)
+    receipt_audit_cache = ReadCache(settings.ledger)
     queue_review_cache = ReadCache(settings.ledger)
     retention_cache = ReadCache(settings.ledger)
-    rule_match_cache = ReadCache(settings.ledger, signature=typing_signature)
-    from_entry_cache = ReadCache(settings.ledger)
+    rule_match_cache = ReadCache(settings.ledger)
     empty_typing = (
         ([], {}, {"defaultCurrency": None}),
         None,
         dict(stamp=None, fresh=False),
     )
     account_details_cache = ReadCache(settings.ledger)
-    core_cache = ReadCache(settings.ledger)
-    sqlite_reads = SqliteReads(settings.ledger)
-    setup_cache = ReadCache(settings.ledger)
-    statement_metadata_cache = ReadCache(
-        settings.ledger, signature=statement_metadata_signature
-    )
-    trash_cache = ReadCache(settings.ledger, signature=trash_signature)
-    edit_status_cache = ReadCache(settings.ledger)
-    last_answers = {}
-    answers_lock = Lock()
+    statement_metadata_cache = ReadCache(settings.ledger)
+    trash_cache = ReadCache(settings.ledger)
     captures = count(time.time_ns() // 1000)
 
     @lru_cache(maxsize=16)
@@ -852,56 +797,6 @@ def create_app(
                 headers["Content-Encoding"] = encoding
         value = Response(body, media_type="application/json", headers=headers)
         return conditional_json(request, value, revision=revision or tag)
-
-    def remember_snapshot(request, ticket, value):
-        key = request.state.snapshot_key
-        with answers_lock:
-            if ticket > last_answers.get(key, (-1,))[0]:
-                last_answers[key] = ticket, time.monotonic(), value
-
-    @contextmanager
-    def capture_snapshot(request, *, allow_stale=True):
-        key = getattr(request.state, "snapshot_key", None)
-        previous = last_answers.get(key) if allow_stale else None
-        with ExitStack() as lease:
-            if key is None:
-                yield None, None
-                return
-            locked = None
-            if previous is not None and time.monotonic() - previous[1] < 60:
-                try:
-                    lease.enter_context(ledger_read(settings.ledger, blocking=False))
-                    locked = lease
-                except BlockingIOError:
-                    root = settings.ledger
-                    if (
-                        not (root / ACTIVATION / "pending").exists()
-                        and not (root / SQLITE_DATABASE).exists()
-                    ):
-                        route_timing.cache_lookup(True)
-                        yield None, last_answers[key][2]
-                        return
-            request.state.capture = next(captures)
-            try:
-                check_format()
-            except (ValueError, OSError) as exc:
-                raise HTTPException(409, str(exc)) from exc
-            yield locked, None
-
-    def snapshot_reply(request, value, *, revision=None, conditional=True):
-        if (ticket := getattr(request.state, "capture", None)) is not None:
-            previous = last_answers.get(request.state.snapshot_key)
-            if revision and previous and revision == previous[2][0]:
-                body = previous[2][1]
-            else:
-                body = JSONResponse(value).body
-            remember_snapshot(request, ticket, (revision, body))
-            if conditional:
-                return snapshot_response(request, body, revision)
-            return Response(body, media_type="application/json")
-        if not conditional:
-            return value
-        return conditional_json(request, value, revision=revision)
 
     lock_seen_at = None
     # Leave AnyIO threads available for static responses and unrelated work.
@@ -986,28 +881,21 @@ def create_app(
     async def lifespan(app):
         progress.loop = asyncio.get_running_loop()
         nonlocal closing
-        from corrections import recover_pending
 
-        *_, status = core_status(app_version(), active_sqlite=active_sqlite)
+        *_, status = core_status(app_version())
         logging.getLogger("uvicorn.error").info("Rust core %s", status)
-        if active_sqlite and start_worker:
+        if start_worker:
             worker.start()
-        elif active_sqlite:
+        else:
             from format3_server import initialize
 
             initialize(
                 settings.ledger, drafts, retention=retention, statements=statements
             )
-        elif not start_worker:
-            recover_pending(settings, drafts)
         drafts.purge()
-        if not active_sqlite:
-            saves.start()
         data_refresh.start()
         data_refresh.warm_rules = warm_rules
         gate.start()
-        if start_worker and not active_sqlite:
-            worker.start()
         # hledger's background second check: one check now, then after each commit.
         ledger_check.start()
         monitor = asyncio.create_task(monitor_lock())
@@ -1025,7 +913,6 @@ def create_app(
                 worker.close()
             data_refresh.close()
             rules_warmer.shutdown(wait=True)
-            saves.close()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.retention = retention
@@ -1034,7 +921,7 @@ def create_app(
     app.state.agent_gate, app.state.review_gate = gate, review_gate
     app.state.update_notice = update_notice
     app.state.ledger_check = ledger_check
-    app.state.saves, app.state.data_refresh = saves, data_refresh
+    app.state.data_refresh = data_refresh
 
     @app.get("/api/data-status")
     def data_status():
@@ -1211,11 +1098,8 @@ def create_app(
 
     def check_format(transient=False):
         root = settings.ledger
-        live_sqlite = bool(sqlite_identity(root, transient_manifest=transient))
-        if live_sqlite != active_sqlite:
+        if not sqlite_identity(root, transient_manifest=transient):
             raise ValueError("The ledger format changed. Restart the dashboard server.")
-        if not active_sqlite:
-            read_manifest(root, transient=transient)
 
     @app.middleware("http")
     async def access(request: Request, call_next):
@@ -1269,60 +1153,20 @@ def create_app(
             or endpoint.startswith("/api/data/")
         ):
             return await call_next(request)
-        if not active_sqlite and request.method == "GET":
-            params = request.query_params
-            review = params.get("include_review", "").lower() in TRUE_QUERY
-            if FORMAT2_GET.fullmatch(endpoint) and (
-                endpoint != "/api/drafts" or review
-            ):
-                from review import parse_extra_ids
-
-                if endpoint != "/api/review/details" or not parse_extra_ids(
-                    params.get("ids")
-                ):
-                    summary = params.get("summary", "").lower() in TRUE_QUERY
-                    request.state.snapshot_key = endpoint, summary
         match_route = request.method == "GET" and endpoint == "/api/rules/match"
         rules_route = request.method == "GET" and endpoint == "/api/rules"
         at = rules_clock() if rules_route else None
         try:
-            if (
-                at is not None
-                and not active_sqlite
-                and (previous := rules_cache.latest)
-                and ledger_contended(settings.ledger)
-            ):
-                try:
-                    check_format(transient=True)
-                except ManifestReadError:
-                    if (settings.ledger / SQLITE_DATABASE).exists():
-                        raise
-                    hit = None
-                else:
-                    try:
-                        hit = rules_cache.hit(at.date().isoformat(), lambda _: True)
-                    except (ValueError, OSError):
-                        hit = None
-                return await rules_reply(
-                    request, call_next, hit or previous, stale=hit is None
-                )
-            if getattr(request.state, "snapshot_key", None) is None:
-                check_format(match_route)
+            check_format(match_route)
             failed = at is not None and warm_failed(rules_cache, at.date().isoformat())
         except (ValueError, OSError) as exc:
             if endpoint == "/api/add/interpret" and isinstance(
                 exc, (json.JSONDecodeError, OSError)
             ):
                 return await call_next(request)
-            if (
-                isinstance(exc, ManifestReadError)
-                and not active_sqlite
-                and not (settings.ledger / SQLITE_DATABASE).exists()
-            ):
-                return JSONResponse(match_reply("", None, None, empty_typing))
             return JSONResponse({"detail": str(exc)}, status_code=409)
         reading = request.method in ("GET", "HEAD", "OPTIONS")
-        if active_sqlite and not reading:
+        if not reading:
             # Format 3 opens complete actions (ledger_writer.ACTIONS); the retention route checks its body's action.
             retention_route = re.fullmatch(
                 r"/api/retention/operations/[a-f0-9]{32}", endpoint
@@ -1346,7 +1190,7 @@ def create_app(
             ):
                 action = "queue-restore" if queue_route[1] else "queue-discard"
             elif draft_route := FORMAT3_DRAFT_ROUTE.fullmatch(endpoint):
-                identity, suffix = draft_route.groups()
+                _, suffix = draft_route.groups()
                 if suffix or request.method == "PATCH":
                     action = (
                         "receipt-details"
@@ -1356,33 +1200,20 @@ def create_app(
                         in ("hand-add", "usual", "bill", "continue", "cancel-edit")
                         else "add"
                     )
-                    try:
-                        item = await run_in_threadpool(
-                            drafts.get,
-                            identity,
-                            include_discarded=True,
-                            release_expired_claim=False,
-                        )
-                    except FileNotFoundError:
-                        pass
-                    else:
-                        if not supported(draft_kind(item), True):
-                            action = None
             # `fixture_control` is set only by the disposable browser-test host, for its own controls.
             if not (
                 endpoint in FORMAT3_READS
                 or retention_route
-                or supported(action, True)
+                or action in ACTIONS
                 or request.scope.get("fixture_control")
             ):
                 return JSONResponse({"detail": NEEDS_WRITER}, status_code=409)
         typing_route = TYPING_ROUTES.get(request.method)
         if at is not None:
             return await read_rules(request, call_next, arrived, at, failed)
-        if active_sqlite and (
-            (reading and COMMITTED_GET.fullmatch(endpoint))
-            or endpoint == "/api/settings/retention-preview"
-        ):
+        if (
+            reading and COMMITTED_GET.fullmatch(endpoint)
+        ) or endpoint == "/api/settings/retention-preview":
             # These reads can use WAL even while all ordinary read slots wait on exports.
             async with committed_slots:
                 return await call_next(request)
@@ -1424,7 +1255,7 @@ def create_app(
             raise HTTPException(404, "Unknown item")
 
     def require(draft, *states):
-        if active_sqlite and draft.get("discard_requested"):
+        if draft.get("discard_requested"):
             raise HTTPException(409, "This item is waiting to move to Trash")
         if draft.get("intake_complete"):
             raise HTTPException(409, "This submission is already in Queue")
@@ -1518,13 +1349,7 @@ def create_app(
             return False
 
         try:
-            return (
-                committed_audit()
-                if active_sqlite
-                else receipt_audit_cache.get(
-                    lambda: records(settings.ledger), locked=locked
-                )
-            )
+            return committed_audit()
         except LedgerLockTimeout:
             return False
 
@@ -1536,76 +1361,17 @@ def create_app(
 
     def build_rules(at):
         from rules_service import compact_snapshot, snapshot
-        import store as store_module
 
         root = settings.ledger
 
         def pin():
-            if active_sqlite:
-                revision, documents, audit, *_ = committed_inputs(root, audit=True)
-                stamp = typing_stamp(root, documents=documents)
-                return revision, (stamp, documents, audit)
-            cached_docs = None
-            with ledger_read(root):
-                paths = store_module.store_paths(root)
-                files = file_signature(paths + [root / "ledger.json"])
-                metadata = file_signature(store_module.settings_paths(root))
-                audit = audit_signature(root)
-                manifest = read_manifest(root)
-                lines = records(root)
-                stamp = typing_stamp(root, typing_signature(root))
-                if getattr(store_module, "_store_unpatched", lambda: False)():
-                    key = (root, root.resolve())
-                    try:
-                        sig = store_module._readonly_signature(root, paths)
-                    except OSError:
-                        sig = None
-                    if sig is not None:
-                        with store_module._READONLY_LOCK:
-                            hit = store_module._READONLY_CACHE.get(key)
-                            if hit is not None and hit[0] == sig:
-                                cached_docs = hit[1]
-                raw = (
-                    {path: path.read_bytes() for path, *_ in files}
-                    if cached_docs is None
-                    else None
-                )
-            models = store_module.ledger_models(root)
-            if metadata != file_signature(store_module.settings_paths(root)):
-                raise BlockingIOError("Rules settings changed during capture")
-            store_stamp = (models, files)
-            if cached_docs is None:
-                return (store_stamp, audit), (
-                    stamp,
-                    None,
-                    manifest,
-                    lines,
-                    raw,
-                    models,
-                )
-            return (store_stamp, audit), (
-                stamp,
-                cached_docs,
-                manifest,
-                lines,
-                None,
-                None,
-            )
+            revision, documents, audit, *_ = committed_inputs(root, audit=True)
+            stamp = typing_stamp(root, documents=documents)
+            return revision, (stamp, documents, audit)
 
         def project(pinned):
-            if active_sqlite:
-                stamp, documents, lines = pinned
-                manifest = documents[root / "ledger.json"]
-            else:
-                stamp, documents, manifest, lines, raw, models = pinned
-                if documents is None:
-                    manifest = read_manifest(root, raw=raw.pop(root / "ledger.json"))
-                    documents = {
-                        path: read_json(path, raw=body) for path, body in raw.items()
-                    }
-                    store_module.validate(
-                        documents, root, manifest=manifest, models=models
-                    )
+            stamp, documents, lines = pinned
+            manifest = documents[root / "ledger.json"]
             payload = dict(
                 snapshot(settings, clock=lambda: at, inputs=(documents, lines)),
                 stamp=stamp,
@@ -1638,31 +1404,20 @@ def create_app(
 
     def build_typing(*, blocking):
         from recurring import match_index
-        from rules_service import read_match_inputs
 
         root = settings.ledger
 
         def pin():
-            if active_sqlite:
-                revision, documents, *_ = committed_inputs(root, paths=TYPING_PATHS)
-                return revision, documents
-            with ledger_read(root, blocking=blocking):
-                stamp = typing_signature(root)
-                inputs = tuple((root / path).read_bytes() for path in TYPING_PATHS)
-                if stamp != typing_signature(root):
-                    raise BlockingIOError("Typing inputs changed during capture")
-            return stamp, inputs
+            revision, documents, *_ = committed_inputs(root, paths=TYPING_PATHS)
+            return revision, documents
 
         def project(inputs):
             stamp = None
-            if active_sqlite:
-                stamp = typing_stamp(root, documents=inputs)
-                forecast, accounts, manifest = (
-                    inputs[root / path] for path in TYPING_PATHS
-                )
-                inputs = forecast, accounts["accounts"], manifest
-            else:
-                inputs = read_match_inputs(root, raw=inputs)
+            stamp = typing_stamp(root, documents=inputs)
+            forecast, accounts, manifest = (
+                inputs[root / path] for path in TYPING_PATHS
+            )
+            inputs = forecast, accounts["accounts"], manifest
             return inputs, match_index(*inputs[:2]), stamp
 
         return rule_match_cache.snapshot(project, pin=pin, blocking=blocking)
@@ -1679,17 +1434,16 @@ def create_app(
         else:
             latest = rule_match_cache.hit(None, lambda _: True)
             if latest is None:
-                if active_sqlite or not ledger_contended(root):
-                    if warm_failed(rule_match_cache, None, cooldown=False):
-                        authority["retry_error"] = (
-                            "Suggestions could not refresh. Retrying shortly."
-                        )
-                    if not warm_failed(rule_match_cache, None):
-                        warm_rules()
+                if warm_failed(rule_match_cache, None, cooldown=False):
+                    authority["retry_error"] = (
+                        "Suggestions could not refresh. Retrying shortly."
+                    )
+                if not warm_failed(rule_match_cache, None):
+                    warm_rules()
                 latest = previous
                 authority["fresh"] = False
-        _, signature, (inputs, index, stamp) = latest
-        authority["stamp"] = stamp or typing_stamp(root, signature)
+        _, _, (inputs, index, stamp) = latest
+        authority["stamp"] = stamp or typing_stamp(root)
         return inputs, index, authority
 
     def match_reply(text, day, currency, projection):
@@ -1709,7 +1463,7 @@ def create_app(
 
     @app.get("/api/rules/from-entry/{identity}")
     def rule_from_entry(identity: str):
-        from rules_service import from_entry, today, new_id
+        from rules_service import from_entry, new_id
 
         def allocate(view):
             allocated = new_id(set())
@@ -1717,42 +1471,9 @@ def create_app(
                 allocated = new_id(set())
             return allocated
 
-        def build_index():
-            docs = load_readonly(settings.ledger)
-            by_id = {e["id"]: e for e in entries(docs)}
-            used = {
-                item["id"]
-                for value in docs.values()
-                if isinstance(value, list)
-                for item in value
-            }
-            return docs, by_id, used
-
         try:
-            if active_sqlite:
-                with committed_reader() as reader:
-                    result = from_entry(reader, identity)
-            elif backend := sqlite_backend():
-                result = sqlite_reads.read(
-                    backend,
-                    lambda view: sqlite_reads.rule(
-                        view, identity, allocate(view), today()
-                    ),
-                    lambda: from_entry(settings, identity),
-                )
-            elif core_loader():
-                result = read_live(
-                    core_cache,
-                    lambda view: view.rule_from_entry_json(
-                        identity, allocate(view), today()
-                    ),
-                    lambda: from_entry(settings, identity),
-                )
-            else:
-                docs, by_id, used = from_entry_cache.get(build_index)
-                result = from_entry(
-                    settings, identity, documents=docs, by_id=by_id, used=used
-                )
+            with committed_reader() as reader:
+                result = from_entry(reader, identity)
             return (
                 Response(result, media_type="application/json")
                 if isinstance(result, bytes)
@@ -1866,14 +1587,10 @@ def create_app(
                 try:
                     draft = drafts.get(identity)
                 except FileNotFoundError:
-                    if not active_sqlite:
-                        raise HTTPException(
-                            409,
-                            "This edit was cancelled; open the saved entry to start again",
-                        )
+                    pass
                     # A format 3 receipt can outlive the edit draft.
                 else:
-                    if active_sqlite and (pending := draft.get("correction_save")):
+                    if pending := draft.get("correction_save"):
                         if pending != operation_id:
                             raise HTTPException(
                                 409,
@@ -1901,7 +1618,7 @@ def create_app(
             FileNotFoundError,
             LedgerLockTimeout,
         ) as exc:
-            if identity and (marked or not active_sqlite):
+            if identity and (marked):
                 with drafts.mutex:
                     try:
                         draft = drafts.get(identity)
@@ -2041,28 +1758,23 @@ def create_app(
 
     @app.get("/api/settings")
     def committed_settings(account: str | None = None):
-        from currency_settings import current_settings
 
         try:
-            if active_sqlite:
-                from currency_settings import account_details
+            from currency_settings import account_details
 
-                with committed_reader() as reader:
-                    manifest = read_manifest(reader.ledger)
-                    result = dict(
-                        name=manifest["name"],
-                        currency=manifest["defaultCurrency"],
-                        commit_id=reader.ledger.name,
+            with committed_reader() as reader:
+                manifest = read_manifest(reader.ledger)
+                result = dict(
+                    name=manifest["name"],
+                    currency=manifest["defaultCurrency"],
+                    commit_id=reader.ledger.name,
+                )
+                if account:
+                    result.update(
+                        account=account,
+                        account_currency=account_details(reader, account)["currency"],
                     )
-                    if account:
-                        result.update(
-                            account=account,
-                            account_currency=account_details(reader, account)[
-                                "currency"
-                            ],
-                        )
-                    return result
-            return current_settings(settings, account)
+                return result
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
 
@@ -2095,30 +1807,13 @@ def create_app(
     def account_details_read(request: Request, account: str):
         from currency_settings import account_details
 
-        def build():
-            return read_live(
-                core_cache,
-                lambda snapshot: snapshot.account_details_json(account),
-                lambda: account_details(settings, account),
-                locked=True,
-            )
-
         try:
-            if active_sqlite:
-                result = account_details_cache.committed(
-                    lambda _, documents, *history: account_details(
-                        settings, account, documents=documents
-                    ),
-                    key=account,
-                )
-            elif backend := sqlite_backend():
-                result = sqlite_reads.read(
-                    backend,
-                    lambda view: sqlite_reads.account(view, account),
-                    lambda: account_details(settings, account),
-                )
-            else:
-                result = account_details_cache.get(build, key=account)
+            result = account_details_cache.committed(
+                lambda _, documents, *history: account_details(
+                    settings, account, documents=documents
+                ),
+                key=account,
+            )
             return conditional_json(
                 request,
                 Response(result, media_type="application/json")
@@ -2159,10 +1854,8 @@ def create_app(
     def first_run_status():
         from first_run import status
 
-        if active_sqlite:
-            with committed_reader() as reader:
-                return status(reader)
-        return setup_cache.get(lambda: status(settings))
+        with committed_reader() as reader:
+            return status(reader)
 
     @app.post("/api/setup/about")
     def first_run_about(body: dict = Body(...)):
@@ -2255,186 +1948,76 @@ def create_app(
             _, start, end = value
             return (start is None or start <= at) and (end is None or at < end)
 
-        if active_sqlite:
-            sqlite_key = (
-                at.astimezone().date(),
-                settings.base_path,
-                drafts.review_generation,
-            )
+        sqlite_key = (
+            at.astimezone().date(),
+            settings.base_path,
+            drafts.review_generation,
+        )
 
-            def build(committed_rev, documents, rows, *history):
-                result, start, end = timed_snapshot(
-                    settings.ledger,
-                    at,
-                    base=settings.base_path,
-                    pending=drafts.pending_purchase,
-                    documents=documents,
-                    lines=rows,
-                )
-                base_rev = sha256(
-                    repr((sqlite_key, committed_rev, start, end)).encode()
-                ).hexdigest()[:16]
-
-                @cache
-                def details():
-                    raw = JSONResponse({**result, "snapshot_revision": base_rev}).body
-                    encoded = {}
-                    if len(raw) >= GZIP_MINIMUM_SIZE:
-                        encoded["zstd"] = zstd.compress(raw, level=6)
-                        encoded["gzip"] = compress(raw, compresslevel=6)
-                    return raw, encoded, sha256(raw).hexdigest()
-
-                return (result, details), start, end
-
-            (result, details), _, _ = review_cache.committed(
-                build,
-                key=sqlite_key,
-                usable=usable,
-                audit=True,
-            )
-            if fields is not None:
-                return conditional_json(
-                    request, {field: result[field] for field in fields}
-                )
-            if extra_ids and any(
-                identity not in result["entries"] for identity in extra_ids
-            ):
-                committed_rev, documents, rows, *_ = committed_inputs(
-                    settings.ledger, audit=True
-                )
-                scoped, start, end = timed_snapshot(
-                    settings.ledger,
-                    at,
-                    base=settings.base_path,
-                    pending=drafts.pending_purchase,
-                    documents=documents,
-                    lines=rows,
-                    extra_ids=extra_ids,
-                )
-                base_rev = sha256(
-                    repr((sqlite_key, committed_rev, start, end)).encode()
-                ).hexdigest()[:16]
-                return conditional_json(
-                    request, {**scoped, "snapshot_revision": base_rev}
-                )
-            raw, encoded, tag = details()
-            headers = {}
-            if encoded:
-                headers["Vary"] = "Accept-Encoding"
-                encoding = negotiate_encoding(request.headers, ("zstd", "gzip"))
-                if encoding:
-                    raw = encoded[encoding]
-                    headers["Content-Encoding"] = encoding
-            return conditional_json(
-                request,
-                Response(raw, media_type="application/json", headers=headers or None),
-                revision=tag,
-            )
-
-        root = settings.ledger
-        if extra_ids:
-            key, stamp, (result, start, end) = review_cache.snapshot(
-                lambda inputs=None: timed_snapshot(
-                    root,
-                    at,
-                    base=settings.base_path,
-                    pending=drafts.pending_purchase,
-                    **(inputs or dict(documents=load_readonly(root))),
-                ),
-                key=(
-                    at.astimezone().date(),
-                    settings.base_path,
-                    drafts.review_generation,
-                ),
-                usable=usable,
-            )
-            if all(identity in result["entries"] for identity in extra_ids):
-                base_rev = sha256(repr((key, stamp, start, end)).encode()).hexdigest()[
-                    :16
-                ]
-                revision = sha256(
-                    repr((key, stamp, start, end, None)).encode()
-                ).hexdigest()
-                return conditional_json(
-                    request,
-                    {**result, "snapshot_revision": base_rev},
-                    revision=revision,
-                )
-            detail_key = (key, stamp, start, end, extra_ids)
-            with review_details_lock:
-                cached_detail = review_details_cache.get(detail_key)
-                if cached_detail is not None:
-                    review_details_cache.move_to_end(detail_key)
-            if cached_detail is not None:
-                scoped, detail_rev = cached_detail
-                return conditional_json(request, scoped, revision=detail_rev)
-            with ledger_read(root):
-                stamp2 = review_cache.signature(root)
-                documents, lines = load_readonly(root), records(root)
-            scoped, start2, end2 = timed_snapshot(
-                root,
+        def build(committed_rev, documents, rows, *history):
+            result, start, end = timed_snapshot(
+                settings.ledger,
                 at,
                 base=settings.base_path,
                 pending=drafts.pending_purchase,
                 documents=documents,
-                lines=lines,
+                lines=rows,
+            )
+            base_rev = sha256(
+                repr((sqlite_key, committed_rev, start, end)).encode()
+            ).hexdigest()[:16]
+
+            @cache
+            def details():
+                raw = JSONResponse({**result, "snapshot_revision": base_rev}).body
+                encoded = {}
+                if len(raw) >= GZIP_MINIMUM_SIZE:
+                    encoded["zstd"] = zstd.compress(raw, level=6)
+                    encoded["gzip"] = compress(raw, compresslevel=6)
+                return raw, encoded, sha256(raw).hexdigest()
+
+            return (result, details), start, end
+
+        (result, details), _, _ = review_cache.committed(
+            build,
+            key=sqlite_key,
+            usable=usable,
+            audit=True,
+        )
+        if fields is not None:
+            return conditional_json(request, {field: result[field] for field in fields})
+        if extra_ids and any(
+            identity not in result["entries"] for identity in extra_ids
+        ):
+            committed_rev, documents, rows, *_ = committed_inputs(
+                settings.ledger, audit=True
+            )
+            scoped, start, end = timed_snapshot(
+                settings.ledger,
+                at,
+                base=settings.base_path,
+                pending=drafts.pending_purchase,
+                documents=documents,
+                lines=rows,
                 extra_ids=extra_ids,
             )
-            base_rev2 = sha256(repr((key, stamp2, start2, end2)).encode()).hexdigest()[
-                :16
-            ]
-            scoped = {**scoped, "snapshot_revision": base_rev2}
-            detail_rev = sha256(
-                repr((key, stamp2, start2, end2, extra_ids)).encode()
-            ).hexdigest()
-            with review_details_lock:
-                review_details_cache[(key, stamp2, start2, end2, extra_ids)] = (
-                    scoped,
-                    detail_rev,
-                )
-                review_details_cache.move_to_end((key, stamp2, start2, end2, extra_ids))
-                while len(review_details_cache) > 32:
-                    review_details_cache.popitem(last=False)
-            return conditional_json(request, scoped, revision=detail_rev)
-        with capture_snapshot(
-            request, allow_stale=not request.query_params.get("fresh")
-        ) as (lease, previous):
-            if previous is not None:
-                return snapshot_response(request, previous[1], stale=True)
-
-            def pin():
-                assert lease is not None
-                stamp = review_cache.signature(root)
-                inputs = dict(documents=load_readonly(root), lines=records(root))
-                lease.close()
-                return stamp, inputs
-
-            key, stamp, (result, start, end) = review_cache.snapshot(
-                lambda inputs=None: timed_snapshot(
-                    root,
-                    at,
-                    base=settings.base_path,
-                    pending=drafts.pending_purchase,
-                    **(inputs or dict(documents=load_readonly(root))),
-                ),
-                key=(
-                    at.astimezone().date(),
-                    settings.base_path,
-                    drafts.review_generation,
-                ),
-                usable=usable,
-                locked=lease is not None,
-                pin=pin if lease is not None else None,
-            )
-        # The validity window changes when a doubt becomes due or ages out, even
-        # when the files stay unchanged. No per-request/build time enters the tag.
-        revision = sha256(repr((key, stamp, start, end, fields)).encode()).hexdigest()
-        if fields is None:
-            base_rev = sha256(repr((key, stamp, start, end)).encode()).hexdigest()[:16]
-            value = {**result, "snapshot_revision": base_rev}
-        else:
-            value = {field: result[field] for field in fields}
-        return snapshot_reply(request, value, revision=revision)
+            base_rev = sha256(
+                repr((sqlite_key, committed_rev, start, end)).encode()
+            ).hexdigest()[:16]
+            return conditional_json(request, {**scoped, "snapshot_revision": base_rev})
+        raw, encoded, tag = details()
+        headers = {}
+        if encoded:
+            headers["Vary"] = "Accept-Encoding"
+            encoding = negotiate_encoding(request.headers, ("zstd", "gzip"))
+            if encoding:
+                raw = encoded[encoding]
+                headers["Content-Encoding"] = encoding
+        return conditional_json(
+            request,
+            Response(raw, media_type="application/json", headers=headers or None),
+            revision=tag,
+        )
 
     @app.get("/api/review")
     def review_queue(request: Request, summary: bool = False):
@@ -2464,25 +2047,16 @@ def create_app(
 
         link = dict(review_issue_id=issue_id, review_suggestion_id=suggestion_id)
         try:
-            if active_sqlite:
-                with read_settings(settings) as reader:
-                    return open_suggestion(
-                        reader, link, export=True, choice_root=settings.ledger
-                    )
-            with ledger_lock(settings.ledger):
-                return open_suggestion(settings, link)
+            with read_settings(settings) as reader:
+                return open_suggestion(
+                    reader, link, export=True, choice_root=settings.ledger
+                )
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
 
     @app.get("/api/review/sources/{identity}")
     def review_source(identity: str):
-        from review_decisions import published
-
-        if active_sqlite:
-            rows = committed_audit()
-        else:
-            key = main_commit(settings.ledger)
-            rows = published(settings.ledger, key)
+        rows = committed_audit()
         if row := next((r for r in rows if r["id"] == identity), None):
             return row
         raise HTTPException(404, "Unknown review source")
@@ -2604,14 +2178,10 @@ def create_app(
     @app.post("/api/review/import-preview")
     def review_import_preview(body: dict):
         from review import import_preview
-        from ledger_lock import ledger_lock
 
         try:
-            if active_sqlite:
-                with read_settings(settings) as reader:
-                    return import_preview(reader.ledger, body, clock=review_clock)
-            with ledger_lock(settings.ledger):
-                return import_preview(settings.ledger, body, clock=review_clock)
+            with read_settings(settings) as reader:
+                return import_preview(reader.ledger, body, clock=review_clock)
         except (ValueError, TypeError, ArithmeticError) as exc:
             raise HTTPException(409, str(exc)) from exc
 
@@ -2651,9 +2221,8 @@ def create_app(
         review_limit: int = Query(20, ge=1, le=50),
     ):
         drafts.purge()
-        committed = rows = weekly_state = receipts = None
-        stale = False
-        if active_sqlite and include_review:
+        committed = rows = weekly_state = None
+        if include_review:
             from review_decisions import queue_projection
 
             def build(revision, documents, rows, unrecorded, _):
@@ -2674,24 +2243,6 @@ def create_app(
                 lambda: (drafts.all(), worker.weekly.state()),
                 lambda: queue_review_cache.committed(build, audit=True, cutover=True),
             )
-        elif include_review:
-            from review_decisions import published, queue as review_queue_snapshot
-
-            root = settings.ledger
-            revision = main_commit(root)
-            committed = review_queue_snapshot(settings, revision)
-            rows = published(root, revision)
-            draft_rows, weekly_state = drafts.all(), worker.weekly.state()
-            with capture_snapshot(request) as (lease, previous):
-                ticket = getattr(request.state, "capture", None)
-                receipts = (
-                    receipt_rows(draft_rows, locked=lease is not None)
-                    if previous is None
-                    else previous
-                )
-            stale = previous is not None or revision != main_commit(root)
-            if ticket is not None and not stale:
-                remember_snapshot(request, ticket, receipts)
         else:
             draft_rows = drafts.all()
         visible = (
@@ -2703,7 +2254,7 @@ def create_app(
             in ("queued", "reading", "ready", "question", "failed")
         )
         listed = sorted(
-            public_many(visible, rows if active_sqlite else receipts),
+            public_many(visible, rows),
             key=lambda d: d["created_at"],
         )
         if include_review:
@@ -2719,8 +2270,6 @@ def create_app(
                 state=weekly_state,
             )
             result = dict(drafts=listed, review=review)
-            if stale:
-                result["fresh"] = False
             return conditional_json(request, result)
         return conditional_json(request, listed)
 
@@ -2922,10 +2471,7 @@ def create_app(
         # These independently replaced documents are enough for a hint.
         # Saves validate the linked store under the ledger lock.
         try:
-            if active_sqlite:
-                (_, accounts, manifest), _, _ = typing_projection()
-            else:
-                accounts, manifest = atomic_words_documents(settings.ledger)
+            (_, accounts, manifest), _, _ = typing_projection()
         except (OSError, ValueError, KeyError, TypeError):
             # Rollback may briefly restore an empty document. A typing hint can
             # be blank; the locked save still validates the complete store.
@@ -2953,13 +2499,10 @@ def create_app(
 
         def preview():
             try:
-                if active_sqlite:
-                    (_, accounts, manifest), _, authority = typing_projection()
-                    if authority.get("fresh") is False:
-                        with committed_reader() as reader:
-                            accounts, manifest = atomic_words_documents(reader.ledger)
-                else:
-                    accounts, manifest = atomic_words_documents(settings.ledger)
+                (_, accounts, manifest), _, authority = typing_projection()
+                if authority.get("fresh") is False:
+                    with committed_reader() as reader:
+                        accounts, manifest = atomic_words_documents(reader.ledger)
                 with drafts.mutex:
                     draft = get(identity)
                     require(draft, "editing")
@@ -2991,11 +2534,7 @@ def create_app(
                 draft = get(identity)
                 if draft.get("intake_result"):
                     return draft["intake_result"]
-                if (
-                    active_sqlite
-                    and "intake_receipts" in draft
-                    and draft["state"] != "editing"
-                ):
+                if "intake_receipts" in draft and draft["state"] != "editing":
                     return dict(blocked=False, statements=[], drafts=[public(draft)])
                 require(draft, "editing")
                 previews = interpret(
@@ -3061,11 +2600,10 @@ def create_app(
                                 "An account was already created for this file. Choose that account before continuing."
                             )
                         continue
-                    if active_sqlite:
-                        # Recovery finds this account by its receipt after a stop.
-                        latest.setdefault("intake_account_pending", {})[file_id] = spec
-                        drafts.put(latest)
-                intake = {"intake": (identity, file_id)} if active_sqlite else {}
+                    # Recovery finds this account by its receipt after a stop.
+                    latest.setdefault("intake_account_pending", {})[file_id] = spec
+                    drafts.put(latest)
+                intake = {"intake": (identity, file_id)}
                 account = create_account(
                     settings, spec["kind"], spec["name"], spec["currency"], **intake
                 )["account"]
@@ -3208,7 +2746,7 @@ def create_app(
     def save(identity: str, body: SaveTime | None = None):
         with drafts.mutex:
             draft = get(identity)
-            if active_sqlite and draft["state"] in ("queued", "working", "added"):
+            if draft["state"] in ("queued", "working", "added"):
                 return public(draft)
             require(draft, "editing")
             if any(
@@ -3357,9 +2895,7 @@ def create_app(
                     409,
                     "This item is saving a bill; retry the bill or discard the item",
                 )
-            if draft.get("correction_save") or (
-                active_sqlite and draft.get("discard_requested")
-            ):
+            if draft.get("correction_save") or (draft.get("discard_requested")):
                 raise HTTPException(
                     409,
                     "Save is in progress; check its result before editing or discarding this item",
@@ -3480,18 +3016,10 @@ def create_app(
         entry_id = info["entry_id"]
 
         def current_entry():
-            documents = (
-                committed_inputs(settings.ledger)[1]
-                if active_sqlite
-                else load_readonly(settings.ledger)
-            )
+            documents = committed_inputs(settings.ledger)[1]
             return next((e for e in entries(documents) if e["id"] == entry_id), None)
 
-        current = (
-            current_entry()
-            if active_sqlite
-            else edit_status_cache.get(current_entry, key=entry_id)
-        )
+        current = current_entry()
         return dict(
             changed=not current or entry_hash(current) != info["version"],
             entry_id=entry_id,
@@ -3617,8 +3145,6 @@ def create_app(
         with drafts.mutex:
             draft = get(identity)
             if draft.get("receipt_reading", {}).get("state") == "failed":
-                if not supported("receipt-details", active_sqlite):
-                    raise HTTPException(409, NEEDS_WRITER)
                 draft["receipt_reading"].update(
                     state="queued",
                     queued_at=now(),
@@ -3712,8 +3238,6 @@ def create_app(
     @app.get("/api/entries/{entry_id}/retention")
     def entry_retention(entry_id: str):
         try:
-            if not active_sqlite:
-                return retention.eligibility(entry_id)
             from format3_store import pinned_export
             from store import entries
 
@@ -3754,50 +3278,19 @@ def create_app(
 
     @app.get("/api/trash")
     def trash_list(request: Request):
-        from retention_service import limits
-
-        root = settings.ledger
-
-        def load_trash():
-            trash_path = root / "data/trash.json"
-            values = limits(read_manifest(root))
-            if not trash_path.exists():
-                return {trash_path: []}, values
-            items = read_json(trash_path)
-            if isinstance(items, list) and not items:
-                return {trash_path: []}, values
-            return load_readonly(root), values
-
-        with capture_snapshot(request) as (lease, previous):
-            if previous is not None:
-                return snapshot_response(request, previous[1], stale=True)
-            documents, values = (
-                committed_trash()
-                if active_sqlite
-                else trash_cache.get(
-                    load_trash,
-                    locked=lease is not None,
-                )
-            )
+        documents, values = committed_trash()
         runtime = (drafts.all(include_discarded=True), statements.all())
         result = retention.listing(
             documents=documents, settings=values, runtime=runtime
         )
-        if active_sqlite:
-            for item in result["items"]:
-                if item["kind"] != "entry":
-                    item["version"] = item["removed_at"]
-        return snapshot_reply(request, result)
+        for item in result["items"]:
+            if item["kind"] != "entry":
+                item["version"] = item["removed_at"]
+        return conditional_json(request, result)
 
     @app.get("/api/settings/retention")
     def retention_settings(request: Request):
-        from retention_service import limits
-
-        value = (
-            committed_trash()[1]
-            if active_sqlite
-            else limits(read_manifest(settings.ledger))
-        )
+        value = committed_trash()[1]
         return conditional_json(request, value)
 
     def committed_retention():
@@ -3807,7 +3300,7 @@ def create_app(
             return revision, dict(
                 documents=documents,
                 lines=rows,
-                history=history_from_origins(settings.ledger, origins),
+                history=history_from_origins(origins),
                 before=limits(documents[settings.ledger / "ledger.json"]),
             )
 
@@ -3816,11 +3309,8 @@ def create_app(
     @app.post("/api/settings/retention-preview")
     def retention_preview(body: dict = Body(...)):
         try:
-            if active_sqlite:
-                _, inputs = committed_retention()
-                return retention.preview(body, **inputs)
-            with ledger_lock(settings.ledger):
-                return retention.preview(body)
+            _, inputs = committed_retention()
+            return retention.preview(body, **inputs)
         except ValueError as exc:
             raise HTTPException(422, str(exc))
 
@@ -3828,7 +3318,7 @@ def create_app(
         with drafts.mutex:
             draft = get(identity, release_expired_claim=False)
             if draft.get("discard_requested"):
-                if active_sqlite and draft["discard_requested"] == operation:
+                if draft["discard_requested"] == operation:
                     return
                 raise HTTPException(
                     409, "This item is already waiting to move to Trash"
@@ -3876,9 +3366,7 @@ def create_app(
                 pass
 
     def queue_operation_id(request):
-        operation = (
-            request.headers.get("x-retention-operation", "") if active_sqlite else ""
-        )
+        operation = request.headers.get("x-retention-operation", "")
         return (
             operation
             if re.fullmatch("[a-f0-9]{32}", operation)
@@ -3886,14 +3374,12 @@ def create_app(
         )
 
     def has_retention_receipt(operation):
-        if not active_sqlite:
-            return False
         from ledger_writer import store
 
         return bool(store(settings.ledger).receipts(operation))
 
     def discard_reply(owner, identity, result):
-        if active_sqlite and result.get("replayed"):
+        if result.get("replayed"):
             try:
                 options = {"release_expired_claim": False} if owner is drafts else {}
                 if not owner.get(identity, include_discarded=True, **options).get(
@@ -3906,18 +3392,12 @@ def create_app(
     @app.post("/api/retention/operations/{operation_id}")
     def retention_operation(operation_id: str, body: dict = Body(...)):
         prepared = None
-        marker = operation_id if active_sqlite else True
+        marker = operation_id
         result = None
         try:
-            if active_sqlite:
-                action = body.get("action")
-                if not supported(
-                    RETENTION_ACTIONS.get(action) if isinstance(action, str) else None,
-                    True,
-                ):
-                    raise ValueError(
-                        "This retention operation needs a format 3 writer."
-                    )
+            action = body.get("action")
+            if not isinstance(action, str) or action not in RETENTION_ACTIONS:
+                raise ValueError("Choose a known retention operation.")
             if (
                 body.get("action") == "queue-discard"
                 and isinstance(body.get("item_id"), str)
@@ -3936,18 +3416,11 @@ def create_app(
                         prepare_discard(current["id"], operation=marker)
                         prepared = current["id"]
             if body.get("action") == "delete" and (
-                not active_sqlite
-                or (
-                    isinstance(body.get("entry_id"), str)
-                    and body["entry_id"] in worker.receipt_cancellations
-                )
+                isinstance(body.get("entry_id"), str)
+                and body["entry_id"] in worker.receipt_cancellations
             ):
                 try:
-                    status = (
-                        entry_retention(str(body.get("entry_id")))
-                        if active_sqlite
-                        else retention.eligibility(body.get("entry_id"))
-                    )
+                    status = entry_retention(str(body.get("entry_id")))
                 except (ValueError, HTTPException):
                     status = None  # A committed retry replays below.
                 if (
@@ -3965,7 +3438,7 @@ def create_app(
         except ValueError as exc:
             raise HTTPException(409, str(exc))
         finally:
-            if prepared and (not active_sqlite or result is None):
+            if prepared and (result is None):
                 clear_discard_request(prepared, marker)
 
     @app.delete("/api/drafts/{identity}", status_code=204)
@@ -3973,7 +3446,7 @@ def create_app(
         # Durable Trash keeps GET safe for an already in-flight poll. All writers
         # still require an active item, so a late autosave cannot resurrect it.
         operation = queue_operation_id(request)
-        marker = operation if active_sqlite else True
+        marker = operation
         claim = (body or {}).get("claim_token")
         prepared = False
         result = None
@@ -3993,7 +3466,7 @@ def create_app(
         except ValueError as exc:
             raise HTTPException(409, str(exc))
         finally:
-            if prepared and (not active_sqlite or result is None):
+            if prepared and (result is None):
                 clear_discard_request(identity, marker)
 
     @app.post("/api/drafts/{identity}/restore")
@@ -4007,11 +3480,10 @@ def create_app(
                 ),
                 kind="retention-queue-restore",
             )
-            if active_sqlite:
-                try:
-                    return public(drafts.get(identity, include_discarded=True))
-                except FileNotFoundError:
-                    return result
+            try:
+                return public(drafts.get(identity, include_discarded=True))
+            except FileNotFoundError:
+                return result
             return public(get(identity))
         except ValueError as exc:
             raise HTTPException(409, str(exc))
@@ -4062,24 +3534,12 @@ def create_app(
                     statements.replan_pending(session, blocking=False)
                 except BlockingIOError:
                     break
-        # Only revalidation polls may reuse the displayed Statements list.
-        with capture_snapshot(
-            request, allow_stale="if-none-match" in request.headers
-        ) as (lease, previous):
-            if previous is not None:
-                return snapshot_response(request, previous[1], stale=True)
-            metadata = (
-                statement_metadata_cache.committed(
-                    lambda _, documents, *history: ledger_metadata(documents),
-                    paths=["data/accounts.json", "data/card-statements.json"],
-                )
-                if active_sqlite
-                else statement_metadata_cache.get(
-                    ledger_metadata, locked=lease is not None
-                )
-            )
+        metadata = statement_metadata_cache.committed(
+            lambda _, documents, *history: ledger_metadata(documents),
+            paths=["data/accounts.json", "data/card-statements.json"],
+        )
         sessions = statements.all()
-        return snapshot_reply(
+        return conditional_json(
             request,
             dict(
                 **metadata,
@@ -4323,8 +3783,6 @@ def create_app(
     @app.post("/api/statements/{identity}/restore")
     def restore_statement(identity: str, request: Request):
         operation = queue_operation_id(request)
-        if not active_sqlite:
-            statement_get(identity, include_discarded=True)
         result = None
         try:
             result = worker.call(
@@ -4334,13 +3792,11 @@ def create_app(
                 ),
                 kind="retention-queue-restore",
             )
-            s = statements.get(identity, include_discarded=active_sqlite)
+            s = statements.get(identity, include_discarded=True)
         except ValueError as exc:
             raise HTTPException(409, str(exc))
         except FileNotFoundError:
-            if active_sqlite:
-                return result
-            raise HTTPException(404, "The recovery time has ended.")
+            return result
         worker.wake.set()
         return s
 

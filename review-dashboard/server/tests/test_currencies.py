@@ -63,28 +63,29 @@ class CurrencyTests(Fixture):
         self,
     ):
         self.setup_currencies()
+        self.activate_format3()
         from currency_drafts import currency_request
 
         question = self.proposal(cost=False)
         question.update(status="question", question="Whose expense is this?")
         self.assertIsNone(
-            currency_request(question, self.view),
+            currency_request(question, self.ledger),
             "A known charge must retain its ordinary question",
         )
         question["question"] = "How much was charged?"
         question["entry"]["postings"][1]["amount"] = "0.00"
-        self.assertEqual(currency_request(question, self.view)["kind"], "expense")
+        self.assertEqual(currency_request(question, self.ledger)["kind"], "expense")
         question["entry"]["postings"][1]["commodity"] = "EUR"
         self.assertIsNone(
-            currency_request(question, self.view),
+            currency_request(question, self.ledger),
             "The marker must use the declared paying currency",
         )
         question["entry"]["postings"][0]["amount"] = "NaN"
-        self.assertIsNone(currency_request(question, self.view))
+        self.assertIsNone(currency_request(question, self.ledger))
         malformed = self.proposal(cost=False)
         malformed.update(status="question")
         malformed["entry"]["postings"][0]["commodity"] = "not-a-currency"
-        self.assertIsNone(currency_request(malformed, self.view))
+        self.assertIsNone(currency_request(malformed, self.ledger))
         with self.assertRaisesRegex(
             ProposalError, "needs the amount charged or a rate"
         ):

@@ -2,7 +2,7 @@
 
 from collections import OrderedDict
 from copy import deepcopy
-from contextlib import ExitStack, nullcontext
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import json
@@ -13,8 +13,7 @@ import secrets
 from threading import Lock
 import time
 
-from audit import event, records
-from currency_settings import SettingsRecords
+from audit import records
 from draft_time import client_context, saved_local
 from ledger_lock import (
     REQUEST_LOCK_WAIT,
@@ -23,42 +22,12 @@ from ledger_lock import (
     request_deadline,
 )
 from ledger_manifest import read_manifest
-from recurring import occurrence
-from replacements import (
-    entry_hash,
-    require_version,
-    safe_evidence,
-    cited,
-    statement_locked,
-)
+from replacements import entry_hash, safe_evidence, statement_locked
 import format1
-from rules_service import (
-    policy,
-    digest,
-    rule_changes,
-    ignored_entries,
-    combined_payments,
-)
-from store import activated, load, load_readonly, entries
-from transactions import Transaction, LedgerBusy, clean, refresh
-from write_commands import plan_settings
-from write_format2 import WriteInputs, WriteRefusal, plan_format2
-
-# Server and ledger modules share a name, so load the small common contract explicitly.
-from importlib.util import spec_from_file_location, module_from_spec
-from settings import APPLICATION
-
-_spec = spec_from_file_location(
-    "ledger_retention", APPLICATION / "scripts/ledger/retention.py"
-)
-_shared = module_from_spec(_spec)
-_spec.loader.exec_module(_shared)
-limits, AdditionTimes, history_for = (
-    _shared.limits,
-    _shared.AdditionTimes,
-    _shared.history_for,
-)
-
+from rules_service import policy, digest, ignored_entries, combined_payments
+from retention import AdditionTimes, limits
+from store import load_readonly, entries
+from ledger_lock import LedgerBusy
 
 RETENTION_ACTIONS = {
     "settings": "time-limits",
@@ -85,8 +54,8 @@ def planning_context(op_id, now, local):
     )
 
 
-def history_from_origins(root, origins):
-    history = AdditionTimes(root)
+def history_from_origins(origins):
+    history = AdditionTimes()
     history.initial.update(i for i, first, *_ in origins if first)
     history.times.update((i, at) for i, _, at, _ in origins if at)
     return history
@@ -174,13 +143,6 @@ def paired_rule(lines, entry):
     return None
 
 
-def payment_links(lines, entry):
-    if entry.get("rule"):
-        yield entry["rule"]
-        if other := paired_rule(lines, entry):
-            yield other
-
-
 def paid_bill(lines, entry_id):
     return format1.bill(
         next(
@@ -211,20 +173,10 @@ def path_error(check, *args):
     return None
 
 
-class RetentionRecords(SettingsRecords):
-    def __init__(self, root):
-        super().__init__(root)
-        self.root = root / "drafts/retention"
-        if self.root.is_symlink():
-            raise ValueError("Retention records must stay inside the ledger")
-        self.root.mkdir(parents=True, exist_ok=True)
-
-
 class Retention:
     def __init__(self, settings, drafts, clock=None):
         self.settings, self.drafts, self.clock = settings, drafts, clock
-        self.history = history_for(settings.ledger)
-        self.history.refresh()
+        self.history = AdditionTimes()
         self.next_sweep = 0
         self.statements = None
         self._eligibility_cache = OrderedDict()
@@ -236,8 +188,7 @@ class Retention:
         root = self.settings.ledger
         cached = None
         try:
-            self.history.refresh()
-            sig = (ledger_signature(root), self.history.head, entry_id)
+            sig = (ledger_signature(root), entry_id)
             with self._eligibility_lock:
                 cached = self._eligibility_cache.get(sig)
                 if cached is not None:
@@ -249,8 +200,7 @@ class Retention:
                 safe_evidence(root, source)
             return self._finalize_status(cached)
         with ledger_lock(root):
-            self.history.refresh()
-            sig = (ledger_signature(root), self.history.head, entry_id)
+            sig = (ledger_signature(root), entry_id)
             docs = load_readonly(root)
             entry = next((e for e in entries(docs) if e["id"] == entry_id), None)
             if not entry:
@@ -267,7 +217,6 @@ class Retention:
         self, documents, entry, lines, *, before=None, history=None, evidence_root=None
     ):
         history = self.history if history is None else history
-        history.refresh()
         root = self.settings.ledger
         settings = limits(read_manifest(root)) if before is None else before
         added = history.get(entry["id"], lines)
@@ -429,7 +378,6 @@ class Retention:
         if values["delete_days"] > before["delete_days"]:
             lines = records(root) if lines is None else lines
             history = self.history if history is None else history
-            history.refresh()
             additions = {}
             for line in lines:
                 if line["kind"] == "draft" and line.get("outcome") == "added":
@@ -575,9 +523,6 @@ class Retention:
             if not path.exists():
                 continue
             record = json.loads(path.read_text())
-            tx = Transaction(self.settings, store, record)
-            if tx.journal.exists():
-                tx.recover()
             if record.get("committed_result") and record.get("runtime_pending"):
                 self.runtime(record["runtime_pending"])
                 record.pop("runtime_pending")
@@ -685,10 +630,9 @@ class Retention:
         context,
         now,
         hashed,
-        inputs,
         runtime,
         *,
-        session=None,
+        session,
         before=None,
         history=None,
         checks=(),
@@ -743,15 +687,14 @@ class Retention:
                     str(path.relative_to(root)): value for path, value in docs.items()
                 }
             )
-            versions = session.versions("ledger") if session else inputs.expected
-            return dict(versions=versions, documents=documents, retention=facts)
-
-        if session:
-            return session.plan(
-                "retention", command, snapshot, context, key=hashed, checks=checks
+            return dict(
+                versions=session.versions("ledger"),
+                documents=documents,
+                retention=facts,
             )
-        return plan_format2(
-            "retention", command, snapshot, context, lambda _: inputs.read()
+
+        return session.plan(
+            "retention", command, snapshot, context, key=hashed, checks=checks
         )
 
     def delete_facts(self, docs, lines, body, *, before=None, history=None):
@@ -770,7 +713,6 @@ class Retention:
         if not entry or version != body.get("version"):
             return facts
         history = history or self.history
-        history.refresh()
         added = history.get(entry["id"], lines)
         days = (before or limits(read_manifest(root)))["delete_days"]
         facts.update(
@@ -987,14 +929,12 @@ class Retention:
     def operate_format3(self, op_id, body, *, claim_token, expiry):
         from format3_activation import atomic_write, sync
         from format3_server import after_commit
-        from ledger_writer import LedgerWriter, supported
+        from ledger_writer import LedgerWriter
         from read_cache import committed_inputs
 
         action = body.get("action")
-        if not isinstance(action, str) or not supported(
-            RETENTION_ACTIONS.get(action), True
-        ):
-            raise ValueError("This retention operation needs a format 3 writer.")
+        if not isinstance(action, str) or action not in RETENTION_ACTIONS:
+            raise ValueError("Choose a known retention operation.")
         root, hashed = self.settings.ledger, digest(body)
         path = self.settle_folder / (op_id + ".json")
 
@@ -1036,7 +976,7 @@ class Retention:
                 _, _, lines, _, origins = committed_inputs(
                     root, paths=[], audit=True, entry_origins=action != "restore"
                 )
-                history = history_from_origins(root, origins)
+                history = history_from_origins(origins)
 
             if action == "settings":
                 preview = self.preview(
@@ -1161,7 +1101,6 @@ class Retention:
                 lambda: planning_context(op_id, now, local),
                 now,
                 hashed,
-                None,
                 runtime,
                 session=session,
                 before=before,
@@ -1183,19 +1122,14 @@ class Retention:
                 raise
 
     def operate(self, op_id, body, *, claim_token="", expiry=None):
-        sqlite = activated(self.settings.ledger)
         result, approved = self._operate(
-            op_id, body, claim_token=claim_token, expiry=expiry, sqlite=sqlite
+            op_id, body, claim_token=claim_token, expiry=expiry, sqlite=True
         )
         if approved and (approved.get("move_to_trash") or approved.get("remove_now")):
             try:
                 self.sweep(force=True, approved=approved)
             except Exception:
-                if not sqlite:
-                    raise
                 logging.getLogger(__name__).exception("Retention cleanup was deferred")
-        if not sqlite and result is not None and not result.get("replayed"):
-            return refresh(self.settings, result)
         return result
 
     def _operate(self, op_id, body, *, claim_token, expiry, sqlite):
@@ -1213,8 +1147,7 @@ class Retention:
             "client_time",
             "client_zone",
         }
-        if sqlite:
-            fields.add("versions")
+        fields.add("versions")
         if not isinstance(body, dict) or set(body) - fields:
             raise ValueError("Unknown retention field")
         if (
@@ -1222,692 +1155,7 @@ class Retention:
             or len(body.get("reason", "")) > 10000
         ):
             raise ValueError("Enter a short reason")
-        if sqlite:
-            return self.operate_format3(
-                op_id, body, claim_token=claim_token, expiry=expiry
-            )
-        root = self.settings.ledger
-        store = RetentionRecords(root)
-        hashed = digest(body)
-        action = body.get("action")
-        context = client_context(body.get("client_time"), body.get("client_zone"))
-        now = utc(self.clock)
-        reason = body.get("reason", "")
-        runtime = []
-        moves = []
-        removals = []
-        with ledger_lock(root) as fd, ExitStack() as expiry_locks:
-            policy(self.settings)
-            self.recover(store)
-            operation = dict(id=op_id)
-            tx = Transaction(self.settings, store, operation)
-            ready = tx.clean()
-            lines = records(root)
-            prior = next(
-                (
-                    r
-                    for r in lines
-                    if r["kind"] == "retention" and r["operation_id"] == op_id
-                ),
-                None,
-            )
-            if prior:
-                if prior["request_hash"] != hashed:
-                    raise ValueError(
-                        "This operation id was used for a different action"
-                    )
-                approved = prior["details"] if action == "settings" else None
-                return {**prior["result"], "replayed": True}, approved
-            if not ready:
-                raise LedgerBusy("Waiting for a clean ledger before changing retention")
-            docs = load(root)
-            if expiry is not None:
-                # Keep runtime edits out until the checked cleanup has been published.
-                expiry_locks.enter_context(self.drafts.mutex)
-                if self.statements:
-                    expiry_locks.enter_context(self.statements.mutex)
-                current_limits, now = limits(read_manifest(root)), utc(self.clock)
-            runtime_state, runtime_inputs, expired = None, None, []
-            selected_items = body.get("items")
-            if action in ("delete", "queue-discard", "queue-restore") or (
-                action == "remove"
-                and isinstance(selected_items, list)
-                and selected_items
-                and len(set(selected_items)) == len(selected_items)
-            ):
-                runtime_state = self.write_runtime(body, expired=expired)
-                runtime_inputs = WriteInputs(
-                    lambda body=body: {
-                        "retention_runtime": digest(self.write_runtime(body))
-                    },
-                    expected={"retention_runtime": digest(runtime_state)},
-                )
-                if (
-                    claim_token
-                    and action == "queue-discard"
-                    and runtime_state
-                    and runtime_state["kind"] == "queue"
-                ):
-                    draft = runtime_state["record"]
-                    if draft.get("claim"):
-                        self.drafts.require_claim(draft, claim_token, renew=False)
-                    self.drafts.release_claim(
-                        draft
-                    )  # Project the checked discard in memory.
-            inputs = (
-                WriteInputs(
-                    lambda: tx.inputs.read() | runtime_inputs.read(),
-                    expected=tx.inputs.expected | runtime_inputs.expected,
-                )
-                if runtime_inputs
-                else tx.inputs
-            )
-
-            def release_expired_claims():
-                # Planning projects lease expiry in memory. Persist it after checking the pins.
-                for identity in expired:
-                    try:
-                        self.drafts.get(identity, include_discarded=True)
-                    except FileNotFoundError:
-                        pass
-
-            if expiry is not None:
-                body = self.expiry_body(
-                    body, docs, current_limits, now, runtime_state, expiry
-                )
-                if body is None:
-                    return None, None
-            before_rules = deepcopy(docs[root / "data/forecast.json"])
-            trash = docs.setdefault(root / "data/trash.json", [])
-            selected = []
-            details = {}
-            result = {}
-            title = ""
-            event_action = action
-
-            try:
-                native = (
-                    self.plan_write(
-                        docs,
-                        lines,
-                        body,
-                        lambda: planning_context(op_id, now, context),
-                        now,
-                        hashed,
-                        inputs,
-                        runtime_state,
-                    )
-                    if action
-                    in ("delete", "restore", "remove", "queue-discard", "queue-restore")
-                    else None
-                )
-            except WriteRefusal:
-                if action == "remove" or action.startswith("queue-"):
-                    release_expired_claims()
-                raise
-            if native:
-                pass  # The checked adapter applies the plan below.
-            elif action == "delete":
-                entry = next(
-                    (e for e in entries(docs) if e["id"] == body.get("entry_id")), None
-                )
-                require_version(entry, body.get("version"))
-                status = self.entry_status(docs, entry, lines)
-                if not status["offered"]:
-                    raise ValueError(status["reason"])
-                selected = [entry["id"]]
-                index = docs[root / f"data/expenses/{entry['date'][:4]}.json"].index(
-                    entry
-                )
-                docs[root / f"data/expenses/{entry['date'][:4]}.json"].remove(entry)
-                for link in payment_links(lines, entry):
-                    rule = next(
-                        (
-                            r
-                            for r in docs[root / "data/forecast.json"]
-                            if r["id"] == (link or {}).get("id")
-                        ),
-                        None,
-                    )
-                    if rule:
-                        others = [e for e in entries(docs) if e.get("rule") == link]
-                        if not others:
-                            rule["date"] = rule["schedule"]["from"] = min(
-                                rule["date"], link["occurrence"]
-                            )
-                            rule["date"] = rule["schedule"]["from"] = occurrence(rule)
-                            bill = paid_bill(lines, entry["id"])
-                            if bill:
-                                if rule["bill"] and rule["bill"] != bill:
-                                    raise ValueError(
-                                        "A newer bill is saved; remove it before deleting this payment"
-                                    )
-                                rule["bill"] = deepcopy(bill)
-                                rule["date"] = rule["schedule"]["from"] = bill[
-                                    "occurrence"
-                                ]
-                                if occurrence(rule) != bill["occurrence"]:
-                                    rule["schedule"]["anchor-day"] = int(
-                                        bill["occurrence"][-2:]
-                                    )
-                        self.estimate(docs, rule, lines)
-                # A restored bill can retain evidence formerly cited by its payment alone.
-                owned, kept = file_plan(docs, root, entry)
-                files = [
-                    dict(
-                        original=source,
-                        stored=f"data/trash-files/{op_id}/{i}-{Path(source).name}",
-                    )
-                    for i, source in enumerate(owned)
-                ]
-                moves = [(root / f["original"], root / f["stored"]) for f in files]
-                links = {}
-                for other in entries(docs):
-                    if any(
-                        p["id"] == entry["id"] for p in other["possible-duplicate-of"]
-                    ):
-                        links[other["id"]] = deepcopy(other["possible-duplicate-of"])
-                        other["possible-duplicate-of"] = [
-                            p
-                            for p in other["possible-duplicate-of"]
-                            if p["id"] != entry["id"]
-                        ]
-                item = {
-                    "id": op_id,
-                    "entry": deepcopy(entry),
-                    "removed-at": now.isoformat(),
-                    "added-at": status["added_at"],
-                    "reason": reason,
-                    "index": index,
-                    "files": files,
-                    "kept": kept,
-                    "rule-changes": rule_changes(
-                        before_rules, docs[root / "data/forecast.json"]
-                    ),
-                    "duplicate-links": links,
-                }
-                trash.append(item)
-                details = deepcopy(item)
-                event_action = "deleted"
-                title = f"Delete {entry['description']} via dashboard"
-                for d in self.drafts.all(include_discarded=True):
-                    if d.get("receipt_reading", {}).get("entry_id") == entry["id"]:
-                        runtime.append(
-                            dict(
-                                id=d["id"],
-                                values=dict(
-                                    receipt_reading={
-                                        **d["receipt_reading"],
-                                        "state": "cancelled",
-                                        "message": "Entry moved to Trash.",
-                                    }
-                                ),
-                            )
-                        )
-                result = dict(
-                    item_id=op_id,
-                    entry_id=entry["id"],
-                    description=entry["description"],
-                )
-            elif action == "restore":
-                item = next((i for i in trash if i["id"] == body.get("item_id")), None)
-                if not item:
-                    raise ValueError("This entry is no longer in Trash")
-                selected = [item["id"]]
-                entry = deepcopy(item["entry"])
-                refused = coverage(docs, root, entry, restoring=True)
-                if refused:
-                    event_action = "restore-refused"
-                    details = dict(reason=refused, entry=entry)
-                    result = dict(refused=True, reason=refused, item_id=item["id"])
-                    title = f"Refuse restore {entry['description']} via dashboard"
-                else:
-                    if any(e["id"] == entry["id"] for e in entries(docs)):
-                        raise ValueError("This entry already exists")
-                    for f in item["files"]:
-                        old = self.trash_file(f["stored"])
-                        target = root / f["original"]
-                        if target.exists() or target.is_symlink():
-                            raise ValueError(
-                                "The original evidence path is occupied; restore cannot replace it"
-                            )
-                        self.safe_target(target)
-                        moves.append((old, target))
-                    for f in item["kept"]:
-                        safe_evidence(root, f["path"])
-                    rows = docs.setdefault(
-                        root / f"data/expenses/{entry['date'][:4]}.json", []
-                    )
-                    # Reinsert at its original same-day position, never after a closing assertion.
-                    rows.insert(restore_index(rows, entry, item["index"]), entry)
-                    for identity, links in item["duplicate-links"].items():
-                        other = next(
-                            (e for e in entries(docs) if e["id"] == identity), None
-                        )
-                        if other:
-                            other["possible-duplicate-of"] = sorted(
-                                {
-                                    p["id"]: p
-                                    for p in [*other["possible-duplicate-of"], *links]
-                                    if any(e["id"] == p["id"] for e in entries(docs))
-                                }.values(),
-                                key=lambda p: p["id"],
-                            )
-                    for link in payment_links(lines, entry):
-                        from recurring import advance
-
-                        rule = next(
-                            r
-                            for r in docs[root / "data/forecast.json"]
-                            if r["id"] == link["id"]
-                        )
-                        bill = paid_bill(lines, entry["id"])
-                        if bill and rule["bill"] == bill:
-                            rule["bill"] = None
-                        through = max(
-                            [
-                                link["occurrence"],
-                                *[
-                                    e["rule"]["occurrence"]
-                                    for e in entries(docs)
-                                    if (e["rule"] or {}).get("id") == rule["id"]
-                                ],
-                            ]
-                        )
-                        # An intervening rule edit or newer bill may already put
-                        # its next occurrence beyond this restored payment.
-                        change = next(
-                            (c for c in item["rule-changes"] if c["id"] == rule["id"]),
-                            None,
-                        )
-                        if (
-                            change
-                            and change["before"]
-                            and change["after"]
-                            and not rule["bill"]
-                            and rule["schedule"] == change["after"]["schedule"]
-                        ):
-                            rule.update(
-                                date=change["before"]["date"],
-                                schedule=deepcopy(change["before"]["schedule"]),
-                            )
-                        elif rule["date"] <= through:
-                            rule.update(advance(rule, through))
-                        self.estimate(docs, rule, lines)
-                    trash.remove(item)
-                    details = dict(
-                        entry=entry,
-                        files_restored=[f["original"] for f in item["files"]],
-                        rule_changes=rule_changes(
-                            before_rules, docs[root / "data/forecast.json"]
-                        ),
-                    )
-                    event_action = "restored"
-                    title = f"Restore {entry['description']} via dashboard"
-                    result = dict(
-                        entry_id=entry["id"],
-                        description=entry["description"],
-                        item_id=item["id"],
-                    )
-            elif action in ("queue-discard", "queue-restore"):
-                with self.drafts.mutex:
-                    try:
-                        d = self.drafts.get(
-                            body.get("item_id", ""),
-                            include_discarded=True,
-                            release_expired_claim=False,
-                        )
-                        kind = "queue"
-                    except FileNotFoundError:
-                        if not self.statements:
-                            raise ValueError("Unknown Queue item")
-                        try:
-                            d = self.statements.get(
-                                body.get("item_id", ""), include_discarded=True
-                            )
-                            kind = "statement"
-                        except FileNotFoundError:
-                            raise ValueError(
-                                "This Queue item is no longer available"
-                            ) from None
-                    if (
-                        d["state"] in ("applied", "already_filed")
-                        or d["state"] == "added"
-                        and not d.get("statement_file")
-                        or d.get("intake_complete")
-                    ):
-                        raise ValueError(
-                            "Added entries leave the Queue; use the entry inspector"
-                        )
-                    if kind == "statement" and (
-                        d.get("apply_started") or d["state"] == "applying"
-                    ):
-                        raise ValueError(
-                            "The checked apply has started; wait for it to finish"
-                        )
-                    if (
-                        kind == "queue"
-                        and action == "queue-discard"
-                        and d.get("correction_save")
-                    ):
-                        raise ValueError(
-                            "Save is in progress; check its result before discarding this item"
-                        )
-                    if kind == "queue" and (
-                        d["state"] == "working"
-                        or runtime_state is None
-                        or runtime_state["record"].get("claim")
-                    ):
-                        raise ValueError(
-                            "Release the form or wait for the reading to finish"
-                        )
-                    restore = action == "queue-restore"
-                    if restore != bool(d.get("trashed_at")):
-                        raise ValueError("The item is not in the expected location")
-                    values = (
-                        dict(
-                            state="editing",
-                            updated_at=now.isoformat(),
-                            trashed_at=None,
-                            discarded_until=None,
-                            trash_reason=None,
-                            claim=None,
-                            proposal=None,
-                            usual_payment=None,
-                            bill_request=None,
-                            hand_form=None,
-                            correction=None,
-                            refusal=None,
-                            waiting=None,
-                            error=None,
-                            result=None,
-                        )
-                        if restore
-                        else dict(
-                            trashed_at=now.isoformat(),
-                            discarded_until=(
-                                now
-                                + timedelta(
-                                    days=limits(read_manifest(root))["trash_days"]
-                                )
-                            ).isoformat(),
-                            trash_reason=reason or "Discarded",
-                        )
-                    )
-                    if restore and kind == "queue" and d.get("correction"):
-                        # Restore is the exact unsaved edit/proposal, never unsent Add words.
-                        values = dict(
-                            state="question",
-                            updated_at=now.isoformat(),
-                            trashed_at=None,
-                            discarded_until=None,
-                            trash_reason=None,
-                            claim=None,
-                            error=None,
-                            waiting=None,
-                        )
-                    if (
-                        restore
-                        and kind == "queue"
-                        and d.get("ledger_fix", {}).get("state")
-                        in ("queued", "working", "failed")
-                    ):
-                        values.update(state="failed")
-                        if d["ledger_fix"]["state"] in ("queued", "working"):
-                            values["ledger_fix"] = {
-                                **d["ledger_fix"],
-                                "state": "failed",
-                                "message": "This proposal was stopped. Retry to ask the agent again, or discard it.",
-                            }
-                    if kind == "statement":
-                        values.update(
-                            state="saved" if restore else d["state"],
-                            cancelled=True,
-                            generation=d.get("generation", 0) + 1,
-                        )
-                    runtime = [dict(id=d["id"], kind=kind, values=values)]
-                    if kind == "queue":
-                        runtime[0]["remove_keys"] = ["correction_save"]
-                    if restore and kind == "queue" and not d.get("correction"):
-                        # A restored item is unsent words, not a replay of its
-                        # former checked/hand-finished payment or correction.
-                        runtime[0]["remove_keys"] += [
-                            "usual_payment",
-                            "usual_rule_hash",
-                            "usual_request",
-                            "bill_request",
-                            "finished_by",
-                            "account_consent",
-                            "intake_result",
-                            "intake_receipts",
-                            "payment_attachments",
-                            "hand_reason",
-                            "correction",
-                            "refusal",
-                        ]
-                        for key in runtime[0]["remove_keys"]:
-                            values.pop(key, None)
-                    if restore and kind == "queue" and d.get("correction"):
-                        runtime[0]["remove_keys"] += [
-                            "claim",
-                            "hand_checks",
-                            "account_consent",
-                        ]
-                        values.pop("claim", None)
-                    selected = [d["id"]]
-                    details = dict(
-                        text=d.get("text", ""),
-                        files=[f["original_name"] for f in d["files"]]
-                        if kind == "queue"
-                        else [d["original_name"]],
-                        reason=reason,
-                    )
-                    event_action = "queue-restored" if restore else "queue-trashed"
-                    title = (
-                        "Restore" if restore else "Discard"
-                    ) + " Queue item via dashboard"
-                    result = dict(item_id=d["id"])
-            elif action == "remove":
-                selected = body.get("items")
-                if (
-                    not isinstance(selected, list)
-                    or not selected
-                    or len(set(selected)) != len(selected)
-                ):
-                    raise ValueError("Choose unique Trash items")
-                listed = {i["id"]: i for i in self.listing()["items"]}
-                if any(i not in listed for i in selected):
-                    raise ValueError("A selected item is no longer in Trash")
-                details = dict(items=[listed[i] for i in selected])
-                for item in list(trash):
-                    if item["id"] not in selected:
-                        continue
-                    removals.extend(self.trash_file(f["stored"]) for f in item["files"])
-                    trash.remove(item)
-                    for rule in docs[root / "data/forecast.json"]:
-                        for field in ("origin", "removal"):
-                            if rule[field]:
-                                rule[field]["entry-ids"] = [
-                                    i
-                                    for i in rule[field]["entry-ids"]
-                                    if i != item["entry"]["id"]
-                                ]
-                # A shared file may have stayed in Bills for another trashed entry.
-                # Remove it only when no live or remaining Trash record cites it.
-                removed_sources = {
-                    source
-                    for item in details["items"]
-                    if item["kind"] == "entry"
-                    for source in item["files"]
-                    if source.startswith("Bills/")
-                }
-                for source in removed_sources:
-                    if (root / source).is_file() and not any(
-                        cited(value, source) for value in docs.values()
-                    ):
-                        removals.append(safe_evidence(root, source))
-                runtime = [
-                    dict(id=i, kind=listed[i]["kind"], remove=True)
-                    for i in selected
-                    if listed[i]["kind"] != "entry"
-                ]
-                event_action = "removed-for-good"
-                title = f"Remove {len(selected)} entries for good via dashboard"
-                result = dict(removed=selected)
-            elif action == "settings":
-                preview = self.preview(body.get("limits"), documents=docs, lines=lines)
-                token = preview["confirmation_token"]
-                native = plan_settings(
-                    root,
-                    "retention",
-                    dict(
-                        action="set_time_limits",
-                        limits=body["limits"],
-                        reason=reason,
-                        request_hash=hashed,
-                        confirmation_token=body.get("confirmation_token"),
-                    ),
-                    lambda: planning_context(op_id, now, context),
-                    lambda _: preview,
-                    inputs=tx.inputs,
-                )
-                preview.pop("confirmation_token")
-                if not native:
-                    if token and body.get("confirmation_token") != token:
-                        raise ValueError(
-                            "Confirm the items affected by these time limits before saving."
-                        )
-                    manifest = __import__("store").read_json(root / "ledger.json")
-                    manifest["retention"] = body["limits"]
-                    docs[root / "ledger.json"] = manifest
-                    details = preview
-                    event_action = "settings-changed"
-                    title = "Change time limits via dashboard"
-                    result = dict(limits=body["limits"])
-            else:
-                raise ValueError("Unknown retention action")
-            # No empty trash file is introduced by record-only outcomes/settings.
-            if not trash and not (root / "data/trash.json").exists():
-                docs.pop(root / "data/trash.json")
-
-            def persist(record, result, message, *, moves, removals, runtime):
-                def prepare():
-                    if runtime_inputs:
-                        runtime_inputs.check()
-                        release_expired_claims()
-                    if action == "settings":
-                        _, _, current = self.affected_limits(
-                            body["limits"], preview["before"], docs, utc(self.clock)
-                        )
-                        if current != token:
-                            raise ValueError(
-                                "Confirm the items affected by these time limits before saving."
-                            )
-                    operation.update(runtime_pending=runtime)
-                    store.put(operation)
-
-                result = tx.publish(
-                    docs,
-                    record,
-                    result,
-                    fd,
-                    message,
-                    moves=moves,
-                    removals=removals,
-                    before_write=prepare,
-                )
-                self.runtime(runtime)
-                operation.pop("runtime_pending", None)
-                store.put(operation)
-                return result
-
-            if native:
-
-                def apply(plan):
-                    if any(
-                        e["action"] not in ("move", "remove") for e in plan["evidence"]
-                    ):
-                        raise RuntimeError("Unsupported retention evidence operation")
-                    docs.update(
-                        (root / path, value)
-                        for path, value in plan["documents"].items()
-                    )
-                    moves = [
-                        (root / e["source"], root / e["target"])
-                        for e in plan["evidence"]
-                        if e["action"] == "move"
-                    ]
-                    removals = [
-                        root / e["path"]
-                        for e in plan["evidence"]
-                        if e["action"] == "remove"
-                    ]
-                    return persist(
-                        plan["audit"][0],
-                        plan["receipt"]["result"],
-                        plan["message"],
-                        moves=moves,
-                        removals=removals,
-                        runtime=plan.get("runtime", []),
-                    )
-
-                result = native(apply)
-            else:
-                details.setdefault("reason", reason)
-                record = event(
-                    "retention",
-                    retention_action=event_action,
-                    operation_id=op_id,
-                    request_hash=hashed,
-                    selected=selected,
-                    details=details,
-                    result=deepcopy(result),
-                    **context,
-                )
-                record["time"] = now.isoformat()
-                local = dict(created_at=now.isoformat(), **context)
-                msg = [
-                    title,
-                    "",
-                    "Saved: " + saved_local(local),
-                    "Entry: "
-                    + (result.get("entry_id") or ", ".join(selected) or "none"),
-                    "Reason: " + json.dumps(reason, ensure_ascii=False),
-                ]
-                if action in ("delete", "restore"):
-                    rule = next(
-                        (
-                            r
-                            for r in docs[root / "data/forecast.json"]
-                            if r["id"] == (entry.get("rule") or {}).get("id")
-                        ),
-                        None,
-                    )
-                    msg += ["Rule: " + (rule["date"] if rule else "none")]
-                if action == "delete":
-                    msg += [
-                        "Files to Trash: "
-                        + (
-                            ", ".join(f["original"] for f in details["files"]) or "none"
-                        ),
-                        "Files kept: "
-                        + (", ".join(f["path"] for f in details["kept"]) or "none"),
-                    ]
-                if action == "restore":
-                    msg += [
-                        "Files restored: "
-                        + (", ".join(details.get("files_restored", [])) or "none")
-                    ]
-                msg += [f"Draft: {op_id}", "Added-by: user (retention)"]
-                result = persist(
-                    record,
-                    result,
-                    "\n".join(msg),
-                    moves=moves,
-                    removals=removals,
-                    runtime=runtime,
-                )
-        return result, preview if action == "settings" else None
+        return self.operate_format3(op_id, body, claim_token=claim_token, expiry=expiry)
 
     def safe_target(self, target):
         root = self.settings.ledger
@@ -1954,22 +1202,15 @@ class Retention:
         try:
             docs = None
             with ledger_lock(root, blocking=approved is not None):
-                if activated(root):
-                    from ledger_writer import store
-                    from read_cache import committed_inputs
+                from ledger_writer import store
+                from read_cache import committed_inputs
 
-                    if any(self.settle_folder.glob("*.json")):
-                        self.settle(lambda operation: store(root).receipts(operation))
-                    _, docs, _, _, _ = committed_inputs(
-                        root, paths=["ledger.json", "data/trash.json"]
-                    )
-                    settings = limits(docs[root / "ledger.json"])
-                else:
-                    self.recover(RetentionRecords(root))
-                    if not clean(root):
-                        raise LedgerBusy(
-                            "Waiting for a clean ledger before sweeping retention"
-                        )
+                if any(self.settle_folder.glob("*.json")):
+                    self.settle(lambda operation: store(root).receipts(operation))
+                _, docs, _, _, _ = committed_inputs(
+                    root, paths=["ledger.json", "data/trash.json"]
+                )
+                settings = limits(docs[root / "ledger.json"])
             if docs is None:
                 settings = limits(read_manifest(root))
             now = utc(self.clock)

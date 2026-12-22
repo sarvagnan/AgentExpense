@@ -1,7 +1,7 @@
 """Download from the configured price source, then merge under the shared lock.
 
-The public entry point is update_fund_prices.sh; --ledger-locked is internal.
-On format 3 the download reads a pinned export and the merge saves through the seam.
+The public entry point is update_fund_prices.sh. The download reads a pinned export and
+the merge saves through the ledger writer.
 """
 
 from datetime import date, timedelta
@@ -10,28 +10,19 @@ import argparse
 from hashlib import sha256
 import importlib.util
 import json
-import os
 from pathlib import Path
 import re
 import secrets
 import shlex
-import subprocess
 import sys
 
 scripts = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(scripts), str(scripts / "ledger")]
 from project_paths import ledger_root
-from ledger_manifest import activated, read_manifest, price_source
-from ledger_lock import LOCK_FD_ENV, ledger_lock
-from setup_writes import file_versions, plan_setup
-from write_format2 import WriteInputs, planner
+from ledger_manifest import read_manifest, price_source
 
 INTERFACE_VERSION = 1
 PRICE_PATH = "data/prices/mutual-funds.prices"
-
-
-class PricePublicationError(RuntimeError):
-    pass
 
 
 def load_source(identity, root):
@@ -77,12 +68,14 @@ def parse_directives(text, commodities=None):
 
 
 def download(root, start, end):
-    if activated(root):
-        from format3_store import pinned_export
+    from format3_store import pinned_export
 
-        # The committed state as format 2 files: the source reads its options there too.
-        with pinned_export(root) as export:
-            return download(export, start, end)
+    # The committed state as JSON files: the source reads its options there too.
+    with pinned_export(root) as export:
+        return download_export(export, start, end)
+
+
+def download_export(root, start, end):
     identity = price_source(read_manifest(root))
     if identity is None:
         return None
@@ -125,161 +118,6 @@ def price_rows(prices):
         )
 
 
-def replace_bytes(path, data):
-    temporary = path.with_suffix(".tmp")
-    try:
-        temporary.write_bytes(data)
-        temporary.replace(path)
-    finally:
-        temporary.unlink(missing_ok=True)
-
-
-def publish_prices(root, data, publish, inputs):
-    from audit_changes import identities, identity, read_jj
-    from commit import rollback_commit
-
-    main = 'bookmarks("main")'
-    if identities(root, f"@ & {main}"):
-        raise PricePublicationError(
-            "Scheduled prices stopped before writing because main points at the working copy."
-        )
-    origin = identity(root, "@")["change_id"]
-    operation = read_jj(
-        root, "op", "log", "--limit", "1", "--no-graph", "-T", "id"
-    ).strip()
-    path = root / PRICE_PATH
-    journal = root / "expense_ledger.ledger"
-    before = {
-        target: target.read_bytes() if target.exists() else None
-        for target in (path, journal)
-    }
-    inputs.check()
-    replace_bytes(path, data)
-    try:
-        publish()
-    except BaseException as error:
-        try:
-            if not rollback_commit(root, operation):
-                return  # Publication already reached main.
-        except Exception as rollback_error:
-            detail = (
-                getattr(rollback_error, "stderr", None) or str(rollback_error)
-            ).strip()
-            revision = f'@- & change_id("{origin}") ~ {main}'
-            command = shlex.join(
-                [
-                    "jj",
-                    "-R",
-                    str(root),
-                    "--config",
-                    "snapshot.max-new-file-size=0",
-                    "squash",
-                    "--from",
-                    revision,
-                    "--into",
-                    "@",
-                    "--use-destination-message",
-                ]
-            )
-            raise PricePublicationError(
-                f"Scheduled price publication failed ({error}). Jujutsu rollback failed ({detail}). "
-                "The price file and journal were kept. The unpublished price commit may still be at @-.\n"
-                f"To return it to the working copy while preserving the files, run\n  {command}"
-            ) from rollback_error
-        try:
-            current = path.read_bytes()
-        except FileNotFoundError:
-            current = None
-        if current != data:
-            raise PricePublicationError(
-                f"Scheduled price publication failed ({error}). {path} changed after the job wrote it. The later state was kept."
-            ) from error
-        for target, previous in before.items():
-            if previous is None:
-                target.unlink(missing_ok=True)
-            else:
-                replace_bytes(target, previous)
-        raise
-
-
-def merge(root, identity, previous, fetched, *, publish=None, manual=False):
-    path = root / PRICE_PATH
-    paths = [root / "ledger.json", path]
-    inputs = WriteInputs(lambda: file_versions(paths))
-    configured = price_identity(root, manual)
-    if configured == identity:
-        text = path.read_text() if path.exists() else ""
-        prices = parse_directives(text)
-    elif planner():
-        text = ""
-        prices, previous, fetched = {}, {}, {}
-    else:
-        return False
-    header = [line for line in text.splitlines() if line.startswith(";")]
-
-    def write(text, message=None):
-        path.parent.mkdir(parents=True, exist_ok=True)
-        data = text.encode("utf-8")
-        if publish:
-            publish_prices(root, data, lambda: publish(message), inputs)
-        else:
-            inputs.check()
-            replace_bytes(path, data)
-        return True
-
-    if planner():
-        native = plan_setup(
-            root,
-            "prices",
-            versions=inputs.read,
-            expected=inputs.expected,
-            identity=identity,
-            configured=configured,
-            header=header,
-            previous=list(price_rows(previous)),
-            current=list(price_rows(prices)),
-            fetched=list(price_rows(fetched)),
-            scheduled=publish is not None,
-        )
-        if native:
-
-            def persist(plan):
-                return plan["receipt"]["result"] and write(
-                    plan["text_files"][PRICE_PATH], plan["message"]
-                )
-
-            return native(persist)
-    if configured != identity:
-        return False
-    # A price changed by another writer during the download takes precedence.
-    fetched = {
-        key: value
-        for key, value in fetched.items()
-        if prices.get(key) == previous.get(key)
-    }
-    changed = any(
-        key not in prices or Decimal(prices[key]) != Decimal(value)
-        for key, value in fetched.items()
-    )
-    if not changed:
-        return False
-    prices.update(fetched)
-    if not header:
-        header = [
-            "; Price source: " + identity,
-            "; Written by scripts/prices/fetch_fund_navs.py.",
-        ]
-    body = (
-        header
-        + [""]
-        + [
-            f'P {day} "{commodity}" {value} {currency}'
-            for (day, commodity, currency), value in sorted(prices.items())
-        ]
-    )
-    return write("\n".join(body) + "\n")
-
-
 def price_identity(root, manual):
     manifest = read_manifest(root)
     if not manual:
@@ -291,11 +129,11 @@ def price_identity(root, manual):
     return "manual"
 
 
-def merge_format3(root, identity, previous, fetched, *, post_commit=None, manual=False):
-    """One save through the seam. Every change commits, as a scheduled run does on format 2.
+def merge(root, identity, previous, fetched, *, post_commit=None, manual=False):
+    """One save of the prices that changed.
 
     The key is the download: a rerun after a stop between the commit and its follow-up finds
-    the receipt instead of saving again. The server's tick publishes, as on format 2."""
+    the receipt instead of saving again. The server's tick publishes."""
     from audit import stamp
     from ledger_writer import LedgerWriter
 
@@ -312,7 +150,7 @@ def merge_format3(root, identity, previous, fetched, *, post_commit=None, manual
         if saved is not None:
             if all(prices.get(k) == v for k, v in fetched.items()):
                 session.committed(saved)
-                return False  # Saved before: no new prices, as format 2 reports.
+                return False  # Saved before: no new prices.
             # Prices changed since: this is a new save.
             operation = secrets.token_hex(16)
         save = session.plan(
@@ -349,34 +187,10 @@ def update(root, start=None, end=None, *, scheduled=False):
 
 
 def publish_download(root, downloaded, *, scheduled, manual=False, post_commit=None):
-    if activated(root):
-        saved = merge_format3(root, *downloaded, manual=manual, post_commit=post_commit)
-        if saved and scheduled:
-            print("Verified the ledger with the new prices and committed them.")
-        return bool(saved)
-    with ledger_lock(root) as lock_fd:
-
-        def publish(message):
-            env = {
-                **os.environ,
-                "LEDGER_DIR": str(root),
-                LOCK_FD_ENV: str(lock_fd),
-                "EXPENSES_PRICE_COMMIT_MESSAGE": message or "",
-            }
-            subprocess.run(
-                [
-                    "/bin/sh",
-                    str(Path(__file__).with_name("update_fund_prices.sh")),
-                    "--ledger-locked",
-                ],
-                env=env,
-                pass_fds=(lock_fd,),
-                check=True,
-            )
-
-        return merge(
-            root, *downloaded, publish=publish if scheduled else None, manual=manual
-        )
+    saved = merge(root, *downloaded, manual=manual, post_commit=post_commit)
+    if saved and scheduled:
+        print("Verified the ledger with the new prices and committed them.")
+    return bool(saved)
 
 
 def main():
@@ -392,12 +206,10 @@ def main():
     args = parser.parse_args()
     root = ledger_root()
     if args.configured:
-        if activated(root):
-            from format3_store import pinned_export
+        from format3_store import pinned_export
 
-            with pinned_export(root) as export:
-                return 0 if price_source(read_manifest(export)) else 1
-        return 0 if price_source(read_manifest(root)) else 1
+        with pinned_export(root) as export:
+            return 0 if price_source(read_manifest(export)) else 1
     update(root, args.start, args.end, scheduled=args.scheduled)
     return 0
 
@@ -405,5 +217,5 @@ def main():
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except PricePublicationError as error:
+    except ValueError as error:
         sys.exit(str(error))

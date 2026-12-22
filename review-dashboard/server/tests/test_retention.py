@@ -4,8 +4,6 @@ from copy import deepcopy
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import secrets
-import shutil
-import subprocess
 from threading import Event, Thread
 from unittest.mock import patch
 
@@ -147,78 +145,19 @@ class RetentionTests(Fixture):
             self.delete(e)
 
     def test_history_first_commit_unknown_later_commit_fallback_and_audit(self):
-        e = self.add()
-        root = self.base / "history-ledger"
-        shutil.copytree(self.view, root, ignore=shutil.ignore_patterns("additions"))
-        for path in root.rglob("*"):
-            path.chmod(0o755 if path.is_dir() else 0o644)
-
-        def jj(*args):
-            return subprocess.check_output(
-                [
-                    "jj",
-                    "--config",
-                    'user.name="Offline Fixture"',
-                    "--config",
-                    'user.email="fixture@example.invalid"',
-                    "-R",
-                    str(root),
-                    *args,
-                ],
-                text=True,
-                stderr=subprocess.PIPE,
-            ).strip()
-
-        subprocess.check_call(
-            ["jj", "git", "init", "--colocate", str(root)],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        jj("commit", "-m", "Fictional setup containing imported entry")
-        history = AdditionTimes(root)
-        self.assertIsNone(history.get(e["id"], []))
-        later = deepcopy(e)
-        later["id"] = "d" * 16
-        audited = deepcopy(e)
-        audited["id"] = "c" * 16
-        dump(root / "data/expenses/2026.json", [e, later, audited])
-        jj("commit", "-m", "Later entries with and without audit")
-        history.refresh()
-        self.assertIsNotNone(history.get(later["id"], []))
-        op_before = jj(
-            "--ignore-working-copy",
-            "op",
-            "log",
-            "--limit",
-            "1",
-            "--no-graph",
-            "-T",
-            "id",
-        )
-        with patch("retention_service.subprocess", create=True):
-            for _ in range(5):
-                self.assertIsNotNone(history.get(later["id"], []))
-        self.assertEqual(
-            jj(
-                "--ignore-working-copy",
-                "op",
-                "log",
-                "--limit",
-                "1",
-                "--no-graph",
-                "-T",
-                "id",
-            ),
-            op_before,
-        )
+        history = AdditionTimes()
+        history.initial.add("a" * 16)
+        history.times.update({key * 16: self.now.isoformat() for key in "cd"})
+        self.assertEqual(history.get("d" * 16, []), self.now.isoformat())
+        self.assertIsNone(history.get("b" * 16, []))
         self.assertIsNone(
             history.get(
-                e["id"],
+                "a" * 16,
                 [
                     dict(
                         kind="draft",
                         outcome="added",
-                        entry_id=e["id"],
+                        entry_id="a" * 16,
                         time=self.now.isoformat(),
                     )
                 ],
@@ -227,12 +166,12 @@ class RetentionTests(Fixture):
         stamp = (self.now - timedelta(days=2)).isoformat()
         self.assertEqual(
             history.get(
-                audited["id"],
+                "c" * 16,
                 [
                     dict(
                         kind="draft",
                         outcome="added",
-                        entry_id=audited["id"],
+                        entry_id="c" * 16,
                         time=stamp,
                     )
                 ],
@@ -248,7 +187,7 @@ class RetentionTests(Fixture):
         e = self.add()
         for fix in (False, True):
             with self.subTest(fix=fix):
-                draft = open_form(self.reader, self.drafts, e["id"])
+                draft = open_form(self.settings, self.drafts, e["id"])
                 draft["hand_form"]["entry"]["description"] = "Kept owner edits"
                 draft["correction"]["reason"] = "Kept reason"
                 if fix:
@@ -295,7 +234,7 @@ class RetentionTests(Fixture):
         from corrections import open_form
 
         e = self.add()
-        draft = open_form(self.reader, self.drafts, e["id"])
+        draft = open_form(self.settings, self.drafts, e["id"])
         draft.update(
             state="queued",
             ledger_fix=dict(state="queued", title="Fictional check", summary="Waiting"),
@@ -312,7 +251,7 @@ class RetentionTests(Fixture):
         from corrections import open_form
 
         e = self.add()
-        draft = open_form(self.reader, self.drafts, e["id"])
+        draft = open_form(self.settings, self.drafts, e["id"])
         draft.update(
             state="failed",
             ledger_fix=dict(
@@ -401,7 +340,6 @@ class RetentionTests(Fixture):
         other["id"] = "c" * 16
         dump(self.ledger / "data/expenses/2026.json", [e, other])
         self.checkpoint("Share fictional evidence")
-        self.service.history.refresh()
         first = self.delete(e)
         second = self.delete(other)
         self.assertTrue((self.ledger / e["evidence"][0]).is_file())
@@ -453,7 +391,7 @@ class RetentionTests(Fixture):
             )
             self.assertEqual(
                 response.json()["detail"],
-                "This retention operation needs a format 3 writer.",
+                "Choose a known retention operation.",
             )
             self.assertEqual(
                 client.post(path, json=dict(body, action=["settings"])).status_code,

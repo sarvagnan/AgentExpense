@@ -8,7 +8,7 @@ import json
 import os
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from dashboard_data import public_data
 from daily_refresh import DailyRefresh, local_today
@@ -34,21 +34,33 @@ class DailyRefreshTests(unittest.TestCase):
         self.job = DailyRefresh(
             self.settings, clock=lambda: self.time, today=lambda: self.today
         )
-        self.clean = self.enterContext(patch("daily_refresh.clean", return_value=True))
-        self.refresh = self.enterContext(
-            patch("daily_refresh.refresh", side_effect=self.rebuild)
+        # The server's data job; `refresh` is its one rebuild request.
+        self.refresh, answer = Mock(side_effect=self.rebuild), {}
+        self.enterContext(
+            patch(
+                "data_refresh.get",
+                return_value=SimpleNamespace(
+                    status=lambda: dict(
+                        updating=False, refresh_error=None, version=0, data_stale=True
+                    ),
+                    prepare_current=lambda **options: answer.update(
+                        self.refresh(**options)
+                    ),
+                    result=lambda result: result | answer,
+                ),
+            )
         )
 
     def write(self, value):
         self.path.write_bytes(gzip.compress(json.dumps(value).encode()))
 
-    def rebuild(self, settings, result):
+    def rebuild(self, *, force, day):
         self.write({"meta": {"today": self.today}})
-        return dict(data_stale=False)
+        return dict(data_stale=False, refresh_error=None)
 
     def test_startup_then_thirty_second_checks_and_local_day_rollover(self):
         self.job.tick()
-        self.refresh.assert_called_once_with(self.settings, {})
+        self.refresh.assert_called_once_with(force=True, day=self.today)
         self.time = 29
         self.today = "2026-11-02"
         self.job.tick()
@@ -64,27 +76,20 @@ class DailyRefreshTests(unittest.TestCase):
         with ledger_lock(self.settings.ledger):
             self.job.tick()
         self.refresh.assert_not_called()
-        self.clean.assert_not_called()
         self.time = 30
         self.job.tick()
         self.refresh.assert_called_once()
 
-    def test_dirty_ledger_skips_and_clean_rebuild_holds_shared_lock(self):
-        self.clean.return_value = False
-        self.job.tick()
-        self.refresh.assert_not_called()
-
-        def rebuild(settings, result):
+    def test_rebuild_request_holds_shared_lock(self):
+        def rebuild(**options):
             with (
                 self.assertRaises(BlockingIOError),
-                ledger_lock(settings.ledger, blocking=False),
+                ledger_lock(self.settings.ledger, blocking=False),
             ):
                 pass
-            return self.rebuild(settings, result)
+            return self.rebuild(**options)
 
-        self.clean.return_value = True
         self.refresh.side_effect = rebuild
-        self.time = 30
         self.job.tick()
         self.refresh.assert_called_once()
 
@@ -128,11 +133,11 @@ class DailyRefreshTests(unittest.TestCase):
         with self.assertLogs("daily_refresh", level="ERROR"):
             self.job.tick()
         self.assertEqual(self.job.next_check, 660)
-        self.refresh.assert_called_with(self.settings, {})
+        self.refresh.assert_called_with(force=True, day=self.today)
 
     def test_partially_published_refresh_still_retries_after_backoff(self):
-        def partial(settings, result):
-            self.rebuild(settings, result)
+        def partial(**options):
+            self.rebuild(**options)
             return dict(data_stale=True, refresh_error="later document failed")
 
         self.refresh.side_effect = partial
@@ -175,11 +180,11 @@ class DailyRefreshTests(unittest.TestCase):
         )
         self.write({"meta": {"today": self.today}})
 
-        def replace_source(settings, result):
+        def replace_source(**options):
             stamp.write_text(
-                json.dumps({"format": 1, "ledger": str(settings.ledger.resolve())})
+                json.dumps({"format": 1, "ledger": str(self.settings.ledger.resolve())})
             )
-            return self.rebuild(settings, result)
+            return self.rebuild(**options)
 
         self.refresh.side_effect = replace_source
         with patch.dict(os.environ, {"DASHBOARD_DATA_REPLACE": "1"}):

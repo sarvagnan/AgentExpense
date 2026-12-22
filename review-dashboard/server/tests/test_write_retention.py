@@ -20,7 +20,7 @@ from rules_service import digest
 from statements import Statements
 from store import dump, entries, load, read_json
 from support import entry, hand_edit, metadata, posting, rule
-from write_format2 import WriteRefusal
+from write_plan import WriteRefusal
 
 LIMITS = dict(saved_hours=12, trash_days=1, delete_days=14)
 CONFIRM = "Confirm the items affected by these time limits before saving."
@@ -307,10 +307,9 @@ class RetentionWrite(WriteCase):
     def test_delete_with_unknown_addition(self):
         target = self.seed()
 
-        def imported(root, origins):
+        def imported(origins):
             # As in a converted ledger whose first commit already had the entry.
             return history_from_origins(
-                root,
                 [(i, first or i == target["id"], *rest) for i, first, *rest in origins],
             )
 

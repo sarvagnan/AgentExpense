@@ -17,7 +17,7 @@ import unittest
 from pydantic import ValidationError
 
 APPLICATION = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(APPLICATION / "scripts/ledger"))
+sys.path[:0] = [str(APPLICATION / "scripts/ledger"), str(APPLICATION / "scripts")]
 import store_models as m  # noqa: E402
 
 STORE_MD = APPLICATION / "docs/STORE.md"

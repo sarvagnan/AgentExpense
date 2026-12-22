@@ -48,17 +48,14 @@ statements, connects the dashboard's agent, and starts the dashboard at
 
 ## Where your records live
 
-- **Format 3** is what `make new-ledger` creates. It records
-  [saves and history](docs/SAVES.md#format-3-saves) in SQLite and requires the native
-  engine. A small `ledger.json` identifies the ledger. Use the app to edit records
-  and a [snapshot](docs/deploy/snapshots.md) to back up the database and evidence.
-- **Format 2** is the older layout: [JSON files](docs/STORE.md) in a separate ledger
-  repository, saved through Jujutsu (jj). Existing format 2 ledgers keep working.
+A ledger keeps its [documents](docs/STORE.md), [saves and history](docs/SAVES.md) in
+SQLite, in `ledger.sqlite3`, and requires the native engine. A small `ledger.json`
+identifies it. Use the app to edit records and a [snapshot](docs/deploy/snapshots.md) to
+back up the database and evidence.
 
-Installing the engine leaves an existing ledger in its current format. Switching it to
-format 3 is a separate step after the first entry or filed statement.
-Read the [activation and recovery notes](migrations/README.md#format-3-rehearsals)
-before switching.
+An older ledger of JSON files (format 2) has to be converted before this version serves
+it: `make upgrade-ledger ARGS="--to 3"`. Read the
+[conversion and recovery notes](migrations/README.md#format-3-rehearsals) first.
 
 ## Documentation
 
@@ -90,7 +87,7 @@ make test-scanner
 With no ledger selected (no `ledger/` and no `LEDGER_DIR`), the test targets and
 `npm --prefix review-dashboard test` use `fixtures/ledgers/asha/` and say so in one
 line, so a fresh clone passes its own tests. `make personas` verifies, builds and tests
-every fixture. Server tests use disposable repositories and a fake agent and run no
+every fixture. Server tests use disposable ledgers and a fake agent and run no
 model; browser suites are separate (`make browser-tests`).
 
 The project selects the Node version in `.node-version` through fnm (supported versions
@@ -104,11 +101,9 @@ across commands that change directories. Ledger Python CLIs also accept `--root`
 Schemas stay in the application's `schema/`. See [extensions](docs/EXTENSIONS.md)
 for custom fields and [ledger migrations](migrations/README.md) for older ledgers.
 
-On format 2, `make commit m="…"` holds the ledger lock while running the shared
-Python data verifier and committing the result. When installed, hledger then
-checks the generated journal in the background on the server (`EXPENSES_HLEDGER_CHECK=now make commit` keeps it in the commit). `make
-verify-data` and `make verify` run by hand also run hledger at once when it is installed.
-`make verify` also runs the ledger code tests.
+`make hand-edit` opens an editable copy of the ledger's documents, and `make commit m="…"
+by=user|agent` checks and saves it. That check, `make verify-data` and `make verify` also
+run hledger when it is installed. `make verify` also runs the ledger code tests.
 
 `DASHBOARD_DATA_DIR` selects a generated-output root containing `app/data/` and
 `public/data/` (default `review-dashboard/`). A private source stamp follows the

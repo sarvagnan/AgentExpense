@@ -46,8 +46,7 @@ Each field has:
 
 ## Using one
 
-Run `make hand-edit` and work in the folder it names (on a format 2 ledger, in the
-ledger itself). List the extension in `ledger.json`, in the order the journal should
+Run `make hand-edit` and work in the folder it names. List the extension in `ledger.json`, in the order the journal should
 print them, and put a definition of your own in `extensions/`:
 
 ```json
@@ -65,10 +64,10 @@ make extension-update NAME=work by=user
 ```
 
 It gives every entry the extension's group (`null`), under the ledger lock, in
-one verified commit with a reviewable message (`Update extension work via make
+one save with a reviewable message (`Update extension work via make
 extension-update`).
 
-On format 3 that commit also saves the hand edit, so `make commit` isn't needed. The
+That save includes the hand edit, so `make commit` isn't needed. The
 hand edit may hold other settings, but no other entry changes: save those first in a
 hand edit of their own. Listing `fuel` also creates its empty `data/fuel-log.json`. If
 the update is refused, the hand edit stays open as you left it.

@@ -13,7 +13,7 @@ import time
 
 import agent_check as check
 from adapters.base import AdapterError, AdapterPolicyError
-from agent import command_for, codex_environment, lookup_names
+from agent import command_for, lookup_names
 
 SIGNED_OUT = "The agent isn't signed in. Run: make agent-login"
 # Snapshot policy source once; Python upgrades must not change the key.
@@ -80,7 +80,7 @@ def fingerprint(settings, version):
     if settings.role == "review":
         from adapters.base import LookupTools
         from bookkeeping_policy import GENERAL, REVIEW
-        from core_reads import core_loader, read_source
+        from core_reads import core_loader
 
         lookup = LookupTools.for_settings(settings, probe=True)
         sources = [settings.application / path for path in (GENERAL, REVIEW)]
@@ -102,7 +102,6 @@ def fingerprint(settings, version):
             review_inventory=list(lookup.definitions),
             review_python=lookup.command[0],
             review_core=core_digest,
-            review_read_source=read_source(),
             review_policy=hashlib.sha256(
                 b"".join(path.read_bytes() for path in sources)
             ).hexdigest(),

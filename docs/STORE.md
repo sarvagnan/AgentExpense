@@ -1,10 +1,12 @@
-# The ledger store, format 2
+# The ledger's documents
 
-A ledger keeps its financial data as JSON under `data/`. Format 2 gives every
-entry, posting and recurring rule one typed shape. Every key is always present,
+A ledger keeps its financial data in SQLite (format 3), as the documents this page
+describes. An export, a hand edit (`make hand-edit`) and an older ledger show the same
+documents as JSON files under `data/`; that file layout is format 2. Every
+entry, posting and recurring rule has one typed shape. Every key is always present,
 and an empty value is `null` or `[]`.
 
-For an activated format 3 ledger, make changes through the application so SQLite
+Make changes through the application or a hand edit so SQLite
 revisions and audit records advance together. Direct SQLite edits are unsupported.
 
 The shape is defined once, as pydantic v2 models in
@@ -344,8 +346,7 @@ It must be distinct from other kinds of holdings in the ledger. `make opening-ba
 accepts whole quantities for points, and the store writes them as decimal text such
 as `500.00`. The programme code is fixed on the account.
 
-On activated format 3, both setup commands commit and record the change in the
-audit. On format 2, run `make commit` after setup.
+Both setup commands save the change and record it in the audit.
 
 Post earnings against `Income:Rewards` and expiry against `Expenses:Points Expired`,
 both in the points commodity, with no cost. Earnings can share an entry with a
@@ -495,11 +496,10 @@ the store renders (hledger's manual, "check"):
 | forecasts (`--forecast`) | Every rule, active or not, and every forecast transaction it renders (a saved bill's included): it balances exactly, its accounts and commodities are declared, and its period is one hledger generates on its start date. |
 
 `check_store.py` (so `make verify-data`, `make verify` and `make commit`) and the
-server's previews and saves run it as the gate. The optional Rust wheel runs the
-commit gate described in [CORE.md](CORE.md#save-checks). hledger, when installed, is the second
-check: `make verify-data` and `make verify` run by hand run its strict check of the whole
-journal at once, while `make commit` (so every save) sets `EXPENSES_HLEDGER_CHECK=background`
-and the server checks each commit afterwards (see "The second check" below). The
+server's previews and saves run it as the gate. hledger, when installed, is the second
+check: `make verify-data`, `make verify` and `make commit` run its strict check of the
+whole journal at once, and the server checks each save afterwards (see "The second
+check" below). The
 agreement tests (`scripts/ledger/tests/test_strict_check.py`) run both on every
 fixture and on generated large ledgers, and break a valid ledger one way per check
 kind to require both to refuse it for the same reason. hledger counts as refusing
@@ -514,21 +514,20 @@ exponents, times or comments.
 
 ## The second check (hledger, in the background)
 
-hledger is optional. When it is installed, the server checks every commit with it
+hledger is optional. When it is installed, the server checks every save with it
 after the save has answered (`review-dashboard/server/ledger_check.py`, with the shared
 helpers in `scripts/ledger/second_check.py`):
 
-- **When:** after each commit through `make commit`, at server start-up, on "Check
-  again", and within 30 seconds of a commit made outside the server (the worker sees the
-  `main` bookmark move).
+- **When:** after each save by the server, at server start-up, on "Check again", and
+  within 30 seconds of a save made outside the server, such as `make commit` (the worker
+  sees the new revision).
 - **Coalesced:** at most one check runs and one waits; the waiting check reads the newest
-  commit when it starts, so the last check always covers the latest commit.
-- **From a snapshot, without the lock:** the store files at the commit are read with
-  read-only jj commands (`--ignore-working-copy`) into a temporary folder, the journal is
-  rendered there and `hledger check -s ordereddates` runs on it. A save in progress is
-  never read, and no save waits for hledger.
+  revision when it starts, so the last check always covers the latest save.
+- **From a snapshot, without the lock:** the committed revision is exported with its
+  journal into a temporary folder and `hledger check -s ordereddates` runs on it. A save
+  in progress is never read, and no save waits for hledger.
 - **Recorded** in `drafts/ledger-check.json` (ignored and temporary, never in the
-  ledger's history): the commit checked, the time, pass or fail, hledger's finding, its
+  ledger's history): the revision checked, the time, pass or fail, hledger's finding, its
   own text, and the entries changed since the last good check.
 
 When a check fails, every screen shows a banner, Queue › Needs you shows a Ledger check
@@ -543,17 +542,14 @@ Edit entry and changes nothing until the person saves it), Edit the entry and Ch
 again. The item closes when a check passes. `make verify-data` run by hand reports a
 failure in the same words.
 
-## Server saves
+## Saves
 
-The server and terminal `make commit` share `scripts/ledger/commit.py`. The server
-keeps validated models and account/currency histories, checks changes under the
-ledger lock, commits, then rebuilds dashboard data in the background. Full checks
-run at startup and in `make verify`. [SAVES.md](SAVES.md) describes source-stamp
-invalidation, rollback, agreement tests and whole-generation browser publication.
+The server and the terminal commands save through one path, described in
+[SAVES.md](SAVES.md).
 
 ## The journal
 
-Format 2 renders the same hledger journal as format 1. The comment lines come
+The journal renders the same as in format 1. The comment lines come
 out in this order:
 
 1. `id:`;

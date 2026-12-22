@@ -17,9 +17,7 @@ from check_store import review_file_digest
 from format3_store import RevisionMoved
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError, best_match
-from ledger_lock import ledger_lock
-from ledger_writer import revision as committed_revision
-from review_write import audit_key, plan_review, save_format3
+from review_write import save_format3
 from review_decisions import (
     check_owner_prose,
     repair_review_text,
@@ -30,15 +28,14 @@ from review_decisions import (
     open_issues,
     recent_exchange,
     reply_proposal,
-    owner_records,
-    owner_transaction,
     published,
     review_writer,
     review_feedback,
 )
 from review_references import issue_references
 from rules_service import digest
-from transactions import LedgerBusy, reject_invisible
+from ledger_lock import LedgerBusy
+from transactions import reject_invisible
 
 # Ten rounds are enough to clarify an expense before the owner decides or waits.
 WEEKLY_REPLIES = 10
@@ -208,117 +205,9 @@ def owner_message(settings, drafts, issue_id, operation, action, text, draft_id)
         "Please explain this finding." if action == "explain" else ""
     )
     writer = review_writer(settings)
-    if writer.format3:
-        return owner_message_format3(
-            writer, drafts, issue_id, operation, action, text, draft_id, request
-        )
-    tx = owner_transaction(settings)
-    with ledger_lock(tx.root) as fd, drafts.mutex:
-        rows = owner_records(tx)
-        previous = next(
-            (
-                r
-                for r in rows
-                if r["kind"] == "review-message"
-                and r["actor"] == "user"
-                and r["operation_id"] == operation
-            ),
-            None,
-        )
-        if previous:
-            if previous["request_hash"] != request:
-                raise ValueError("This operation id was used for a different payload")
-            if (
-                draft_id
-            ):  # a hard stop after publication can leave the filed upload's draft open
-                try:
-                    draft = drafts.get(draft_id)
-                except FileNotFoundError:
-                    draft = None
-                if draft and draft["state"] == "editing":
-                    drafts.completed(draft, dict(audit_id=previous["id"]))
-            return dict(audit_id=previous["id"], replayed=True)
-        thread = message_thread(rows, issue_id, action)
-        row = audit.event(
-            "review-message",
-            review_issue_id=issue_id,
-            operation_id=operation,
-            actor="user",
-            reply_to=thread[-1]["id"] if thread else issue_id,
-            text=text,
-            request_hash=request,
-        )
-        uploads = {}
-        input_files = []
-        if draft_id:
-            draft = drafts.get(draft_id)
-            folder = drafts.folder(draft_id) / "files"
-            if (
-                draft["state"] != "editing"
-                or draft.get("claim")
-                or folder.is_symlink()
-                or not draft["files"]
-            ):
-                raise ValueError("Choose an editable draft with uploaded evidence")
-            tx.pin_uploads([folder / file["name"] for file in draft["files"]])
-            row.update(draft_id=draft_id, message_evidence=[])
-            for file in draft["files"]:
-                source = folder / file["name"]
-                if source.is_symlink() or not source.is_file():
-                    raise ValueError("Uploaded evidence is unavailable")
-                path = f"Bills/Reviews/{issue_id}/{row['id']}/{file['name']}"
-                metadata = dict(
-                    size=source.stat().st_size, digest=review_file_digest(source)
-                )
-                row["message_evidence"].append(dict(path=path, **metadata))
-                uploads[path] = source
-                input_files.append(
-                    dict(
-                        name=file["name"],
-                        source=str(source.relative_to(tx.root)),
-                        **metadata,
-                    )
-                )
-
-        def publish(additions, message, files, result):
-            tx.publish_audit(additions, message, fd, uploads=files)
-            if draft_id:
-                drafts.completed(draft, result)
-            return result
-
-        command = dict(
-            action="owner_message",
-            issue=issue_id,
-            reply_to=row["reply_to"],
-            text=text,
-            request_hash=request,
-            draft=draft_id or None,
-            uploads=input_files,
-        )
-        if planned := plan_review(
-            command,
-            inputs=tx.inputs,
-            key=audit_key(row),
-            state=lambda: dict(open=True),
-            operation=operation,
-            actor="user",
-        ):
-            return planned(
-                lambda plan: publish(
-                    plan["audit"],
-                    plan["message"],
-                    {op["target"]: tx.root / op["upload"] for op in plan["evidence"]},
-                    plan["receipt"]["result"],
-                )
-            )
-        if not text and not uploads:
-            raise ValueError("Supply an answer or an attachment")
-        return publish(
-            [row],
-            "Record owner message for weekly review",
-            uploads,
-            dict(audit_id=row["id"]),
-        )
+    return owner_message_format3(
+        writer, drafts, issue_id, operation, action, text, draft_id, request
+    )
 
 
 def owner_message_format3(
@@ -890,20 +779,14 @@ def turn(weekly, state, revision, rows, owner):
     issue = owner["review_issue_id"]
     job = job_for(state, owner)
     if job.get("answer"):
-        tx = owner_transaction(weekly.settings)
         writer = review_writer(weekly.settings)
         try:
-            with (
-                writer.session(blocking=False)
-                if writer.format3
-                else ledger_lock(tx.root, blocking=False)
-            ) as fd:
-                latest = fd.audit_lines() if writer.format3 else owner_records(tx)
+            with writer.session(blocking=False) as fd:
+                latest = fd.audit_lines()
                 if (
                     pending(latest).get(issue) == owner
                     and not capped(latest, issue, weekly.today())
-                    and job["revision"]
-                    == (fd.revision if writer.format3 else committed_revision(tx.root))
+                    and job["revision"] == (fd.revision)
                     and weekly.accepts_profile(job["profile"])
                 ):
                     answer = job["answer"]
@@ -928,23 +811,9 @@ def turn(weekly, state, revision, rows, owner):
                         text=row["text"],
                         suggestion=answer["suggestion"] or None,
                     )
-                    if writer.format3:
-                        save_format3(
-                            fd, command, key=job["id"], operation=job["id"], row=row
-                        )
-                    elif planned := plan_review(
-                        command,
-                        inputs=tx.inputs,
-                        key=audit_key(row),
-                        operation=job["id"],
-                    ):
-                        planned(
-                            lambda plan: tx.publish_audit(
-                                plan["audit"], plan["message"], fd
-                            )
-                        )
-                    else:
-                        tx.publish_audit([row], "Record weekly reviewer reply", fd)
+                    save_format3(
+                        fd, command, key=job["id"], operation=job["id"], row=row
+                    )
             state["followups"].pop(issue)
         except (BlockingIOError, LedgerBusy):
             weekly.waiting = "Waiting for a clean ledger"

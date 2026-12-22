@@ -1,7 +1,6 @@
 import os
 
 """Invented identifiers only; no private list or financial inputs."""
-from contextlib import redirect_stderr, redirect_stdout
 import io
 from pathlib import Path
 import subprocess

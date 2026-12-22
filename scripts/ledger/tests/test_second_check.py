@@ -4,7 +4,6 @@ from contextlib import redirect_stderr, redirect_stdout
 import io
 import os
 from pathlib import Path
-import shutil
 import sys
 import tempfile
 import unittest

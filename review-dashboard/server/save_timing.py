@@ -1,7 +1,6 @@
 """Structured server save timings, never ledger data.
 
-The shared in-process verifier reports journal/store/schema/strict/jj steps through
-step_timings.observer. `committed` pins the real commit boundary; operation total
+The in-process checks report store/schema/strict steps through step_timings.observer. `committed` pins the real commit boundary; operation total
 ends at the saved response. Dashboard builds log separate data-timing lines.
 The bench joins those builds outside its response measurement. Terminal callers
 can still use EXPENSES_STEP_TIMINGS without importing the server.
@@ -15,7 +14,6 @@ from datetime import datetime
 import json
 import logging
 import os
-import subprocess
 import sys
 import time
 
@@ -217,95 +215,3 @@ def step(name):
         timing.add(name, end - start)
         if name == "snapshot":
             timing.snapshot_end = end
-
-
-def make_commit(application, env, lock_fd, **audit_options):
-    """Call the shared locked verifier and commit in this long-lived process.
-
-    Request the independent hledger check after success; never wait for it.
-    """
-    completed = _make_commit(application, env, lock_fd, **audit_options)
-    if completed.returncode == 0 and env.get("LEDGER_DIR"):
-        import ledger_check
-
-        ledger_check.committed(env["LEDGER_DIR"])
-    return completed
-
-
-def _make_commit(application, env, lock_fd, **audit_options):
-    from pathlib import Path
-    import commit as ledger_commit
-    from save_service import get
-    from save_checks import SaveChecks
-    from data_refresh import get as data_job
-
-    root = Path(env["LEDGER_DIR"]).resolve()
-    service, data = get(root), data_job(root)
-    checks = SaveChecks(service.index if service else None)
-    output = []
-    token = step_timings.observer.set(record)
-    started, boundary, candidate = time.perf_counter(), None, None
-    if timing := _current.get():
-        timing.commit_start = started
-
-    def accepted(identity, documents):
-        nonlocal boundary, candidate
-        at = time.perf_counter()
-        boundary = at
-        if timing := _current.get():
-            timing.committed = at - timing.start
-        if service:
-            with step("index"):
-                service.accepted(identity, documents, checks.validated)
-        if data:
-            candidate = data.committed(identity, at=at)
-
-    def prepare_data():
-        if data:
-            try:
-                with step("data_snapshot"):
-                    data.prepare()
-            except Exception as exc:
-                data.failed_prepare(str(exc))
-
-    try:
-        from audit import take_appends
-
-        receipts = take_appends(root)
-        rollback = (
-            service.rollback_operation
-            if service
-            else receipts[0].operation
-            if receipts
-            else None
-        )
-        identity = ledger_commit.commit(
-            root,
-            env["EXPENSES_COMMIT_MESSAGE"],
-            lock_fd=lock_fd,
-            rollback_operation=rollback,
-            save_checks=checks,
-            canonical_cache=service.canonical if service else None,
-            emit=lambda *args: output.append(" ".join(map(str, args))),
-            hledger_mode=env.get("EXPENSES_HLEDGER_CHECK"),
-            before_commit=prepare_data if data else None,
-            after_commit=accepted,
-            carries_audit=True,
-            audit_receipts=receipts,
-            **audit_options,
-        )
-        completed = subprocess.CompletedProcess(
-            ["in-process", "commit"], 0, identity + "\n", ""
-        )
-        completed.data_candidate = candidate
-        return completed
-    except Exception as exc:
-        return subprocess.CompletedProcess(
-            ["in-process", "commit"], 1, "\n".join(output), str(exc)
-        )
-    finally:
-        record(
-            "commit",
-            (boundary if boundary is not None else time.perf_counter()) - started,
-        )
-        step_timings.observer.reset(token)

@@ -277,7 +277,7 @@ class CorrectionTests(Fixture):
     def test_fix_discard_restore_keeps_agent_proposal_separate_from_owner_edits(self):
         e = self.seed()
         drafts = Drafts(self.ledger)
-        d = open_form(self.reader, drafts, e["id"])
+        d = open_form(self.settings, drafts, e["id"])
         d["ledger_fix"] = dict(
             state="ready", title="Fictional check", summary="Proposed correction"
         )
@@ -326,8 +326,8 @@ class CorrectionTests(Fixture):
     ):
         e = self.seed()
         drafts = Drafts(self.ledger)
-        d = open_form(self.reader, drafts, e["id"])
-        old = open_form(self.reader, drafts, e["id"])
+        d = open_form(self.settings, drafts, e["id"])
+        old = open_form(self.settings, drafts, e["id"])
         old["correction"]["before"] = {"description": "Older entry"}
         drafts.put(old)
         with (
@@ -350,7 +350,7 @@ class CorrectionTests(Fixture):
         with self.client(worker=False) as client:
             for fix in (False,):
                 with self.subTest(fix=fix):
-                    d = open_form(self.reader, drafts, e["id"])
+                    d = open_form(self.settings, drafts, e["id"])
                     if fix:
                         d["ledger_fix"] = dict(state="ready", title="Fictional fix")
                         drafts.put(d)
@@ -406,10 +406,10 @@ class CorrectionTests(Fixture):
         drafts.completed(
             added, dict(outcome="ready", entry_id=e["id"], description=e["description"])
         )
-        pending = open_form(self.reader, drafts, e["id"])
+        pending = open_form(self.settings, drafts, e["id"])
         pending["correction_save"] = secrets.token_hex(16)
         drafts.put(pending)
-        saved = open_form(self.reader, drafts, e["id"])
+        saved = open_form(self.settings, drafts, e["id"])
         op = secrets.token_hex(16)
         saved["correction_save"] = op
         drafts.put(saved)
@@ -449,7 +449,7 @@ class CorrectionTests(Fixture):
     def test_a_timed_out_fix_can_be_checked_saved_once_and_replayed(self):
         e = self.seed()
         drafts = Drafts(self.ledger)
-        draft = open_form(self.reader, drafts, e["id"])
+        draft = open_form(self.settings, drafts, e["id"])
         draft.update(
             state="failed",
             ledger_fix=dict(
@@ -510,7 +510,7 @@ class CorrectionTests(Fixture):
             current = next(
                 row for row in entries(load(self.view)) if row["id"] == e["id"]
             )
-            ordinary = open_form(self.reader, drafts, e["id"])
+            ordinary = open_form(self.settings, drafts, e["id"])
             ordinary["state"] = "failed"
             drafts.put(ordinary)
             forbidden = {**self.body(current), "draft_id": ordinary["id"]}
@@ -525,7 +525,7 @@ class CorrectionTests(Fixture):
     def test_retry_requires_confirmation_before_replacing_kept_fix_edits(self):
         e = self.seed()
         drafts = Drafts(self.ledger)
-        d = open_form(self.reader, drafts, e["id"])
+        d = open_form(self.settings, drafts, e["id"])
         d.update(state="failed", ledger_fix=dict(state="failed", title="Fictional fix"))
         drafts.put(d)
         with self.client(worker=False) as client:
@@ -578,7 +578,7 @@ class CorrectionTests(Fixture):
         e = self.seed()
         drafts = Drafts(self.ledger)
         with self.client(worker=False) as client:
-            d = open_form(self.reader, drafts, e["id"])
+            d = open_form(self.settings, drafts, e["id"])
             d["correction_save"] = secrets.token_hex(16)
             drafts.put(d)
             url = "/api/drafts/" + d["id"]
@@ -629,7 +629,7 @@ class CorrectionTests(Fixture):
 
     def test_cancel_fix_preserves_proposal_and_releases_claim(self):
         e = self.seed()
-        draft = open_form(self.reader, Drafts(self.ledger), e["id"])
+        draft = open_form(self.settings, Drafts(self.ledger), e["id"])
         draft["ledger_fix"] = dict(
             state="ready", title="Fictional check", summary="Proposed correction"
         )

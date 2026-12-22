@@ -231,9 +231,7 @@ class Bench:
         self.worker = app.state.worker
         if not self.data_refresh.wait_idle(self.timeout):
             raise RuntimeError("Initial data build did not finish")
-        from transactions import refresh
-
-        result = refresh(self.settings, {})
+        result = self.data_refresh.result({})
         if result.get("data_stale") and not result.get("data_pending"):
             raise RuntimeError(
                 "Initial data build failed: " + result.get("refresh_error", "")

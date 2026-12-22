@@ -6,9 +6,9 @@ import json
 
 from sqlite_case import SqliteCase
 from test_ledger import Fixture, entry, write
-from store import dump, load, read_json
+from store import dump, load, read_json, validate
 from generate_ledger import render
-from extension_update import message, update
+from extension_update import plan, update
 
 WORK = {
     "name": "work",
@@ -45,6 +45,15 @@ class ExtensionTests(Fixture):
     def rows(self):
         return read_json(self.year)
 
+    def plan_and_write(self):
+        """The update's entry changes, written to the readable files."""
+        documents, summary, message = plan(self.root, "work")
+        validate(documents, self.root)
+        for path, document in documents.items():
+            if path.parent.name == "expenses" or path.name == "trash.json":
+                dump(path, document)
+        return {**summary, "message": message}
+
     def test_listing_an_extension_needs_its_groups_until_update_adds_them(self):
         self.define(work={"ask": True})
         with self.assertRaisesRegex(
@@ -52,11 +61,11 @@ class ExtensionTests(Fixture):
             r"1 entries have extension groups that differ from ledger.json; run make extension-update NAME=work",
         ):
             load(self.root)
-        result = update(self.root, "work", commit=False)
+        result = self.plan_and_write()
         self.assertEqual((result["changed"], result["listed"]), (1, True))
         self.assertEqual(self.rows()[0]["extensions"], {"work": None})
         load(self.root)
-        self.assertEqual(update(self.root, "work", commit=False)["changed"], 0)
+        self.assertEqual(self.plan_and_write()["changed"], 0)
 
     def test_values_print_under_their_tags_in_listing_then_field_order(self):
         self.define(work={"ask": True}, fuel={"ask": False})
@@ -92,7 +101,7 @@ class ExtensionTests(Fixture):
 
     def test_an_added_field_is_null_and_a_removed_field_with_values_is_refused(self):
         self.define(work={"ask": True})
-        update(self.root, "work", commit=False)
+        self.plan_and_write()
         dump(
             self.year,
             [
@@ -117,7 +126,7 @@ class ExtensionTests(Fixture):
         self.define(grown)
         with self.assertRaises(ValueError):
             load(self.root)
-        result = update(self.root, "work", commit=False)
+        result = self.plan_and_write()
         self.assertEqual((result["changed"], sorted(result["added"])), (1, ["hours"]))
         self.assertEqual(
             self.rows()[0]["extensions"]["work"],
@@ -136,7 +145,7 @@ class ExtensionTests(Fixture):
         with self.assertRaisesRegex(
             ValueError, r"Not changed: 1 entries hold values in client"
         ):
-            update(self.root, "work", commit=False)
+            self.plan_and_write()
         self.assertEqual(self.year.read_bytes(), before)
         self.define(grown)
         dump(
@@ -151,16 +160,16 @@ class ExtensionTests(Fixture):
             ],
         )
         self.define(renamed)
-        result = update(self.root, "work", commit=False)
+        result = self.plan_and_write()
         self.assertEqual(sorted(result["removed"]), ["client", "hours"])
         self.assertEqual(
             self.rows()[0]["extensions"]["work"], {"customer": None, "billable": True}
         )
-        self.assertIn("Fields removed: client, hours", message("work", result))
+        self.assertIn("Fields removed: client, hours", result["message"])
 
     def test_removing_a_listed_extension_with_values_fails_verify_with_a_count(self):
         self.define(work={"ask": True})
-        update(self.root, "work", commit=False)
+        self.plan_and_write()
         dump(
             self.year,
             [
@@ -181,7 +190,7 @@ class ExtensionTests(Fixture):
         with self.assertRaisesRegex(
             ValueError, r"1 entries hold values in \(the extension\)"
         ):
-            update(self.root, "work", commit=False)
+            self.plan_and_write()
         write(
             self.year,
             [
@@ -189,7 +198,7 @@ class ExtensionTests(Fixture):
                 entry(identity="0000000000000002", extensions={"work": None}),
             ],
         )
-        result = update(self.root, "work", commit=False)
+        result = self.plan_and_write()
         self.assertEqual((result["changed"], result["listed"]), (2, False))
         self.assertEqual([row["extensions"] for row in self.rows()], [{}, {}])
         load(self.root)
@@ -198,7 +207,7 @@ class ExtensionTests(Fixture):
         from store import ledger_models
 
         self.define(work={"ask": False})
-        update(self.root, "work", commit=False)
+        self.plan_and_write()
         dump(
             self.year,
             [entry(extensions={"work": {"client": "Fable Studio", "billable": True}})],

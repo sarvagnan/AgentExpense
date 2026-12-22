@@ -1,7 +1,6 @@
 """Conservative statement decisions, learned from the actual store's precedents."""
 
 from collections import Counter
-from copy import deepcopy
 from decimal import ROUND_FLOOR, Decimal
 import re
 from reconcile_statement import (

@@ -35,9 +35,7 @@ class LookupStore:
             old if review or old or not resolve_history else old_ledger_path(ledger)
         )
         self.cutoff, self.excluded = cutoff, tuple(exclude)
-        if review is None or not review.uses_sqlite():
-            # Add and the format 2 reader capture the scope at construction.
-            _ = self.ACCOUNTS
+        _ = self.ACCOUNTS  # Capture the scope at construction.
         self.AGENT_FIELDS = self.agent_fields()
         try:
             self.OLD = self.old_path.read_text().splitlines() if self.old_path else []

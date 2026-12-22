@@ -15,10 +15,6 @@ selection. Calls already running can finish and completed batches remain
 recorded. If the operator edits `reviewAgent` in the server’s `local.json`,
 restart the service to apply that file change. For setup and sign-in, see the [adapter guide](../../docs/ADAPTERS.md#weekly-reviewer-profile).
 
-With the optional Rust wheel enabled, review decisions such as **Keep as is**,
-review messages, batch verdicts and completion records are planned by Rust and
-committed through the checked format 2 writer. For development comparisons, set `EXPENSES_CORE=0` to use Python.
-
 ## Waiting for a usage limit
 
 Your answers stay in Queue. You do not need to send them again. If you

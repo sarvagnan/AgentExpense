@@ -1,7 +1,7 @@
 """Balance-style membership checks remain active in every verified ledger write."""
 
 from copy import deepcopy
-from test_ledger import Fixture, entry, posting, statement_row, write
+from test_ledger import Fixture, entry, posting, statement_row
 from store import load, dump
 from check_store import check_card_statements
 from reconcile_bank import bank_plan

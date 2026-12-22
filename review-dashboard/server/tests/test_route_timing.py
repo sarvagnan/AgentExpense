@@ -258,7 +258,6 @@ class CommittedReadTests(Fixture):
             )
             with (
                 retention_reader(retention, self.settings, exported) as trash,
-                patch("weekly_review_service.activated", return_value=False),
                 patch.object(
                     weekly,
                     "published",
@@ -504,7 +503,7 @@ class CommittedReadTests(Fixture):
 
         at = datetime(2026, 11, 1, tzinfo=timezone.utc)
         retention = Retention(self.settings, None, clock=lambda: at)
-        history = AdditionTimes(self.ledger)
+        history = AdditionTimes()
         active = [
             dict(id=f"{i:016x}", date="2026-01-01", description=f"Fictional entry {i}")
             for i in range(1200)

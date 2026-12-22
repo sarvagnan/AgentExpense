@@ -119,6 +119,15 @@ class FrozenFile(ValueError):
 _markers = {}
 
 
+def require_sqlite(root):
+    """Refuse a ledger that is still JSON files: only the upgrade tool changes those."""
+    if not sqlite_identity(root):
+        raise ValueError(
+            "This ledger still uses the older JSON storage. "
+            'Run make upgrade-ledger ARGS="--to 3", then try again.'
+        )
+
+
 def activated(root):
     """Whether root's ledger.json is the format 3 activation marker (exactly format 3 and an id) beside
     the SQLite database. A full manifest never counts. Cached by file identity."""

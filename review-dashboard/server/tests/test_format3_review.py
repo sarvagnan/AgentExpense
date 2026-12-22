@@ -400,7 +400,7 @@ class Format3ReviewTests(WriterFixture):
             drafts = client.app.state.drafts
 
             def fix(row, words):
-                draft = open_form(self.reader, drafts, row["id"])
+                draft = open_form(self.settings, drafts, row["id"])
                 draft.update(
                     state="question",
                     ledger_fix=dict(state="ready", title="Fictional check"),

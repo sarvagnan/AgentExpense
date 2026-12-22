@@ -1,15 +1,16 @@
 # Rust core
 
-- `core/agentexpense-core` owns the pure format 2 types, validation, decimal
+- `core/agentexpense-core` owns the pure ledger types, validation, decimal
   arithmetic, read indexes and pure write planning. It takes its inputs from the caller and has no
   filesystem access, global state or Python types.
-- `core/agentexpense-store` reads a format 2 directory and the application's
-  built-in definitions and currency catalog. It builds a snapshot after the
-  document and cross-document checks pass and provides the write adapter.
+- `core/agentexpense-store` keeps the ledger in SQLite: it opens the database,
+  reads committed revisions and applies plans. It also reads the same documents
+  as files (an export, a hand edit or an older ledger to convert) with the
+  application's built-in definitions and currency catalog.
 - `core/agentexpense-py` builds the wheel with PyO3 and maturin.
   CI exercises it on macOS arm64 and Linux x86_64.
 
-## Format 2 parity
+## Document parity
 
 The first port, `canonical_text`, lets CPython encode JSON scalars and uses
 Rust to lay out their exact spellings in key order with a final newline.
@@ -54,17 +55,16 @@ document values. Projection results are fresh Python values on each call.
 | `posting_history(name)`, `histories()`, `balances_on(name, day)` | Posting order and running sums from `confirmed_balances.failures` and the account selection in `confirmed_balances.correction_locks`. Date queries return the last balance through that day |
 | `rule_list()`, `match_inputs()` | Forecast order and `next_due` from `rules_service._snapshot`, plus the exact input tuple from `rules_service.match_inputs` |
 
-The server uses the wheel when it imports and `EXPENSES_CORE` is unset or
-different from `0`. Account details and rule previews share a native snapshot
-per store signature. Review entry lookup over MCP uses the grant's pinned
-store revision. These endpoints return the JSON bytes produced by Rust.
+The server needs the wheel, because every ledger it serves is in SQLite. Account
+details and rule previews share a native snapshot per store revision. Review entry
+lookup over MCP uses the grant's pinned store revision. These endpoints return the JSON bytes produced by Rust.
 Python handles Add and Review account alias searches, grants, Review audit
 overlays and cursor and receipt rules. The direct adapters retain their
 Python object caches for tool callers. A store revision change during a native
 load falls back to Python silently. Other native read errors log their
 exception class before falling back.
 `make doctor` and the server startup log report the installed core version,
-whether it matches the app and which backend the server uses.
+and whether it matches the app.
 
 ## Build and test
 
@@ -91,14 +91,9 @@ setting for the server's CPython 3.15 interpreter.
 `make test-core` runs workspace tests and Python parity tests for all checked-in
 ledgers, a generated large ledger and validator mutations. The Python tests
 skip if the wheel is missing. CI sets `AGENTEXPENSE_REQUIRE_CORE=1` to require
-it. The ordinary server suite exercises both backends when the wheel is installed.
+it. The server suite always needs it.
 
 ## Benchmark
-
-`make bench-reads ARGS="--fixture both --entries 4500 --repeats 20"` compares
-HTTP requests and in-process lookup tool calls in milliseconds. The writer
-holds the real ledger lock for a controlled interval before atomically
-replacing an unchanged document. Account alias rows use Python.
 
 ```sh
 make core
@@ -156,45 +151,23 @@ Use the same variables with `make update`. An offline update also needs a local
 Git remote with the release tags. Install or cache the locked dependencies
 before going offline.
 
-Format 2 uses Python if no wheel can be installed. A failed update restores
+The server cannot open a ledger without a wheel. A failed update restores
 the prior native installation from disk. On a development checkout, use
 `make core` to select the development wheel.
 
 ## SQLite rehearsal
 
-Format 2 remains authoritative. With the development wheel installed, set
-`EXPENSES_STORE_READS=sqlite` to use the SQLite shadow for Account details,
-Rule from entry and Review entry over MCP. `make doctor` reports the selected
-read source. The shadow is stored under `drafts/format2-shadow-v1.sqlite3`.
-Live reads compare file identities before refreshing under the ledger lock.
-The live account and rule projections can reuse a current shadow after a
-price-only change. Exact exports and sealed grants require current price rows.
-Review grants use a sealed shadow that the server prepares for the read-only
-lookup process. Cache keys include the database identity and only the change
-numbers the projected result depends on.
-
-On a disposable copy, run `make rehearse-sqlite LEDGER_DIR=/path/to/copy` to
-check the database, export the documents and compare their bytes. The command
-prints counts and timings. `make bench-reads` reports the shadow build time and
-size, and compares cold, warm, price-only and held-save reads across the three
-sources. The cold comparison includes separate timings for a live shadow
-refresh and a first request against an already current shadow. It
-accepts `ARGS="--fixture both --entries 4500 --repeats 20"`.
+On a disposable copy of an older JSON ledger, run
+`make rehearse-sqlite LEDGER_DIR=/path/to/copy` to build a SQLite copy of it, export
+the documents and compare their bytes. The command prints counts and timings.
 
 ## Save checks
 
-The shared commit gate uses the wheel for exact posting and balance assertion
-checks, forecast validation, card and bank membership, and price coverage.
-The candidate goes through the same Python model, audit and canonical-byte
-checks, with Rust checking the store document evidence and Trash paths. Rust validates the forecast templates from the same
-calendar expansion the journal uses. Save errors keep their existing Python
-exception types, messages and refusal payloads.
-
-A current baseline lets Rust check changed postings, affected statement
-accounts and changed balance suffixes. The server advances the baseline only
-at commit and invalidates its signature on rollback. If the wheel cannot run
-the gate, one log line identifies the error class and that save uses the
-Python checkers. The optional hledger check keeps its existing schedule.
+Python composes the checks of a save: the typed models, identities and references,
+exact balances, confirmed balances, card and bank membership, evidence paths and price
+coverage. The store commits the plan only while the revision it was built on is current.
+[SAVES.md](SAVES.md#checks-before-a-save) describes the order. The optional hledger
+check runs afterwards in the background.
 
 ## Write commands
 
@@ -205,45 +178,19 @@ caller supplies the clock, local save context, actor and allocated IDs.
 The snapshot carries exact dependency versions, ledger documents and any
 family-specific facts. A plan carries canonical-format document values,
 ordered audit rows, evidence operations, optional exact text files, the commit
-description and the operation receipt. Python's existing writer validates and
-encodes format 2 documents and audit bytes.
+description and the operation receipt.
 
 The PyO3 `plan_write` entry point returns a single-use plan or a refusal.
-Under the writer lock, capture the clean revision and dependency tokens before
-reading any inputs used by the plan. Pass those tokens through
-`WritePlan.apply_format2` and the final checked Python callback. Python-only
-writes check the same initial tokens at the write boundary. The callback owns
-the before-images, verification, evidence, audit append, receipt, commit and
-recovery as one operation. A dependency conflict refuses the application.
-Python fallback is available during planning and stops before the adapter call.
-The SQLite write adapter is reserved for format 3. Both read selections use
-format 2 for writes.
+`scripts/ledger/ledger_writer.py` captures the revision and its dependency versions
+under the ledger lock before it reads any input of the plan, then passes the inspected
+plan to `WritePlan.apply_format3`. That call writes the documents, evidence, audit rows
+and receipt in one SQLite transaction. A changed dependency refuses the whole save.
+The time-limit planner checks approval against the preview, and the follow-up sweep
+processes the approved items after the settings commit.
 
-Setup, maintenance and time-limit saves use the planner when the wheel is
-installed and `EXPENSES_CORE` is enabled. The time-limit planner checks approval against
-the established preview, which still reads expiry, statement coverage and
-entry origins in Python. The existing follow-up sweep processes the approved
-items after the settings commit. The preview leaves Queue records untouched.
-The writer checks the affected IDs again at apply time against the current clock
-and Queue. Use `EXPENSES_CORE=0` for the Python reference.
-
-Add, Edit and receipt-detail corrections also use the format 2 writer. Their
-plans use the checked proposal, the locked ledger revision and pinned uploads.
-Python retains input and balance checks, evidence path safety and recurring
-payment effects. The terminal entry helper uses a staged plan for the same-day
-insertion, keeping its full validation and atomic file replacement before a
-separate hand commit. Its dependency tokens include the selected extension
-definitions. Its dry run writes no entry file. Statement Apply prepares entries,
-rule effects, audit rows and reconciliation before copying evidence or writing
-documents. The checked callback rechecks the initial ledger, session and upload
-tokens, then publishes through the saved-receipt boundary.
-
-The SQLite dual-run harness covers Resolve, legacy Follow-up, Import, Separate,
-Merge and statement Apply. It replays card and balance-style Apply plans,
-including first-run imports, through the format 3 writer. Summaries and
-membership use typed rows, reader reconciliation documents keep their exact
-compatibility bytes, and filed uploads use the evidence intent transaction.
-Terminal statement export and organization remain format 2 staging commands.
+Statement summaries and membership use typed rows, reader reconciliation documents
+keep their exact compatibility bytes, and filed uploads use the evidence intent
+transaction.
 
 Format 3 SQLite schema 3 keeps SHA-256 and size metadata in `review_objects`.
 Each `evidence_files` row records the change that created it and the change
@@ -261,51 +208,51 @@ generations once their readers finish. Offline snapshots keep independent
 evidence bytes. Schema 2 stores are refused, not migrated, with a message that
 names the rebuild: activate a fresh disposable copy from format 2.
 
-### Format 2 write inventory
+### Write inventory
 
-Paths are ledger-relative. **Audit** appends to `data/additions/<year>.jsonl`.
+Paths name the documents as an export or a hand edit shows them; a save changes them in
+`ledger.sqlite3`. **Audit** appends to `data/additions/<year>.jsonl`.
 **Entries**, **rules**, **accounts**, and **statements** mean
 `data/expenses/<year>.json`, `data/forecast.json`, `data/accounts.json`, and
-`data/card-statements.json` respectively. Checked commits may regenerate the
-ignored journal and queue publication. The tables group entry points that
+`data/card-statements.json` respectively. The table groups entry points that
 share a writer. Queue and session changes appear where they accompany a
 durable write or drive a later one.
 
 | Family and entry point | Files written and audit event | Commit format | Main refusals |
 | --- | --- | --- | --- |
-| W1 Add via draft Save or Hand Add, `Worker.process` → `Transaction.apply` | Entries, optional accounts/rules, `Bills/<day>/` evidence, audit `draft:added` and optional `rule:bill-paid` | [Dashboard Add](../AGENTS.md) with typed words, saved time, payment, consent, evidence, questions, doubts and agent or hand attribution | Dirty ledger, stale prepared form, input/schema, account consent, evidence collisions, posting/confirmed balance and checked commit |
-| W1 `scripts/ledger/add_entry.py` | One entry year | Stages for `make commit` in CLI use | Entry ID/shape/date, undeclared account, evidence path, strict/confirmed balance |
+| W1 Add via draft Save or Hand Add, `Worker.process` → `Transaction.apply` | Entries, optional accounts/rules, `Bills/<day>/` evidence, audit `draft:added` and optional `rule:bill-paid` | [Dashboard Add](../AGENTS.md) with typed words, saved time, payment, consent, evidence, questions, doubts and agent or hand attribution | Stale prepared form, input/schema, account consent, evidence collisions, posting/confirmed balance and checked commit |
+| W1 `scripts/ledger/add_entry.py` | One entry year | Works on an open hand edit; `make commit` saves it | Entry ID/shape/date, undeclared account, evidence path, strict/confirmed balance |
 | W1 Entry Corrections route and `make correct` → `corrections.apply` | Entry years, linked rules, optional accounts, filed or moved evidence, audit `correction` | [Dashboard Edit](../AGENTS.md), including fields, reason, rule, evidence and operation | ID/hash or review pin, stale entry, no change, linked statement/account consent, evidence, balance or verification |
 | W1 Receipt worker auto-apply and Receipt Choice → `receipts.choose` → correction | Same correction files, audit `correction` with receipt and choice, draft reading receipt | Edit with receipt-reader attribution | Outdated reading or version, totals/choice, statement/balance and normal correction refusals |
 | W2 Draft Usual → worker Add, plus Add and statement rule effects | Entries/rules, optional accounts/evidence, audit `draft:added` or `statement`, optional `rule:bill-paid` | Ordinary Add or Reconcile message and rule/bill audit detail | Stale rule or occurrence, unsupported currency/account, missing consent, amount doubt without approval. Ambiguous statement links are left alone |
-| W2 Rule operations route and `make rules`, `rules-backfill`, `rules-catch-up` → `rules_service.operate` | Rules, audit `rule`, operation receipt for create/edit/keep/remove, suggestion dismissal, pause/resume/end/restore, backfill and catch-up | `Rules: <action>`, Rule operation ID, Audit and actor | Dirty ledger, request replay mismatch, invalid/stale rule, suggestion or review pin, wrong lifecycle or invalid forecast |
+| W2 Rule operations route and `make rules`, `rules-backfill`, `rules-catch-up` → `rules_service.operate` | Rules, audit `rule`, operation receipt for create/edit/keep/remove, suggestion dismissal, pause/resume/end/restore, backfill and catch-up | `Rules: <action>`, Rule operation ID, Audit and actor | Request replay mismatch, invalid/stale rule, suggestion or review pin, wrong lifecycle or invalid forecast |
 | W2 Draft Bill → worker and direct rule bill-saved/bill-removed operations | Rules, optional billed evidence, audit `rule:bill-saved` or `bill-removed`, draft result | Record bill message in [AGENTS.md](../AGENTS.md) for save, ordinary rule commit for remove | Fixed rule, missing/existing bill, invalid upload or draft, unchecked amount doubt |
-| W3 Statement Apply and first-run statement import → `StatementTransaction.apply_statement` (card) | Filed PDF, `data/statements/*-reconciliation.json`, statements, entry years, optional accounts/rules, audit `statement` with optional `confirmed_entry_ids` and optional `rule:bill-paid` | `Reconcile <label> statement ending <end>`, matched/converted/added counts, `Confirmed: <ids or none>`, source, Statement marker and extraction attribution | Dirty ledger, stale/unresolved checklist, already filed, unsafe evidence, printed totals, membership or checked commit |
+| W3 Statement Apply and first-run statement import → `StatementTransaction.apply_statement` (card) | Filed PDF, `data/statements/*-reconciliation.json`, statements, entry years, optional accounts/rules, audit `statement` with optional `confirmed_entry_ids` and optional `rule:bill-paid` | `Reconcile <label> statement ending <end>`, matched/converted/added counts, `Confirmed: <ids or none>`, source, Statement marker and extraction attribution | Stale/unresolved checklist, already filed, unsafe evidence, printed totals, membership or checked commit |
 | W3 Same Apply route and first-run import (balance-style) → `bank_statements.apply_bank` | Filed file, `data/statements/*-reconciliation.json`, statements, entry years including closing assertion, optional accounts/rules, audit `statement` with optional `confirmed_entry_ids` and optional `rule:bill-paid` | Reconcile message with matched/added/skipped counts, `Confirmed: <ids or none>`, source, Statement marker and reader attribution | Card Apply's consent and freshness gates, row dispositions, balance-chain and membership checks |
 | W4 Retention Delete route or `make retention` → `Retention.operate` | Entries, Trash, rules and their links, exclusively owned evidence moved, audit `retention:deleted` | [Delete](../AGENTS.md) with entry, reason, rule, evidence, draft and actor | Stale entry, unknown addition time, closed window, filed statement/bank coverage, unsafe evidence |
 | W4 Restore through retention operations/CLI | Trash, entry year at its saved position, rules/links and restored evidence, audit `retention:restored` or `restore-refused` | Restore or Refuse restore with saved context and entry/draft attribution | Missing/expired Trash item, collisions, new statement coverage (recorded refusal) |
 | W4 Remove through retention operations/CLI and expiry sweep | `data/trash.json`, rule history links, exclusive evidence and Queue/statement folders, audit `retention:removed-for-good` | `Remove <count> entries for good via dashboard` with selected IDs, reason and draft | Invalid/missing selection or unsafe evidence paths |
-| W4 Queue and statement discard/restore routes, retention CLI, saved-work expiry sweep | Draft and statement records and audit `retention:queue-trashed` or `queue-restored` | Discard or Restore Queue item with the retention trailer | Missing/already moved item, completed, active claim or save, dirty ledger, replay mismatch |
-| W4 Time limits through retention route or CLI | `ledger.json`, audit `retention:settings-changed`. The approved sweep uses the W4 commands above | `Change time limits via dashboard` with saved context, reason and operation | Invalid choices, missing or stale affected-item approval, dirty ledger, replay mismatch |
-| W5 Review Actions route → `review.apply` (resolve/followup, acknowledge, import, separate/merge) | Entry years, optional accounts/rules and moved evidence and audit `review-action` | `Review: <action>`, Review operation ID, Audit and decision count | Stale decision/merge candidates, replay mismatch, dirty ledger, account/evidence/statement and balance guards |
-| W5 Weekly issue Keep → `review_decisions.keep` | Audit `review-resolution` | `Keep as is after weekly review` | Closed or unavailable issue, invalid note/ID, dirty ledger, replay mismatch |
-| W5 Review attribution route and `audit.py record` → `audit.record` | Audit `change` for earlier hand commits | `Record earlier hand changes in the audit log` | Unavailable/off-main/already recorded commit, own audit line, invalid attribution, dirty ledger |
-| W5 Owner Explain/Reply → `review_followup.owner_message` | Audit `review-message`, optional `Bills/Reviews/` uploads, draft receipt | `Record owner message for weekly review` | Closed issue, invalid message/ID, missing/unsafe upload, dirty ledger or replay mismatch |
-| W5 Reviewer follow-up worker → `review_followup.turn` | Audit `review-message`. Retry/wait state stays in drafts | `Record weekly reviewer reply` | Stale/closed issue, duplicate/mismatched turn, review limit, invalid response, busy/dirty ledger |
-| W5 Manual or scheduled weekly batches → `weekly_review_batch`, `audit.review` and terminal `audit.py review` | Audit `review`/`rule-review`. Weekly also records carry events and `weekly-review-run:batch` | `Weekly review batch`, or CLI `--message` (default `Review the dashboard audit log`) | Stale scopes/suggestions, invalid/duplicate verdict, missing target/reviewer, dirty ledger |
-| W5 Weekly finish → `WeeklyReview.finish` | Audit `weekly-review-summary` when present and `weekly-review-run` completion | `Finish weekly review` | Busy/dirty ledger, invalid append, already finished replay |
-| W5 Worker outcome flush → `OutcomeTransaction.apply_record` (Add/receipt/statement failure, not-expense and receipt dismissal) | Audit `draft` with terminal outcome; draft/session pending markers | `Record dashboard draft outcome: <outcome>`, Audit ID, Draft and dashboard audit recorder attribution | Dirty ledger defers flush. Mismatched audit ID, append or verification failure |
-| W6 Rename via Settings name route → `currency_settings.update_name` | `ledger.json`, audit `change` (including same-name save) | `Change ledger name` with Draft marker | Blank/multiline name, dirty ledger, checked commit |
-| W6 Settings weekly-review schedule → `update_weekly_review` | `ledger.json` module settings, audit `change` | `Change weekly review schedule` with Draft marker | Malformed schedule, changed setup request, dirty ledger or verification |
-| W6 Default/account currency settings and `make set-default-currency` / `set-account-currency` | Default changes `ledger.json`. Account changes affect accounts, opening entries and possibly rules. Dashboard appends audit `change`. CLI stages | `Change default currency to <code>` or `Change account <account> currency to <code>` with Draft marker. CLI uses hand commit | Unsupported currency, account in use or statement constrained, forecast/opening validation, dirty ledger for dashboard |
-| W6 Dashboard account creation (including account for an interpreted statement) and `make add-account` | Accounts and commodity declarations. Dashboard and format 3 CLI append audit `change`. Format 2 CLI stages | `Add <name> account (<currency>)` with Draft marker, or a format 2 hand commit | Invalid name/kind/currency/reader, duplicate declaration, dirty ledger or validation |
-| W6 First run About and statement account creation → `first_run.save_about` / `add_account` | `ledger.json` or accounts, audit `change` for a save | `Set name and main currency in first run` or `Add <name> account (<currency>) in first run`, with Draft marker | Setup closed, invalid details, duplicate account, dirty ledger |
-| W6 First run Opening and `make opening-balances` | `ledger.json` start date, entry years and declarations as needed. Dashboard and format 3 CLI append audit `change`. Format 2 CLI stages | `Record opening balances for <count> account(s) in first run` with Draft marker, or a format 2 hand commit | Setup closed, invalid dates, balances, duplicate/unknown accounts, conflicting setup request or verification |
+| W4 Queue and statement discard/restore routes, retention CLI, saved-work expiry sweep | Draft and statement records and audit `retention:queue-trashed` or `queue-restored` | Discard or Restore Queue item with the retention trailer | Missing/already moved item, completed, active claim or save, replay mismatch |
+| W4 Time limits through retention route or CLI | `ledger.json`, audit `retention:settings-changed`. The approved sweep uses the W4 commands above | `Change time limits via dashboard` with saved context, reason and operation | Invalid choices, missing or stale affected-item approval, replay mismatch |
+| W5 Review Actions route → `review.apply` (resolve/followup, acknowledge, import, separate/merge) | Entry years, optional accounts/rules and moved evidence and audit `review-action` | `Review: <action>`, Review operation ID, Audit and decision count | Stale decision/merge candidates, replay mismatch, account/evidence/statement and balance guards |
+| W5 Weekly issue Keep → `review_decisions.keep` | Audit `review-resolution` | `Keep as is after weekly review` | Closed or unavailable issue, invalid note/ID, replay mismatch |
+| W5 Review attribution route | Audit `change` for a hand change of the older ledger that has no author | `Record earlier hand changes in the audit log` | Unavailable or already recorded change, invalid attribution |
+| W5 Owner Explain/Reply → `review_followup.owner_message` | Audit `review-message`, optional `Bills/Reviews/` uploads, draft receipt | `Record owner message for weekly review` | Closed issue, invalid message/ID, missing/unsafe upload or replay mismatch |
+| W5 Reviewer follow-up worker → `review_followup.turn` | Audit `review-message`. Retry/wait state stays in drafts | `Record weekly reviewer reply` | Stale/closed issue, duplicate/mismatched turn, review limit, invalid response, busy ledger |
+| W5 Manual or scheduled weekly batches → `weekly_review_batch` and `audit.review` | Audit `review`/`rule-review`. Weekly also records carry events and `weekly-review-run:batch` | `Weekly review batch` | Stale scopes/suggestions, invalid/duplicate verdict, missing target/reviewer |
+| W5 Weekly finish → `WeeklyReview.finish` | Audit `weekly-review-summary` when present and `weekly-review-run` completion | `Finish weekly review` | Busy ledger, invalid append, already finished replay |
+| W5 Worker outcome flush → `OutcomeTransaction.apply_sqlite` (Add/receipt/statement failure, not-expense and receipt dismissal) | Audit `draft` with terminal outcome; draft/session pending markers | `Record dashboard draft outcome: <outcome>`, Audit ID, Draft and dashboard audit recorder attribution | Busy ledger defers flush. Mismatched audit ID, append or verification failure |
+| W6 Rename via Settings name route → `currency_settings.update_name` | `ledger.json`, audit `change` (including same-name save) | `Change ledger name` with Draft marker | Blank/multiline name, checked commit |
+| W6 Settings weekly-review schedule → `update_weekly_review` | `ledger.json` module settings, audit `change` | `Change weekly review schedule` with Draft marker | Malformed schedule, changed setup request or verification |
+| W6 Default/account currency settings and `make set-default-currency` / `set-account-currency` | Default changes `ledger.json`. Account changes affect accounts, opening entries and possibly rules, audit `change` | `Change default currency to <code>` or `Change account <account> currency to <code>`, with a Draft marker from the dashboard | Unsupported currency, account in use or statement constrained, forecast/opening validation |
+| W6 Dashboard account creation (including account for an interpreted statement) and `make add-account` | Accounts and commodity declarations, audit `change` | `Add <name> account (<currency>)`, with a Draft marker from the dashboard | Invalid name/kind/currency/reader, duplicate declaration or validation |
+| W6 First run About and statement account creation → `first_run.save_about` / `add_account` | `ledger.json` or accounts, audit `change` for a save | `Set name and main currency in first run` or `Add <name> account (<currency>) in first run`, with Draft marker | Setup closed, invalid details, duplicate account |
+| W6 First run Opening and `make opening-balances` | `ledger.json` start date, entry years and declarations as needed, audit `change` | `Record opening balances for <count> account(s) in first run`, with a Draft marker from the dashboard | Setup closed, invalid dates, balances, duplicate/unknown accounts, conflicting setup request or verification |
 | W6 `make new-ledger` → `scripts/setup/new_ledger.py` | A SQLite store holding the manifest, main commodity and empty documents (`format3_create`), then the policy files | Change 1, `Create ledger from the AgentExpense template (app v<version>)`, no audit | Unsafe/nonempty destination, unsupported settings, missing native store, verification |
-| W6 `make extension-update` → `extension_update.update` | Entry years and Trash groups. Commits staged manifest/definition changes (format 3: from the open hand edit, through `hand_commit.commit`). Audit `change` for covered changes | `Update extension <name> via make extension-update` with listing, fields, count and actor | Covered pending changes, missing actor, illegal field/definition changes, stale before-images or verification |
-| W6 Price update shell and `fetch_fund_navs.py` | `data/prices/mutual-funds.prices` without an audit event | Scheduled `Add fund prices through <date>`. The direct CLI stages prices | Invalid/missing source data, date/directive conflicts and failed fetch, build or commit. Stale overlapping prices are skipped |
-| W6 Hand changes → `make commit` | User-edited store, settings and evidence, including rule settings and the optional Fuel Log. Covered changes append audit `change` | Caller message supplied via `m=` | Wrong/missing actor, tracked journal, edited audit, unsuitable jj base, changed files/receipts or failed verification |
-| W6 `make format` → `store.py --format` | Canonical store documents and `ledger.json` | Stages for manual commit | Invalid store/schema or lock/write failure |
+| W6 `make extension-update` → `extension_update.update` | Entry years and Trash groups. Commits the manifest and definition changes of the open hand edit through `hand_commit.commit`. Audit `change` for covered changes | `Update extension <name> via make extension-update` with listing, fields, count and actor | Covered pending changes, missing actor, illegal field/definition changes, stale before-images or verification |
+| W6 Price update shell and `fetch_fund_navs.py` | `data/prices/mutual-funds.prices` without an audit event | `Add fund prices through <date>` | Invalid/missing source data, date/directive conflicts and failed fetch. Stale overlapping prices are skipped |
+| W6 Hand changes → `make commit` | User-edited store, settings and evidence, including rule settings and the optional Fuel Log. Covered changes append audit `change` | Caller message supplied via `m=` | Wrong/missing actor, edited audit, a save since the hand edit opened, files the store does not keep, or failed verification |
+| W6 `make format` → `store.py --format` | Canonical store documents and `ledger.json` of an open hand edit | `make commit` saves them | Invalid store/schema or lock/write failure |
 
 Verification, journal/data rendering, agent run records, statement extraction
 workspaces and source-local operator tools can update derived or runtime files.

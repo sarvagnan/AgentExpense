@@ -666,7 +666,7 @@ class Format3HandTests(Fixture):
 
         refused = make("hand-edit")
         self.assertNotEqual(refused.returncode, 0)
-        self.assertIn("make hand-edit is for format 3 ledgers", refused.stderr)
+        self.assertIn('make upgrade-ledger ARGS="--to 3"', refused.stderr)
         self.activate_format3()
         opened = make("hand-edit")
         self.assertEqual(opened.returncode, 0, opened.stderr)

@@ -12,7 +12,6 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import audit
 import audit_changes
-import commit
 from store import dump, read_json
 from test_ledger import Fixture, entry
 
@@ -112,7 +111,7 @@ class GitBranchTests(Fixture):
         parent = audit_changes.identity(case.root, "@-")["commit"]
         run = subprocess.run(
             ["make", "upgrade-ledger"],
-            cwd=Path(commit.__file__).resolve().parents[2],
+            cwd=Path(audit.__file__).resolve().parents[2],
             env={
                 **os.environ,
                 "LEDGER_DIR": str(case.root),
@@ -170,7 +169,7 @@ class GitBranchTests(Fixture):
                     if branch == "household":
                         run = subprocess.run(
                             ["make", "upgrade-ledger"],
-                            cwd=Path(commit.__file__).resolve().parents[2],
+                            cwd=Path(audit.__file__).resolve().parents[2],
                             env={
                                 **env,
                                 "LEDGER_DIR": str(case.root),

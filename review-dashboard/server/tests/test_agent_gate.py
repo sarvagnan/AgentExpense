@@ -22,6 +22,7 @@ from agent_check import NESTED_TOOLS, OfflineFailure
 from agent_gate import AgentGate, SIGNED_OUT
 from agent_tools import login, upgrade
 from settings import APPLICATION, Settings
+from support import build
 
 
 # Gate fingerprints read the selected manifest through Settings.
@@ -43,7 +44,11 @@ class GateTests(unittest.TestCase):
             + Path(__file__).with_name("fake_agent.py").read_text().split("\n", 1)[1]
         )
         fake.chmod(0o755)
-        self.settings = Settings(codex=str(fake), state_dir=self.work / "state")
+        self.settings = Settings(
+            codex=str(fake),
+            state_dir=self.work / "state",
+            dashboard_data=self.work / "dashboard",
+        )
         environment = patch.dict(os.environ, {"EXPENSES_FAKE_CONFIG": str(self.config)})
         environment.start()
         self.addCleanup(environment.stop)
@@ -436,6 +441,7 @@ class GateTests(unittest.TestCase):
         from agent_check import fixture
 
         ledger, old, _ = fixture(self.work)
+        build(ledger)
         app = create_app(replace(self.settings, ledger=ledger, old_ledger=old))
         gate, worker = app.state.agent_gate, app.state.worker
         failures = []
@@ -554,6 +560,7 @@ class GateTests(unittest.TestCase):
         from agent_check import fixture
 
         ledger, old, _ = fixture(self.work)
+        build(ledger)
         settings = replace(self.settings, ledger=ledger, old_ledger=old)
         self.configure(signed_out=True)
         app = create_app(settings, start_worker=False)
@@ -637,7 +644,7 @@ class GateTests(unittest.TestCase):
         self.configure(signed_out=True)
         with (
             patch("agent.prompt_for") as prompt,
-            patch("agent.subprocess.Popen") as popen,
+            patch("subprocess.Popen") as popen,
             patch("agent_gate.get_gate", return_value=self.gate),
         ):
             # Let the gate use its own fake subprocess outside the runner patch.

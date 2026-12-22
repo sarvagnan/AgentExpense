@@ -1007,15 +1007,13 @@ class ReviewWrite(WriteCase):
         ]
         with review_writer(settings).session() as session:
             return audit.review(
-                settings.ledger,
+                session,
                 verdicts,
                 "fake/offline",
                 "Weekly review batch",
-                lock_fd=session.fd,
                 marker=marker,
                 rule_sources=rule_sources,
                 carry=carry if issue else (),
-                session=session,
                 operation=OPERATION,
             )
 
@@ -1141,7 +1139,6 @@ class ReviewWrite(WriteCase):
         draft["audit_pending"] = [row]
         drafts.put(draft)
         worker = Worker(settings, drafts)
-        worker.active_sqlite = True
         worker.flush_store_audits(drafts, [draft])
         return row, drafts.get(draft["id"])
 
@@ -1202,11 +1199,11 @@ class TypingAndHandPreview(Fixture):
         with self.client(worker=False) as client:
             with (
                 patch(
-                    "add_intake.load",
+                    "store.load",
                     side_effect=ValueError("Temporary cross-document rule link"),
                 ),
                 patch(
-                    "app.ledger_lock",
+                    "ledger_lock.ledger_lock",
                     side_effect=AssertionError(
                         "Typing must not acquire the exclusive lock"
                     ),

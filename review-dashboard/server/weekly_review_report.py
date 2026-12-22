@@ -18,7 +18,7 @@ from review_decisions import (
     source_title,
     targets,
 )
-from review_lookup import encode, git, review_schema_limit, validate_evidence
+from review_lookup import encode, review_schema_limit, validate_evidence
 from review_references import issue_references
 from rules_service import digest
 
@@ -471,11 +471,8 @@ def display_report(report, rows, base):
 
 
 def forecast_at(root, revision):
-    from store import activated
 
-    if activated(root):
-        from format3_store import pinned_export
+    from format3_store import pinned_export
 
-        with pinned_export(root, revision) as sealed:
-            return json.loads((sealed / "data/forecast.json").read_bytes())
-    return json.loads(git(root, "show", f"{revision}:data/forecast.json"))
+    with pinned_export(root, revision) as sealed:
+        return json.loads((sealed / "data/forecast.json").read_bytes())

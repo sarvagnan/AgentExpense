@@ -11,7 +11,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -241,7 +240,7 @@ def check_tools(environ):
         if text and version_in(text):
             versions[name] = dotted(version_in(text))
     detail = ", ".join(f"{name} {value}" for name, value in versions.items())
-    # Format 2 saves go through jj. A format 3 ledger keeps its history in SQLite.
+    # The ledger keeps its history in SQLite; an older one has a jj or git repository.
     rows.append(
         Row(
             "jj / git",
@@ -255,7 +254,7 @@ def check_tools(environ):
         else Row(
             "jj / git",
             WARN,
-            f"{detail}; jj not found. Only a format 2 ledger needs it, to save",
+            f"{detail}; jj not found. Only converting an older JSON ledger needs it",
             "Install Jujutsu (jj).",
         )
         if versions
@@ -263,7 +262,7 @@ def check_tools(environ):
             "jj / git",
             FAIL,
             "neither found",
-            "Install git, or Jujutsu (jj) for a format 2 ledger.",
+            "Install git, or Jujutsu (jj) for an older JSON ledger.",
         )
     )
     return rows
@@ -373,7 +372,7 @@ def check_ledger(application, environ):
         "jj" if (root / ".jj").is_dir() else "git" if (root / ".git").exists() else None
     )
     where = f"{root}" + (f", {repository} repository" if repository else "")
-    # An activated SQLite ledger is current while the app reads format 2; it saves without jj.
+    # A SQLite ledger is current: CURRENT_FORMAT names the documents' layout.
     if value == 3 and CURRENT_FORMAT == 2:
         try:
             sqlite_identity(root, standalone=True)
@@ -399,21 +398,13 @@ def check_ledger(application, environ):
             f"format {value} at {where}; this app reads format {CURRENT_FORMAT}",
             "Update AgentExpense to a version that reads this format.",
         )
-    if not repository:
-        return Row(
-            "Ledger",
-            WARN,
-            f"format {value} at {root}; not a jj or git repository",
-            "Saves commit to the ledger: initialise it with jj git init --colocate.",
-        )
-    if repository == "git":
-        return Row(
-            "Ledger",
-            WARN,
-            f"format {value} at {where} without jj; saves need jj",
-            f"Colocate jj with it: jj git init --colocate {shlex.quote(str(root))}",
-        )
-    return Row("Ledger", OK, f"format {value} at {where}")
+    # JSON files, the layout before SQLite: the server refuses them until they are converted.
+    return Row(
+        "Ledger",
+        WARN,
+        f"format {value} at {where}; this app saves to SQLite (format 3)",
+        'make upgrade-ledger ARGS="--to 3"',
+    )
 
 
 def check_npm_packages(application):
@@ -504,20 +495,9 @@ def check_core(application, environ):
         version = check_version.read_version(application)
     except (OSError, ValueError):
         return Row("Rust core", INFO, "unknown app version")
-    try:
-        marker = json.loads(
-            (selected_ledger(application, environ) / "ledger.json").read_text()
-        )
-        active_sqlite = (
-            isinstance(marker, dict)
-            and set(marker) == {"format", "id"}
-            and marker["format"] == 3
-        )
-    except (OSError, ValueError):
-        active_sqlite = False
     probe = (
-        "import json, sys; sys.path.insert(0, sys.argv[3]); from core_reads import core_status; "
-        'print(json.dumps(core_status(sys.argv[1], active_sqlite=sys.argv[2] == "True")))'
+        "import json, sys; sys.path.insert(0, sys.argv[2]); from core_reads import core_status; "
+        "print(json.dumps(core_status(sys.argv[1])))"
     )
     result = run(
         [
@@ -525,7 +505,6 @@ def check_core(application, environ):
             "-c",
             probe,
             version,
-            str(active_sqlite),
             str(application / "scripts"),
         ],
         environ,

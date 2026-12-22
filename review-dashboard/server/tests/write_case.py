@@ -129,10 +129,6 @@ class WriteCase(Fixture):
                 side_effect=lambda n: f"{next(request_ids[n]):0{n * 2}x}",
             ),
             patch("audit.stamp", return_value=NOW.isoformat()),
-            patch(
-                "transactions._refresh",
-                side_effect=lambda _, result: {**result, "data_stale": False},
-            ),
         ):
             try:
                 result = run(settings)

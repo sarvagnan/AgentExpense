@@ -348,10 +348,7 @@ def clear_workflow_folders():
         # The agent lane's slot: a running agent finishes (and exits) before its folder goes.
         with app.state.worker.agent_slot:
             # Its last commit may have left an audit line after this worker's own flush.
-            from ledger_writer import supported
-
-            if supported("outcome", app.state.worker.active_sqlite):
-                app.state.worker.flush_audits()
+            app.state.worker.flush_audits()
             clear_folders()
 
     def clear_folders():
@@ -1993,7 +1990,6 @@ def retention_fixture(body: dict):
         files=files,
         events=lines,
     )
-    app.state.retention.history.refresh()
     from retention_service import coverage
 
     unknown = next(

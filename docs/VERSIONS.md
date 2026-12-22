@@ -64,7 +64,7 @@ commits "Upgrade ledger format k → k+1 (app vX.Y.Z)". Going back means the pre
 application version together with the checkpoint commit. See
 [migrations/README.md](../migrations/README.md).
 
-Format 2, the typed store ([STORE.md](STORE.md)), is strict: every document holds
+The typed documents ([STORE.md](STORE.md)) are strict: every document holds
 every key, and an unknown key is an error. Existing data would fail a new or renamed
 store field, so such a field gets a new format number and a migration, as does
 any change that rewrites stored data. Ledger extensions ([EXTENSIONS.md](EXTENSIONS.md))
@@ -113,7 +113,7 @@ Exported Review files carry `reviewVersion` 2. Import accepts that version.
 | uv | a recent release that can provide the pinned Python or use an installed interpreter | Runs the server environment from `uv.lock`. `make doctor` warns when uv offers no stable download and the pinned interpreter is absent. |
 | `jpegtran`, `oxipng` | optional | Compress JPEG and PNG receipts, respectively. Missing tools leave receipts of that format uncompressed. |
 | hledger | 1.25 or newer, optional | The second check and the hledger reports; see below. |
-| jj or git | jj 0.47.1+ for writes; git for legacy history | Format 2 ledgers only: their saves commit with Jujutsu colocated with git. |
+| jj or git | jj 0.47.1+, or git | Only to convert an older JSON ledger and its history with `make upgrade-ledger`. |
 
 **hledger 1.25.** hledger is optional: the JSON strict check is the gate, and without
 hledger only the hledger reports, the background second check and, during a ledger upgrade,

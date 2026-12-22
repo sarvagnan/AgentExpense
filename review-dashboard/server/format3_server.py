@@ -1,6 +1,6 @@
-"""Format 3 startup, committed reads, the post-commit hook and Queue recovery.
+"""Startup, committed reads, the post-commit hook and Queue recovery.
 
-Saves go through `ledger_writer` (one complete save on either format)."""
+Saves go through `ledger_writer`."""
 
 from contextlib import contextmanager, nullcontext
 from dataclasses import replace

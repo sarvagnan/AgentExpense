@@ -87,7 +87,7 @@ def save_fixture(settings, get_changes, result, description, *, files=None, even
                 time=time,
             )
             session.store.replay_plan(json.dumps(plan, ensure_ascii=False))
-            current = revision(root, True)
+            current = revision(root)
     finally:
         rmtree(staging, ignore_errors=True)
     result["commit_id"] = current

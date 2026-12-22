@@ -359,9 +359,7 @@ class WeeklyReviewTests(Fixture):
                 consecutive_timeouts=3,
             )
             weekly.write(old)
-            attempt = weekly.transaction(old["active"]).journal.with_name(
-                "attempt.json"
-            )
+            attempt = weekly.attempt_path(old["active"])
             attempt.parent.mkdir(exist_ok=True)
             save(attempt, dict(error="Old failed attempt", failures=3))
             worker.stop_event.set()

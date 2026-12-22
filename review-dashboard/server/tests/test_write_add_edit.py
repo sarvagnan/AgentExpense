@@ -134,7 +134,6 @@ class AddEditWrites(WriteCase):
     def worker(self, settings, drafts):
         """The app's worker for the copied ledger."""
         worker = Worker(settings, drafts)
-        worker.active_sqlite = True
         worker.sqlite_ready = threading.Event()
         return worker
 
@@ -164,7 +163,7 @@ class AddEditWrites(WriteCase):
         drafts, draft = self.draft_add(settings, **kwargs)
         with LedgerWriter(settings.ledger).session() as session:
             return Transaction(settings, drafts, draft).apply(
-                draft["proposal"], session.fd, session=session
+                draft["proposal"], session
             )
 
     def correct(self, settings, mutate=None, *, repeat=False):

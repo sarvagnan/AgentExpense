@@ -20,9 +20,7 @@ from support import Fixture, entry, ledger_files, posting
 from audit import stamp
 from ledger_lock import lock_progress
 from ledger_writer import (
-    ACTIONS,
     LedgerWriter,
-    activation_gate,
     revision,
 )
 from store import FrozenFile, dump, read_json
@@ -640,45 +638,6 @@ with sqlite3.connect(sys.argv[1]) as db:
                 response.json()["review"]["revision"], revision(self.ledger)
             )
             self.assertTrue(client.app.state.data_refresh.wait_idle(60))
-
-    def upgrade(self, *options):
-        import upgrade_ledger
-
-        output = io.StringIO()
-        argv = ["upgrade_ledger", "--root", str(self.ledger), "--to", "3", *options]
-        with (
-            patch.object(sys, "argv", argv),
-            redirect_stdout(io.StringIO()),
-            patch("sys.stderr", output),
-        ):
-            try:
-                upgrade_ledger.main()
-            except SystemExit as exit:
-                return exit.code, output.getvalue()
-        return 0, output.getvalue()
-
-    def test_activation_waits_until_every_action_can_save(self):
-        from ledger_manifest import sqlite_identity
-        import ledger_writer
-
-        self.assertEqual(ACTIONS, ledger_writer.ALL_ACTIONS)
-        with patch.object(ledger_writer, "ACTIONS", ACTIONS - {"ledger-fix"}):
-            self.assertEqual(
-                activation_gate(),
-                ["Format 3 cannot save 1 action yet (ledger-fix)"],
-            )
-        self.repository()
-        with patch.object(ledger_writer, "ACTIONS", ACTIONS - {"ledger-fix"}):
-            code, message = self.upgrade()
-        self.assertEqual(code, 1)
-        self.assertEqual(
-            message,
-            "FAIL · Format 3 cannot save 1 action yet (ledger-fix). "
-            "To try format 3 on a disposable copy, add --disposable\n",
-        )
-        self.assertIsNone(sqlite_identity(self.ledger))
-        self.assertEqual(self.upgrade("--disposable")[0], 0)
-        self.assertIsNotNone(sqlite_identity(self.ledger))
 
     def test_dashboard_inputs_share_a_snapshot_during_another_commit(self):
         from format3_store import Compatibility, connect

@@ -827,7 +827,7 @@ class AddIntake(Fixture):
         results = {}
 
         @contextmanager
-        def bounded_lock(root):
+        def bounded_lock(root, *, blocking=True):
             deadline = time.monotonic() + 3
             while True:
                 try:
@@ -871,7 +871,7 @@ class AddIntake(Fixture):
 
             with (
                 patch("currency_settings.create_account", create),
-                patch("currency_settings.ledger_lock", bounded_lock),
+                patch("ledger_writer.ledger_lock", bounded_lock),
                 patch.object(retention, "listing", trash),
             ):
                 first = threading.Thread(

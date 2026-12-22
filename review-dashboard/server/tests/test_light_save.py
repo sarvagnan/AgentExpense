@@ -88,11 +88,7 @@ class LightSaveTests(Fixture):
         with job.condition:
             self.assertTrue(
                 job.condition.wait_for(
-                    lambda: (
-                        job.pending
-                        and job.pending["eligible"]
-                        and job.pending["commit"] == revision
-                    ),
+                    lambda: job.pending and job.pending["commit"] == revision,
                     10,
                 ),
                 f"No queued refresh for audit revision {revision}",

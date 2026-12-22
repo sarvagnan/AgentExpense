@@ -321,7 +321,7 @@ class DoctorTests(DoctorFixture):
             (row.status, row.detail, row.fix),
             (
                 "warn",
-                "git 2.54.0; jj not found. Only a format 2 ledger needs it, to save",
+                "git 2.54.0; jj not found. Only converting an older JSON ledger needs it",
                 "Install Jujutsu (jj).",
             ),
         )
@@ -371,7 +371,7 @@ class DoctorTests(DoctorFixture):
     def test_ledger_formats(self):
         for manifest, status, words in [
             (None, "warn", "format 0"),
-            (dict(format=CURRENT_FORMAT), "ok", f"format {CURRENT_FORMAT}"),
+            (dict(format=CURRENT_FORMAT), "warn", "this app saves to SQLite"),
             (dict(format=CURRENT_FORMAT + 2), "warn", f"format {CURRENT_FORMAT + 2}"),
             ('{"format": ', "FAIL", "unreadable"),
             ('{"format": "1"}', "FAIL", "unreadable"),
@@ -387,13 +387,15 @@ class DoctorTests(DoctorFixture):
             row.fix, 'make upgrade-ledger ARGS="--dry-run", then make upgrade-ledger'
         )
         shutil.rmtree(self.base / "ledger-folder")
+        root = self.ledger(dict(format=CURRENT_FORMAT), repository=None)
         self.assertEqual(
-            self.rows(
-                LEDGER_DIR=self.ledger(dict(format=CURRENT_FORMAT), repository=None)
-            )["Ledger"].status,
-            "warn",
+            self.rows(LEDGER_DIR=root)["Ledger"].fix,
+            'make upgrade-ledger ARGS="--to 3"',
         )
-        shutil.rmtree(self.base / "ledger-folder")
+        shutil.rmtree(root)
+        self.assertEqual(
+            self.rows(LEDGER_DIR=str(self.base / "absent"))["Ledger"].status, "FAIL"
+        )
 
     def test_an_activated_format_3_ledger_is_current(self):
         from contextlib import closing
@@ -430,22 +432,6 @@ class DoctorTests(DoctorFixture):
         row = self.rows(LEDGER_DIR=str(root))["Ledger"]
         self.assertEqual(row.status, "warn")
         self.assertIn("activation or restore is incomplete", row.detail)
-
-    def test_git_only_ledger_warns_because_saves_need_jj(self):
-        root = self.ledger(dict(format=CURRENT_FORMAT), repository=".git")
-        row = self.rows(LEDGER_DIR=root)["Ledger"]
-        self.assertEqual(row.status, "warn")
-        self.assertIn("git repository without jj; saves need jj", row.detail)
-        self.assertEqual(row.fix, f"Colocate jj with it: jj git init --colocate {root}")
-        (Path(root) / ".jj").mkdir()
-        self.assertEqual(
-            self.rows(LEDGER_DIR=root)["Ledger"].status,
-            "ok",
-            "A colocated ledger is ready",
-        )
-        self.assertEqual(
-            self.rows(LEDGER_DIR=str(self.base / "absent"))["Ledger"].status, "FAIL"
-        )
 
     def test_old_format_ledger_alone_does_not_block(self):
         rows = list(

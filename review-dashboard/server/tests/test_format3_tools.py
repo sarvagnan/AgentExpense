@@ -119,7 +119,7 @@ class Format3ToolsTests(Fixture):
         def stopped(result, current):
             raise KeyboardInterrupt  # The job stops after its commit, before its follow-up.
 
-        merge = price_job.merge_format3
+        merge = price_job.merge
 
         def interrupt_after_commit(*args, **options):
             self.assertFalse(options.get("manual"))
@@ -132,7 +132,7 @@ class Format3ToolsTests(Fixture):
             with (
                 patch.object(
                     price_job,
-                    "merge_format3",
+                    "merge",
                     interrupt_after_commit,
                 ),
                 self.assertRaises(KeyboardInterrupt),
@@ -143,11 +143,11 @@ class Format3ToolsTests(Fixture):
             self.assertEqual(self.last_change(), "Add fund prices through 2026-10-02")
             output = io.StringIO()
             with redirect_stdout(output):
-                # The rerun finds the receipt: no new prices, as format 2 reports them.
+                # The rerun finds the receipt: no new prices.
                 self.assertFalse(self.run_prices(scheduled=True))
             self.assertNotIn("committed them", output.getvalue())
             self.assertEqual(self.head(), saved)  # A replay, not a second change.
-            refresh.tick()  # The server's maintenance tick publishes, as on format 2.
+            refresh.tick()  # The server's maintenance tick publishes.
             self.assertTrue(refresh.wait_idle(60))
             self.assertEqual(refresh.status()["ready"], saved)
         self.assertEqual(
@@ -155,9 +155,7 @@ class Format3ToolsTests(Fixture):
             '; test prices\n\nP 2026-09-27 "DEMOFUND" 19.0000 INR\n'
             'P 2026-10-01 "DEMOFUND" 20.2500 INR\nP 2026-10-02 "DEMOFUND" 20.5000 INR\n',
         )
-        self.assertEqual(
-            self.audit_lines(), audit
-        )  # Format 2 adds no audit line either.
+        self.assertEqual(self.audit_lines(), audit)  # A price save has no audit line.
 
     def test_a_direct_price_run_commits_and_a_run_with_nothing_new_saves_nothing(self):
         self.price_ledger()
@@ -607,7 +605,23 @@ class Format3ToolsTests(Fixture):
         wait_for(lambda: (folder / MIRRORED).is_file())
         self.assertEqual(Mirror(self.ledger, folder, 0).requested, self.head())
 
-    def test_audit_list_reads_the_committed_store_and_writes_refuse(self):
+    def test_an_export_reads_like_the_store_it_came_from(self):
+        """Review previews read a frozen copy, which has files and no database."""
+        from read_cache import committed_inputs
+
+        self.activate_format3()
+        view = self.view
+        for paths in (None, ["ledger.json"], []):
+            with self.subTest(paths=paths):
+                _, saved, lines, *_ = committed_inputs(self.ledger, paths, audit=True)
+                _, copied, rows, *_ = committed_inputs(view, paths, audit=True)
+                names = {path.relative_to(self.ledger): v for path, v in saved.items()}
+                found = {path.relative_to(view): v for path, v in copied.items()}
+                self.assertEqual(found, {path: names[path] for path in found})
+                self.assertEqual(bool(found), bool(names))
+                self.assertEqual(rows, lines)
+
+    def test_audit_list_reads_the_committed_store(self):
         from contextlib import redirect_stderr
         from audit import main
 
@@ -642,16 +656,6 @@ class Format3ToolsTests(Fixture):
             "Cedar Ledger"
         )  # Read from the store: the frozen root files are unreadable.
         self.assertEqual(len(json.loads(audit("list", "--json")[1])), 2)
-        verdicts = self.base / "verdicts.json"
-        verdicts.write_text("[]")
-        for args, words in (
-            (("record", "--commit", "0" * 40, "--actor", "user"), "make hand-edit"),
-            (("review", "--verdicts", str(verdicts), "--reviewer", "x"), "weekly"),
-        ):
-            code, _, error = audit(*args)
-            self.assertEqual(code, 2)
-            self.assertIn("writes format 2 ledgers only", error)
-            self.assertIn(words, error)
 
 
 class SnapshotSettingsTests(unittest.TestCase):

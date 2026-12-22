@@ -743,8 +743,7 @@ class StatementTests(Fixture):
                 item.pop("tiebreak", None)
             sessions.put(queued)
             sessions.recover_work()
-        with patch("transactions._refresh", side_effect=lambda _, result: result):
-            sessions.work(threading.Event())
+        sessions.work(threading.Event())
         saved = sessions.get(identity)
         self.assertEqual(saved["state"], "applied", saved.get("error"))
         return saved["result"], {i["row"]["serial"]: i for i in checklist}
@@ -918,8 +917,8 @@ class StatementTests(Fixture):
         self.setup_card()
         original = StatementTransaction.apply_statement
 
-        def stop_after_commit(transaction, fd):
-            original(transaction, fd)
+        def stop_after_commit(transaction):
+            original(transaction)
             raise Stop
 
         with self.client(worker=False) as client:

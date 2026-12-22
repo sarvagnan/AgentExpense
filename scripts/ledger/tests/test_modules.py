@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 from sqlite_case import SqliteCase
 from test_ledger import Fixture
+from ledger_lock import LOCK_FD_ENV
 from store import dump, load, read_json
 from generate_ledger import render
 from check_store import check, check_price_coverage
@@ -37,7 +38,7 @@ class ModuleTests(Fixture):
     def setUp(self):
         super().setUp()
         self.enterContext(patch.dict(os.environ))
-        os.environ.pop(prices.LOCK_FD_ENV, None)
+        os.environ.pop(LOCK_FD_ENV, None)
 
     def modules(self, **modules):
         manifest = read_json(self.root / "ledger.json")
@@ -100,7 +101,7 @@ class ModuleTests(Fixture):
             documents = load(self.root)
             check(self.root)
             self.assertNotIn("include data/prices", render(documents, self.root))
-            self.assertFalse(prices.update(self.root))
+            self.assertIsNone(prices.download_export(self.root, None, None))
         self.assertIn("does not list the fuel extension", output.getvalue())
 
     def test_manual_prices_preserve_journal_without_a_fetch_source(self):
@@ -116,7 +117,7 @@ class ModuleTests(Fixture):
         with patch.object(
             prices, "load_source", side_effect=AssertionError("null dispatch")
         ):
-            self.assertFalse(prices.update(self.root))
+            self.assertIsNone(prices.download_export(self.root, None, None))
         path.unlink()
         self.assertNotIn("include data/prices", render(documents, self.root))
 
@@ -175,7 +176,7 @@ class ModuleTests(Fixture):
         with patch.object(
             prices, "load_source", side_effect=AssertionError("null dispatch")
         ):
-            self.assertFalse(prices.update(self.root))
+            self.assertIsNone(prices.download_export(self.root, None, None))
         self.modules(investments={"prices": "test-source"})
 
         class Fake:
@@ -187,19 +188,19 @@ class ModuleTests(Fixture):
 
         source = Fake()
         with patch.object(prices, "load_source", return_value=source) as factory:
-            self.assertTrue(
-                prices.update(self.root, date(2026, 10, 1), date(2026, 10, 2))
+            self.assertEqual(
+                prices.download_export(self.root, date(2026, 10, 1), date(2026, 10, 2)),
+                ("test-source", {}, {("2026-10-01", "DEMO", "USD"): "12.5000"}),
             )
             factory.assert_called_once_with("test-source", self.root)
-            self.assertFalse(
-                prices.update(self.root, date(2026, 10, 1), date(2026, 10, 2))
-            )
+        path = self.root / prices.PRICE_PATH
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("P 2026-10-01 DEMO 12.5000 USD\n")
         self.assertIn(
             "include data/prices/mutual-funds.prices",
             render(load(self.root), self.root),
         )
         self.assertEqual(source.bounds, (date(2026, 10, 1), date(2026, 10, 2)))
-        before = (self.root / prices.PRICE_PATH).read_bytes()
         for invalid in (
             "P 2026-10-01 UNKNOWN 3 USD",
             "P 2026-10-01 DEMO -3 USD",
@@ -211,8 +212,7 @@ class ModuleTests(Fixture):
                 patch.object(source, "fetch", return_value=invalid),
                 self.assertRaises(ValueError),
             ):
-                prices.update(self.root, date(2026, 10, 1), date(2026, 10, 2))
-            self.assertEqual((self.root / prices.PRICE_PATH).read_bytes(), before)
+                prices.download_export(self.root, date(2026, 10, 1), date(2026, 10, 2))
         for invalid in ("../other", "unknown-source"):
             with self.assertRaises(ValueError):
                 prices.load_source(invalid, self.root)
@@ -243,7 +243,7 @@ class ModuleTests(Fixture):
             source.fetch(date(2026, 10, 1), date(2026, 10, 3))
 
     def test_empty_inherited_lock_uses_normal_acquisition(self):
-        from ledger_lock import LOCK_FD_ENV, ledger_lock
+        from ledger_lock import ledger_lock
 
         with patch.dict(os.environ, {LOCK_FD_ENV: ""}), ledger_lock(self.root):
             with (
@@ -253,7 +253,7 @@ class ModuleTests(Fixture):
                 self.fail("The second acquisition unexpectedly took the lock")
 
     def test_invalid_inherited_lock_refuses_without_reopening_the_ledger_lock(self):
-        from ledger_lock import LOCK_FD_ENV, ledger_lock
+        from ledger_lock import ledger_lock
 
         with (
             ledger_lock(self.root) as held,
@@ -325,7 +325,7 @@ class SqlitePriceTests(SqliteCase):
     def setUp(self):
         super().setUp()
         self.enterContext(patch.dict(os.environ))
-        os.environ.pop(prices.LOCK_FD_ENV, None)
+        os.environ.pop(LOCK_FD_ENV, None)
 
     def configure(self):
         manifest = read_json(self.root / "ledger.json")

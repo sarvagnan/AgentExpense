@@ -84,11 +84,10 @@ legacy month-card filenames remain readable.
    the same totals checks.
 4. Apply files the PDF under `Bills/<period-end>/`, writes membership, summary and
    reconciliation rows, appends an audit event and commits under the ledger lock.
-   The optional Rust planner builds the whole change from the locked checklist
-   before filing anything. The adapter checks the original clean revision and
-   upload again before staging the change. Schema and membership checks still run.
-   A failed Apply rolls back until its result is saved. If journal cleanup fails
-   after that point, the worker retries cleanup and then removes the upload.
+   The Rust planner builds the whole change from the locked checklist
+   before filing anything. The original revision and upload are checked again just
+   before the save, with the schema and membership checks. A failed Apply changes
+   nothing.
    First-run import uses the same Apply for each statement in order.
 
 `parse_pdf(path, expected_last4='')` combines PDFium extraction and parsing.

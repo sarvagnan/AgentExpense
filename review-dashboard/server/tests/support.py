@@ -419,7 +419,6 @@ class Fixture(unittest.TestCase):
 
         self.activate_format3()
         worker = Worker(self.settings, drafts)
-        worker.active_sqlite = True
         worker.sqlite_ready = threading.Event()
         return worker
 
@@ -429,9 +428,7 @@ class Fixture(unittest.TestCase):
         from transactions import Transaction
 
         with LedgerWriter(self.settings.ledger).session() as session:
-            return Transaction(self.settings, drafts, draft).apply(
-                answer, session.fd, session=session
-            )
+            return Transaction(self.settings, drafts, draft).apply(answer, session)
 
     def check_statements(self):
         """The filed card statements checked against the committed ledger."""

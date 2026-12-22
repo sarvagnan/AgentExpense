@@ -71,8 +71,6 @@ class LookupTools:
         )
         options, images = ("--review-probe",), ()
         if grant is not None:
-            from core_reads import read_source
-
             review, images = prepared or (review, review.images(work))
             config = work / "review-grant.json"
             config.touch(mode=0o600, exist_ok=False)
@@ -83,7 +81,6 @@ class LookupTools:
                         visuals=review.visuals,
                         omitted=review.omitted,
                         receipts=str(review.receipts) if review.receipts else None,
-                        sqlite=read_source() == "sqlite",
                     )
                 )
             )

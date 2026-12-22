@@ -10,7 +10,6 @@ from pathlib import Path
 import contextlib
 import io
 import subprocess
-import sys
 import tempfile
 from datetime import datetime, timezone
 
@@ -607,16 +606,7 @@ def main():
                 dry_run(args.root.resolve(), private_rehearsal=args.rehearsal)
             else:
                 from format3_activation import activate
-                from ledger_writer import activation_gate
 
-                if not (args.resume or args.rollback or args.disposable) and (
-                    reasons := activation_gate()
-                ):
-                    parser.exit(
-                        1,
-                        f"FAIL · {'. '.join(reasons)}. "
-                        "To try format 3 on a disposable copy, add --disposable\n",
-                    )
                 activate(args.root, resume=args.resume, rollback=args.rollback)
         except (CandidateError, ValueError) as exc:
             parser.exit(1, f"FAIL · {exc}\n")

@@ -757,7 +757,6 @@ class WeeklyReviewDecisionTests(Fixture):
         from review_decisions import EDIT_FIELDS, VARIABLE_ESTIMATE, preview
         from review_lookup import issue_grant, ReviewLookup
         from ledger_writer import revision
-        from format3_review import activated
 
         payment = self.purchase()
         recurring = rule(
@@ -780,7 +779,7 @@ class WeeklyReviewDecisionTests(Fixture):
         grant = issue_grant(
             self.ledger,
             self.base,
-            revision(self.ledger, activated(self.ledger)),
+            revision(self.ledger),
             [line],
             rules=[identity],
         )

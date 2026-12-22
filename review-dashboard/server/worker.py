@@ -5,7 +5,6 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 import fcntl
 import logging
-from pathlib import Path
 import subprocess
 import threading
 import time
@@ -22,13 +21,10 @@ from transactions import (
     Transaction,
     AccountError,
     ProposalError,
-    LedgerBusy,
-    clean,
     command_failure,
-    ledger_lock,
-    refresh,
 )
 from ledger_lock import (
+    LedgerBusy,
     LedgerLockTimeout,
     REQUEST_LOCK_WAIT,
     ledger_contended,
@@ -36,7 +32,7 @@ from ledger_lock import (
     remaining_wait,
     request_deadline,
 )
-from ledger_writer import LedgerWriter, StoreBusy, supported
+from ledger_writer import LedgerWriter, StoreBusy
 import route_timing
 import save_timing
 from save_progress import observe_lock
@@ -222,7 +218,6 @@ class Worker:
         self.clock = time.monotonic
         self.calls = []
         self.receipt_cancellations = {}
-        self.active_sqlite = False
         self.retry_interval = 30
         self.daily_refresh = DailyRefresh(settings)
         from agent_pause import AgentPause
@@ -318,33 +313,19 @@ class Worker:
         except OSError:
             self.lease.close()
             raise RuntimeError("Another expense worker already owns this ledger")
-        from corrections import recover_pending
-        from review_decisions import owner_transaction, recover_owner
 
         try:
-            from ledger_manifest import sqlite_identity
+            from ledger_manifest import require_sqlite
 
-            if bool(sqlite_identity(self.settings.ledger)) != self.active_sqlite:
-                raise ValueError(
-                    "The ledger format changed. Restart the dashboard server."
-                )
-            if not self.active_sqlite:
-                owner = owner_transaction(self.settings)
-                if owner.journal.exists():
-                    with ledger_lock(owner.root):
-                        recover_owner(owner)
-                recover_pending(self.settings, self.drafts)
-                self.cleanup_saved_journals()
+            require_sqlite(self.settings.ledger)
             self.weekly.sweep_workspaces()
         except BaseException:
             self.lease.close()
             raise
-        if not self.active_sqlite:
-            self.recover_queue()
-        self.sqlite_ready = threading.Event() if self.active_sqlite else None
+        self.sqlite_ready = threading.Event()
         self.sqlite_error = None
         self.thread = threading.Thread(
-            target=self.loop, name="expense-drafts", daemon=True
+            target=self.run, name="expense-drafts", daemon=True
         )
         # Named before the loop starts, so the loop never runs an agent itself.
         self.agent_thread = threading.Thread(
@@ -355,12 +336,11 @@ class Worker:
                 threading.current_thread() is not self.agent_thread
             )
         self.thread.start()
-        if self.sqlite_ready:
-            self.sqlite_ready.wait()
-            if self.sqlite_error:
-                self.thread.join()
-                self.lease.close()
-                raise self.sqlite_error
+        self.sqlite_ready.wait()
+        if self.sqlite_error:
+            self.thread.join()
+            self.lease.close()
+            raise self.sqlite_error
         # After recovery: the lane takes queued agent work the loop leaves to it.
         self.agent_thread.start()
 
@@ -437,29 +417,6 @@ class Worker:
         except Exception:
             logging.exception("Retention sweep deferred")
 
-    def cleanup_saved_journals(self):
-        stores = [(self.drafts, "added")]
-        statements = getattr(self, "statements", None)
-        if statements:
-            stores.append((statements, "applied"))
-        for store, state in stores:
-            for journal in store.root.glob("*/transaction.json"):
-                try:
-                    with ledger_lock(self.settings.ledger, blocking=False):
-                        draft = store.get(journal.parent.name)
-                        if draft["state"] == state and draft.get("committed_result"):
-                            Transaction(self.settings, store, draft).finish_saved()
-                            if store is statements:
-                                statements.remove_files(draft)
-                except BlockingIOError:
-                    return
-                except FileNotFoundError:
-                    continue
-                except Exception:
-                    logging.getLogger(__name__).exception(
-                        "Saved transaction journal recovery deferred"
-                    )
-
     def idle_delay(self, next_maintenance):
         """Sleep until the earliest condition that has no queue producer event."""
         from datetime import datetime
@@ -494,7 +451,6 @@ class Worker:
                         )
                     )
                     and not draft.get("discard_requested")
-                    and supported(draft_kind(draft), self.active_sqlite)
                     and (
                         draft.get("bill_request")
                         or draft.get("finished_by")
@@ -507,7 +463,7 @@ class Worker:
                     delays.append(0)
         if statements := getattr(self, "statements", None):
             with statements.mutex:
-                if supported("statement-apply", self.active_sqlite) and any(
+                if any(
                     s["state"] == "applying"
                     and s.get("waiting")
                     and not s.get("discarded_until")
@@ -516,49 +472,50 @@ class Worker:
                     delays.append(0.5)
         return min(delays)
 
-    def loop(self):
-        if self.active_sqlite:
-            try:
-                from format3_server import initialize
+    def run(self):
+        if self.open_store():
+            self.loop()
 
-                retention = getattr(self, "retention", None)
-                initialize(
-                    self.settings.ledger,
-                    self.drafts,
-                    retention=retention,
-                    statements=getattr(self, "statements", None),
-                    retain_handle=True,
-                )
-                self.recover_queue()
-                if retention:
-                    # Lifespan starts data publication after sqlite_ready, so this sweep owns the lock first.
-                    self.sweep_retention()
-                    retention.next_sweep = time.monotonic() + 30
-            except BaseException as exc:
-                self.sqlite_error = exc
-                return
-            finally:
-                self.sqlite_ready.set()
+    def open_store(self):
+        """Finish what a stop left between a save and its Queue item, before any new work."""
+        try:
+            from format3_server import initialize
+
+            retention = getattr(self, "retention", None)
+            initialize(
+                self.settings.ledger,
+                self.drafts,
+                retention=retention,
+                statements=getattr(self, "statements", None),
+                retain_handle=True,
+            )
+            self.recover_queue()
+            if retention:
+                # Lifespan starts data publication after sqlite_ready, so this sweep owns the lock first.
+                self.sweep_retention()
+                retention.next_sweep = time.monotonic() + 30
+        except BaseException as exc:
+            self.sqlite_error = exc
+            return False
+        finally:
+            self.sqlite_ready.set()
+        return True
+
+    def loop(self):
         next_maintenance = 0
         while not self.stop_event.is_set():
             # Clear before inspecting work. A producer setting the event during
             # inspection is retained through wait; no poll and no lost wakeup.
             self.wake.clear()
             self.agent_wake.set()
-            weekly = getattr(self, "weekly", None)
-            if weekly and not weekly.recover():
-                self.wake.wait(0.5)
-                continue
             maintenance = self.clock() >= next_maintenance
             if maintenance:
                 next_maintenance = self.clock() + 30
-                if not self.active_sqlite:
-                    self.cleanup_saved_journals()
                 self.sweep_retention()
                 from data_refresh import get as data_job
 
                 data = data_job(self.settings.ledger)
-                if not self.active_sqlite or data:
+                if data:
                     self.daily_refresh.tick()
                 if data:
                     try:
@@ -567,15 +524,14 @@ class Worker:
                         import logging
 
                         logging.exception("Dashboard data refresh deferred")
-                if self.active_sqlite:
-                    try:
-                        from format3_server import sync_snapshot
+                try:
+                    from format3_server import sync_snapshot
 
-                        sync_snapshot(self.settings)
-                    except Exception:
-                        import logging
+                    sync_snapshot(self.settings)
+                except Exception:
+                    import logging
 
-                        logging.exception("Sync snapshot deferred")
+                    logging.exception("Sync snapshot deferred")
             if getattr(self, "ledger_check", None):
                 try:
                     self.ledger_check.tick()
@@ -593,21 +549,16 @@ class Worker:
             self.drafts.purge()
             # The line thread must not overwrite the agent lane's in-flight model.
             self.pause.tick()
-            if supported("outcome", self.active_sqlite):
-                self.flush_audits()
+            self.flush_audits()
             draft, job, reading, before = self.next_work(
                 "line" if self.agent_thread else None
             )
             # Statement extraction/apply can take time. Keep draft reads and
             # cancellation available while this single worker performs it.
-            if (
-                supported("statement-apply", self.active_sqlite)
-                and (statements := getattr(self, "statements", None))
-                and statements.work(
-                    self.stop_event,
-                    before=before,
-                    lane="line" if self.agent_thread else None,
-                )
+            if (statements := getattr(self, "statements", None)) and statements.work(
+                self.stop_event,
+                before=before,
+                lane="line" if self.agent_thread else None,
             ):
                 continue
             if reading:
@@ -673,11 +624,11 @@ class Worker:
                 if not draft:
                     continue
             if not draft:
-                if weekly and not self.agent_thread and weekly.tick():
+                if not self.agent_thread and self.weekly.tick():
                     continue
                 delay = self.idle_delay(next_maintenance)
-                if weekly and not self.agent_thread:
-                    delay = min(delay, weekly.delay())
+                if not self.agent_thread:
+                    delay = min(delay, self.weekly.delay())
                 self.wake.wait(delay)
                 continue
             try:
@@ -686,12 +637,10 @@ class Worker:
                 self.running.pop("line", None)
 
     def runnable(self, d):
-        # Format 3 leaves items of unopened actions queued; they neither spin a loop nor block others.
         return (
             d["state"] == "queued"
             and not d.get("claim")
             and not d.get("discard_requested")
-            and supported(draft_kind(d), self.active_sqlite)
             and (
                 d.get("bill_request")
                 or d.get("finished_by")
@@ -746,7 +695,6 @@ class Worker:
                         lane, ("queued", "ready")
                     )
                     and not self.pause.blocked()
-                    and supported("receipt-details", self.active_sqlite)
                 ),
                 key=lambda d: (d["receipt_reading"]["queued_at"], d["id"]),
             )
@@ -908,10 +856,8 @@ class Worker:
             self.wake.set()  # A stop seen here reaches the line at once.
 
     def agent_item(self, draft, reading, before):
-        if (
-            supported("statement-apply", self.active_sqlite)
-            and (statements := getattr(self, "statements", None))
-            and statements.work(self.stop_event, before=before, lane="agent")
+        if (statements := getattr(self, "statements", None)) and statements.work(
+            self.stop_event, before=before, lane="agent"
         ):
             return True
         if reading:
@@ -926,7 +872,7 @@ class Worker:
             finally:
                 self.running.pop("agent", None)
             return True
-        return not self.weekly.delay() and self.weekly.recover() and self.weekly.tick()
+        return not self.weekly.delay() and self.weekly.tick()
 
     def line_ahead(self, draft):
         """Line work queued before this agent draft, or running: it commits first, so the
@@ -984,19 +930,7 @@ class Worker:
             if not draft.get("audit_pending"):
                 continue
             try:
-                lock = (
-                    self.writer().session()
-                    if self.active_sqlite
-                    else ledger_lock(self.settings.ledger)
-                )
-                with lock as held:
-                    if not self.active_sqlite:
-                        for record in draft["audit_pending"]:
-                            OutcomeTransaction(
-                                self.settings, store, draft, record
-                            ).recover_record()
-                        if not clean(self.settings.ledger):
-                            continue
+                with self.writer().session() as held:
                     while True:
                         with store.mutex:
                             current = store.get(draft["id"], include_discarded=True)
@@ -1009,10 +943,7 @@ class Worker:
                             outcome = OutcomeTransaction(
                                 self.settings, store, current, record
                             )
-                            if self.active_sqlite:
-                                outcome.apply_sqlite(held)
-                            else:
-                                outcome.apply_record(held)
+                            outcome.apply_sqlite(held)
                         with store.mutex:
                             latest = store.get(draft["id"], include_discarded=True)
                             latest["audit_pending"] = [
@@ -1040,15 +971,11 @@ class Worker:
 
             return propose(self, draft)
         transaction = Transaction(self.settings, self.drafts, draft)
-        writer = self.writer() if self.active_sqlite else None
-        if writer:
-            with writer.session() as session:
-                recovered = session.saved(draft["id"], draft["id"])
-                if recovered:
-                    recovered = session.committed(recovered)
-        else:
-            with ledger_lock(self.settings.ledger):
-                recovered = transaction.recover(defer_cleanup=True)
+        writer = self.writer()
+        with writer.session() as session:
+            recovered = session.saved(draft["id"], draft["id"])
+            if recovered:
+                recovered = session.committed(recovered)
         result = draft.get("committed_result") or recovered
         if result:
             self.complete_add(draft, result)
@@ -1085,15 +1012,7 @@ class Worker:
                     self.drafts.put(draft)
                     self.stop_event.wait(self.retry_interval)
                     continue
-                if self.active_sqlite:
-                    self.complete_add(draft, result)
-                else:
-                    self.drafts.completed(
-                        draft,
-                        refresh(self.settings, result)
-                        if result.get("replayed")
-                        else result,
-                    )
+                self.complete_add(draft, result)
                 return
             return
         if not draft.get("proposal"):
@@ -1275,68 +1194,56 @@ class Worker:
                 )
                 return
             try:
-                lock = writer.session() if writer else ledger_lock(self.settings.ledger)
-                with lock as held:
-                    if writer or transaction.clean():
-                        prepared = transaction.prepared_add(
-                            answer,
-                            person=not from_agent,
-                            consume=True,
-                            documents=held.absolute_documents() if writer else None,
+                with writer.session() as held:
+                    prepared = transaction.prepared_add(
+                        answer,
+                        person=not from_agent,
+                        consume=True,
+                        documents=held.absolute_documents(),
+                    )
+                    required = prepared["accounts_requiring_consent"]
+                    consent = draft.get("account_consent") or {}
+                    if required and (
+                        consent.get("proposal_hash") != prepared["proposal_hash"]
+                        or set(required) - set(consent.get("accounts", []))
+                    ):
+                        draft.update(
+                            state="question",
+                            account_proposal=answer,
+                            account_question=dict(
+                                proposal_hash=prepared["proposal_hash"],
+                                accounts=required,
+                                postings=answer["entry"]["postings"],
+                            ),
+                            proposal=None,
                         )
-                        required = prepared["accounts_requiring_consent"]
-                        consent = draft.get("account_consent") or {}
-                        if required and (
-                            consent.get("proposal_hash") != prepared["proposal_hash"]
-                            or set(required) - set(consent.get("accounts", []))
-                        ):
-                            draft.update(
-                                state="question",
-                                account_proposal=answer,
-                                account_question=dict(
-                                    proposal_hash=prepared["proposal_hash"],
-                                    accounts=required,
-                                    postings=answer["entry"]["postings"],
-                                ),
-                                proposal=None,
+                        draft["questions"].append(
+                            dict(
+                                question="Create these new accounts and add this entry?",
+                                answer=None,
+                                asked_at=now(),
                             )
-                            draft["questions"].append(
-                                dict(
-                                    question="Create these new accounts and add this entry?",
-                                    answer=None,
-                                    asked_at=now(),
-                                )
-                            )
+                        )
+                        self.drafts.put(draft)
+                        return
+                    if from_agent and not draft.get("usual_payment"):
+                        from rules_service import payment_choice
+
+                        prepared["update_rule"] = payment_choice(
+                            self.settings.ledger, draft, prepared
+                        )
+                        if prepared["update_rule"] is None:
+                            draft["proposal"] = answer
                             self.drafts.put(draft)
                             return
-                        if from_agent and not draft.get("usual_payment"):
-                            from rules_service import payment_choice
-
-                            prepared["update_rule"] = payment_choice(
-                                self.settings.ledger, draft, prepared
-                            )
-                            if prepared["update_rule"] is None:
-                                draft["proposal"] = answer
-                                self.drafts.put(draft)
-                                return
-                        draft["waiting"] = None
-                        self.drafts.put(draft)
-                        result = transaction.apply(
-                            answer,
-                            held.fd if writer else held,
-                            person=not from_agent,
-                            prepared=prepared,
-                            **({"session": held} if writer else {}),
-                        )
-                    else:
-                        result = None
-                        draft["waiting"] = (
-                            "Waiting for a clean ledger; checking again in 30 seconds"
-                        )
-                        self.drafts.put(draft)
-                if draft["waiting"]:
-                    self.stop_event.wait(self.retry_interval)
-                    continue
+                    draft["waiting"] = None
+                    self.drafts.put(draft)
+                    result = transaction.apply(
+                        answer,
+                        held,
+                        person=not from_agent,
+                        prepared=prepared,
+                    )
             except StoreBusy:
                 draft["waiting"] = "Waiting for ledger evidence before saving"
                 self.drafts.put(draft)
@@ -1391,9 +1298,6 @@ class Worker:
             return
 
     def complete_add(self, draft, result):
-        if not self.active_sqlite:
-            self.drafts.completed(draft, refresh(self.settings, result))
-            return
         while not self.stop_event.is_set():
             try:
                 self.drafts.completed(draft, result)

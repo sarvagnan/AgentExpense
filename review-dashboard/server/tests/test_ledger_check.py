@@ -688,15 +688,10 @@ class LedgerCheckTests(Fixture):
             session = statements.get(identity)
             session.update(state="applying", queued_at="2026-11-01T10:00:00+00:00")
             statements.put(session)
-            with (
-                patch(
-                    "statements.StatementTransaction.apply_statement",
-                    return_value=dict(outcome="ready"),
-                ) as applied,
-                patch(
-                    "statements.refresh", side_effect=lambda settings, result: result
-                ),
-            ):
+            with patch(
+                "statements.StatementTransaction.apply_statement",
+                return_value=dict(outcome="ready"),
+            ) as applied:
                 statements.work(threading.Event())
                 refused = statements.get(identity)
                 self.assertEqual(

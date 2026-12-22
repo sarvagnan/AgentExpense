@@ -1,4 +1,4 @@
-"""Validate and append one actual expense entry with a fresh permanent id."""
+"""Validate one expense entry with a fresh permanent id and add it to a hand edit's folder."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import sys
 from store import ROOT, _unique_object, dump, load, new_id, validate
 from strict_check import StrictCheckError, check as strict_check
 from write_commands import store_versions
-from write_format2 import WriteInputs, plan_format2
+from write_plan import WriteInputs
 
 
 def add_entry(entry: dict, *, root: Path = ROOT, dry_run: bool = False) -> str:
@@ -31,36 +31,6 @@ def add_entry(entry: dict, *, root: Path = ROOT, dry_run: bool = False) -> str:
     if not isinstance(day, str):
         raise ValueError("Entry needs a date")
     path = root / "data/expenses" / f"{day[:4]}.json"
-    relative = str(path.relative_to(root) if path.is_relative_to(root) else path)
-
-    def stage(plan):
-        items = documents.setdefault(path, [])
-        identity = plan["receipt"]["result"]["entry_id"]
-        index, candidate = next(
-            (i, row)
-            for i, row in enumerate(plan["documents"][relative])
-            if row["id"] == identity
-        )
-        items.insert(index, candidate)
-        return _check_and_stage(candidate, root, documents, path, dry_run, inputs)
-
-    planned = plan_format2(
-        "add_edit",
-        {"stage_add": dict(path=relative, entry=entry)},
-        lambda: dict(
-            versions=inputs.expected, documents={relative: documents.get(path, [])}
-        ),
-        lambda: dict(
-            time="",
-            actor="user",
-            operation_id=entry["id"],
-            audit_id="",
-            new_ids={"entry": [entry["id"]]},
-        ),
-        lambda _: inputs.read(),
-    )
-    if planned:
-        return planned(stage)
     items = documents.setdefault(path, [])
     index = next(
         (i for i, existing in enumerate(items) if existing["date"] > day), len(items)

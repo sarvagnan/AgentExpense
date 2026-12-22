@@ -11,16 +11,12 @@ import os
 from pathlib import Path
 import re
 import secrets
-import subprocess
 import sys
 import threading
 import unicodedata
 from typing import Any
-from contextvars import ContextVar
-from dataclasses import dataclass
 from jsonschema import Draft202012Validator, FormatChecker, ValidationError
 from store import ROOT, read_json, _unique_object
-from ledger_lock import ledger_lock
 from proposal_consent import validate_consent
 
 _DEFAULT_SCHEMA = Path(__file__).resolve().parents[2] / "schema/additions.schema.json"
@@ -1663,66 +1659,43 @@ def decode_record(line):
     return _older_audit_view(json.loads(line, object_pairs_hook=_unique_object))
 
 
-def records(root=ROOT, *, captured=None):
-    from store import _model_memos, require_live
+def records(root=ROOT):
+    from store import require_live
 
     root = Path(root)
     resolved = root.resolve()
     fast_ok = Path(SCHEMA) == _DEFAULT_SCHEMA
     sig = None
-    if captured is None:
-        require_live(root / "data/additions")
-        if fast_ok:
-            sig = audit_signature(root)
-            with _AUDIT_CACHE_LOCK:
-                hit = _AUDIT_CACHE.get(resolved)
-                if hit is not None and hit[0] == sig:
-                    _AUDIT_CACHE.move_to_end(resolved)
-                    return [_clone_value(r) for r in hit[1]]
-        captured = (
-            (path, None) for path in sorted((root / "data/additions").glob("*.jsonl"))
-        )
-    memo = _model_memos.get(resolved)
-    schema_key = _schema_bundle()[1] if memo else None
+    require_live(root / "data/additions")
+    if fast_ok:
+        sig = audit_signature(root)
+        with _AUDIT_CACHE_LOCK:
+            hit = _AUDIT_CACHE.get(resolved)
+            if hit is not None and hit[0] == sig:
+                _AUDIT_CACHE.move_to_end(resolved)
+                return [_clone_value(r) for r in hit[1]]
     validator = None if fast_ok else _schema_bundle()[2]
     used = set()
     changes, commits = set(), set()
     result = []
-    for path, raw in captured:
+    for path in sorted((root / "data/additions").glob("*.jsonl")):
         if not _YEAR_JSONL_RE.fullmatch(path.name):
             raise ValueError(f"Invalid audit year file: {path.name}")
         expected_year = int(path.stem)
-        text = path.read_text() if raw is None else raw.decode("utf-8")
-        for number, line in enumerate(text.splitlines(), 1):
+        for number, line in enumerate(path.read_text().splitlines(), 1):
             try:
                 record = decode_record(line)
-                key = (
-                    (schema_key, hashlib.sha256(line.encode()).digest())
-                    if memo
-                    else None
-                )
-                if memo is not None:
-                    with memo.lock:
-                        checked = key in memo.audit_lines
+                if fast_ok and _fast_validate_record(record):
+                    validate_consent(record)
+                    if record["kind"] in (
+                        "review-carry-over",
+                        "weekly-review-summary",
+                    ):
+                        reject_invisible(record, record["kind"], allow=TEXT)
                 else:
-                    checked = False
-                if not checked:
-                    if fast_ok and _fast_validate_record(record):
-                        validate_consent(record)
-                        if record["kind"] in (
-                            "review-carry-over",
-                            "weekly-review-summary",
-                        ):
-                            reject_invisible(record, record["kind"], allow=TEXT)
-                    else:
-                        if validator is None:
-                            validator = _schema_bundle()[2]
-                        validate_event(validator, record)
-                    if memo is not None:
-                        with memo.lock:
-                            if len(memo.audit_lines) > 100000:
-                                memo.audit_lines.clear()
-                            memo.audit_lines.add(key)
+                    if validator is None:
+                        validator = _schema_bundle()[2]
+                    validate_event(validator, record)
                 if record["kind"] == "change" and "change_id" in record:
                     if (
                         record["change_id"] in changes
@@ -1802,7 +1775,6 @@ def append(root, record, *, lines=None):
     if path.exists() and path.stat().st_size and not path.read_bytes().endswith(b"\n"):
         raise ValueError("Audit log has an incomplete final line")
     data = line_bytes(record)
-    offset = path.stat().st_size if path.exists() else 0
     with path.open("ab") as handle:
         handle.write(data)
         handle.flush()
@@ -1811,79 +1783,6 @@ def append(root, record, *, lines=None):
         _AUDIT_CACHE.pop(Path(root).resolve(), None)
     if lines is not None:
         lines.append(record)
-    key = str(Path(root).resolve())
-    operation, receipts = _APPENDS.get().get(key, (None, ()))
-    receipt = AppendReceipt(
-        Path(root).resolve(),
-        operation,
-        path.resolve(),
-        offset,
-        data,
-        _receipt_stamp(path),
-    )
-    _APPENDS.set({**_APPENDS.get(), key: (operation, (*receipts, receipt))})
-    return receipt
-
-
-@dataclass(frozen=True)
-class AppendReceipt:
-    root: Path
-    operation: str
-    path: Path
-    offset: int
-    data: bytes
-    stamp: tuple
-
-
-_APPENDS = ContextVar("validated_audit_appends", default={})
-
-
-def reset_appends(root, operation):
-    _APPENDS.set({**_APPENDS.get(), str(Path(root).resolve()): (operation, ())})
-
-
-def take_appends(root):
-    key = str(Path(root).resolve())
-    state = _APPENDS.get()
-    operation, receipts = state.get(key, (None, ()))
-    _APPENDS.set({name: value for name, value in state.items() if name != key})
-    return receipts
-
-
-def _receipt_stamp(path):
-    stat = path.stat()
-    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
-
-
-def validate_appends(root, operation, receipts):
-    """Validate sealed, in-process appends using only their new byte ranges."""
-    if not receipts:
-        return False
-    root = Path(root).resolve()
-    last = {}
-    for receipt in receipts:
-        if (
-            not isinstance(receipt, AppendReceipt)
-            or receipt.root != root
-            or receipt.operation != operation
-        ):
-            raise ValueError(
-                "Audit append receipt belongs to another locked transaction"
-            )
-        if receipt.path in last and receipt.offset != last[receipt.path].offset + len(
-            last[receipt.path].data
-        ):
-            raise ValueError("Audit append receipts do not form a contiguous append")
-        if receipt.path.is_symlink():
-            raise ValueError("Audit log must not be a symlink")
-        with receipt.path.open("rb") as handle:
-            handle.seek(receipt.offset)
-            if handle.read(len(receipt.data)) != receipt.data:
-                raise ValueError("Validated audit append changed before commit")
-        last[receipt.path] = receipt
-    if any(_receipt_stamp(path) != receipt.stamp for path, receipt in last.items()):
-        raise ValueError("Audit file changed after its validated append")
-    return True
 
 
 def missing_entries(root, entry_ids, *, lines=None):
@@ -1919,227 +1818,8 @@ def unreviewed(lines):
     ]
 
 
-def ledger_clean(root):
-    from audit_changes import require_repository
-
-    require_repository(root)
-    # A writer's explicit cleanliness check snapshots; history readers never do.
-    return not subprocess.check_output(
-        ["jj", "-R", str(root), "diff", "--summary"], cwd=root, text=True
-    ).strip()
-
-
-def make_commit(
-    root, message, lock_fd, *, snapshot=None, audit_before=None, operation=None
-):
-    from commit import commit
-
-    return commit(
-        root,
-        message,
-        lock_fd=lock_fd,
-        carries_audit=True,
-        snapshot=snapshot,
-        audit_before=audit_before,
-        rollback_operation=operation,
-        audit_receipts=take_appends(root),
-    )
-
-
-def _append_commit(root, additions, message, fd, callback, *, inputs=None):
-    """Restore this append batch in memory on failure; kills leave a clear refusal."""
-    from commit import jj
-    from audit_changes import identity
-
-    before = {
-        path: path.read_bytes() if path.exists() else None
-        for path in {audit_path(root, line) for line in additions}
-    }
-    snapshot, operation = None, None
-    if callback is make_commit:
-        jj(root, "status")
-        snapshot = identity(root, "@")
-        operation = jj(root, "op", "log", "--limit", "1", "--no-graph", "-T", "id")
-        reset_appends(root, operation)
-    if inputs:
-        inputs.check()
-    try:
-        for line in additions:
-            append(root, line)
-        result = (
-            callback(
-                root,
-                message,
-                fd,
-                snapshot=snapshot,
-                audit_before=before,
-                operation=operation,
-            )
-            if callback is make_commit
-            else callback(root, message, fd)
-        )
-        return result, [line["id"] for line in additions]
-    except BaseException:
-        for path, data in before.items():
-            if data is None:
-                path.unlink(missing_ok=True)
-            else:
-                path.write_bytes(data)
-        raise
-
-
-def require_lock(root, fd):
-    held, expected = os.fstat(fd), (root / ".lock").stat()
-    if (held.st_dev, held.st_ino) != (expected.st_dev, expected.st_ino):
-        raise ValueError("This operation requires the held ledger lock")
-
-
-def record(
-    root, changes, *, commit=make_commit, lock_fd=None, publish=None, inputs=None
-):
-    """Backfill one or more ancestors of main as one atomic, record-only commit."""
-    from contextlib import nullcontext
-    from audit_changes import (
-        identity,
-        main_history,
-        change_fields,
-        own_lines,
-        audit_restore_hint,
-    )
-    from review_write import audit_key, plan_review
-    from write_commands import pin_ledger, working_copy
-
-    with ledger_lock(root) if lock_fd is None else nullcontext(lock_fd) as fd:
-        if lock_fd is not None:
-            require_lock(root, fd)
-        if not isinstance(changes, list) or not changes:
-            raise ValueError(
-                "Changes must be a nonempty JSON list of {commit, actor, note?}."
-            )
-        from audit_changes import require_repository
-
-        require_repository(root)
-        if inputs is None:
-            revision = working_copy(root)
-            if not revision["empty"]:
-                raise ValueError(
-                    "The ledger has uncommitted changes; record requires a clean working copy."
-                    + audit_restore_hint(root)
-                )
-            inputs = pin_ledger(root, revision)
-        lines = records(root)
-        history = main_history(root)
-        order = {row["commit"]: position for position, row in enumerate(history)}
-        known_changes = {r["change_id"] for r in lines if r["kind"] == "change"}
-        known_commits = {
-            r["commit"] for r in lines if r["kind"] == "change" and r["commit"]
-        }
-        candidates = []
-        for item in changes:
-            if (
-                not isinstance(item, dict)
-                or not {"commit", "actor"} <= item.keys()
-                or item.keys() - {"commit", "actor", "note"}
-                or not isinstance(item["commit"], str)
-                or not re.fullmatch("[0-9a-f]{4,40}|[k-z]{4,32}", item["commit"])
-                or item["actor"] not in ("user", "agent")
-                or "note" in item
-                and not isinstance(item["note"], str)
-            ):
-                raise ValueError(
-                    "Each change needs commit, actor user|agent and optional text note."
-                )
-            info = identity(root, item["commit"])
-            if info["commit"] not in order:
-                raise ValueError("The commit is not on main.")
-            if info["change_id"] in known_changes or info["commit"] in known_commits:
-                raise ValueError(
-                    "The change is already recorded (or repeated in this request)."
-                )
-            if len(info["parents"]) == 1 and own_lines(root, info):
-                raise ValueError("The commit already carries its own audit line.")
-            fields = change_fields(
-                root,
-                info["commit"],
-                item["actor"],
-                recorded=True,
-                note=item.get("note"),
-            )
-            candidates.append(
-                dict(
-                    key=audit_key(event("change")),
-                    position=order[info["commit"]],
-                    fields=fields,
-                )
-            )
-            known_changes.add(info["change_id"])
-            known_commits.add(info["commit"])
-        command = dict(
-            action="record",
-            changes=[
-                dict(key=item["key"], position=item["position"], **item["fields"])
-                for item in candidates
-            ],
-        )
-
-        def apply(lines, message):
-            if publish:
-                inputs.check()
-                return publish(lines, message, fd)
-            return _append_commit(root, lines, message, fd, commit, inputs=inputs)
-
-        if planned := plan_review(
-            command, inputs=inputs, key=candidates[0]["key"], actor=changes[0]["actor"]
-        ):
-            return planned(lambda plan: apply(plan["audit"], plan["message"]))
-        additions = [
-            dict(
-                version=1,
-                id=item["key"]["id"],
-                kind="change",
-                time=item["key"]["time"],
-                **item["fields"],
-            )
-            for item in sorted(candidates, key=lambda item: item["position"])
-        ]
-        return apply(additions, "Record earlier hand changes in the audit log")
-
-
-def warn_unrecorded(root, lines):
-    from audit_changes import unrecorded, HistoryUnavailable
-
-    try:
-        missing = unrecorded(root, lines)
-    except (HistoryUnavailable, ValueError, OSError) as exc:
-        print(f"WARNING: couldn't check unrecorded commits: {exc}", file=sys.stderr)
-        return
-    import shlex
-
-    for info in missing:
-        if info.get("reason"):
-            print(
-                f"WARNING: ledger commit {info['commit']} (change {info['change_id']}): {info['reason']}",
-                file=sys.stderr,
-            )
-            continue
-        print(
-            f"WARNING: unrecorded ledger commit {info['commit']} (change {info['change_id']}): "
-            + json.dumps(info["message"].rstrip("\n")),
-            file=sys.stderr,
-        )
-        print(
-            "Ask the owner who made it; use --actor agent instead if they identify an agent. Then run:",
-            file=sys.stderr,
-        )
-        print(
-            "uv run --locked --project review-dashboard/server python "
-            f"scripts/ledger/audit.py --root {shlex.quote(str(root))} record --commit {info['commit']} --actor user",
-            file=sys.stderr,
-        )
-
-
-def warn_unattributed(root, _lines):
-    """Format 3: legacy commits imported without an actor; the store records the answer."""
+def warn_unattributed(root):
+    """Commits from before the switch imported without an actor; the store records the answer."""
     from format3_review import unattributed
 
     try:
@@ -2159,280 +1839,95 @@ def warn_unattributed(root, _lines):
         )
 
 
-# audit.py writes format 2 audit files; format 3 saves these through the store.
-FORMAT3_WRITES = dict(
-    record="audit.py record writes format 2 ledgers only. On format 3, make hand-edit and "
-    "make commit record their own change line, and an earlier commit without an actor "
-    "is attributed by answering Who made this change? in the dashboard's Queue.",
-    review="audit.py review writes format 2 ledgers only. On format 3, the server's weekly "
-    "review records verdicts (review-dashboard/server/WEEKLY-REVIEW.md).",
-)
-
-
 def review(
-    root,
+    session,
     verdicts,
     reviewer,
     message,
     *,
-    clean=ledger_clean,
-    commit=make_commit,
-    lock_fd=None,
+    operation,
     marker=None,
     rule_sources=None,
-    publish=None,
     carry=(),
-    inputs=None,
-    session=None,
-    operation="",
 ):
-    """Validate verdicts, using the caller's audit-only transaction for weekly batches.
+    """Save one batch of verdicts in the held ledger session.
 
-    Format 3 passes the held seam `session` and the batch's intake key as `operation`."""
-    if lock_fd is None:
-        with ledger_lock(root) as fd:
-            return review(
-                root,
-                verdicts,
-                reviewer,
-                message,
-                clean=clean,
-                commit=commit,
-                lock_fd=fd,
-            )
-    if marker:
-        require_lock(root, lock_fd)
-        if publish is None and session is None:
-            raise ValueError(
-                "Weekly review requires the held ledger lock and an audit transaction"
-            )
+    `operation` is the batch's intake key; `marker` and `carry` are the weekly review's."""
+    from review_write import audit_key, save_format3
+
     if not verdicts and not (marker and carry):
         raise ValueError("No verdicts given")
     if not reviewer.strip():
         raise ValueError("The reviewer must be named")
-    if session is not None:
-        root = session.export()
-    elif inputs is None and (root / ".jj").is_dir():
-        from write_commands import pin_ledger
-
-        inputs = pin_ledger(root)
+    root = session.export()
     lines = records(root)
     sources = {r["id"] for r in lines if r["kind"] not in REVIEW_INTERNAL}
-
-    def publish_verdicts(additions, description, seen):
-        if not clean(root):
-            from audit_changes import audit_restore_hint
-
-            raise ValueError(
-                "The ledger has uncommitted changes; review requires a clean working copy."
-                + audit_restore_hint(root)
+    keys = [audit_key(event("review")) for item in verdicts]
+    command = dict(
+        action="verdicts",
+        reviewer=reviewer,
+        message=message,
+        verdicts=[
+            dict(
+                item=item,
+                line_display=str(item.get("line")) if isinstance(item, dict) else "",
+                key=key,
             )
+            for item, key in zip(verdicts, keys)
+        ],
+    )
+    if marker:
+        command["batch"] = dict(
+            **{
+                k: v
+                for k, v in marker.items()
+                if k not in ("version", "id", "kind", "time", "status")
+            },
+            carry=[
+                dict(
+                    key=audit_key(row),
+                    review_issue_id=row["review_issue_id"],
+                    decide=row["decide"],
+                    prior_turns=row["prior_turns"],
+                )
+                for row in carry
+            ],
+            rule_sources=rule_sources or {},
+        )
+
+    def state():
+        candidates = {
+            item["rule"]
+            for item in verdicts
+            if isinstance(item, dict)
+            and set(item) == {"rule", "verdict", "reason"}
+            and isinstance(item["rule"], str)
+            and re.fullmatch("[0-9a-f]{16}", item["rule"])
+        }
+        rules = (
+            [
+                r["id"]
+                for r in read_json(root / "data/forecast.json")
+                if r["id"] in candidates
+            ]
+            if candidates
+            else []
+        )
+        return dict(sources=list(sources), rules=rules)
+
+    def unseen(plan):
+        seen = {row["line_id"] for row in plan["audit"] if row["kind"] == "review"}
         if any(row["kind"] == "review" and row["line_id"] in seen for row in lines):
             raise ValueError("The audit line already has a verdict")
-        if marker:
-            return publish(additions, description, lock_fd)
-        return _append_commit(
-            root, additions, description, lock_fd, commit, inputs=inputs
-        )
 
-    from review_write import audit_key, plan_review, save_format3
-
-    keys = []
-    if session is not None or (os.environ.get("EXPENSES_CORE") != "0" and inputs):
-        # Preserve the original verdict order and reuse allocated IDs if planning fails.
-        keys = [audit_key(event("review")) for item in verdicts]
-        command = dict(
-            action="verdicts",
-            reviewer=reviewer,
-            message=message,
-            verdicts=[
-                dict(
-                    item=item,
-                    line_display=str(item.get("line"))
-                    if isinstance(item, dict)
-                    else "",
-                    key=key,
-                )
-                for item, key in zip(verdicts, keys)
-            ],
-        )
-        if marker:
-            command["batch"] = dict(
-                **{
-                    k: v
-                    for k, v in marker.items()
-                    if k not in ("version", "id", "kind", "time", "status")
-                },
-                carry=[
-                    dict(
-                        key=audit_key(row),
-                        review_issue_id=row["review_issue_id"],
-                        decide=row["decide"],
-                        prior_turns=row["prior_turns"],
-                    )
-                    for row in carry
-                ],
-                rule_sources=rule_sources or {},
-            )
-        first_key = audit_key(marker) if marker else keys[0]
-
-        def state():
-            candidates = {
-                item["rule"]
-                for item in verdicts
-                if isinstance(item, dict)
-                and set(item) == {"rule", "verdict", "reason"}
-                and isinstance(item["rule"], str)
-                and re.fullmatch("[0-9a-f]{16}", item["rule"])
-            }
-            rules = (
-                [
-                    r["id"]
-                    for r in read_json(root / "data/forecast.json")
-                    if r["id"] in candidates
-                ]
-                if candidates
-                else []
-            )
-            return dict(sources=list(sources), rules=rules)
-
-        if session is not None:
-
-            def unseen(plan):
-                seen = {
-                    row["line_id"] for row in plan["audit"] if row["kind"] == "review"
-                }
-                if any(
-                    row["kind"] == "review" and row["line_id"] in seen for row in lines
-                ):
-                    raise ValueError("The audit line already has a verdict")
-
-            return save_format3(
-                session,
-                command,
-                key=operation,
-                operation=operation,
-                row=first_key,
-                state=state,
-                checks=(unseen,),
-            )
-        if planned := plan_review(command, inputs=inputs, key=first_key, state=state):
-            return planned(
-                lambda plan: publish_verdicts(
-                    plan["audit"],
-                    plan["message"],
-                    {
-                        row["line_id"]
-                        for row in plan["audit"]
-                        if row["kind"] == "review"
-                    },
-                )
-            )
-
-    additions, seen = [], set()
-    linkage = {key: marker[key] for key in ("run_id", "batch")} if marker else {}
-
-    def verdict_event(kind, **fields):
-        key = keys[len(additions)] if keys else None
-        return (
-            dict(version=1, id=key["id"], kind=kind, time=key["time"], **fields)
-            if key
-            else event(kind, **fields)
-        )
-
-    for item in verdicts:
-        if isinstance(item, dict) and set(item) == {"rule", "verdict", "reason"}:
-            rule_id = item["rule"]
-            if (
-                not isinstance(rule_id, str)
-                or not re.fullmatch("[0-9a-f]{16}", rule_id)
-                or not any(
-                    r["id"] == rule_id for r in read_json(root / "data/forecast.json")
-                )
-            ):
-                raise ValueError("A rule verdict must identify an existing rule")
-            if ("rule", rule_id) in seen:
-                raise ValueError("A rule has a verdict more than once: " + rule_id)
-            if item["verdict"] not in ("confirm", "propose-removal"):
-                raise ValueError("A rule verdict must be confirm or propose-removal")
-            if not isinstance(item["reason"], str) or not item["reason"].strip():
-                raise ValueError("A rule verdict needs a concrete reason")
-            seen.add(("rule", rule_id))
-            additions.append(
-                verdict_event(
-                    "rule-review",
-                    rule_id=rule_id,
-                    rule_verdict=item["verdict"],
-                    reason=item["reason"],
-                    reviewer=reviewer,
-                    **(dict(rule_sources=rule_sources[rule_id]) if marker else {}),
-                    **linkage,
-                )
-            )
-            continue
-        details = {
-            k: item[k]
-            for k in (
-                "decide",
-                "evidence",
-                "evidence_refs",
-                "choices",
-                "suggestion",
-                "title",
-                "points",
-                "entry_id",
-            )
-            if marker and isinstance(item, dict) and k in item
-        }
-        covered = marker and isinstance(item, dict) and item.get("verdict") == "covered"
-        if not isinstance(item, dict) or item.keys() - details.keys() != {
-            "line",
-            "verdict",
-            "issue_line" if covered else "note",
-        }:
-            raise ValueError(
-                "Each outcome verdict needs exactly line, verdict and note; a rule verdict needs rule, verdict and reason"
-            )
-        if not isinstance(item["line"], str) or item["line"] not in sources:
-            raise ValueError(
-                "--line must identify a draft or statement audit line, or a rule operation: "
-                + str(item["line"])
-            )
-        if item["line"] in seen:
-            raise ValueError("A line has a verdict more than once: " + item["line"])
-        if not covered and item["verdict"] not in ("ok", "issue"):
-            raise ValueError("A verdict must be ok or issue")
-        if not covered and (
-            not isinstance(item["note"], str) or not item["note"].strip()
-        ):
-            raise ValueError("Each verdict needs a note")
-        seen.add(item["line"])
-        note = "Covered by the linked review issue." if covered else item["note"]
-        additions.append(
-            verdict_event(
-                "review",
-                line_id=item["line"],
-                verdict=item["verdict"],
-                note=note,
-                reviewer=reviewer,
-                **details,
-                **linkage,
-                **({"issue_line": item["issue_line"]} if covered else {}),
-            )
-        )
-    issues = {
-        row["line_id"]: row["id"] for row in additions if row.get("verdict") == "issue"
-    }
-    for row in additions:
-        if row.get("verdict") == "covered":
-            target = row.pop("issue_line")
-            if target not in issues:
-                raise ValueError(
-                    "A covered verdict needs a linked issue in the same batch"
-                )
-            row["review_issue_id"] = issues[target]
-    return publish_verdicts(
-        [*additions, *carry, marker] if marker else additions, message, seen
+    return save_format3(
+        session,
+        command,
+        key=operation,
+        operation=operation,
+        row=audit_key(marker) if marker else keys[0],
+        state=state,
+        checks=(unseen,),
     )
 
 
@@ -2456,28 +1951,6 @@ def main(argv=None):
         help="operation and hand-change lines without a verdict, of any age",
     )
     listing.add_argument("--json", action="store_true")
-    reviewing = sub.add_parser(
-        "review",
-        help="record every verdict and commit them together, or change nothing",
-    )
-    reviewing.add_argument(
-        "--verdicts",
-        type=Path,
-        required=True,
-        help="JSON list of outcome {line,verdict,note} and/or rule {rule,verdict,reason} verdicts",
-    )
-    reviewing.add_argument("--reviewer", required=True)
-    reviewing.add_argument("--message", default="Review the dashboard audit log")
-    recording = sub.add_parser(
-        "record", help="record earlier hand commits together, or change nothing"
-    )
-    choice = recording.add_mutually_exclusive_group(required=True)
-    choice.add_argument("--commit")
-    choice.add_argument(
-        "--changes", type=Path, help="JSON list of {commit, actor, note?}"
-    )
-    recording.add_argument("--actor", choices=("user", "agent"))
-    recording.add_argument("--note")
     args = parser.parse_args(argv)
     root = args.root.resolve()
     from ledger_manifest import activated, read_manifest, sqlite_identity
@@ -2488,91 +1961,52 @@ def main(argv=None):
         parser.error(
             f"No ledger at {root}: run from the project root, or set LEDGER_DIR"
         )
-    if format3 and args.command != "list":
-        parser.error(FORMAT3_WRITES[args.command])
     try:
         sqlite_identity(root) if format3 else read_manifest(root)
     except ValueError as exc:
         parser.error(str(exc))
-    if args.command == "list":
-        try:
-            if format3:  # The committed store, read as format 2 files.
-                from format3_store import pinned_export
+    try:
+        if format3:  # The committed store, read as format 2 files.
+            from format3_store import pinned_export
 
-                with pinned_export(root) as export:
-                    lines = records(export)
-            else:
-                lines = records(root)
-        except (ValueError, OSError) as exc:
-            print("WARNING: cannot read audit records: " + str(exc), file=sys.stderr)
-            if args.json:
-                print("[]")
-            return
-        if args.unreviewed:
-            (warn_unattributed if format3 else warn_unrecorded)(root, lines)
-            lines = unreviewed(lines)
-        if args.since or not args.unreviewed:
-            lines = [
-                r
-                for r in lines
-                if datetime.fromisoformat(r["time"]) >= since_time(args.since or "7d")
-            ]
-        if args.json:
-            print(json.dumps(lines, ensure_ascii=False, indent=2))
+            with pinned_export(root) as export:
+                lines = records(export)
         else:
-            for r in lines:
-                summary = (
-                    r["message"].splitlines()[0]
-                    if r.get("message")
-                    else r.get(
-                        "action",
-                        r.get(
-                            "outcome",
-                            r.get(
-                                "verdict", r.get("statement", {}).get("periodEnd", "")
-                            ),
-                        ),
-                    )
-                )
-                if r["kind"] == "change":
-                    summary = f"{r['actor']}: {summary} ({len(r['entries'])} entries, {len(r['rules'])} rules, {len(r['paths'])} paths)"
-                print(f"{r['time']} {r['id']} {r['kind']} {summary}")
-                print(json.dumps(r, ensure_ascii=False, indent=2))
-    elif args.command == "record":
-        try:
-            if args.changes:
-                if args.actor is not None or args.note is not None:
-                    raise ValueError(
-                        "--actor and --note belong with --commit, not --changes."
-                    )
-                changes = json.loads(
-                    args.changes.read_text(), object_pairs_hook=_unique_object
-                )
-            else:
-                if args.actor is None:
-                    raise ValueError("--commit requires --actor user|agent.")
-                changes = [
-                    dict(
-                        commit=args.commit,
-                        actor=args.actor,
-                        **({"note": args.note} if args.note is not None else {}),
-                    )
-                ]
-            commit_id, ids = record(root, changes)
-        except (OSError, ValueError) as exc:
-            parser.error(str(exc))
-        print(f"Committed {len(ids)} change records as {commit_id}")
+            lines = records(root)
+    except (ValueError, OSError) as exc:
+        print("WARNING: cannot read audit records: " + str(exc), file=sys.stderr)
+        if args.json:
+            print("[]")
+        return
+    if args.unreviewed:
+        if format3:
+            warn_unattributed(root)
+        lines = unreviewed(lines)
+    if args.since or not args.unreviewed:
+        lines = [
+            r
+            for r in lines
+            if datetime.fromisoformat(r["time"]) >= since_time(args.since or "7d")
+        ]
+    if args.json:
+        print(json.dumps(lines, ensure_ascii=False, indent=2))
     else:
-        try:
-            verdicts = json.loads(
-                args.verdicts.read_text(), object_pairs_hook=_unique_object
+        for r in lines:
+            summary = (
+                r["message"].splitlines()[0]
+                if r.get("message")
+                else r.get(
+                    "action",
+                    r.get(
+                        "outcome",
+                        r.get("verdict", r.get("statement", {}).get("periodEnd", "")),
+                    ),
+                )
             )
-            if not isinstance(verdicts, list):
-                raise ValueError("--verdicts must hold a JSON list")
-            commit_id, ids = review(root, verdicts, args.reviewer, args.message)
-        except (OSError, ValueError) as exc:
-            parser.error(str(exc))
-        print(f"Committed {len(ids)} verdicts as {commit_id}")
+            if r["kind"] == "change":
+                summary = f"{r['actor']}: {summary} ({len(r['entries'])} entries, {len(r['rules'])} rules, {len(r['paths'])} paths)"
+            print(f"{r['time']} {r['id']} {r['kind']} {summary}")
+            print(json.dumps(r, ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":

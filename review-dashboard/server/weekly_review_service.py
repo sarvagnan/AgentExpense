@@ -13,7 +13,6 @@ from threading import RLock
 import agent_timeouts
 import audit
 from adapters.base import AdapterError
-from audit_changes import identity
 from daily_refresh import local_today
 from format3_store import RevisionMoved, at_latest
 from ledger_lock import ledger_lock
@@ -22,10 +21,9 @@ from read_cache import main_commit
 from review_lookup import committed_snapshot
 from review_decisions import safe_review_diagnostics
 from ledger_writer import revision as committed_revision
-from review_write import audit_key, plan_review, save_format3
+from review_write import audit_key, save_format3
 from rules_service import digest
-from store import activated, read_json
-from transactions import Transaction, clean
+from store import read_json
 from weekly_review_batch import freeze_run, period, run_batch, save
 from weekly_review_report import display_report, report_input, summarize
 
@@ -165,18 +163,14 @@ class WeeklyReview:
         )
 
     def status(self, offset, limit):
-        if activated(self.root):
-            from read_cache import committed_inputs, live_then_committed
+        from read_cache import committed_inputs, live_then_committed
 
-            state, (_, docs, rows, *_) = live_then_committed(
-                self.root,
-                self.state,
-                lambda: committed_inputs(self.root, ["ledger.json"], audit=True),
-            )
-            modules = module_settings(docs[self.root / "ledger.json"])
-        else:
-            state = self.state()
-            _, modules, rows = self.published()
+        state, (_, docs, rows, *_) = live_then_committed(
+            self.root,
+            self.state,
+            lambda: committed_inputs(self.root, ["ledger.json"], audit=True),
+        )
+        modules = module_settings(docs[self.root / "ledger.json"])
         run = state["active"]
         history = sorted(
             (
@@ -290,16 +284,8 @@ class WeeklyReview:
         )
         return due_slot(modules, self.today(), satisfied)
 
-    def transaction(self, run, *, finish=False):
-        folder = self.plan_path(run).parent / (
-            "finish" if finish else str(run["index"] + 1)
-        )
-        return Transaction(
-            self.settings,
-            None,
-            {"id": run["run_id"]},
-            journal=folder / "transaction.json",
-        )
+    def attempt_path(self, run):
+        return self.plan_path(run).parent / str(run["index"] + 1) / "attempt.json"
 
     def action(self, action, request_id, run_id):
         with self.mutex:
@@ -345,7 +331,7 @@ class WeeklyReview:
                 raise ValueError("This weekly review is not preparing a report")
             if run.get("closing") and not run.get("error"):
                 raise ValueError("This weekly review is closing")
-            attempt = self.transaction(run).journal.with_name("attempt.json")
+            attempt = self.attempt_path(run)
             if run.get("error") and attempt.exists():
                 value = read_json(attempt)
                 save(
@@ -362,52 +348,12 @@ class WeeklyReview:
             run.pop("invalid_reports", None)
             agent_timeouts.reset(run)
         elif action == "close-partial":
-            if any(
-                self.transaction(run, finish=finish).journal.exists()
-                for finish in (False, True)
-            ):
-                raise ValueError("Recover the interrupted weekly review batch first")
             run.update(closing=True, error=None)
         self.next_check, self.waiting = 0, None
         result = {"run_id": run["run_id"]}
         state["requests"][request_id] = [request, result]
         self.write({**state, "active": run})
         return result
-
-    def recover(self):
-        """Clear an owned interrupted append before foreground writers inspect the ledger."""
-        state = self.state()
-        if not (run := state["active"]) or activated(self.root):
-            return (
-                True  # Format 3 has no journals: a receipt or marker replays the save.
-            )
-        for finish in (False, True):
-            tx = self.transaction(run, finish=finish)
-            if not tx.journal.exists():
-                continue
-            try:
-                with ledger_lock(self.root, blocking=False):
-                    if not tx.journal.exists():
-                        continue
-                    revision, _, rows = self.published()
-                    if any(
-                        row["run_id"] == run["run_id"]
-                        and row.get("batch") == (None if finish else run["index"] + 1)
-                        for row in rows
-                        if row["kind"] == "weekly-review-run"
-                    ):
-                        tx.finish_commit()
-                    else:
-                        tx.recover_audit(revision)
-            except BlockingIOError:
-                return False
-            except Exception:
-                reason = "Weekly review recovery could not finish. Preserve transaction.json and check the ledger."
-                if run.get("error") != reason:
-                    logging.exception("Weekly review recovery failed")
-                    run["error"] = reason
-                    self.write(state)
-        return True
 
     def sweep_workspaces(self):
         for pattern in ("work-*", "*/work-*", "*/*/work-*"):
@@ -462,36 +408,16 @@ class WeeklyReview:
             )
             return marker, events, command
 
-        if activated(self.root):
-            # Replayed by (run, finish): a crash before state.json finds the receipt or the marker.
-            from review_decisions import review_writer
+        # Replayed by (run, finish): a crash before state.json finds the receipt or the marker.
+        from review_decisions import review_writer
 
-            key = digest([run["run_id"], "finish"])[:32]
-            with review_writer(self.settings).session(blocking=False) as session:
-                if session.revision != revision and not session.prior(key, key):
-                    self.waiting = WAITING
-                    return False
-                marker, _, command = finish_command()
-                save_format3(session, command, key=key, operation=key, row=marker)
-            return True
-        with ledger_lock(self.root, blocking=False) as fd:
-            tx = self.transaction(run, finish=True)
-            if not tx.clean() or tx.baseline["parents"] != [revision]:
+        key = digest([run["run_id"], "finish"])[:32]
+        with review_writer(self.settings).session(blocking=False) as session:
+            if session.revision != revision and not session.prior(key, key):
                 self.waiting = WAITING
                 return False
-            tx.journal.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            marker, events, command = finish_command()
-            if planned := plan_review(
-                command,
-                inputs=tx.inputs,
-                key=audit_key(marker),
-                operation=run["run_id"],
-            ):
-                planned(
-                    lambda plan: tx.publish_audit(plan["audit"], plan["message"], fd)
-                )
-            else:
-                tx.publish_audit([*events, marker], "Finish weekly review", fd)
+            marker, _, command = finish_command()
+            save_format3(session, command, key=key, operation=key, row=marker)
         return True
 
     def report_turn(self, state, run, rows, revision, verdicts, decisions):
@@ -596,39 +522,26 @@ class WeeklyReview:
             run.pop("batch_profile", None)
             self.write(state)
             return True
-        format3 = activated(self.root)
-        if format3 or (
-            (self.root / ".jj").is_dir() and (self.root / "data/additions").is_dir()
-        ):
-            pinned = committed_revision(self.root, format3)
-            audit_rows = published(self.root, pinned)
-            parked = evidence_waits(audit_rows, state)
-            ready = [
-                row
-                for issue, row in pending(audit_rows).items()
-                if issue not in parked
-                and not job_for(state, row).get("error")
-                and not capped(audit_rows, issue, self.today())
-            ]
-            owner = min(
-                ready, key=lambda row: datetime.fromisoformat(row["time"]), default=None
-            )
-            if owner and (
-                not run
-                or run.get("error")
-                or datetime.fromisoformat(owner["time"])
-                <= datetime.fromisoformat(run.get("queued_at", run["started"]))
-            ):
-                return turn(self, state, pinned, audit_rows, owner)
-        if (
+        pinned = committed_revision(self.root)
+        audit_rows = published(self.root, pinned)
+        parked = evidence_waits(audit_rows, state)
+        ready = [
+            row
+            for issue, row in pending(audit_rows).items()
+            if issue not in parked
+            and not job_for(state, row).get("error")
+            and not capped(audit_rows, issue, self.today())
+        ]
+        owner = min(
+            ready, key=lambda row: datetime.fromisoformat(row["time"]), default=None
+        )
+        if owner and (
             not run
-            and not format3
-            and (
-                not (self.root / "ledger.json").is_file()
-                or not read_manifest(self.root)["modules"]["weeklyReview"]
-            )
+            or run.get("error")
+            or datetime.fromisoformat(owner["time"])
+            <= datetime.fromisoformat(run.get("queued_at", run["started"]))
         ):
-            return False
+            return turn(self, state, pinned, audit_rows, owner)
         revision, modules, rows = self.published()
         finished = [
             row
@@ -641,14 +554,7 @@ class WeeklyReview:
             state["active"] = self.new_run("scheduled", slot)
             self.write(state)
             return True
-        if (
-            run["profile"] != self.profile
-            and not run.get("closing")
-            and not any(
-                self.transaction(run, finish=finish).journal.exists()
-                for finish in (False, True)
-            )
-        ):
+        if run["profile"] != self.profile and not run.get("closing"):
             run.update(closing=True, error=None)
             state["replaced"] = run
             self.write(state)
@@ -686,12 +592,7 @@ class WeeklyReview:
         path = self.plan_path(run)
         if not path.exists():
             with ledger_lock(self.root, blocking=False):
-                if (
-                    committed_revision(self.root, True) != revision
-                    if format3
-                    else not clean(self.root)
-                    or identity(self.root, "@-")["commit"] != revision
-                ):
+                if committed_revision(self.root) != revision:
                     self.waiting = WAITING
                     return False
             freeze_run(
@@ -715,7 +616,7 @@ class WeeklyReview:
             batch = dict(
                 batch, carry=[i for i in batch["carry"] if i["id"] not in waiting]
             )
-        attempt = self.transaction(run).journal.with_name("attempt.json")
+        attempt = self.attempt_path(run)
         prepared = read_json(attempt) if attempt.exists() else {}
         needs_call = not prepared.get("answer") or prepared.get("repairs")
         if not needs_call:

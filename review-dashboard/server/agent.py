@@ -8,15 +8,12 @@ import json
 import os
 import re
 from pathlib import Path
-import signal
-import subprocess
 import tempfile
 import time
 from draft_time import saved_local
 from bookkeeping_policy import add_policy, personal_rules
-from copy import deepcopy
-from settings import APPLICATION
-from ledger_manifest import activated, old_ledger_path
+import settings as _settings  # noqa: F401 - sets the import path of the ledger code
+from ledger_manifest import old_ledger_path
 
 from jsonschema import validate
 import pypdfium2 as pdfium
@@ -773,10 +770,9 @@ def run(settings, draft, folder, *, cancel=None):
         gate_passed = True
         with ExitStack() as stack:
             view = None
-            if activated(settings.ledger):
-                from format3_store import pinned_export
+            from format3_store import pinned_export
 
-                view = stack.enter_context(pinned_export(settings.ledger))
+            view = stack.enter_context(pinned_export(settings.ledger))
             tmp = stack.enter_context(
                 tempfile.TemporaryDirectory(
                     dir=os.environ.get("EXPENSES_TEST_TMP", "/tmp"),

@@ -96,24 +96,31 @@ class CurrencyTests(Fixture):
         )
         self.assertEqual(bank["commodity"], "INR")
 
-    def test_default_change_touches_only_manifest_and_cli_uses_selected_root(self):
+    def test_default_change_touches_only_the_manifest(self):
         before = self.snapshot()
-        self.cli("set_default_currency.py", "EUR")
+        self.apply("EUR")
         after = self.snapshot()
         self.assertEqual(
             [key for key in before if before[key] != after[key]], ["ledger.json"]
         )
         self.assertEqual(read_json(self.root / "ledger.json")["defaultCurrency"], "EUR")
-        self.cli("set_account_currency.py", "Assets:Bank:Savings Account", "USD")
-        self.assertEqual(
-            load(self.root)[self.root / "data/accounts.json"]["accounts"][
-                "Assets:Bank:Savings Account"
-            ]["currency"],
-            "USD",
-        )
+        self.assertIsNone(currency_changes(self.root, "EUR"))
         for code in ["eur", "EU", "EURO", "EUR\n"]:
             with self.assertRaisesRegex(ValueError, "three-letter"):
                 currency_changes(self.root, code)
+
+    def test_the_commands_refuse_a_ledger_that_is_still_json_files(self):
+        before = self.snapshot()
+        for command in (
+            ("set_default_currency.py", "EUR"),
+            ("set_account_currency.py", "Assets:Bank:Savings Account", "USD"),
+            ("setup_ledger.py", "account", "--account", "Expenses:Fictional"),
+        ):
+            with self.subTest(command=command[0]):
+                run = self.cli(*command, check=False)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn("Run make upgrade-ledger", run.stderr)
+        self.assertEqual(self.snapshot(), before)
 
     def test_investment_units_need_a_currency_cost(self):
         path = self.root / "data/accounts.json"

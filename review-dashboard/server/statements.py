@@ -13,7 +13,6 @@ from pathlib import Path
 import re
 import secrets
 import shutil
-import subprocess
 import sys
 import tempfile
 import threading
@@ -22,24 +21,12 @@ import agent_timeouts
 from agent import now
 from draft_time import client_context, ensure_context
 from settings import APPLICATION
-from transactions import Transaction, jj, refresh
-from write_format2 import WriteInputs
-from ledger_lock import ledger_lock, LOCK_FD_ENV
+from transactions import Transaction
+from write_plan import WriteInputs
+from ledger_lock import ledger_lock
 from ledger_writer import StoreBusy
 from save_progress import observe_lock
-from store import (
-    commodities,
-    load,
-    entries,
-    dump,
-    empty_entry,
-    new_id,
-    posting as store_posting,
-    read_bytes,
-    store_paths,
-)
-from add_entry import check_entry
-from audit import event, append, audit_path, records
+from store import load, entries, empty_entry, new_id, posting as store_posting
 
 sys.path.insert(0, str(APPLICATION / "scripts/statements"))
 from statement_pdf import (
@@ -49,13 +36,8 @@ from statement_pdf import (
     printed_currency,
     account_currency,
 )
-from statement_rules import MATCH_RULE_VERSION, plan, convert, saved_choices
-from statement_commands import (
-    confirmation_summary,
-    confirm_match,
-    confirms_pending,
-    matched_id,
-)
+from statement_rules import MATCH_RULE_VERSION, plan, saved_choices
+from statement_commands import matched_id
 from first_run import is_fresh
 from reconcile_statement import select_account, reconciliation_path
 from statement_readers import (
@@ -67,9 +49,9 @@ from statement_readers import (
     continuity_entries,
     movement_start,
 )
-from ledger_manifest import activated, read_manifest
+from ledger_manifest import read_manifest
 
-# What a checklist reads on format 3; audit-only saves and prices leave it current, as on format 2.
+# What a checklist reads; audit-only saves and prices leave it current.
 CHECKLIST_DOMAINS = ("accounts", "entries", "rules", "statements")
 
 
@@ -78,20 +60,13 @@ class _ReplanSession(dict):
 
 
 def fingerprint(root):
-    """The ledger a checklist was built from: format 2's store files, or format 3's incarnation and
-    the change numbers of the checklist domains."""
-    if activated(root):
-        from ledger_writer import store
+    """The ledger a checklist was built from: its incarnation and the change numbers of the
+    checklist domains."""
+    from ledger_writer import store
 
-        versions = store(root).snapshot([])[0]
-        return sha256(
-            json.dumps([versions[d] for d in CHECKLIST_DOMAINS]).encode()
-        ).hexdigest()
+    versions = store(root).snapshot([])[0]
     return sha256(
-        b"".join(
-            str(p.relative_to(root)).encode() + b"\0" + read_bytes(p)
-            for p in [root / "ledger.json", *store_paths(root)]
-        )
+        json.dumps([versions[d] for d in CHECKLIST_DOMAINS]).encode()
     ).hexdigest()
 
 
@@ -252,7 +227,7 @@ class Statements:
 
         An inner use keeps the outer export, unless it asks for a fresh one."""
         outer = getattr(self._view, "root", None), getattr(self._view, "pin", None)
-        if (outer[0] and not fresh) or not activated(self.settings.ledger):
+        if outer[0] and not fresh:
             yield
             return
         from format3_store import pinned_export
@@ -270,19 +245,13 @@ class Statements:
 
     def documents(self, *paths):
         """Committed documents keyed by ledger path (format 3 reads the store)."""
-        if not activated(self.settings.ledger):
-            return load(self.ledger)
         from read_cache import committed_inputs
 
         return committed_inputs(self.settings.ledger, list(paths) or None)[1]
 
     @contextmanager
     def locked(self):
-        """Apply's ledger lock; format 3 takes it in the seam's session."""
-        if not activated(self.settings.ledger):
-            with ledger_lock(self.settings.ledger) as fd:
-                yield fd, None
-            return
+        """Apply's session, which holds the ledger lock."""
         from format3_server import after_commit
         from ledger_writer import LedgerWriter
 
@@ -290,7 +259,7 @@ class Statements:
             self.settings.ledger, post_commit=(after_commit(self.settings),)
         )
         with writer.session() as session:
-            yield session.fd, session
+            yield session
 
     def folder(self, identity):
         if not re.fullmatch("[a-f0-9]{32}", identity):
@@ -382,18 +351,7 @@ class Statements:
         )
 
     def cached_fingerprint(self):
-        if activated(self.settings.ledger):
-            return fingerprint(self.settings.ledger)
-        paths = [self.ledger / "ledger.json", *store_paths(self.ledger)]
-        key = tuple(
-            (str(p), st.st_ino, st.st_size, st.st_mtime_ns)
-            for p in paths
-            for st in [p.stat()]
-        )
-        cached = getattr(self, "_fingerprint", None)
-        if not cached or cached[0] != key:
-            self._fingerprint = cached = (key, fingerprint(self.ledger))
-        return cached[1]
+        return fingerprint(self.settings.ledger)
 
     def replan_pending(self, session, *, blocking=True):
         """Rebuild a pending checklist from its stored rows against the current ledger.
@@ -410,10 +368,7 @@ class Statements:
             self.mutex,
         ):
             session = self.get(identity, include_discarded=True)
-            if (
-                not self.needs_replan(session)
-                or (self.folder(identity) / "transaction.json").exists()
-            ):
+            if not self.needs_replan(session):
                 return session
             current = self.current_fingerprint()
             changed = current != session.get("fingerprint")
@@ -513,9 +468,7 @@ class Statements:
                 if s.get("trashed_at") or s.get("audit_pending"):
                     continue
                 if s["id"] not in self.in_flight and (completed or discarded):
-                    folder = self.folder(s["id"])
-                    if not (folder / "transaction.json").exists():
-                        shutil.rmtree(folder)
+                    shutil.rmtree(self.folder(s["id"]))
 
     def create(
         self, data, original_name, upload_id=None, *, client_time=None, client_zone=None
@@ -579,8 +532,6 @@ class Statements:
 
     def remove_files(self, session):
         folder = self.folder(session["id"])
-        if (folder / "transaction.json").exists():
-            return
         suffix = session.get("file_suffix", ".pdf")
         for prefix in ("original", "read"):
             (folder / (prefix + suffix)).unlink(missing_ok=True)
@@ -604,7 +555,6 @@ class Statements:
             s = self.get(identity)
             if (
                 s.get("apply_started")
-                or (self.folder(identity) / "transaction.json").exists()
                 or s["state"] == "applying"
                 and s.get("committed_result")
             ):
@@ -639,7 +589,6 @@ class Statements:
             if (
                 s["state"] != "applying"
                 or s.get("apply_started")
-                or (self.folder(identity) / "transaction.json").exists()
                 or s.get("committed_result")
             ):
                 raise ValueError(
@@ -1695,36 +1644,12 @@ class Statements:
             if s["state"] == "applying":
                 s["waiting"] = None
                 s["apply_started"] = bool(
-                    s.get("apply_started")
-                    or s.get("committed_result")
-                    or (self.folder(s["id"]) / "transaction.json").exists()
+                    s.get("apply_started") or s.get("committed_result")
                 )
                 self.put(s)
 
-    def cleanup_saved(self):
-        for journal in self.root.glob("*/transaction.json"):
-            try:
-                with ledger_lock(self.ledger, blocking=False):
-                    session = self.get(journal.parent.name)
-                    if session["state"] == "applied" and session.get(
-                        "committed_result"
-                    ):
-                        StatementTransaction(
-                            self.settings, self, session
-                        ).finish_saved()
-                        self.remove_files(session)
-            except BlockingIOError:
-                return
-            except FileNotFoundError:
-                continue
-            except Exception:
-                logging.getLogger(__name__).exception(
-                    "Saved statement journal recovery deferred"
-                )
-
     def work(self, stop_event, before=None, lane=None):
         """`lane`: "agent" takes agent readings only, "line" everything else."""
-        self.cleanup_saved()
         with self.mutex:
             self.purge()
             sessions = self.all()
@@ -1817,7 +1742,7 @@ class Statements:
                 with (
                     observe_lock(self.save_progress, target),
                     operation("statement-apply", queued_at=s.get("queued_at")),
-                    self.locked() as (fd, writer),
+                    self.locked() as writer,
                 ):
                     with self.mutex:
                         latest = self.get(s["id"], include_discarded=True)
@@ -1841,9 +1766,7 @@ class Statements:
                     if recovered:
                         s.update(
                             state="applied",
-                            result=recovered
-                            if writer
-                            else refresh(self.settings, recovered),
+                            result=recovered,
                             waiting=None,
                             apply_started=False,
                         )
@@ -1865,12 +1788,6 @@ class Statements:
                             last_check=datetime.now(timezone.utc).timestamp(),
                         )
                         self.put(s)
-                    elif writer is None and not transaction.clean():
-                        s.update(
-                            waiting="Waiting for other ledger changes to finish.",
-                            last_check=datetime.now(timezone.utc).timestamp(),
-                        )
-                        self.put(s)
                     else:
                         with self.mutex:
                             latest = self.get(s["id"], include_discarded=True)
@@ -1883,10 +1800,10 @@ class Statements:
                             s = transaction.draft = latest
                             s.update(apply_started=True)
                             self.put(s)
-                        result = transaction.apply_statement(fd)
+                        result = transaction.apply_statement()
                         s.update(
                             state="applied",
-                            result=result if writer else refresh(self.settings, result),
+                            result=result,
                             waiting=None,
                             apply_started=False,
                         )
@@ -1980,29 +1897,17 @@ class Statements:
 
 
 class StatementTransaction(Transaction):
-    def __init__(self, settings, sessions, session, writer=None):
+    def __init__(self, settings, sessions, session, writer):
         super().__init__(settings, sessions, session)
-        self.marker = "Statement: " + session["id"]
         self.session_inputs = self.target_inputs = None
-        # Format 3 plans from the session's export and saves through the seam.
+        # The plan reads the session's export and saves through the seam.
         self.writer, self.key = writer, apply_key(session)
-        if writer:
-            self.root = writer.export()
+        self.root = writer.export()
 
     def replayed(self):
-        """A saved Apply: format 3's receipt for this session and generation, or format 2's journal."""
-        if self.writer is None:
-            return self.recover(defer_cleanup=True)
+        """The receipt of a saved Apply for this session and generation."""
         saved = self.writer.prior(self.draft["id"], self.key)
         return saved and self.writer.committed(saved)
-
-    def apply_versions(self, *, expected=False):
-        return {
-            key: value
-            for pin in (self.inputs, self.session_inputs, self.target_inputs)
-            if pin
-            for key, value in (pin.expected if expected else pin.read()).items()
-        }
 
     def check_inputs(self):
         try:
@@ -2027,57 +1932,9 @@ class StatementTransaction(Transaction):
         expected["statement-paths"] = repr((target.resolve(), reconciliation.resolve()))
         self.target_inputs = WriteInputs(current, expected=expected)
 
-    def publish_statement(
-        self, lock_fd, documents, audits, lines, result, message, *, upload, target
-    ):
-        journal = self.snapshot(
-            [
-                *documents,
-                self.root / "expense_ledger.ledger",
-                target,
-                *(audit_path(self.root, row) for row in audits),
-            ]
-        )
-        try:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(upload, target)
-            for path, value in documents.items():
-                dump(path, value)
-            for row in audits:
-                append(self.root, row, lines=lines)
-            self.commit_statement(lock_fd, journal, result, message)
-        except BaseException:
-            self.rollback(journal)
-            raise
-        self.finish_saved()
-        return result
-
-    def commit_statement(self, lock_fd, journal, result, message):
-        journal["result"] = result
-        self.save_journal(journal)
-        env = {
-            **os.environ,
-            "LEDGER_DIR": str(self.root),
-            LOCK_FD_ENV: str(lock_fd),
-            "EXPENSES_COMMIT_MESSAGE": message,
-        }
-        from save_timing import make_commit
-
-        completed = make_commit(self.settings.application, env, lock_fd)
-        if completed.returncode:
-            raise RuntimeError(
-                "The checked statement change failed; nothing was applied. "
-                + (completed.stdout + completed.stderr)[-4000:]
-            )
-        result["commit_id"] = completed.stdout.strip()
-        self.data_candidate = getattr(completed, "data_candidate", None)
-        self.save_result(result)
-
-    def apply_statement(self, lock_fd):
+    def apply_statement(self):
         from statement_commands import apply_plan, file_version
 
-        if self.writer is None and self.inputs is None and not self.clean():
-            raise ValueError("Waiting for other ledger changes to finish.")
         s = self.draft
         folder = self.drafts.folder(s["id"])
         session_file = folder / "session.json"
@@ -2174,7 +2031,7 @@ class StatementTransaction(Transaction):
         if statement.get("kind") == "bank":
             from bank_statements import apply_bank
 
-            return apply_bank(self, documents, lock_fd, upload=upload)
+            return apply_bank(self, documents, upload=upload)
         account = select_account(
             documents,
             self.root,
@@ -2203,267 +2060,13 @@ class StatementTransaction(Transaction):
         if reconciliation.exists():
             raise ValueError("This reconciliation file already exists")
         self.pin_targets(target, reconciliation)
-        result = apply_plan(
+        return apply_plan(
             self,
             documents,
-            lock_fd,
             account=account,
             label=label,
             currency=currency,
             upload=upload,
             target=target,
             reconciliation=reconciliation,
-        )
-        if result is not None:
-            return result
-        opening = statement_opening(documents, self.root, statement)
-        if opening:
-            opening["evidence"] = [source]
-        record = event(
-            "statement",
-            statement={**statement, "source": source},
-            counts=s["plan"]["counts"],
-            decisions=s["decisions"],
-            entry_ids=[],
-            extraction=s["extraction"],
-            runs=s["runs"],
-        )
-        actuals = {e["id"]: e for e in entries(documents)}
-        changed, added, confirmed, pending, used = [], [], [], [], set()
-        accounts = documents[self.root / "data/accounts.json"]["accounts"]
-        new_entries = []
-        uncertain = []
-        allow_confirmation = confirms_pending(s)
-        for item in checklist:
-            row, decision = item["row"], item["decision"]
-            identity = matched_id(item)
-            if identity:
-                if identity in used:
-                    raise ValueError("An entry was assigned more than once")
-                used.add(identity)
-                entry = actuals[identity]
-                if allow_confirmation:
-                    confirm_match(entry, item, accounts, currency, confirmed, pending)
-                if item["rule"] == "foreign_currency" and (
-                    not decision or decision["action"] == "conversion"
-                ):
-                    convert(entry, row, account)
-                if entry["date"] != row["date"]:
-                    entry["notes"].append(
-                        f"statement printed date: {row['date']}; replaces recorded date {entry['date']}"
-                    )
-                    entry["date"] = row["date"]
-                changed.append(identity)
-            else:
-                if decision:
-                    amount = Decimal(row["amount"]) * (
-                        1 if row["direction"] == "Debit" else -1
-                    )
-                    line = store_posting(decision["account"], f"{amount:.2f}", currency)
-                    if row.get("foreignAmount"):
-                        original = Decimal(row["foreignAmount"]) * (
-                            1 if row["direction"] == "Debit" else -1
-                        )
-                        line.update(
-                            amount=f"{original:.2f}",
-                            commodity=row["foreignCurrency"],
-                            cost=dict(
-                                amount=row["amount"], commodity=currency, per="total"
-                            ),
-                        )
-                    postings = [
-                        line,
-                        store_posting(account, f"{-amount:.2f}", currency),
-                    ]
-                else:
-                    postings = deepcopy(item["postings"])
-                if not postings:
-                    raise ValueError("New row has no approved postings")
-                entry = empty_entry(
-                    self.root,
-                    date=row["date"],
-                    status="pending"
-                    if decision and decision["action"] == "pending"
-                    else "confirmed",
-                    description=row["description"],
-                    postings=postings,
-                )
-                if row.get("foreignAmount"):
-                    entry["original-amount"] = dict(
-                        amount=f"{Decimal(row['foreignAmount']):.2f}",
-                        commodity=row["foreignCurrency"],
-                    )
-                new_entries.append(entry)
-                if (
-                    decision
-                    and decision["action"] == "pending"
-                    and item.get("candidates")
-                ):
-                    uncertain.append((entry, item["candidates"]))
-            entry["statement"] = {
-                **(entry["statement"] or {"source-page": None, "source-row": None}),
-                "end": statement["periodEnd"],
-                "serial": row["serial"],
-                "page": row["page"],
-            }
-            entry["statement"] = {
-                key: entry["statement"][key]
-                for key in ("end", "serial", "page", "source-page", "source-row")
-            }
-            if source not in entry["evidence"]:
-                entry["evidence"].append(source)
-            entry["notes"].extend(
-                [
-                    "statement merchant: " + row["description"],
-                    f"statement charge: {row['amount']} {currency} ({row['direction']})",
-                ]
-            )
-        # Re-sort all years after printed-date corrections; preserve IDs and
-        # relocate a cross-year match rather than leaving it in the old file.
-        actual = list(actuals.values())
-        for path, document in documents.items():
-            if path.parent.name == "expenses":
-                documents[path] = sorted(
-                    (e for e in actual if e["date"][:4] == path.stem),
-                    key=lambda e: e["date"],
-                )
-        for year in {e["date"][:4] for e in actual}:
-            path = self.root / f"data/expenses/{year}.json"
-            if path not in documents:
-                documents[path] = sorted(
-                    (e for e in actual if e["date"][:4] == year),
-                    key=lambda e: e["date"],
-                )
-        declared = documents[self.root / "data/accounts.json"]
-        if any(
-            p["account"] == "Expenses:Uncategorized"
-            for e in new_entries
-            for p in e["postings"]
-        ):
-            declared["accounts"].setdefault(
-                "Expenses:Uncategorized", {"category": None}
-            )
-        supported = json.loads((APPLICATION / "schema/currencies.json").read_text())
-        registered = commodities(declared)
-        for entry in new_entries:
-            for posting in entry["postings"]:
-                for code in (
-                    posting["commodity"],
-                    (posting.get("cost") or {}).get("commodity"),
-                ):
-                    if code in supported and code not in registered:
-                        declared["commodities"].append(code)
-                        registered.add(code)
-        used_ids = {
-            e["id"]
-            for items in documents.values()
-            if isinstance(items, list)
-            for e in items
-            if "id" in e
-        }
-        advances = (
-            statement["cashAdvances"]
-            if Decimal(statement.get("cashAdvances") or "0")
-            else None
-        )
-        summary = dict(
-            kind="card",
-            id=new_id(used_ids),
-            account=account,
-            start=statement["periodStart"],
-            end=statement["periodEnd"],
-            source=source,
-            **{
-                "previous-balance": statement["previousBalance"],
-                "purchases": statement["purchasesCharges"],
-                "cash-advances": advances,
-                "credits": statement["paymentsCredits"],
-                "total-due": statement["totalDue"],
-                "rows": len(statement["rows"]),
-            },
-        )
-        documents[self.root / "data/card-statements.json"].append(summary)
-        for entry in new_entries:
-            identity = entry["id"] = new_id(used_ids)
-            path = self.root / "data/expenses" / f"{entry['date'][:4]}.json"
-            items = documents.setdefault(path, [])
-            index = next(
-                (i for i, row in enumerate(items) if row["date"] > entry["date"]),
-                len(items),
-            )
-            items.insert(index, entry)
-            check_entry(entry, self.root, documents, planned_evidence=(source,))
-            added.append(identity)
-        if uncertain:
-            from review import link_pair
-
-            linked = {e["id"]: e for e in entries(documents)}
-            for proposed, candidates in uncertain:
-                identity = added[new_entries.index(proposed)]
-                reason = (
-                    "several-candidates"
-                    if len(candidates) > 1
-                    else "amount-date-gap"
-                    if candidates[0]["dayDistance"] > 3
-                    else "dissimilar-name"
-                )
-                for candidate in candidates:
-                    link_pair(linked, identity, candidate["entryId"], reason)
-        record["entry_ids"] = changed + added + ([opening["id"]] if opening else [])
-        from rules_service import statement_effects
-
-        audit_lines = records(self.root)
-        audits = []
-        changes = statement_effects(
-            self.root,
-            added,
-            s,
-            documents=documents,
-            lines=audit_lines,
-            use_core=False,
-            prepared_audit=audits,
-        )
-        if changes:
-            record["rule_changes"] = changes
-        audits.append(record)
-        result = dict(
-            entry_ids=record["entry_ids"],
-            changed=len(changed),
-            added=len(added),
-            converted=sum(
-                i["rule"] == "foreign_currency"
-                and (not i["decision"] or i["decision"]["action"] == "conversion")
-                for i in checklist
-            ),
-            source=source,
-            end=statement["periodEnd"],
-            audit_id=record["id"],
-        )
-        confirmed_ids = confirmation_summary(record, result, confirmed, pending)
-        message = f"Reconcile {label} statement ending {statement['periodEnd']}\n\nMatched {len(changed)} entries; converted {result['converted']}; added {len(added)}.\nConfirmed: {confirmed_ids}\nSource: {source}\n{self.marker}\nAdded-by: dashboard statements ({s['extraction']})"
-        documents[reconciliation] = {
-            key: statement[key]
-            for key in (
-                "account",
-                "accountLabel",
-                "currency",
-                "card_last4",
-                "periodStart",
-                "periodEnd",
-                "previousBalance",
-                "purchasesCharges",
-                "paymentsCredits",
-                "totalDue",
-                "rows",
-            )
-        } | {"source": source}
-        return self.publish_statement(
-            lock_fd,
-            documents,
-            audits,
-            audit_lines,
-            result,
-            message,
-            upload=upload,
-            target=target,
         )

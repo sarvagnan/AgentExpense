@@ -6,16 +6,10 @@ from pathlib import Path
 
 from transactions import ProposalError
 from store import entries, validate
-import strict_check as _strict_check_module
 from strict_check import StrictCheckError, check as strict_check
 
 _REAL_STRICT_CHECK = strict_check
-from confirmed_balances import (
-    correction_locks,
-    enforce_locks,
-    enforce_order,
-    raise_failure,
-)
+from confirmed_balances import enforce_locks, enforce_order, raise_failure
 
 
 def entry_hash(entry):
@@ -111,27 +105,7 @@ def check_documents(documents, root, candidate=None, *, manifest=None):
         check_root = root
     validate(check_docs, check_root, manifest=manifest)
     try:
-        use_index = None
-        if (
-            manifest is None
-            and strict_check is _REAL_STRICT_CHECK
-            and _strict_check_module.check is _REAL_STRICT_CHECK
-        ):
-            import save_service
-
-            service = save_service.get(check_root)
-            index = service.index if service is not None else None
-            if (
-                index is not None
-                and index.root == check_root
-                and index.histories is not None
-                and index.balances is not None
-            ):
-                use_index = index
-        if use_index is not None:
-            use_index.check(check_docs, check_root)
-        else:
-            strict_check(check_docs, check_root, prices=manifest is None)
+        strict_check(check_docs, check_root, prices=manifest is None)
     except StrictCheckError as error:
         if error.refusal:
             raise_failure(
@@ -249,15 +223,9 @@ def correction_rules(documents, root, before, after):
     bill_payments = set()
     lines = []
     if varying:
-        from audit import records
-        from ledger_manifest import activated
         from read_cache import committed_inputs
 
-        lines = (
-            committed_inputs(root, [], audit=True)[2]
-            if activated(root)
-            else records(root)
-        )
+        lines = committed_inputs(root, [], audit=True)[2]
         bill_payments = {
             r.get("entry_id")
             for r in lines

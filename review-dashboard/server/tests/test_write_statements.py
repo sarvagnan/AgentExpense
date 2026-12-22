@@ -142,10 +142,10 @@ class StatementApply(WriteCase):
             if decide:
                 session = self.decide(sessions, session)
             change(session, session["plan"]["items"][0])
-            with sessions.locked() as (lock, writer):
+            with sessions.locked() as writer:
                 StatementTransaction(
                     settings, sessions, session, writer
-                ).apply_statement(lock)
+                ).apply_statement()
 
         observed = self.write(run, refusals={message: code or "ValueError"})
         self.assertEqual(observed["messages"], [])

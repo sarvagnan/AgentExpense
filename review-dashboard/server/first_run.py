@@ -1,6 +1,6 @@
 """The first-run screens: a new ledger's name, accounts and opening balances.
 
-Every write is one locked, verified commit through the settings transaction
+Every write is one save under the ledger lock
 (`currency_settings.update_settings`). Account names and opening balances come from
 `scripts/ledger/setup_ledger.py`, the same code as `make add-account` and
 `make opening-balances`. Statements use the ordinary statement pipeline.
@@ -11,10 +11,8 @@ import json
 import sys
 
 from settings import APPLICATION
-from ledger_manifest import activated
-from store import entries, load, read_json
+from store import entries, load
 from setup_writes import documents_at, plan_setup
-from write_format2 import planner
 from currency_settings import update_settings
 from transactions import reject_invisible
 
@@ -67,36 +65,24 @@ def save_about(settings, name, currency):
     name, currency = _name(name), _currency(currency)
     result = dict(name=name, currency=currency)
 
-    def changes(inputs, session=None):
-        documents = session.absolute_documents() if session else None
+    def changes(session):
+        documents = session.absolute_documents()
         require_fresh(settings.ledger, documents)
         path = settings.ledger / "ledger.json"
-        manifest = documents[path] if session else read_json(path)
-        if session or planner():
-            native = plan_setup(
-                settings.ledger,
-                "about",
-                {path: manifest},
-                inputs=inputs,
-                session=session,
-                name=name,
-                currency=currency,
-            )
-            if native:
-                changed = native(lambda plan: documents_at(settings.ledger, plan))
-                if session and not changed:
-                    result["unchanged"] = True
-                return changed
-        if manifest.get("name") == name and manifest.get("defaultCurrency") == currency:
-            return {}
-        manifest.update(name=name, defaultCurrency=currency)
-        return {settings.ledger / "ledger.json": manifest}
+        manifest = documents[path]
+        plan = plan_setup(
+            settings.ledger,
+            "about",
+            {path: manifest},
+            session=session,
+            name=name,
+            currency=currency,
+        )
+        changed = documents_at(settings.ledger, plan)
+        if not changed:
+            result["unchanged"] = True
+        return changed
 
-    if not activated(settings.ledger):
-        manifest = read_json(settings.ledger / "ledger.json")
-        if manifest.get("name") == name and manifest.get("defaultCurrency") == currency:
-            require_fresh(settings.ledger)
-            return dict(name=name, currency=currency, unchanged=True)
     return update_settings(
         settings, changes, result, "Set name and main currency in first run"
     )
@@ -112,8 +98,8 @@ def add_account(settings, kind, label, currency):
     )
     result = {}
 
-    def changes(inputs, session=None):
-        documents = session.absolute_documents() if session else None
+    def changes(session):
+        documents = session.absolute_documents()
         require_fresh(settings.ledger, documents)
         changed, account = setup_ledger.account_changes(
             settings.ledger,
@@ -122,10 +108,9 @@ def add_account(settings, kind, label, currency):
             currency=currency,
             aliases=[label],
             mode="first_run",
-            inputs=inputs,
             session=session,
             documents=documents,
-            manifest=documents[settings.ledger / "ledger.json"] if session else None,
+            manifest=documents[settings.ledger / "ledger.json"],
         )
         result.update(account=account, currency=currency, label=label)
         return changed
@@ -177,12 +162,10 @@ def save_opening(settings, start, accounts, today=None, operation_id=None):
         )
     result = dict(start=start, accounts=[])
 
-    def changes(inputs, session=None):
-        require_fresh(
-            settings.ledger, session.absolute_documents() if session else None
-        )
+    def changes(session):
+        require_fresh(settings.ledger, session.absolute_documents())
         changed = setup_ledger.first_run_changes(
-            settings.ledger, start, rows, inputs=inputs, session=session
+            settings.ledger, start, rows, session=session
         )
         declared = changed[settings.ledger / "data/accounts.json"]["accounts"]
         result["accounts"] = [

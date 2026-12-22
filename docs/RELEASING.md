@@ -101,7 +101,7 @@ one), `--pre` includes pre-releases, `--remote NAME` reads tags from another rem
    `launchctl kickstart -k gui/<uid>/<label>`. Without `service`, no service is touched.
 
 If any step after checkout fails or you press Ctrl-C, `make update` rolls back.
-For format 2 or an installation without a ledger, it returns the checkout to
+For an older JSON ledger or an installation without a ledger, it returns the checkout to
 where it was (your branch, if you were on one), reinstalls that
 release's dependencies where they differ, restores the prior Rust installation from
 its local checkpoint, restores the ledger to its checkpoint
@@ -113,8 +113,7 @@ the step that failed and each part it restored, or each part it couldn't.
 `make doctor` warns if the installed frontend is unstamped or its version differs
 from the application's `VERSION`.
 
-Format 2 can continue with Python if the optional wheel is unavailable or fails
-verification. Retry `make install` once the GitHub release is published or use the
+The server needs the wheel. If it is unavailable or fails verification, retry `make install` once the GitHub release is published or use the
 local wheel method in [CORE.md](CORE.md#release-wheels). With a local Git remote that
 has the release tags and cached or installed dependencies, that method also works
 for an offline update.
@@ -157,12 +156,12 @@ checkpoint and may reopen an activated ledger at a later change number. See
 `make update` never downgrades. Stop the server and check out the earlier
 application tag (`jj new vX.Y.Z` or `git switch --detach vX.Y.Z`).
 
-- **Format 2.** Restore the ledger to the checkpoint that `make update` printed
+- **JSON files (format 2).** Restore the ledger to the checkpoint that `make update` printed
   using `jj op restore` to the operation before the upgrade, or
   `git reset --keep <checkpoint>`. Copy out any entries saved after the update
   before restoring the checkpoint. Run `make install`, `make ledger` and
   `make build-dashboard`, then restart the server.
-- **Format 3.** Choose a release that supports the live SQLite ledger and keep
+- **SQLite (format 3).** Choose a release that supports the live SQLite ledger and keep
   the live database and evidence. The printed revision identifies a SQLite
   state and has no corresponding jj or git checkpoint. A successful update
   removes its sealed checkpoint. With `LEDGER_DIR` set, run `make install`,
