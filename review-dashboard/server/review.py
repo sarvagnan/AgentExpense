@@ -8,6 +8,7 @@ again. Import/readers can use link_pair for additional uncertainty reasons.
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from functools import lru_cache
 from hashlib import sha256
 import json
 import os
@@ -18,6 +19,7 @@ import subprocess
 from transactions import Transaction, jj, refresh, reject_invisible, payment_value
 from currency_settings import SettingsRecords
 from store import load, load_readonly, entries, validate, points_codes
+from read_cache import activated, committed_inputs, revision_signature
 from audit import records, event, append, audit_path
 
 REASONS = {
@@ -1202,13 +1204,12 @@ def _apply(settings, body, clock):
                 mismatch="This request id was already used for a different action",
             ):
                 return dict(session.committed(prior), replayed=True)
-            # Decide on the session's export; the store applies the changed documents.
-            root, transaction, ready = session.export(), None, True
+            transaction, ready = None, True
         else:
             transaction = Transaction(settings, store, draft)
             transaction.marker = "Review: " + identity
             ready = transaction.clean()
-        lines = records(root)
+        lines = session.audit_lines()
         prior = (
             None
             if format3
@@ -1234,11 +1235,15 @@ def _apply(settings, body, clock):
             )
         action = body.get("action")
         if action == "merge":
-            documents = load(root)
+            documents = (
+                deepcopy(session.absolute_documents()) if format3 else load(root)
+            )
             rules_before = deepcopy(documents[root / "data/forecast.json"])
             changed_paths = None
         else:
-            documents = dict(load_readonly(root))
+            documents = dict(
+                session.absolute_documents() if format3 else load_readonly(root)
+            )
             rules_before = None
             changed_paths = set()
         actual = {e["id"]: e for e in entries(documents)}
@@ -1515,7 +1520,13 @@ def _apply(settings, body, clock):
                                 "Create this account with its kind and currency before choosing it"
                             )
                         metadata = empty(
-                            account, kind, read_manifest(root)["defaultCurrency"]
+                            account,
+                            kind,
+                            (
+                                documents[root / "ledger.json"]
+                                if format3
+                                else read_manifest(root)
+                            )["defaultCurrency"],
                         )
                     declarations = mutable_accounts()
                     declarations[account] = metadata
@@ -2012,9 +2023,18 @@ def save_decided(session, root, planned, record, result, message, moves):
     )
 
 
-def entry_ranks(export):
-    """Format 3: the legacy commit position that first contained each imported entry."""
-    tables = json.loads((export / "ledger-format3.json").read_bytes())["tables"]
+@lru_cache(maxsize=4)
+def committed_ranks(root, incarnation):
+    # Imported history never changes within one store.
+    origins = committed_inputs(root, paths=[], entry_origins=True)[4]
+    return {i: position for i, _, _, position in origins if position is not None}
+
+
+def entry_ranks(root):
+    """The position of the old-format commit that first contained each imported entry."""
+    if activated(root):
+        return committed_ranks(root, revision_signature(root).rsplit("-", 1)[0])
+    tables = json.loads((root / "ledger-format3.json").read_bytes())["tables"]
     positions = {
         row["commit_id"]: row["position"] for row in tables["legacy_revisions"]
     }
@@ -2042,7 +2062,7 @@ def merge_history(identities, lines, root):
 
         ranks = (
             entry_ranks(root)
-            if (root / "ledger-format3.json").is_file()
+            if activated(root) or (root / "ledger-format3.json").is_file()
             else history_for(root).first_commits
         )
         imported = {i: ranks[i] for i in identities if i in ranks}

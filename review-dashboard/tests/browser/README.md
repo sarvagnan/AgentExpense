@@ -627,10 +627,12 @@ Step 9-2 adds `first-run.mjs` to every default case (`BROWSER_FOCUS=first-run` a
 `/__test/first-run` installs a fresh SQLite ledger in the persona's own currency and
 locale, then `{restore:true}` puts the persona's store back. The path runs through the
 real endpoints: About you, Start from today with a second currency, More kinds,
-validation and Finish. Finish held in flight sends one request. Statement import during
-setup is closed on SQLite ledgers, so it has no browser flow. Captures: `first-about`,
-`first-start`, `first-accounts`, `first-accounts-mixed`, `first-accounts-more`,
-`first-done-today`.
+validation and Finish; Bring in past statements with a built-in reading, a fake agent
+reading, an unread file, inline account creation, a currency mismatch that blocks Finish
+and its resolution, then Finish. Finish held in flight sends one request. Captures:
+`first-about`, `first-start`, `first-accounts`, `first-accounts-mixed`,
+`first-accounts-more`, `first-import`, `first-import-mismatch`, `first-import-resolved`,
+`first-done-today`, `first-done-import`.
 
 Timing sweep part 1 holds the confirmed-balance refusal's Discard (a verified Trash
 commit) open in `confirmed-balances.mjs`: the input is free at once, the notice cannot act

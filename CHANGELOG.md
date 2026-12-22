@@ -21,9 +21,18 @@ that fails and keep its output.
 - Tests start only SQLite ledgers, so `make test` needs `make core`.
   `make test-server-format3`, `EXPENSES_TEST_FORMAT`, `BROWSER_LEDGER_FORMAT` and
   `BENCH_COMPARE_CHECKS` are gone.
+- Removed the command-line tools that read or filed a folder of statements at once
+  (`extract_statements.py`, `organize_statement_pdfs.py`, `statement_batch.py`), which
+  could not read SQLite ledgers. Add statements in Statements or during setup.
 
 ### Fixed
 
+- Bring in past statements works during the setup of a new ledger. SQLite ledgers
+  refused it.
+- Review decisions save faster on large SQLite ledgers: each one wrote out and read
+  back the whole ledger first.
+- When Review offers to merge duplicate payments on a SQLite ledger, the payment it says
+  it keeps is the one it keeps. For imported payments it could name the other one.
 - Adding a receipt to a usual payment keeps the payment date, account and amount
   choice already made. They went back to their defaults, so the date became today.
 - Payments of a recurring rule whose amount varies can be corrected again on

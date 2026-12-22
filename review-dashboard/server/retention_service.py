@@ -87,8 +87,8 @@ def planning_context(op_id, now, local):
 
 def history_from_origins(root, origins):
     history = AdditionTimes(root)
-    history.initial.update(i for i, first, _ in origins if first)
-    history.times.update((i, at) for i, _, at in origins if at)
+    history.initial.update(i for i, first, *_ in origins if first)
+    history.times.update((i, at) for i, _, at, _ in origins if at)
     return history
 
 

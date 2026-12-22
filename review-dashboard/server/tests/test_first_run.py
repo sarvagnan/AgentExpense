@@ -6,9 +6,11 @@ answers statement readings).
 
 from datetime import date, timedelta
 import threading
+from unittest.mock import patch
 
 from support import Fixture
 from statement_fixtures import statement_pdf
+from cited_statement_fixtures import answer, file_bytes
 from store import dump, entries, load, read_json
 from audit import records
 
@@ -282,13 +284,6 @@ class FirstRun(Fixture):
         declared = read_json(self.view / "data/accounts.json")["accounts"][account]
         self.assertEqual(declared["aliases"], ["checking"])
 
-    def test_first_run_import_remains_gated(self):
-        with self.client(worker=False) as client:
-            before = self.head()
-            response = client.post("/api/setup/import", json={"sessions": ["a" * 32]})
-            self.assertEqual(response.status_code, 409, response.text)
-            self.assertEqual(self.head(), before)
-
     def work(self, client, rounds=20):
         sessions = client.app.state.statements
         for _ in range(rounds):
@@ -301,3 +296,293 @@ class FirstRun(Fixture):
         )
         self.assertEqual(response.status_code, 201, response.text)
         return response.json()["id"]
+
+    def test_import_creates_accounts_reads_files_and_applies_each_statement_in_order(
+        self,
+    ):
+        january = card_pdf(
+            "USD",
+            "2026-01-01",
+            "2026-01-28",
+            0,
+            [
+                ("2026-01-03", "Paper Kite Market", "12.40"),
+                ("2026-01-09", "Copper Finch Cafe", "8.60"),
+            ],
+            "LJ",
+        )
+        february = card_pdf(
+            "USD",
+            "2026-01-29",
+            "2026-02-28",
+            21.00,
+            [("2026-02-04", "Lantern Printworks", "30.00")],
+            "LF",
+        )
+        travel = card_pdf(
+            "EUR",
+            "2026-01-01",
+            "2026-01-28",
+            0,
+            [("2026-01-05", "Juniper Table", "46.80")],
+            "WT",
+        )
+        with self.client(worker=False) as client:
+            later, earlier, euro = (
+                self.upload(client, february, "lumen-february.pdf"),
+                self.upload(client, january, "lumen-january.pdf"),
+                self.upload(client, travel, "willow-travel.pdf"),
+            )
+            self.work(client)
+            states = {
+                i: client.get(f"/api/statements/{i}").json()
+                for i in (later, earlier, euro)
+            }
+            # No account exists yet, so each file waits with its printed currency.
+            self.assertEqual(
+                {s["state"] for s in states.values()}, {"currency_mismatch"}
+            )
+            self.assertEqual(states[euro]["file_currency"], "EUR")
+            refused = client.post(
+                "/api/setup/accounts",
+                json=dict(kind="wallet", label="Lumen Card", currency="USD"),
+            )
+            self.assertEqual(refused.status_code, 409)
+            card = client.post(
+                "/api/setup/accounts",
+                json=dict(kind="card", label="Lumen Card", currency="USD"),
+            )
+            self.assertEqual(card.status_code, 201, card.text)
+            card = card.json()["account"]
+            self.assertEqual(card, "Liabilities:Credit Cards:Lumen Card")
+            self.assertIn(
+                "Add Lumen Card account (USD) in first run", self.last_change()
+            )
+            again = client.post(
+                "/api/setup/accounts",
+                json=dict(kind="card", label="Lumen Card", currency="USD"),
+            )
+            self.assertIn("already exists", again.json()["detail"])
+            # A mismatching assignment never starts a reading.
+            wrong = client.post(
+                f"/api/setup/statements/{euro}/account", json=dict(account=card)
+            )
+            self.assertEqual(wrong.status_code, 409)
+            travel_account = client.post(
+                "/api/setup/accounts",
+                json=dict(kind="card", label="Willow Travel", currency="EUR"),
+            ).json()["account"]
+            for identity, account in (
+                (later, card),
+                (earlier, card),
+                (euro, travel_account),
+            ):
+                response = client.post(
+                    f"/api/setup/statements/{identity}/account",
+                    json=dict(account=account),
+                )
+                self.assertEqual(response.status_code, 200, response.text)
+            self.work(client)
+            found = {
+                i: client.get(f"/api/statements/{i}").json()
+                for i in (later, earlier, euro)
+            }
+            self.assertEqual(
+                {s["state"] for s in found.values()},
+                {"found"},
+                [s.get("error") for s in found.values()],
+            )
+            self.assertTrue(
+                all(
+                    s["plan"]["items"]
+                    and all(i["needs_user"] for i in s["plan"]["items"])
+                    for s in found.values()
+                )
+            )
+            # An unready file cannot be imported.
+            pending = self.upload(client, january, "not-ready.pdf")
+            self.assertEqual(
+                client.post(
+                    "/api/setup/import", json=dict(sessions=[earlier, pending])
+                ).status_code,
+                409,
+            )
+            client.delete(f"/api/statements/{pending}")
+            queued = client.post(
+                "/api/setup/import", json=dict(sessions=[later, earlier, euro])
+            )
+            self.assertEqual(queued.status_code, 202, queued.text)
+            self.assertEqual(
+                [s["id"] for s in queued.json()["sessions"]][0],
+                earlier,
+                "Statements are applied in period order",
+            )
+            self.work(client)
+            applied = {
+                i: client.get(f"/api/statements/{i}").json()
+                for i in (later, earlier, euro)
+            }
+            self.assertEqual(
+                {s["state"] for s in applied.values()},
+                {"applied"},
+                [s.get("error") for s in applied.values()],
+            )
+            self.assertEqual(client.get("/api/setup").json()["fresh"], False)
+            review = client.get("/api/review").json()
+            self.assertEqual(review["count"], 4)
+        documents = load(self.view)
+        rows = [e for e in entries(documents) if e["status"] == "pending"]
+        self.assertEqual(len(rows), 4)
+        self.assertTrue(
+            all(
+                any(p["account"] == "Expenses:Uncategorized" for p in e["postings"])
+                for e in rows
+            )
+        )
+        filed = documents[self.view / "data/card-statements.json"]
+        self.assertEqual(
+            sorted(s["end"] for s in filed if s["account"] == card),
+            ["2026-01-28", "2026-02-28"],
+        )
+        audit = [r for r in records(self.view) if r["kind"] == "statement"]
+        self.assertEqual(len(audit), 3)
+        self.assertTrue(
+            all(
+                d.get("by") == "first run" and d["action"] == "pending"
+                for r in audit
+                for d in r["decisions"]
+            )
+        )
+        self.assertTrue(self.ledger_clean())
+
+    def test_agent_reading_in_another_currency_waits_and_is_reused_for_the_right_account(
+        self,
+    ):
+        self.set_answers(answer("EUR"))
+        with self.client(worker=False) as client:
+            identity = self.upload(
+                client, file_bytes("EUR", "csv"), "travel-export.csv"
+            )
+            self.work(client)
+            session = client.get(f"/api/statements/{identity}").json()
+            self.assertEqual(session["state"], "account_needed")
+            usd = client.post(
+                "/api/setup/accounts",
+                json=dict(kind="bank", label="Alder Checking", currency="USD"),
+            ).json()["account"]
+            self.assertEqual(
+                client.post(
+                    f"/api/setup/statements/{identity}/account", json=dict(account=usd)
+                ).status_code,
+                200,
+            )
+            self.work(client)
+            session = client.get(f"/api/statements/{identity}").json()
+            self.assertEqual(
+                (session["state"], session.get("file_currency")),
+                ("currency_mismatch", "EUR"),
+                session.get("error"),
+            )
+            self.assertEqual(len(self.calls()), 1)
+            eur = client.post(
+                "/api/setup/accounts",
+                json=dict(kind="bank", label="Willow Travel", currency="EUR"),
+            ).json()["account"]
+            self.assertEqual(
+                client.post(
+                    f"/api/setup/statements/{identity}/account", json=dict(account=eur)
+                ).status_code,
+                200,
+            )
+            self.work(client)
+            session = client.get(f"/api/statements/{identity}").json()
+            self.assertEqual(session["state"], "found", session.get("error"))
+            self.assertEqual(session["statement"]["account"], eur)
+            self.assertTrue(session["agent_verified"])
+            self.assertEqual(
+                len(self.calls()),
+                1,
+                "The checked answer is reused rather than asking the agent again",
+            )
+            # Moving a read file to another account reads it again.
+            other = client.post(
+                "/api/setup/accounts",
+                json=dict(kind="bank", label="Birch Travel", currency="EUR"),
+            ).json()["account"]
+            self.assertEqual(
+                client.post(
+                    f"/api/setup/statements/{identity}/account",
+                    json=dict(account=other),
+                ).json()["state"],
+                "reading",
+            )
+            self.work(client)
+            session = client.get(f"/api/statements/{identity}").json()
+            self.assertEqual(
+                (session["state"], session["statement"]["account"]), ("found", other)
+            )
+            self.assertEqual(len(self.calls()), 1)
+            self.assertEqual(
+                client.post(
+                    "/api/setup/import", json=dict(sessions=[identity])
+                ).status_code,
+                202,
+            )
+            self.work(client)
+            self.assertEqual(
+                client.get(f"/api/statements/{identity}").json()["state"], "applied"
+            )
+        self.assertTrue(self.ledger_clean())
+
+    def test_replanning_never_asks_the_agent(self):
+        self.set_answers(answer("USD"))
+        with self.client(worker=False) as client:
+            account = client.post(
+                "/api/setup/accounts",
+                json=dict(kind="bank", label="Alder Checking", currency="USD"),
+            ).json()["account"]
+            identity = self.upload(client, file_bytes("USD", "csv"), "alder-export.csv")
+            self.work(client)
+            client.post(
+                f"/api/setup/statements/{identity}/account", json=dict(account=account)
+            )
+            self.work(client)
+            self.assertEqual(
+                client.get(f"/api/statements/{identity}").json()["state"], "found"
+            )
+            # Another write changes the ledger before Finish: the checklist is rebuilt from the saved answer.
+            client.post(
+                "/api/setup/accounts",
+                json=dict(kind="card", label="Lumen Card", currency="USD"),
+            )
+            self.assertEqual(
+                client.post(
+                    "/api/setup/import", json=dict(sessions=[identity])
+                ).status_code,
+                202,
+            )
+            sessions = client.app.state.statements
+            published = []
+            original_put = sessions.put
+
+            def observed_put(session, **options):
+                original_put(session, **options)
+                published.append(sessions.get(identity)["state"])
+
+            with (
+                patch(
+                    "agent.run", side_effect=AssertionError("agent asked again")
+                ) as run,
+                patch.object(sessions, "put", side_effect=observed_put),
+            ):
+                self.work(client)
+                run.assert_not_called()
+            self.assertNotIn(
+                "found",
+                published,
+                "A poll must never mistake an intermediate replan for a terminal result",
+            )
+            self.assertEqual(
+                client.get(f"/api/statements/{identity}").json()["state"], "applied"
+            )
+            self.assertEqual(len(self.calls()), 1)

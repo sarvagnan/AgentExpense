@@ -1479,6 +1479,58 @@ class ReviewTests(Fixture):
             snapshot(self.view)["entries"][older["id"]]["postings"], older["postings"]
         )
 
+    def test_the_page_and_the_merge_keep_the_entry_imported_first(self):
+        import sqlite3
+        from ledger_manifest import SQLITE_DATABASE
+        from read_cache import committed_inputs
+
+        rows = self.seed(pair=True)
+        one, two = rows[0]["id"], rows[1]["id"]
+        self.activate_format3()
+        db = sqlite3.connect(self.ledger / SQLITE_DATABASE)
+        with db:
+            # A converted ledger's history: the higher ID was committed first.
+            for position, entry_id in enumerate((two, one)):
+                db.execute(
+                    "INSERT INTO legacy_revisions VALUES (?,?,NULL,?,'Import',0)",
+                    (f"{position}" * 40, position, "2026-10-01T00:00:00Z"),
+                )
+                db.execute(
+                    "INSERT INTO entry_origins(entry_id,first_root,first_revision)"
+                    " VALUES (?,0,?) ON CONFLICT(entry_id) DO UPDATE SET"
+                    " first_root=0,first_revision=excluded.first_revision",
+                    (entry_id, f"{position}" * 40),
+                )
+        db.close()
+        _, documents, lines, *_ = committed_inputs(self.ledger, audit=True)
+        shown = snapshot(self.ledger, documents=documents, lines=lines)
+        pair = next(i for i in shown["items"] if i["kind"] == "duplicate")
+        self.assertEqual(pair["kept_id"], two)
+        result = apply(self.settings, self.body("merge", one, two))
+        self.assertEqual(result["changes"][0]["kept_id"], two)
+
+    def test_decisions_do_not_write_out_the_ledger(self):
+        rows = self.seed(pair=True)
+        one, two, three = (row["id"] for row in rows)
+        for action, *ids in (
+            ("resolve", three),
+            ("separate", one, two),
+            ("followup", one),
+        ):
+            extra = (
+                {} if action == "separate" else dict(decision=self.decide("resolved"))
+            )
+            if action == "followup":
+                extra["decision"]["status"] = "followup"
+            body = self.body(action, *ids, **extra)
+            with (
+                self.subTest(action),
+                patch(
+                    "format3_store.pinned_export", side_effect=AssertionError("export")
+                ),
+            ):
+                self.assertTrue(apply(self.settings, body)["audit_id"])
+
     def test_review_details_scopes_entries_and_accepts_extra_ids(self):
         rows = self.seed()
         unrelated = store_entry(

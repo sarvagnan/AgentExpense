@@ -10,7 +10,6 @@ APP = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(APP / "scripts/statements"))
 sys.path.insert(0, str(APP / "scripts/ledger"))
 from statement_pdf import parse_text, parse_pdf, checks, recognised, ROW_HEADER
-from extract_statements import extract
 from agent import statement_result
 from settings import Settings
 from statement_fixtures import TEXT, statement_pdf, statement_answer
@@ -119,20 +118,6 @@ class FictionalParser(unittest.TestCase):
             text = TEXT.replace("2026-01-03 |", "\f" + ROW_HEADER + "\n2026-01-03 |")
             path.write_bytes(statement_pdf(text))
             self.assertEqual(parse_pdf(path), parse_text(text))
-
-    def test_batch_reader_uses_same_layout_and_rejects_bad_totals(self):
-        with tempfile.TemporaryDirectory(prefix="example-card-text-") as temporary:
-            path = Path(temporary) / "CardStatement-2026-01-28.txt"
-            path.write_text(TEXT)
-            exported = extract(temporary)
-            self.assertEqual(exported["statements"][0]["totalDue"], "90.00")
-            self.assertEqual(
-                exported["transactions"][0]["internationalCurrency"], "USD"
-            )
-            self.assertEqual(exported["transactions"][0]["serialNumber"], "EX-001")
-            path.write_text(TEXT.replace("Purchases: 120.00", "Purchases: 121.00"))
-            with self.assertRaises(ValueError):
-                extract(temporary)
 
     def test_fallback_checks_only_configured_suffix(self):
         answer = statement_answer()

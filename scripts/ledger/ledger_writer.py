@@ -81,27 +81,14 @@ def supported(action, format3):
     return not format3 or action in ACTIONS
 
 
-def activation_gate(root=None):
-    """Why `upgrade_ledger --to 3` refuses: [] when it may activate (`--disposable` overrides).
-
-    Every action must save on format 3, and setup must be finished (entries or filed
-    statements), because first-run statement import stays on format 2."""
+def activation_gate():
+    """Why `upgrade_ledger --to 3` refuses: [] when it may activate (`--disposable` overrides)."""
     reasons = []
     if missing := sorted(ALL_ACTIONS - ACTIONS):
         noun = "action" if len(missing) == 1 else "actions"
         reasons.append(
             f"Format 3 cannot save {len(missing)} {noun} yet ({', '.join(missing)})"
         )
-    if root is not None and sqlite_identity(Path(root)) is None:
-        from store import entries, load
-
-        documents = load(Path(root))
-        if not entries(documents) and not documents.get(
-            Path(root) / "data/card-statements.json"
-        ):
-            reasons.append(
-                "Setup is not finished: add an entry or import a statement in the dashboard first"
-            )
     return reasons
 
 
@@ -270,6 +257,23 @@ class Session:
                 pinned_export(self.ledger, self.revision)
             )
         return self._export
+
+    def audit_lines(self):
+        """The audit lines committed at the session's revision."""
+        if not self.format3:
+            from audit import records
+
+            return records(self.ledger)
+        from agentexpense_core import WriteConflict, format3_committed_read
+        from audit import decode_record
+        from ledger_manifest import SQLITE_DATABASE
+
+        current, _, lines, *_ = format3_committed_read(
+            self.ledger / SQLITE_DATABASE, [], True, False, False
+        )
+        if current != self.revision:
+            raise WriteConflict("The ledger changed before the write could be applied.")
+        return [decode_record(line) for line in lines]
 
     @contextmanager
     def stage(self, operation, copies, file_upload, check_sources):

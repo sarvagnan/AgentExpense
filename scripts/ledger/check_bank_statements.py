@@ -11,7 +11,9 @@ from store import entries
 def check_bank_statements(documents, root):
     actual = {e["id"]: e for e in entries(documents)}
     declarations = documents[root / "data/accounts.json"]["accounts"]
-    start_date = read_manifest(root).get("startDate")
+    start_date = (documents.get(root / "ledger.json") or read_manifest(root)).get(
+        "startDate"
+    )
     keys = [
         (s["account"], s["end"]) for s in documents[root / "data/card-statements.json"]
     ]

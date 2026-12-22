@@ -192,7 +192,7 @@ type CommittedRead = (
     Map<String, Value>,
     Vec<String>,
     Vec<(String, Option<String>, String)>,
-    Vec<(String, bool, Option<String>)>,
+    Vec<(String, bool, Option<String>, Option<i64>)>,
 );
 
 /// Capture web read inputs together from WAL without opening a compatibility export.
@@ -226,9 +226,14 @@ pub fn committed_read(
         Vec::new()
     };
     let entry_origins = if entry_origins {
-        read.prepare("SELECT entry_id,first_root,addition_time FROM entry_origins")?
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
-            .collect::<rusqlite::Result<_>>()?
+        read.prepare(
+            "SELECT e.entry_id,e.first_root,e.addition_time,r.position FROM entry_origins e
+             LEFT JOIN legacy_revisions r ON r.commit_id=e.first_revision",
+        )?
+        .query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?
     } else {
         Vec::new()
     };

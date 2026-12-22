@@ -349,7 +349,7 @@ def owner_message_format3(
         mismatch = "This operation id was used for a different payload"
         if prior := session.prior(operation, request, mismatch=mismatch):
             return settle(dict(session.committed(prior), replayed=True))
-        rows = audit.records(session.export())
+        rows = session.audit_lines()
         thread = message_thread(rows, issue_id, action)
         files = []
         if draft_id:
@@ -898,9 +898,7 @@ def turn(weekly, state, revision, rows, owner):
                 if writer.format3
                 else ledger_lock(tx.root, blocking=False)
             ) as fd:
-                latest = (
-                    audit.records(fd.export()) if writer.format3 else owner_records(tx)
-                )
+                latest = fd.audit_lines() if writer.format3 else owner_records(tx)
                 if (
                     pending(latest).get(issue) == owner
                     and not capped(latest, issue, weekly.today())

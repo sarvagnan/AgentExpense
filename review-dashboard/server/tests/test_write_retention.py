@@ -311,7 +311,7 @@ class RetentionWrite(WriteCase):
             # As in a converted ledger whose first commit already had the entry.
             return history_from_origins(
                 root,
-                [(i, first or i == target["id"], at) for i, first, at in origins],
+                [(i, first or i == target["id"], *rest) for i, first, *rest in origins],
             )
 
         def run(settings):

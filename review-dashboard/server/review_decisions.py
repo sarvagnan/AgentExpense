@@ -1531,9 +1531,11 @@ def keep(
     writer = review_writer(settings)
     if writer.format3:
         with writer.session() as session:
-            root = session.export()
-            rows = audit.records(root)
-            note = checked_note(root, rows)
+            rows = session.audit_lines()
+            # Only a confirmation note reads the ledger's documents.
+            note = checked_note(
+                session.export() if confirm is not None else settings.ledger, rows
+            )
             if not any(
                 r["kind"] == "review-resolution"
                 and r.get("operation_id") == operation_id

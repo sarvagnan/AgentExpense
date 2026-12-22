@@ -320,7 +320,6 @@ FORMAT3_ROUTES = {
     "/api/review/weekly": "weekly-review",
     "/api/ledger-check/fix": "ledger-fix",
 }
-FIRST_RUN_IMPORT = "Statement import during setup is not available on format 3."
 FORMAT3_REVIEW_ROUTE = re.compile(
     r"/api/review/(?:issues/[^/]+/(keep|answer|explain|retry|wait|resume|refresh)/[^/]+|(unattributed)/[^/]+)"
 )
@@ -335,7 +334,8 @@ FORMAT3_EDIT_ROUTE = re.compile(
 )
 FORMAT3_STATEMENT_ROUTE = re.compile(
     r"/api/statements(?:/[a-f0-9]{32}/(?:unlock|account|mapping|retry|review|rows/[^/]+|"
-    r"apply|cancel|keep)|/uploads/[a-f0-9]{32})?|/api/drafts/[a-f0-9]{32}/statements"
+    r"apply|cancel|keep)|/uploads/[a-f0-9]{32})?|/api/drafts/[a-f0-9]{32}/statements|"
+    r"/api/setup/(?:import|statements/[a-f0-9]{32}/account)"
 )
 QUEUE_RETENTION_ROUTE = re.compile(
     r"/api/(?:drafts|statements)/[a-f0-9]{32}(/restore)?"
@@ -1375,13 +1375,7 @@ def create_app(
                 or supported(action, True)
                 or request.scope.get("fixture_control")
             ):
-                # First-run statement import stays on format 2: activation waits for setup.
-                detail = (
-                    FIRST_RUN_IMPORT
-                    if endpoint.startswith("/api/setup/")
-                    else NEEDS_WRITER
-                )
-                return JSONResponse({"detail": detail}, status_code=409)
+                return JSONResponse({"detail": NEEDS_WRITER}, status_code=409)
         typing_route = TYPING_ROUTES.get(request.method)
         if at is not None:
             return await read_rules(request, call_next, arrived, at, failed)
@@ -2222,7 +2216,7 @@ def create_app(
 
         statement_get(identity)
         try:
-            require_fresh(settings.ledger)
+            require_fresh(settings.ledger, statements.documents())
             session = statements.assign(identity, body.account, first_run=True)
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
@@ -2245,7 +2239,7 @@ def create_app(
         ):
             return dict(sessions=sessions)
         try:
-            require_fresh(settings.ledger)
+            require_fresh(settings.ledger, statements.documents())
             queued = statements.first_run_import(identities)
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc

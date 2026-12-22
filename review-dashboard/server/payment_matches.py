@@ -467,7 +467,7 @@ def apply(settings, body):
             if saved := session.prior(operation, key):
                 return session.committed(dict(saved, replayed=True))
             docs = session.absolute_documents()
-            lines = audit.records(session.export())
+            lines = session.audit_lines()
         else:
             tx, saved = file_transaction(settings, operation, key)
             if saved:
@@ -487,10 +487,7 @@ def apply(settings, body):
             if old[identity] != e:
                 enforce_locks(old[identity], e, before, root)
         raise_failure(docs, root)
-        view = session.export()
-        check_card_statements(
-            {view / p.relative_to(root): v for p, v in docs.items()}, view
-        )
+        check_card_statements(docs, root)
 
         def rules(snapshot):
             return {r["id"]: r for r in snapshot[root / "data/forecast.json"]}

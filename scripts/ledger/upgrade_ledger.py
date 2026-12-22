@@ -610,7 +610,7 @@ def main():
                 from ledger_writer import activation_gate
 
                 if not (args.resume or args.rollback or args.disposable) and (
-                    reasons := activation_gate(args.root)
+                    reasons := activation_gate()
                 ):
                     parser.exit(
                         1,

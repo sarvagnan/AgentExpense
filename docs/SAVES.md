@@ -590,7 +590,7 @@ and a build publishes only while its revision is still wanted).
   export holding it can finish; a longer wait raises `StoreBusy` (a `LedgerBusy`), and the
   route answers with a retry message or the Add worker retries the same proposal.
 - **Open actions.** `ledger_writer.ACTIONS` lists the user actions format 3 can save, including rename,
-  time limits with Queue and Trash cleanup, first run without statement import, currencies,
+  time limits with Queue and Trash cleanup, first run with statement import, currencies,
   account declarations, the weekly review schedule, Add, Hand add, Usual, Continue
   (with statement files), draft outcomes, Edit, Cancel edit, receipt readings
   and choices, Delete, Restore, permanent removal, Queue discard and restore,
@@ -598,14 +598,13 @@ and a build publishes only while its revision is still wanted).
   Keep as is, owner messages and Retry, reviewer replies, weekly review batches and finishes,
   missing-actor attributions (with the diff and evidence the recovery copy had), Ledger check
   fixes, and reviewer suggestions applied through Edit or rules. `ACTIONS` now equals
-  `ALL_ACTIONS`; only statement import during setup stays on format 2.
+  `ALL_ACTIONS`.
   A correction's operation marker and a receipt reading's operation ID
   let startup finish their Queue results from durable receipts. Setup computes intermediate changes
   from the snapshot before committing the documents and one audit row. Other routes answer 409 before any change, and
   the worker leaves their queued drafts and statements pending without
   waking for them (`supported`). `upgrade_ledger --to 3` refuses (`activation_gate`) until
-  `ACTIONS` covers every action and setup is finished (an entry or a filed statement),
-  except with `--disposable` on a disposable copy.
+  `ACTIONS` covers every action, except with `--disposable` on a disposable copy.
 - **Retention.** Delete uses committed addition times and statement coverage from SQLite.
   Runtime changes to Queue drafts and statement sessions use a durable intent in
   `drafts/format3-settle/`. Settlement checks the recorded item versions and the

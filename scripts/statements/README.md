@@ -106,18 +106,3 @@ PYTHONPATH=scripts:scripts/ledger:review-dashboard/server \
   uv run --locked --offline --project review-dashboard/server python -m statement_rules \
   --root /path/to/ledger-copy --session SESSION_ID
 ```
-
-For batch text extraction, the stable Node entry point delegates to the same
-Python reader and validates totals before writing any export:
-
-```sh
-node scripts/statements/extract_statements.mjs /path/to/example-text /path/to/extracted.json
-```
-
-The optional arguments default to `LEDGER_DIR/data/statements` and its
-`extracted.json`. Output keeps the reconciliation CLI's `statements` and
-`transactions` shape, with decimal-string amounts and explicit foreign currency.
-`organize_statement_pdfs.py` can file PDFs named by that export; read the selected
-ledger's entry policy before moving evidence. These batch tools prepare files for manual use. With the wheel enabled, Rust
-plans the export and the PDF moves through the staged format 2 adapter. PDF moves
-are checked as a batch before filing. Use `EXPENSES_CORE=0` for the Python paths.

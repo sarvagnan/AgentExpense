@@ -22,28 +22,6 @@ const UNCATEGORIZED: &str = "Expenses:Uncategorized";
 #[serde(rename_all = "snake_case")]
 pub enum Command {
     Apply,
-    Export {
-        output: String,
-        statements: Vec<Value>,
-    },
-    Organize {
-        output: String,
-        data: Value,
-        files: Vec<BatchFile>,
-    },
-}
-
-#[derive(Debug, Deserialize)]
-pub struct BatchFile {
-    basename: String,
-    source: String,
-    fallback: String,
-    target: String,
-    same_file: bool,
-    fallback_same: bool,
-    source_exists: bool,
-    fallback_exists: bool,
-    target_exists: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -986,131 +964,6 @@ fn apply(mut snapshot: Snapshot, context: Context) -> Result<Plan, Refusal> {
     Ok(plan)
 }
 
-fn staged(
-    snapshot: Snapshot,
-    context: Context,
-    output: String,
-    data: Value,
-    evidence: Vec<EvidenceOperation>,
-    result: Value,
-) -> Plan {
-    let mut plan = Plan::new(snapshot.versions, &context, result);
-    plan.documents.insert(output, data);
-    plan.evidence = evidence;
-    plan
-}
-
-fn export(
-    snapshot: Snapshot,
-    context: Context,
-    output: String,
-    input: Vec<Value>,
-) -> Result<Plan, Refusal> {
-    let mut statements = vec![];
-    let mut transactions = vec![];
-    for value in input {
-        let source = &value["source"];
-        let mut fields = value["statement"]
-            .as_object()
-            .ok_or_else(missing_facts)?
-            .clone();
-        let input_rows = fields.shift_remove("rows").ok_or_else(missing_facts)?;
-        fields.insert("sourceFile".into(), source.clone());
-        fields.insert("transactionCount".into(), json!(rows(&input_rows).len()));
-        for row in rows(&input_rows) {
-            transactions.push(json!({
-                "date": row["date"], "serialNumber": row["serial"], "description": row["description"],
-                "amount": row["amount"], "currency": fields.get("currency"), "direction": row["direction"],
-                "pageNumber": row["page"], "internationalAmount": row["foreignAmount"],
-                "internationalCurrency": row["foreignCurrency"], "statementEnd": fields.get("periodEnd"),
-                "sourceFile": source,
-            }));
-        }
-        statements.push(Value::Object(fields));
-    }
-    let result = json!({"statementCount": statements.len(), "transactionCount": transactions.len(), "errorCount": 0});
-    let data = json!({"statements": statements, "transactions": transactions, "errors": []});
-    Ok(staged(snapshot, context, output, data, vec![], result))
-}
-
-fn organize(
-    snapshot: Snapshot,
-    context: Context,
-    output: String,
-    mut data: Value,
-    files: Vec<BatchFile>,
-) -> Result<Plan, Refusal> {
-    let mut destinations = BTreeMap::new();
-    let mut exists = BTreeMap::new();
-    let mut evidence = vec![];
-    let mut moved = vec![];
-    let statements = array(&mut data["statements"])?;
-    if statements.len() != files.len() {
-        return Err(missing_facts());
-    }
-    for (statement, file) in statements.iter_mut().zip(files) {
-        let BatchFile {
-            basename,
-            source,
-            fallback,
-            target,
-            same_file,
-            fallback_same,
-            source_exists,
-            fallback_exists,
-            target_exists,
-        } = file;
-        if destinations
-            .insert(basename.clone(), target.clone())
-            .is_some_and(|old| old != target)
-        {
-            return Err(Refusal::new(
-                "statement_batch_duplicate",
-                format!("Duplicate statement filename maps to multiple dates: {basename}"),
-            ));
-        }
-        let (source, same_file, source_exists) =
-            if exists.get(&source).copied().unwrap_or(source_exists) {
-                (source, same_file, true)
-            } else {
-                (fallback, fallback_same, fallback_exists)
-            };
-        if !same_file {
-            if !exists.get(&source).copied().unwrap_or(source_exists) {
-                return Err(Refusal::new("statement_batch_missing", source));
-            }
-            if exists.get(&target).copied().unwrap_or(target_exists) {
-                return Err(Refusal::new("statement_batch_exists", target));
-            }
-            exists.insert(source.clone(), false);
-            exists.insert(target.clone(), true);
-            moved.push(json!({"from": source, "to": target}));
-            evidence.push(EvidenceOperation::Move {
-                source,
-                target: target.clone(),
-            });
-        }
-        statement["sourceFile"] = json!(target);
-    }
-    for row in array(&mut data["transactions"])? {
-        let source = row["sourceFile"].as_str().ok_or_else(missing_facts)?;
-        let basename = source
-            .trim_end_matches('/')
-            .rsplit('/')
-            .next()
-            .unwrap_or_default();
-        let target = destinations.get(basename).ok_or_else(|| {
-            Refusal::new(
-                "statement_batch_unknown",
-                format!("Transaction references an unknown statement PDF: {source}"),
-            )
-        })?;
-        row["sourceFile"] = json!(target);
-    }
-    let result = json!({"moved": moved, "statement_count": destinations.len()});
-    Ok(staged(snapshot, context, output, data, evidence, result))
-}
-
 pub(super) fn plan(
     command: Command,
     snapshot: Snapshot,
@@ -1118,12 +971,6 @@ pub(super) fn plan(
 ) -> Result<Plan, Refusal> {
     match command {
         Command::Apply => apply(snapshot, context),
-        Command::Export { output, statements } => export(snapshot, context, output, statements),
-        Command::Organize {
-            output,
-            data,
-            files,
-        } => organize(snapshot, context, output, data, files),
     }
 }
 

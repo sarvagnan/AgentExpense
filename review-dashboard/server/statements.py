@@ -1506,21 +1506,29 @@ class Statements:
                 import tempfile
                 from statement_reading import safe_source, extract, verify
 
-                documents = load(self.ledger)
-                meta = documents[self.ledger / "data/accounts.json"]["accounts"][
-                    account
-                ]
-                locale = meta.get("locale") or read_manifest(self.ledger).get(
-                    "locale", "en"
-                )
                 path = safe_source(
-                    self.ledger,
+                    self.settings.ledger,
                     self.folder(s["id"]) / ("read" + s.get("file_suffix", ".pdf")),
                 )
-                with tempfile.TemporaryDirectory(
-                    dir=os.environ.get("EXPENSES_TEST_TMP", "/tmp"),
-                    prefix="expense-statement-replan-",
-                ) as temporary:
+
+                def current():
+                    documents = load(self.ledger)
+                    meta = documents[self.ledger / "data/accounts.json"]["accounts"][
+                        account
+                    ]
+                    locale = meta.get("locale") or read_manifest(self.ledger).get(
+                        "locale", "en"
+                    )
+                    return documents, meta, locale
+
+                with (
+                    self.committed(),
+                    tempfile.TemporaryDirectory(
+                        dir=os.environ.get("EXPENSES_TEST_TMP", "/tmp"),
+                        prefix="expense-statement-replan-",
+                    ) as temporary,
+                ):
+                    _, meta, locale = current()
                     source = extract(
                         path,
                         Path(temporary),
@@ -1533,8 +1541,13 @@ class Statements:
                     accountLabel=meta.get("label") or account.split(":")[-1],
                     accountAssigned=True,
                 )
-                with ledger_lock(self.ledger):
-                    self.finish_read(s, statement, account, load(self.ledger), meta)
+                with ledger_lock(self.settings.ledger), self.committed(fresh=True):
+                    documents, *latest = current()
+                    if latest != [meta, locale]:
+                        raise ValueError(
+                            "The statement account or locale changed during the reading. Read this file again before continuing."
+                        )
+                    self.finish_read(s, statement, account, documents, meta)
             else:
                 self.read(s)
         finally:

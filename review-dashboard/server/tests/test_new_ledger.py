@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -16,6 +17,7 @@ from settings import APPLICATION
 from audit import records
 from setup import new_ledger
 from store import entries, load
+from test_first_run import card_pdf
 
 needs_core = unittest.skipUnless(
     find_spec("agentexpense_core"), "optional core wheel unavailable"
@@ -137,12 +139,44 @@ class NewLedger(Fixture):
             self.assertTrue(self.ledger_clean())
 
     @needs_core
-    def test_statement_import_during_setup_stays_refused(self):
+    def test_setup_can_start_from_a_past_statement(self):
         self.create_ledger()
         self.use(self.base / "new-ledger")
+        rows = [("2026-10-03", "Paper Kite Market", "12.40")]
+        data = card_pdf("INR", "2026-10-01", "2026-10-28", 0, rows, "LO")
+
+        def work(client):
+            while client.app.state.statements.work(threading.Event()):
+                pass
+
         with self.client(worker=False) as client:
-            refused = client.post("/api/setup/import", json=dict(sessions=["a" * 32]))
-            self.assertEqual(refused.status_code, 409, refused.text)
+            uploaded = client.post(
+                "/api/statements",
+                files={"file": ("lumen-october.pdf", data, "application/pdf")},
+            )
+            self.assertEqual(uploaded.status_code, 201, uploaded.text)
+            identity = uploaded.json()["id"]
+            work(client)
+            card = client.post(
+                "/api/setup/accounts",
+                json=dict(kind="card", label="Lumen Card", currency="INR"),
+            )
+            self.assertEqual(card.status_code, 201, card.text)
+            assigned = client.post(
+                f"/api/setup/statements/{identity}/account",
+                json=dict(account=card.json()["account"]),
+            )
+            self.assertEqual(assigned.status_code, 200, assigned.text)
+            work(client)
+            queued = client.post("/api/setup/import", json=dict(sessions=[identity]))
+            self.assertEqual(queued.status_code, 202, queued.text)
+            work(client)
+            statement = client.get(f"/api/statements/{identity}").json()
+            self.assertEqual(statement["state"], "applied", statement.get("error"))
+            self.assertFalse(client.get("/api/setup").json()["fresh"])
+        self.assertEqual(
+            self.saved(), ["Statement starting balance", "Paper Kite Market"]
+        )
 
     @needs_core
     def test_a_failed_creation_leaves_nothing(self):

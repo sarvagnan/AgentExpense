@@ -1,4 +1,4 @@
-"""Statement apply and its refusals on a SQLite ledger, and the batch tools for statement files."""
+"""Statement apply and its refusals on a SQLite ledger, and statement import during setup."""
 
 from copy import deepcopy
 import json
@@ -6,9 +6,7 @@ from pathlib import Path
 import threading
 from unittest.mock import patch
 
-from support import ledger_files, meta, posting, rule
-from extract_statements import export
-from organize_statement_pdfs import organize
+from support import meta, posting, rule
 from reconcile_statement import reconciliation_path
 from statement_fixtures import statement_pdf
 from statements import StatementTransaction, Statements
@@ -102,12 +100,12 @@ class StatementApply(WriteCase):
         )
         dump(self.ledger / "data/expenses/2027.json", [entry])
 
-    def read(self, settings, *, text=CARD_TEXT, csv_rows=CSV):
+    def read(self, settings, *, text=CARD_TEXT, csv_rows=CSV, end=END):
         sessions = Statements(settings)
         session = (
             sessions.create(csv_rows, "Juniper.csv")
             if self.account == BANK
-            else sessions.create(statement_pdf(text), f"Juniper-{END}.pdf")
+            else sessions.create(statement_pdf(text), f"Juniper-{end}.pdf")
         )
         session["assigned_account"] = self.account
         sessions.put(session)
@@ -197,6 +195,48 @@ class StatementApply(WriteCase):
                 self.assertTrue(applied["files"][result["source"]])
                 (message,) = applied["messages"]
                 self.assertTrue(message.startswith("Reconcile Juniper statement"))
+
+    def test_statements_import_during_setup(self):
+        for family in ("card", "bank"):
+            with self.subTest(family=family):
+                self.case(family)
+
+                def run(settings):
+                    sessions, session = self.read(settings)
+                    sessions.first_run_import([session["id"]])
+                    sessions.work(threading.Event())
+                    saved = sessions.get(session["id"])
+                    self.assertEqual(saved["state"], "applied", saved.get("error"))
+                    return saved["result"]
+
+                applied = self.write(run)
+                self.assertEqual(applied["result"]["added"], 1)
+                self.assertIn(b'"by":"first run"', b"".join(applied["audit"].values()))
+
+    def test_setup_import_applies_in_period_order_and_replans_the_next(self):
+        self.case("card")
+        later_text = card_text(
+            "2027-01-29",
+            "2027-02-28",
+            [("2027-02-01", "W3-2", "Juniper Supply", "10.00", "Debit")],
+            previous="10.00",
+        )
+
+        def run(settings):
+            sessions, earlier = self.read(settings)
+            _, later = self.read(settings, text=later_text, end="2027-02-28")
+            queued = sessions.first_run_import([later["id"], earlier["id"]])
+            self.assertEqual([s["id"] for s in queued], [earlier["id"], later["id"]])
+            while sessions.work(threading.Event()):
+                pass
+            for session in (earlier, later):
+                saved = sessions.get(session["id"])
+                self.assertEqual(saved["state"], "applied", saved.get("error"))
+            return sessions.get(later["id"])["result"]
+
+        applied = self.write(run)
+        self.assertEqual(applied["result"]["added"], 1)
+        self.assertEqual(len(applied["messages"]), 2)
 
     def test_bank_and_card_consume_the_same_saved_bill(self):
         for family in ("card", "bank"):
@@ -362,121 +402,3 @@ class StatementApply(WriteCase):
                 error = observed["refusal"][1]
                 self.assertIn(expected, error.lower())
                 self.assertEqual(observed["files"], self.files())
-
-
-class StatementBatch(WriteCase):
-    """The batch tools prepare readable files, before any of them reaches the store."""
-
-    def setUp(self):
-        super().setUp()
-        self.use_persona()
-        self.folder = self.ledger / "data/statements"
-        self.folder.mkdir(exist_ok=True)
-        self.output = self.folder / "extracted.json"
-
-    def file_pdf(self, path):
-        path = self.ledger / path
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(statement_pdf())
-
-    def list_statements(self, *statements, transactions=()):
-        rows = [dict(sourceFile=path, periodEnd=end) for path, end in statements]
-        self.output.write_text(
-            json.dumps(
-                dict(statements=rows, transactions=list(transactions), errors=[])
-            )
-        )
-
-    def test_export_and_organize(self):
-        (self.folder / "Juniper.txt").write_text(CARD_TEXT)
-        self.file_pdf("Juniper.pdf")
-        self.assertEqual(
-            export(self.folder, self.output),
-            dict(statementCount=1, transactionCount=1, errorCount=0),
-        )
-        filed = f"Bills/{END}/Juniper.pdf"
-        self.assertEqual(
-            organize(self.ledger),
-            dict(moved=[{"from": "Juniper.pdf", "to": filed}], statement_count=1),
-        )
-        self.assertFalse((self.ledger / "Juniper.pdf").exists())
-        self.assertEqual((self.ledger / filed).read_bytes(), statement_pdf())
-        exported = json.loads(self.output.read_text())
-        (statement,), (row,) = exported["statements"], exported["transactions"]
-        self.assertEqual(
-            (statement["sourceFile"], statement["periodEnd"], row["sourceFile"]),
-            (filed, END, filed),
-        )
-        self.assertEqual(
-            (row["date"], row["serialNumber"], row["amount"], row["direction"]),
-            ("2027-01-02", "W3-1", "10.00", "Debit"),
-        )
-
-    def assert_refused(self, error, message, tool, *arguments):
-        before = ledger_files(self.ledger)
-        with self.assertRaisesRegex(error, message):
-            tool(*arguments)
-        self.assertEqual(ledger_files(self.ledger), before)
-
-    def test_export_refusals_write_nothing(self):
-        (self.folder / "Juniper.txt").write_text(CARD_TEXT)
-        self.assert_refused(
-            FileNotFoundError,
-            "absent",
-            export,
-            self.folder,
-            self.folder / "absent/extracted.json",
-        )
-        (self.folder / "Juniper.txt").write_text(WRONG_TOTAL)
-        self.list_statements(("Juniper.pdf", END))
-        self.assert_refused(
-            ValueError, "Juniper.txt: .*11.00", export, self.folder, self.output
-        )
-
-    def test_organize_refusals_move_nothing(self):
-        filed = f"Bills/{END}/Juniper.pdf"
-        self.list_statements(("Juniper.pdf", END))
-        self.assert_refused(
-            FileNotFoundError,
-            "Statement PDF not found: .*Juniper.pdf",
-            organize,
-            self.ledger,
-        )
-        self.file_pdf(filed)
-        self.file_pdf("Juniper.pdf")
-        self.assert_refused(
-            FileExistsError,
-            f"Refusing to overwrite existing statement PDF: .*{filed}",
-            organize,
-            self.ledger,
-        )
-        (self.ledger / "Juniper.pdf").unlink()
-        self.list_statements((filed, END), ("Juniper.pdf", "2027-01-31"))
-        self.assert_refused(
-            ValueError,
-            "Duplicate statement filename maps to multiple dates: Juniper.pdf",
-            organize,
-            self.ledger,
-        )
-        self.list_statements((filed, END), transactions=[dict(sourceFile="Other.pdf")])
-        self.assert_refused(
-            ValueError,
-            "Transaction references an unknown statement PDF: Other.pdf",
-            organize,
-            self.ledger,
-        )
-
-    def test_organize_undoes_its_moves_when_it_cannot_write_the_list(self):
-        self.list_statements(("Juniper.pdf", END))
-        self.file_pdf("Juniper.pdf")
-        with patch(
-            "organize_statement_pdfs.write_text",
-            side_effect=RuntimeError("Injected failure to write the list"),
-        ):
-            self.assert_refused(
-                RuntimeError,
-                "Injected failure to write the list",
-                organize,
-                self.ledger,
-            )
-        self.assertFalse((self.ledger / "Bills" / END).exists())

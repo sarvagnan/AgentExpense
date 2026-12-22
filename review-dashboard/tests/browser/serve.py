@@ -2441,10 +2441,52 @@ def first_run_fixture(body: dict):
         with ledger_lock(work / "ledger"):
             snapshot = publish_snapshot(work / "ledger", work / "snapshot")
         install_store(snapshot)
+        sys.path.insert(0, str(settings.application / "review-dashboard/server/tests"))
+        from cited_statement_fixtures import answer
+
+        # The agent's reading of the statement file no built-in reader knows.
+        currency = body.get("agent_currency") or manifest["defaultCurrency"]
+        data = json.loads(config.read_text())
+        data["steps"] = [dict(answer=answer(currency))]
+        config.write_text(json.dumps(data))
+        config.with_suffix(".count").unlink(missing_ok=True)
+        app.state.worker.pause.success()
     restored = bool(body.get("restore"))
     # This fixture writes and commits outside the production save service. Seed
     # its ready generation explicitly before opening a browser on the new store.
     return fixture_refresh(dict(fresh=not restored, restored=restored))
+
+
+@app.post("/__test/first-run-file")
+def first_run_file(kind: str, currency: str):
+    assert (
+        kind in ("card", "bad", "agent") and currency.isalpha() and len(currency) == 3
+    )
+    sys.path.insert(0, str(settings.application / "review-dashboard/server/tests"))
+    if kind == "agent":
+        from cited_statement_fixtures import file_bytes
+
+        return Response(file_bytes(currency, "csv"), media_type="text/csv")
+    from statement_fixtures import statement_pdf
+
+    prefix = "FB" if kind == "bad" else "FC"
+    text = f"""Example Card Statement
+Statement currency: {currency}
+Statement period: 2026-10-01 to 2026-10-28
+Card last four digits: 2468
+Previous balance: 0.00
+Purchases: {"99.00" if kind == "bad" else "62.75"}
+Cash advances: 0.00
+Credits: 0.00
+Total due: 62.75
+Minimum due: 6.00
+Due date: 2026-11-15
+Date | Serial | Description | Amount | Direction | Foreign amount | Currency
+2026-10-03 | {prefix}-001 | Paper Kite Market | 24.15 | Debit | |
+2026-10-11 | {prefix}-002 | Copper Finch Cafe | 18.60 | Debit | |
+2026-10-19 | {prefix}-003 | Lantern Printworks | 20.00 | Debit | |
+"""
+    return Response(statement_pdf(text), media_type="application/pdf")
 
 
 # hledger's background second check, fed by the test (never a broken fixture): the real
