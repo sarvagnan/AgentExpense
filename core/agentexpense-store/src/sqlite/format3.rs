@@ -777,7 +777,7 @@ impl<H: Compatibility> Format3<H> {
             } else {
                 let paths = updates.keys().cloned().collect::<Vec<_>>();
                 let matches = same_documents(&projection::selected(&tx, Some(&paths))?, &updates);
-                if cfg!(test) || std::env::var("EXPENSES_TEST_FORMAT").as_deref() == Ok("3") {
+                if cfg!(test) || std::env::var_os("EXPENSES_STORE_CHECK_ALL").is_some() {
                     let renamed;
                     let expected = match checked.as_ref() {
                         Some(checked) => checked.documents.raw(),

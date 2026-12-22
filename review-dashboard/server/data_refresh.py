@@ -727,7 +727,7 @@ class DataRefresh:
                         LOG.warning("Dashboard data request deferred", exc_info=True)
                         return
                 continue
-            superseded, failed_launch = None, False
+            superseded = None
             with self.condition:
                 revision, (_, force, day) = candidate.pop("revision"), self.desired
                 # The current revision serves the desired one when it is the same or newer.
@@ -748,15 +748,14 @@ class DataRefresh:
                     )
                     self.safe_write()
                     self.start_builder()
-                    if (
-                        failed_launch := not self.running
-                    ):  # Its error stands; a later request starts anew.
-                        self.preparer = None
-                        self.condition.notify_all()
+                    # Done: a later request starts anew. Looking again could find this build
+                    # already failed and start it a second time.
+                    self.preparer = None
+                    self.condition.notify_all()
             for unused in (superseded,) if installed else (candidate,):
                 if unused:
                     self.discard(unused)
-            if failed_launch:
+            if installed:
                 return
 
     def discard(self, candidate):

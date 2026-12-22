@@ -7,18 +7,15 @@ import json
 from secrets import token_hex
 from threading import Event, Thread
 import time
-from unittest import skipUnless
 from unittest.mock import Mock, patch
 
-from support import FORMAT3, Fixture, entry, format2_only, posting, ready
+from support import Fixture, entry, posting, ready
 import test_weekly_review_batch as batch_tests
 import audit
 from adapters.base import AdapterError, Result
 from drafts import Drafts
 from ledger_lock import ledger_lock
 from store import dump, read_json
-from transactions import Transaction
-from worker import Worker
 
 
 class WeeklyReviewTests(Fixture):
@@ -29,7 +26,7 @@ class WeeklyReviewTests(Fixture):
     inspect_pass = batch_tests.WeeklyReviewBatchTests.inspect_pass
 
     def worker(self, *, today="2026-11-23"):
-        worker = Worker(self.settings, Drafts(self.ledger))
+        worker = self.app_worker(Drafts(self.ledger))
         worker.weekly.today = lambda: today
         worker.weekly.gate = Mock()
         worker.daily_refresh.tick = Mock()
@@ -56,13 +53,13 @@ class WeeklyReviewTests(Fixture):
             signed_in=Mock(return_value=True),
             live_probe=Mock(),
         )
-        manifest = read_json(self.ledger / "ledger.json")
+        manifest = self.stored("ledger.json")
         manifest.setdefault("modules", {})["history"] = {"oldLedger": "older.ledger"}
         dump(self.ledger / "ledger.json", manifest)
         (self.ledger / "older.ledger").write_text("; fictional archive\n")
         self.checkpoint("Fictional older ledger beside this one")
         with self.client(worker=False), patch.multiple(CLI, **offline):
-            self.assertEqual(activated(self.ledger), FORMAT3)
+            self.assertTrue(activated(self.ledger))
             for adapter in ("claude", "pi", "opencode"):
                 with self.subTest(adapter=adapter, role="add"):
                     adder = replace(
@@ -153,7 +150,7 @@ class WeeklyReviewTests(Fixture):
             references={"reference": reference, "order-id": []},
         )
         dump(self.ledger / "data/expenses/2026.json", [expense])
-        manifest = read_json(self.ledger / "ledger.json")
+        manifest = self.stored("ledger.json")
         manifest["auditStart"] = {"after": None}
         dump(self.ledger / "ledger.json", manifest)
         lines = [
@@ -439,12 +436,8 @@ class WeeklyReviewTests(Fixture):
             with audit.audit_path(self.ledger, row).open("a") as stream:
                 stream.write(json.dumps(row) + "\n")
         self.checkpoint("Legacy fictional settings and verdicts")
-        before = {
-            path: path.read_bytes()
-            for path in [manifest, *self.ledger.glob("data/additions/*.jsonl")]
-        }
-
         weekly = self.worker(today="2026-11-24").weekly
+        before = self.head()
         status = weekly.status(0, 1)
         self.assertEqual(
             (status["enabled"], status["day"], status["enabled_on"]),
@@ -470,7 +463,7 @@ class WeeklyReviewTests(Fixture):
             },
             {reviewed: "ok", flagged: "issue"},
         )
-        self.assertEqual({path: path.read_bytes() for path in before}, before)
+        self.assertEqual(self.head(), before)
 
     def test_weekly_slot_clock_handles_missed_weeks(self):
         from weekly_review_service import due_slot
@@ -630,9 +623,9 @@ class WeeklyReviewTests(Fixture):
         finish = worker.weekly.status(0, 20)["history"][0]
         self.assertEqual(
             (finish["run_id"], finish["status"], finish["checked"]),
-            (run_id, "partial", 2),
+            (run_id, "completed", 2),
         )
-        self.assertTrue(finish["history_errors"])
+        self.assertEqual(finish["history_errors"], [])
 
     def test_review_starts_after_the_idle_agent_lane_held_the_slot(self):
         self.add()
@@ -783,7 +776,6 @@ class WeeklyReviewTests(Fixture):
             sum(r.get("status") in ("completed", "partial") for r in rows), 1
         )
 
-    @skipUnless(FORMAT3, "format 2 reads each revision from jj history")
     def test_saves_landing_as_a_step_opens_the_ledger_do_not_stop_the_review(self):
         import inspect
         import format3_store
@@ -872,58 +864,6 @@ class WeeklyReviewTests(Fixture):
                     weekly.status(0, 20)["history"][0]["status"], "partial"
                 )
         adapter.run.assert_called_once()
-
-    @format2_only("format2-transaction")
-    def test_weekly_recovery_leaves_the_lanes_active_audit_save_alone(self):
-        self.add()
-        self.checkpoint("Fictional audit save")
-        entered, release, inspected = Event(), Event(), Event()
-        verified_commit = Transaction.verified_commit
-
-        def hold_commit(tx, *args, **kwargs):
-            if tx.journal.parent.name == "1" and "weekly-review" in tx.journal.parts:
-                entered.set()
-                self.assertTrue(release.wait(120))
-            return verified_commit(tx, *args, **kwargs)
-
-        with (
-            self.client() as client,
-            patch("adapters.get_adapter", return_value=Mock(run=self.review)),
-            patch.object(Transaction, "verified_commit", hold_commit),
-        ):
-            worker = client.app.state.worker
-            weekly = worker.weekly
-            weekly.gate = Mock()
-            finish, observe = self.finish_event(weekly)
-            recover = weekly.recover
-
-            def inspect():
-                result = recover()
-                if not result and entered.is_set():
-                    inspected.set()
-                return result
-
-            with observe, patch.object(weekly, "recover", side_effect=inspect):
-                try:
-                    run_id = self.start_review(weekly)
-                    worker.wake.set()
-                    self.assertTrue(entered.wait(60))
-                    journal = weekly.transaction(weekly.state()["active"]).journal
-                    before = journal.read_bytes()
-                    worker.wake.set()
-                    self.assertTrue(inspected.wait(30))
-                    self.assertEqual(journal.read_bytes(), before)
-                finally:
-                    release.set()
-                self.assertTrue(finish.wait(90))
-                self.assertFalse(journal.exists())
-        self.assertEqual(
-            sum(
-                r.get("run_id") == run_id and r.get("status") == "batch"
-                for r in audit.records(self.view)
-            ),
-            1,
-        )
 
     def test_expired_pause_rechecks_once_and_keeps_the_new_probe_reset(self):
         from agent_gate import AgentGate
@@ -1036,12 +976,6 @@ class WeeklyReviewTests(Fixture):
                 self.assertFalse(worker.weekly.tick())
                 self.assertEqual(worker.weekly.status(0, 20)["active"]["checked"], 0)
             calls = adapter.run.call_count
-            dirty = self.ledger / "uncommitted-fixture"
-            dirty.write_text("Fictional pending edit")
-            tick += 30
-            self.assertFalse(worker.weekly.tick())
-            self.assertEqual(worker.weekly.status(0, 20)["active"]["checked"], 0)
-            dirty.unlink()
             tick += 30
             while worker.weekly.tick():
                 pass
@@ -1066,12 +1000,6 @@ class WeeklyReviewTests(Fixture):
         self.assertTrue(worker.weekly.tick())  # Reserve the slot.
         self.assertTrue(worker.weekly.tick())  # Freeze.
         self.assertTrue(worker.weekly.tick())  # Read the empty plan.
-        dirty = self.ledger / "uncommitted-fixture"
-        dirty.write_text("Fictional pending edit")
-        self.assertFalse(worker.weekly.tick())
-        self.assertIsNone(self.state(worker.weekly).get("error"))
-        dirty.unlink()
-        worker.weekly.next_check = 0
         while worker.weekly.tick():
             pass
         status = worker.weekly.status(0, 20)

@@ -1,31 +1,35 @@
 """make update between tagged releases of a local bare repository; no network.
 
-`make test-update` runs this module. It exports the files a commit of this working copy
-would contain into a disposable source repository under the test root and tags:
+`make test-update` runs this module; it needs `make core`. It exports the files a commit of
+this working copy would contain into a disposable source repository under the test root and tags:
 
 - the installed version (VERSION): the export as it is (main stays here, as if cloned when it was the latest);
-- the next minor: a real test migration, raising the current ledger format by one and adding `testField` to
-  ledger.json, with the format, schema and fixture changes a release makes, plus its
-  changelog entry;
-- the minor after it: an injected ledger verification failure after the ledger migration
-  has been committed;
+- the next minor: a release that changes only the version files and the changelog;
+- the minor after it: a release whose ledger step damages the database and a receipt, so
+  its own checks fail; it also builds no frontend;
 - the third minor's rc.1: a pre-release, which make update ignores without --pre.
 
 It pushes them to a bare repository, clones it (plain git and jj-colocated), gives each
-clone a separate server environment, makes a fictional ledger from the asha fixture and
-runs the real `make update` with locally built wheels. A fake systemctl or launchctl
-stands in for the service manager; no real service is touched.
+clone a separate server environment, builds a fictional SQLite ledger from the asha fixture
+and runs the real `make update`. The releases' wheels hold the installed Rust core. A fake
+systemctl or launchctl stands in for the service manager; no real service is touched.
+
+A second bare repository has releases that raise the ledger format with a migration.
+Migrations change readable format 2 ledgers only: on a SQLite ledger the upgrade step just
+checks the store. That scenario therefore starts from a format 2 ledger, and goes with it.
 The test migration lives only in the disposable repository, never in migrations/.
 """
 
 from base64 import urlsafe_b64encode
 from hashlib import sha256
+from contextlib import closing
 import json
 import os
 from pathlib import Path
 import plistlib
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -40,10 +44,11 @@ REASON = "slow: builds and updates disposable clones; run make test-update"
 
 # The test release raises the current format by one, whatever it is (AGENTS.md: tests use the constant).
 sys.path.insert(0, str(APPLICATION / "scripts"))
-from ledger_manifest import CURRENT_FORMAT  # noqa: E402
+from ledger_manifest import CURRENT_FORMAT, sqlite_identity  # noqa: E402
 from check_version import CORE_PACKAGES  # noqa: E402
 from core_wheel import SUMS, digest, wheel_name  # noqa: E402
 
+SERVER_PYTHON = APPLICATION / "review-dashboard/server/.venv/bin/python"
 NEXT_FORMAT = CURRENT_FORMAT + 1
 # The export is the installed release; the test releases are the next minors after it.
 INSTALLED = (APPLICATION / "VERSION").read_text().strip()
@@ -68,6 +73,19 @@ def plan(root, options):
 def apply(root, result):
     dump(root / 'ledger.json', result[0])
 '''
+
+DAMAGE = """import os
+from pathlib import Path
+import sqlite3
+
+root = Path(os.environ["LEDGER_DIR"])
+db = sqlite3.connect(root / "ledger.sqlite3")
+with db:
+    db.execute("DELETE FROM entry_postings")
+db.close()
+next(path for path in root.glob("Bills/**/*") if path.is_file()).write_text("damaged")
+print("Injected damage: this test release must roll back.")
+"""
 
 FAKE_SERVICE = """#!/bin/sh
 # Records the call; never contacts a real service manager.
@@ -152,24 +170,38 @@ def bump_version(root, old, new, changes):
     )
 
 
-def make_fixture_wheel(directory, version):
-    """Build a minimal wheel using the release's platform tag and real checksums."""
+def installed_core():
+    """The files of the Rust core that `make core` installed for the server."""
+    script = "import agentexpense_core; print(agentexpense_core.__file__)"
+    found = subprocess.run(
+        [SERVER_PYTHON, "-c", script], capture_output=True, text=True
+    )
+    if found.returncode:
+        raise AssertionError("SQLite ledgers need the Rust core. Run make core.")
+    folder = Path(found.stdout.strip()).parent
+    return {
+        path.name: path.read_bytes()
+        for path in folder.iterdir()
+        if path.suffix in (".py", ".so")
+    }
+
+
+def make_wheel(directory, version, core):
+    """The installed core as this release's wheel, with its platform tag and real checksums."""
     directory.mkdir()
     wheel = directory / wheel_name(version)
     metadata = f"agentexpense_core-{version}.dist-info"
-    files = {
-        "agentexpense_core/__init__.py": (
-            f"RELEASE = {version!r}\n"
-            'def load_snapshot(*args):\n    raise AssertionError("fictional wheel must never read")\n'
-            'def plan_write(*args):\n    raise AssertionError("fictional wheel must never write")\n'
-        ),
-        f"{metadata}/METADATA": f"Metadata-Version: 2.1\nName: agentexpense-core\nVersion: {version}\n",
-        f"{metadata}/WHEEL": f"Wheel-Version: 1.0\nRoot-Is-Purelib: false\nTag: {wheel.stem.split('-', 2)[2]}\n",
-    }
+    files = {f"agentexpense_core/{name}": data for name, data in core.items()}
+    files["agentexpense_core/__init__.py"] += f"\nRELEASE = {version!r}\n".encode()
+    files[f"{metadata}/METADATA"] = (
+        f"Metadata-Version: 2.1\nName: agentexpense-core\nVersion: {version}\n"
+    ).encode()
+    files[f"{metadata}/WHEEL"] = (
+        f"Wheel-Version: 1.0\nRoot-Is-Purelib: false\nTag: {wheel.stem.split('-', 2)[2]}\n"
+    ).encode()
     with ZipFile(wheel, "w") as archive:
         records = []
-        for name, source in files.items():
-            data = source.encode()
+        for name, data in files.items():
             archive.writestr(name, data)
             encoded = urlsafe_b64encode(sha256(data).digest()).decode().rstrip("=")
             records.append(f"{name},sha256={encoded},{len(data)}\n")
@@ -180,8 +212,38 @@ def make_fixture_wheel(directory, version):
     return wheel
 
 
-def release_020(root):
-    """A release that bumps the ledger format, as a real one would."""
+def plain_release(root):
+    bump_version(
+        root,
+        INSTALLED,
+        NEXT,
+        "### Changed\n\n- Nothing but the version (test release).\n\n"
+        "### Upgrade notes\n\n1. Run `make update`.",
+    )
+
+
+def damaging_release(root):
+    (root / "scripts/damage.py").write_text(DAMAGE)
+    recipe = '\tHLEDGER_BIN="$(HLEDGER)" $(LEDGER_PYTHON) scripts/ledger/upgrade_ledger.py $(ARGS)\n'
+    replace_once(
+        root / "Makefile", recipe, recipe + "\t$(LEDGER_PYTHON) scripts/damage.py\n"
+    )
+    # A build that returns success but leaves dist stale, for the clone without a ledger.
+    package = root / "review-dashboard/package.json"
+    value = json.loads(package.read_text())
+    value["scripts"]["build"] = "node --version"
+    package.write_text(json.dumps(value, indent=2) + "\n")
+    bump_version(
+        root,
+        NEXT,
+        FAILING,
+        "### Changed\n\n- A release that damages the ledger (test release).\n\n"
+        "### Upgrade notes\n\n1. Run `make update`.",
+    )
+
+
+def migrating_release(root):
+    """A release that raises the ledger format, as a real one would."""
     replace_once(
         root / "scripts/ledger_manifest.py",
         f"CURRENT_FORMAT = {CURRENT_FORMAT}\n",
@@ -218,17 +280,12 @@ def release_020(root):
     )
 
 
-def release_030(root):
+def failing_check_release(root):
     replace_once(
         root / "Makefile",
         "verify-data: ledger\n",
         "verify-data: ledger\n\t@echo 'Injected failure: this test release must roll back.' >&2\n\t@exit 1\n",
     )
-    # With no ledger to verify, simulate a build returning success but leaving dist stale.
-    package = root / "review-dashboard/package.json"
-    value = json.loads(package.read_text())
-    value["scripts"]["build"] = "node --version"
-    package.write_text(json.dumps(value, indent=2) + "\n")
     bump_version(
         root,
         NEXT,
@@ -241,6 +298,7 @@ def release_030(root):
 def setUpModule():
     if not ENABLED:
         return
+    core = installed_core()
     base = Path(
         tempfile.mkdtemp(prefix="update-", dir=os.environ.get("EXPENSES_TEST_TMP"))
     )
@@ -267,49 +325,57 @@ def setUpModule():
         UV_OFFLINE="1",
         UV_NO_SYNC="1",
         npm_config_offline="true",
-        EXPENSES_CORE="0",
     )
-    source, remote = base / "source", base / "remote.git"
+    source = base / "source"
     for name in committed_files():
         target = source / name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(APPLICATION / name, target, follow_symlinks=False)
     run(["git", "init", "--quiet"], source, environ)
-    run(["git", "init", "--quiet", "--bare", str(remote)], base, environ)
-    commits = {}
 
-    def release(version, message):
+    def release(remote, version, message):
+        """Commit the source as a release, and publish its tag in one bare repository."""
         run(["python3", "scripts/check_version.py"], source, environ)
         run(["git", "add", "--all"], source, environ)
         run(["git", "commit", "--quiet", "-m", message], source, environ)
-        run(
-            ["git", "tag", "-a", "v" + version, "-m", "AgentExpense " + version],
-            source,
-            environ,
-        )
-        commits[version] = run(["git", "rev-parse", "HEAD"], source, environ)
+        publish(remote, version)
+        return run(["git", "rev-parse", "HEAD"], source, environ)
 
-    release(INSTALLED, f"AgentExpense {INSTALLED}")
-    run(
-        ["git", "push", "--quiet", str(remote), "main", f"v{INSTALLED}"],
-        source,
-        environ,
-    )
-    release_020(source)
-    release(NEXT, f"AgentExpense {NEXT}: test ledger format {NEXT_FORMAT}")
-    release_030(source)
-    release(FAILING, f"AgentExpense {FAILING}: injected failure")
-    run(["git", "tag", "-a", f"v{PRE}-rc.1", "-m", "Pre-release"], source, environ)
-    run(["git", "push", "--quiet", str(remote), "--tags"], source, environ)
-    wheels = {
-        version: str(make_fixture_wheel(base / version, version)) for version in commits
-    }
+    def publish(remote, version):
+        tag = f"v{version}"
+        run(["git", "tag", "-f", "-a", tag, "-m", tag], source, environ)
+        run(["git", "push", "--quiet", str(remote), tag], source, environ)
+
+    remotes, commits = {}, {}
+    for name, releases in (
+        ("sqlite", ((NEXT, plain_release), (FAILING, damaging_release))),
+        ("format 2", ((NEXT, migrating_release), (FAILING, failing_check_release))),
+    ):
+        remote = remotes[name] = base / f"{name}.git"
+        run(["git", "init", "--quiet", "--bare", str(remote)], base, environ)
+        if name == "sqlite":
+            release(remote, INSTALLED, f"AgentExpense {INSTALLED}")
+        else:  # Another history after the same installed release.
+            run(
+                ["git", "switch", "--quiet", "-C", "main", "installed"], source, environ
+            )
+            publish(remote, INSTALLED)
+        run(["git", "branch", "-f", "installed"], source, environ)
+        run(["git", "push", "--quiet", str(remote), "main"], source, environ)
+        for version, change in releases:
+            change(source)
+            message = f"AgentExpense {version}: {change.__name__}"
+            commits[name, version] = release(remote, version, message)
+        publish(remote, f"{PRE}-rc.1")
     state.update(
         base=base,
         environ=environ,
-        remote=remote,
+        remotes=remotes,
         commits=commits,
-        wheels=wheels,
+        wheels={
+            version: str(make_wheel(base / version, version, core))
+            for version in (INSTALLED, NEXT, FAILING)
+        },
         fake_log=base / "service.log",
     )
 
@@ -334,31 +400,41 @@ def install(clone):
     )
 
 
-def make_ledger(clone, target, kind, environ):
+def copy_asha(clone, target):
     shutil.copytree(
         clone / "fixtures/ledgers/asha",
         target,
         ignore=shutil.ignore_patterns("expense_ledger.ledger", "drafts", ".lock"),
     )
-    (target / ".gitignore").write_text("/drafts/\n/.lock\n/expense_ledger.ledger\n")
-    if kind == "jj":
-        run(["jj", "git", "init", "--colocate", str(target)], target.parent, environ)
-        run(["jj", "commit", "-m", "Fictional ledger baseline"], target, environ)
-        run(["jj", "bookmark", "set", "main", "-r", "@-"], target, environ)
-    else:
-        # Ledger branches need not share the application's main branch name.
-        run(["git", "init", "--quiet", "-b", "master"], target, environ)
-        run(["git", "add", "--all"], target, environ)
-        run(
-            ["git", "commit", "--quiet", "-m", "Fictional ledger baseline"],
-            target,
-            environ,
-        )
+
+
+def ledger_contents(root):
+    """Every row and receipt that must survive an update or its rollback."""
+    skipped = ("ledger_state", "backup_pins", "evidence_operations")
+    database = (root / "ledger.sqlite3").resolve().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(database, uri=True)) as db:
+        names = db.execute(
+            "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+        ).fetchall()
+        rows = {
+            name: sorted(map(repr, db.execute(f'SELECT * FROM "{name}"')))
+            for (name,) in names
+            if name not in skipped
+        }
+    receipts = {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in (root / "Bills").rglob("*")
+        if path.is_file()
+    }
+    return rows, receipts
 
 
 @unittest.skipUnless(ENABLED, REASON)
 class UpdateScenario(unittest.TestCase):
-    kind = None
+    """The clone holds the installed release, and `ledger` a SQLite ledger."""
+
+    kind = None  # The application clone: plain git, or jj colocated with git.
+    remote = "sqlite"
     service = None
     shell_ledger = True
 
@@ -375,7 +451,7 @@ class UpdateScenario(unittest.TestCase):
                     "git",
                     "clone",
                     "--colocate",
-                    str(state["remote"]),
+                    str(state["remotes"][cls.remote]),
                     str(cls.clone),
                 ],
                 base,
@@ -383,7 +459,13 @@ class UpdateScenario(unittest.TestCase):
             )
         else:
             run(
-                ["git", "clone", "--quiet", str(state["remote"]), str(cls.clone)],
+                [
+                    "git",
+                    "clone",
+                    "--quiet",
+                    str(state["remotes"][cls.remote]),
+                    str(cls.clone),
+                ],
                 base,
                 environ,
             )
@@ -393,7 +475,7 @@ class UpdateScenario(unittest.TestCase):
             (cls.clone / "local.json").write_text(
                 json.dumps({"service": dict([cls.service])})
             )
-            make_ledger(cls.clone, cls.ledger, cls.kind, environ)
+            cls.make_ledger(environ)
             plist = base / f"{cls.__name__}.plist"
             plist.write_bytes(
                 plistlib.dumps(
@@ -414,7 +496,8 @@ class UpdateScenario(unittest.TestCase):
         if f"Installed Rust core {INSTALLED}" not in installed:
             raise AssertionError(installed)
         cls.initial = cls.app_commit()
-        cls.checkpoint = cls.ledger_commit() if cls.service else None
+        if cls.service:
+            cls.record_ledger()
 
     @classmethod
     def app_commit(cls):
@@ -427,14 +510,27 @@ class UpdateScenario(unittest.TestCase):
         return run(["git", "rev-parse", "HEAD"], cls.clone, cls.environ)
 
     @classmethod
-    def ledger_commit(cls):
-        if cls.kind == "jj":
-            return run(
-                ["jj", "log", "-r", "@-", "--no-graph", "-T", "commit_id"],
-                cls.ledger,
-                cls.environ,
-            )
-        return run(["git", "rev-parse", "HEAD"], cls.ledger, cls.environ)
+    def make_ledger(cls, environ):
+        copy_asha(cls.clone, cls.ledger)
+        run(
+            [SERVER_PYTHON, "scripts/fixtures/sqlite_ledger.py", str(cls.ledger)],
+            APPLICATION,
+            environ,
+        )
+
+    @classmethod
+    def record_ledger(cls):
+        """What the ledger holds before any update."""
+        cls.identity = sqlite_identity(cls.ledger)
+        cls.checkpoint = f"{cls.identity[1]}-{cls.identity[2]:020}"
+        cls.contents = ledger_contents(cls.ledger)
+
+    def assert_ledger_unchanged(self):
+        """The same saves, rows and receipts, with no fence or checkpoint left behind."""
+        self.assertEqual(sqlite_identity(self.ledger)[::2], self.identity[::2])
+        self.assertEqual(ledger_contents(self.ledger), self.contents)
+        self.assertFalse((self.ledger / ".format3/update").exists())
+        self.assertEqual(list(self.ledger.glob("drafts/.release-checkpoint-*")), [])
 
     def update(self, *arguments, answer=None, wheel=FAILING):
         # make reports any failing recipe as status 2; the output says which outcome it was.
@@ -488,6 +584,7 @@ class UpdateScenario(unittest.TestCase):
         self.assertIn("local.json", output)
         self.assertNotIn("Checking out", output)
         self.assert_previous_release_intact(output)
+        self.assert_ledger_unchanged()
         self.assertEqual(self.service_calls(), [])
 
     def service_calls(self):
@@ -503,9 +600,6 @@ class UpdateScenario(unittest.TestCase):
                 run(["jj", "diff", "-r", "@", "--name-only"], root, self.environ) == ""
             )
         return run(["git", "status", "--porcelain"], root, self.environ) == ""
-
-    def manifest(self):
-        return json.loads((self.ledger / "ledger.json").read_text())
 
     @property
     def dist(self):
@@ -541,23 +635,20 @@ class UpdateScenario(unittest.TestCase):
                 ),
                 "main",
             )
-        self.assertEqual(self.ledger_commit(), self.checkpoint, output[-4000:])
-        self.assertTrue(self.clean(self.ledger))
-        self.assertEqual(self.manifest()["format"], CURRENT_FORMAT)
-        self.assertNotIn("testField", self.manifest())
 
-    def check_failure_rolls_back(self):
-        code, output = self.update("--yes")
-        self.assertEqual(code, 2, update_output_excerpt(output))
+    def restarts(self):
+        return [
+            call
+            for call in self.service_calls()
+            if re.search(" (restart|kickstart) ", call)
+        ]
+
+    def assert_rolled_back(self, output, step):
+        """What every failed update says and leaves, whatever the ledger."""
         self.assertNotIn("[y/N]", output)
-        # The failure came after the ledger migration had been committed.
         self.assertIn("Upgrading the ledger: make upgrade-ledger", output)
         self.assertIn(f"Installed Rust core {FAILING}", output)
-        self.assertIn(f"Upgraded ledger to format {NEXT_FORMAT}.", output)
-        self.assertIn("Injected failure: this test release must roll back.", output)
-        self.assertIn(
-            f'Update to {FAILING} failed during "Checking the installation"', output
-        )
+        self.assertIn(f'Update to {FAILING} failed during "{step}"', output)
         self.assertIn(f"Nothing from {FAILING} remains installed.", output)
         self.assertIn(
             f"restored: ledger restored to its checkpoint {self.checkpoint[:12]}",
@@ -569,86 +660,80 @@ class UpdateScenario(unittest.TestCase):
         )
         self.assertNotIn("NOT restored", output)
         self.assert_previous_release_intact(output)
-        # The previous release still works against the restored ledger and its rebuilt outputs.
-        self.assertTrue((self.ledger / "expense_ledger.ledger").is_file())
-        self.assertTrue(
-            (self.clone / "review-dashboard/public/data/dashboard.json.gz").is_file()
-        )
         self.assert_frontend_version(INSTALLED)
+        # The previous release still works with the restored ledger.
         verify = self.make("verify-data")
         self.assertEqual(verify.returncode, 0, verify.stdout[-4000:])
         # Only the rollback restarts the service: the release failed before its restart.
-        calls = self.service_calls()
-        self.assertEqual(
-            sum(
-                " restart " in f" {call} " or " kickstart " in f" {call} "
-                for call in calls
-            ),
-            1,
-            calls,
-        )
+        self.assertEqual(len(self.restarts()), 1, self.service_calls())
 
-    def check_update_to_020(self, *, prompt):
-        arguments = ["--to", f"v{NEXT}"] if prompt else ["--yes", "--to", f"v{NEXT}"]
-        code, output = self.update(
-            *arguments, answer="y\n" if prompt else None, wheel=NEXT
-        )
-        self.assertEqual(code, 0, update_output_excerpt(output))
+    def assert_updated(self, output, *, prompt, ledger_format):
         self.assertEqual(
             f"Update AgentExpense {INSTALLED} to {NEXT}? [y/N]" in output, prompt
         )
         self.assertIn(
-            f"AgentExpense updated from {INSTALLED} to {NEXT}. Ledger format {NEXT_FORMAT}. The server was restarted.",
+            f"AgentExpense updated from {INSTALLED} to {NEXT}. Ledger format {ledger_format}. The server was restarted.",
             output,
         )
         self.assertIn(f"Ledger checkpoint: {self.checkpoint}", output)
-        self.assertIn("scripts/ledger/check_store.py", output)
-        self.assertTrue((self.dist / "data/dashboard.json.gz").is_file())
         self.assert_frontend_version(NEXT)
         self.assertIn(f"## [{NEXT}] - 2026-11-05", output)
         self.assertNotIn(f"## [{FAILING}]", output)
         self.assertEqual((self.clone / "VERSION").read_text().strip(), NEXT)
         self.assertIn(f"Installed Rust core {NEXT}", output)
         self.assertEqual(self.wheel_version(), NEXT)
-        self.assertEqual(self.app_commit(), state["commits"][NEXT])
+        self.assertEqual(self.app_commit(), state["commits"][self.remote, NEXT])
         self.assertTrue(self.clean(self.clone))
-        self.assertEqual(self.manifest()["format"], NEXT_FORMAT)
-        self.assertIs(self.manifest()["testField"], True)
-        self.assertTrue(self.clean(self.ledger))
-        template = "description" if self.kind == "jj" else None
-        message = (
-            run(
-                ["jj", "log", "-r", "@-", "--no-graph", "-T", template],
-                self.ledger,
-                self.environ,
-            )
-            if template
-            else run(["git", "log", "-1", "--format=%s"], self.ledger, self.environ)
+        self.assertEqual(len(self.restarts()), 1, self.service_calls())
+
+    def check_damaged_ledger_rolls_back(self):
+        """The release damages the ledger, its check notices, and the sealed checkpoint
+        brings every row and receipt back."""
+        code, output = self.update("--yes")
+        self.assertEqual(code, 2, update_output_excerpt(output))
+        self.assertIn("Injected damage: this test release must roll back.", output)
+        self.assertIn("Update failed: SQLite verify failed.", output)
+        self.assert_rolled_back(output, "Checking the installation")
+        self.assert_ledger_unchanged()
+        # Every restore gives the database a new incarnation.
+        self.assertNotEqual(sqlite_identity(self.ledger), self.identity)
+        self.assert_stopped_before_its_restart()
+        type(self).record_ledger()
+
+    def assert_stopped_before_its_restart(self):
+        stops = [
+            index
+            for index, call in enumerate(self.service_calls())
+            if re.search(" (stop|bootout) ", call)
+        ]
+        self.assertEqual(len(stops), 1, self.service_calls())
+        self.assertLess(stops[0], self.service_calls().index(self.restarts()[0]))
+
+    def check_update(self, *, prompt):
+        arguments = ["--to", f"v{NEXT}"] if prompt else ["--yes", "--to", f"v{NEXT}"]
+        code, output = self.update(
+            *arguments, answer="y\n" if prompt else None, wheel=NEXT
         )
-        self.assertEqual(
-            message.strip(),
-            f"Upgrade ledger format {CURRENT_FORMAT} → {NEXT_FORMAT} (app v{NEXT})",
-        )
-        self.assertTrue(self.service_calls(), "the configured service is restarted")
+        self.assertEqual(code, 0, update_output_excerpt(output))
+        self.assert_updated(output, prompt=prompt, ledger_format=3)
+        self.assertIn("PASS · Ledger already uses format 3", output)
+        self.assert_ledger_unchanged()
+        self.assertEqual(sqlite_identity(self.ledger), self.identity)
+        self.assert_stopped_before_its_restart()
         doctor = self.make("doctor")
         self.assertEqual(doctor.returncode, 0, doctor.stdout)
         self.assertIn(
-            f"{NEXT} matches app {NEXT}. Server uses Python (EXPENSES_CORE=0).",
+            f"{NEXT} matches app {NEXT}. Server uses Rust format 3 store.",
             doctor.stdout,
         )
-        # The upgraded format reads as current. A git-only ledger also gets doctor's
-        # non-blocking warning that saves need jj, which is true of this fixture.
-        ledger_path = re.escape(str(self.ledger.resolve()))
-        expected = (
-            rf"(?m)^Ledger +ok +format {NEXT_FORMAT} at {ledger_path}, jj repository$"
-            if self.kind == "jj"
-            else rf"(?m)^Ledger +warn +format {NEXT_FORMAT} at {ledger_path}, git repository without jj; saves need jj$"
+        path = re.escape(str(self.ledger.resolve()))
+        self.assertRegex(
+            doctor.stdout, rf"(?m)^Ledger +ok +format 3 at {path}, SQLite store$"
         )
-        self.assertRegex(doctor.stdout, expected)
 
 
 class GitCloneUpdate(UpdateScenario):
-    """A plain git clone on main, a git ledger and a systemd unit."""
+    """A plain git clone on main and a systemd unit."""
 
     kind = "git"
     service = ("systemd", "agentexpense-test.service")
@@ -669,16 +754,20 @@ class GitCloneUpdate(UpdateScenario):
         self.assertNotIn(PRE, output.split("Changes from")[1])
         self.assertIn(f"Update AgentExpense {INSTALLED} to {FAILING}? [y/N]", output)
         self.assertIn("Update cancelled; nothing changed.", output)
+        self.assertNotIn(
+            "systemctl --user stop agentexpense-test.service", self.service_calls()
+        )
         self.assert_previous_release_intact(output)
+        self.assert_ledger_unchanged()
 
-    def test_3_failure_after_migration_rolls_back(self):
-        self.check_failure_rolls_back()
+    def test_3_a_release_that_damages_the_ledger_rolls_back(self):
+        self.check_damaged_ledger_rolls_back()
         self.assertIn(
             "systemctl --user restart agentexpense-test.service", self.service_calls()
         )
 
     def test_4_update_with_prompt(self):
-        self.check_update_to_020(prompt=True)
+        self.check_update(prompt=True)
         self.assertIn(
             "systemctl --user restart agentexpense-test.service", self.service_calls()
         )
@@ -697,12 +786,13 @@ class GitCloneUpdate(UpdateScenario):
             output,
         )
         self.assertEqual((self.clone / "VERSION").read_text().strip(), NEXT)
-        self.assertEqual(self.app_commit(), state["commits"][NEXT])
+        self.assertEqual(self.app_commit(), state["commits"][self.remote, NEXT])
+        self.assert_ledger_unchanged()
         self.assertEqual(self.service_calls(), [])
 
 
 class JjCloneUpdate(UpdateScenario):
-    """A jj clone colocated with git, a jj ledger and a launchd agent."""
+    """A jj clone colocated with git and a launchd agent."""
 
     kind = "jj"
     service = ("launchd", "org.example.agentexpense-test")
@@ -710,8 +800,8 @@ class JjCloneUpdate(UpdateScenario):
     def test_1_refuses_local_changes(self):
         self.check_refuses_local_changes()
 
-    def test_2_failure_after_migration_rolls_back(self):
-        self.check_failure_rolls_back()
+    def test_2_a_release_that_damages_the_ledger_rolls_back(self):
+        self.check_damaged_ledger_rolls_back()
         self.assertTrue(
             any(
                 re.fullmatch(
@@ -724,7 +814,72 @@ class JjCloneUpdate(UpdateScenario):
         )
 
     def test_3_yes_skips_the_prompt(self):
-        self.check_update_to_020(prompt=False)
+        self.check_update(prompt=False)
+
+
+class MigrationUpdate(UpdateScenario):
+    """Releases that raise the format of a readable format 2 ledger in a jj repository."""
+
+    kind = "git"
+    remote = "format 2"
+    service = ("systemd", "agentexpense-test.service")
+
+    @classmethod
+    def make_ledger(cls, environ):
+        environ["EXPENSES_CORE"] = "0"  # The core reads only the current format.
+        copy_asha(cls.clone, cls.ledger)
+        (cls.ledger / ".gitignore").write_text(
+            "/drafts/\n/.lock\n/expense_ledger.ledger\n"
+        )
+        run(
+            ["jj", "git", "init", "--colocate", str(cls.ledger)],
+            cls.ledger.parent,
+            environ,
+        )
+        run(["jj", "commit", "-m", "Fictional ledger baseline"], cls.ledger, environ)
+        run(["jj", "bookmark", "set", "main", "-r", "@-"], cls.ledger, environ)
+
+    @classmethod
+    def ledger_log(cls, template):
+        command = ["jj", "log", "-r", "@-", "--no-graph", "-T", template]
+        return run(command, cls.ledger, cls.environ)
+
+    @classmethod
+    def record_ledger(cls):
+        cls.checkpoint = cls.ledger_log("commit_id")
+
+    def assert_ledger_unchanged(self):
+        self.assertEqual(self.ledger_log("commit_id"), self.checkpoint)
+        self.assertTrue(self.clean(self.ledger))
+        self.assertEqual(self.manifest()["format"], CURRENT_FORMAT)
+        self.assertNotIn("testField", self.manifest())
+
+    def manifest(self):
+        return json.loads((self.ledger / "ledger.json").read_text())
+
+    def test_1_failure_after_migration_rolls_back(self):
+        code, output = self.update("--yes")
+        self.assertEqual(code, 2, update_output_excerpt(output))
+        # The failure came after the ledger migration had been committed.
+        self.assertIn(f"Upgraded ledger to format {NEXT_FORMAT}.", output)
+        self.assertIn("Injected failure: this test release must roll back.", output)
+        self.assert_rolled_back(output, "Checking the installation")
+        self.assert_ledger_unchanged()
+        self.assertTrue((self.ledger / "expense_ledger.ledger").is_file())
+
+    def test_2_update_migrates_the_ledger(self):
+        code, output = self.update("--yes", "--to", f"v{NEXT}", wheel=NEXT)
+        self.assertEqual(code, 0, update_output_excerpt(output))
+        self.assert_updated(output, prompt=False, ledger_format=NEXT_FORMAT)
+        self.assertIn("scripts/ledger/check_store.py", output)
+        self.assertTrue((self.dist / "data/dashboard.json.gz").is_file())
+        self.assertEqual(self.manifest()["format"], NEXT_FORMAT)
+        self.assertIs(self.manifest()["testField"], True)
+        self.assertTrue(self.clean(self.ledger))
+        self.assertEqual(
+            self.ledger_log("description").strip(),
+            f"Upgrade ledger format {CURRENT_FORMAT} → {NEXT_FORMAT} (app v{NEXT})",
+        )
 
 
 class LedgerlessUpdate(UpdateScenario):

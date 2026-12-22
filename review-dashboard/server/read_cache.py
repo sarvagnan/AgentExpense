@@ -2,6 +2,7 @@
 
 from collections import OrderedDict
 from hashlib import sha256
+import json
 import os
 from pathlib import Path
 from threading import Lock
@@ -66,11 +67,15 @@ def typing_signature(root):
     return file_signature(root / path for path in TYPING_PATHS)
 
 
-def typing_stamp(root, signature=None):
+def typing_stamp(root, signature=None, documents=None):
+    """Changes with the rules, accounts or settings a suggestion used, and with nothing else."""
+    if activated(root):
+        if documents is None:
+            _, documents, *_ = committed_inputs(root, paths=TYPING_PATHS)
+        used = [documents[root / path] for path in TYPING_PATHS]
+        return sha256(json.dumps(used, sort_keys=True).encode()).hexdigest()
     if signature is None:
-        signature = (
-            revision_signature(root) if activated(root) else typing_signature(root)
-        )
+        signature = typing_signature(root)
     return (
         signature
         if isinstance(signature, str)

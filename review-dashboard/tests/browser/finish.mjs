@@ -1,6 +1,4 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
 import { runMonthCutoff } from "./month-cutoff.mjs";
 
 export async function runFinish({
@@ -86,15 +84,15 @@ export async function runFinish({
     .getByRole("group", { name: "Posting 1", exact: true })
     .getByLabel("Amount", { exact: true });
   const originalAmount = await amount.inputValue();
-  const journalPath = join(stage.ledger, "expense_ledger.ledger"),
-    before = await readFile(journalPath, "utf8");
+  const readJournal = () => stage.text("expense_ledger.ledger"),
+    before = await readJournal();
   const originalState = (await get("drafts/" + seeded.id)).state;
   await amount.fill("wrong");
   await save.click();
   await expect(amount).toBeFocused();
   await expect(amount).toHaveAccessibleDescription(/Enter a number/);
   await expect(form.getByRole("alert")).toContainText("Posting 1");
-  assert.equal(await readFile(journalPath, "utf8"), before);
+  assert.equal(await readJournal(), before);
   assert.equal((await get("drafts/" + seeded.id)).state, originalState);
   await amount.fill(originalAmount);
   await overflow("finish form");
@@ -117,7 +115,7 @@ export async function runFinish({
   const consent = form.getByRole("checkbox", { name: "Create " + newAccount, exact: true });
   await expect(consent).toBeFocused();
   await expect(consent).not.toBeChecked();
-  assert.equal(await readFile(journalPath, "utf8"), before);
+  assert.equal(await readJournal(), before);
   assert.equal((await get("drafts/" + seeded.id)).state, originalState);
   await snap("save-checks-hand-consent");
   await consent.check();
@@ -125,20 +123,12 @@ export async function runFinish({
   const added = await wait(seeded.id, "added");
   assert.equal(added.finished_by.actor, "user");
   assert.equal(added.result.sources.length, 1);
-  const journal = await readFile(join(stage.ledger, "expense_ledger.ledger"), "utf8");
+  const journal = await stage.text("expense_ledger.ledger");
   assert.ok(
     journal.includes("    ; Finished from a fictional receipt\n    ; \n    ; Second paragraph."),
   );
   record("hand form keeps note paragraphs after reopening and in the saved journal");
-  const auditFiles = (await import("node:fs/promises")).readdir;
-  const years = await auditFiles(join(stage.ledger, "data/additions"));
-  const audit = (
-    await Promise.all(years.map((y) => readFile(join(stage.ledger, "data/additions", y), "utf8")))
-  )
-    .join("\n")
-    .split("\n")
-    .filter(Boolean)
-    .map(JSON.parse);
+  const audit = await stage.audit();
   assert.ok(
     audit.some(
       (r) =>

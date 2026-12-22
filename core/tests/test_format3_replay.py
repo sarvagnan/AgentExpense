@@ -1,4 +1,4 @@
-"""Replay a fictional format 2 history through the format 3 writer (scripts/ledger/format3_replay.py)."""
+"""Replay a fictional ledger's history through the SQLite writer (scripts/ledger/format3_replay.py)."""
 
 from contextlib import closing, redirect_stdout
 from datetime import datetime, timezone
@@ -21,6 +21,8 @@ from test_store_parity import APPLICATION, FIXTURES, rust_module
 
 sys.path.append(str(APPLICATION / "review-dashboard/server/tests"))
 
+from format3_store import role
+from sqlite_ledger import ledger_files
 from support import Fixture, ready
 
 # Words the history uses that the replay must never print.
@@ -80,26 +82,13 @@ class HistoryReplay(Fixture):
             )
 
     def setUp(self):
-        if not shutil.which("jj"):
-            if os.environ.get("AGENTEXPENSE_REQUIRE_TOOLS") == "1":
-                self.fail("Missing required tool: jj")
-            self.skipTest("Needs jj")
         super().setUp()
-        config = self.base / "jj.toml"
-        config.write_text('[user]\nname="Offline Test"\nemail="test@example.invalid"\n')
-        self.enterContext(
-            patch.dict(
-                os.environ, JJ_CONFIG=str(config), EXPENSES_HLEDGER_CHECK="background"
-            )
-        )
-        # Start a history of its own from a persona copy.
+        self.enterContext(patch.dict(os.environ, EXPENSES_HLEDGER_CHECK="background"))
         shutil.rmtree(self.ledger)
         shutil.copytree(FIXTURES / "asha", self.ledger)
-        (self.ledger / ".gitignore").write_text(
-            "/drafts/\n/.lock\n/expense_ledger.ledger\n"
-        )
-        self.jj("git", "init", "--colocate", str(self.ledger), at=self.base)
-        self.checkpoint("Persona baseline")
+        self.history = self.base / "history"
+        self.history.mkdir()
+        self.git("init", "--quiet")
         self.runs = 0
         for name in (
             "statements.refresh",
@@ -109,17 +98,37 @@ class HistoryReplay(Fixture):
         ):
             self.enterContext(patch(name, side_effect=lambda _, result: result))
 
-    # The history, through the app's own format 2 writers
+    def git(self, *args):
+        identity = [
+            "-c",
+            "user.name=Offline Test",
+            "-c",
+            "user.email=test@example.invalid",
+        ]
+        subprocess.run(
+            ["git", *identity, *args], cwd=self.history, check=True, capture_output=True
+        )
 
-    def hand_commit(self, message):
-        from commit import commit
+    # The history: the app's own saves on a SQLite ledger, each exported and committed
 
-        commit(self.ledger, message, actor="user", emit=lambda *_: None)
+    def commit(self, message):
+        self.git("add", "--all")
+        self.git("commit", "--quiet", "-m", message)
+
+    def archive(self):
+        """Commit the ledger's files as they are after its newest save."""
+        for path in ledger_files(self.history):
+            (self.history / path).unlink()
+        for path, data in ledger_files(self.view).items():
+            if role(path) is not None:
+                (self.history / path).parent.mkdir(parents=True, exist_ok=True)
+                (self.history / path).write_bytes(data)
+        self.commit(self.last_change())
 
     def entry(self, identity):
-        from store import entries, load
+        from store import entries
 
-        return next(row for row in entries(load(self.ledger)) if row["id"] == identity)
+        return next(row for row in entries(self.load()) if row["id"] == identity)
 
     def build_history(self):
         from account_metadata import complete
@@ -133,6 +142,8 @@ class HistoryReplay(Fixture):
         from store import dump, read_json
         from test_early_card_rows import card_text
 
+        self.activate_format3()
+        self.archive()
         answer = ready(new=False)
         answer["entry"]["description"] = "Fictional groceries — cash"
         answer["entry"]["postings"][0]["account"] = "Expenses:Groceries"
@@ -141,10 +152,11 @@ class HistoryReplay(Fixture):
             draft = self.create(client, "groceries")
             self.save(client, draft)
             identity = self.wait(client, draft, "added")["result"]["entry_id"]
+        self.archive()
         filed = self.entry(identity)["evidence"][0]
 
         entry = self.entry(identity)
-        proposal = wire_entry(self.settings, entry)
+        proposal = wire_entry(self.reader, entry)
         proposal["entry"]["date"] = "2026-10-30"
         correct(
             self.settings,
@@ -158,6 +170,7 @@ class HistoryReplay(Fixture):
                 reason="Fictional date fix",
             ),
         )
+        self.archive()
         self.assertNotEqual(self.entry(identity)["evidence"][0], filed)
 
         service = Retention(
@@ -171,29 +184,35 @@ class HistoryReplay(Fixture):
                 version=entry_hash(self.entry(identity)),
             ),
         )
-        self.assertTrue((self.ledger / "data/trash-files").is_dir())
+        self.archive()
+        self.assertTrue((self.history / "data/trash-files").is_dir())
         service.operate(
             secrets.token_hex(16), dict(action="restore", item_id=removed["item_id"])
         )
+        self.archive()
 
-        path = self.ledger / "data/accounts.json"
-        accounts = read_json(path)
-        accounts["accounts"].update(
-            {
-                ACCOUNT: complete(
-                    ACCOUNT,
-                    dict(
-                        kind="card",
-                        currency="INR",
-                        label="Juniper S4",
-                        statement=dict(reader="example-card-pdf", identifier="5678"),
+        def declare(tree):
+            accounts = read_json(tree / "data/accounts.json")
+            accounts["accounts"].update(
+                {
+                    ACCOUNT: complete(
+                        ACCOUNT,
+                        dict(
+                            kind="card",
+                            currency="INR",
+                            label="Juniper S4",
+                            statement=dict(
+                                reader="example-card-pdf", identifier="5678"
+                            ),
+                        ),
                     ),
-                ),
-                CATEGORY: {"category": None},
-            }
-        )
-        dump(path, accounts)
-        self.hand_commit("Declare a fictional card for statements")
+                    CATEGORY: {"category": None},
+                }
+            )
+            dump(tree / "data/accounts.json", accounts)
+
+        self.hand_edit(declare, "Declare a fictional card for statements")
+        self.archive()
 
         sessions = Statements(self.settings)
         text = card_text(
@@ -217,20 +236,27 @@ class HistoryReplay(Fixture):
         sessions.queue_apply(session["id"])
         sessions.work(Event())
         self.assertEqual(sessions.get(session["id"])["state"], "applied")
+        self.archive()
 
-        prices = self.ledger / "data/prices/mutual-funds.prices"
-        prices.write_text(prices.read_text() + 'P 2026-11-27 "DEMOFUND" 105.0000 INR\n')
-        self.hand_commit("Update fictional fund prices")
+        def price(tree):
+            prices = tree / "data/prices/mutual-funds.prices"
+            prices.write_text(
+                prices.read_text() + 'P 2026-11-27 "DEMOFUND" 105.0000 INR\n'
+            )
+
+        self.hand_edit(price, "Update fictional fund prices")
+        self.archive()
 
         operate(
             self.settings,
             secrets.token_hex(16),
             dict(action="paused", rule_id="f000000000000001"),
         )
+        self.archive()
 
-        (self.ledger / "readers").mkdir()
-        (self.ledger / "readers/NOTES.txt").write_text("Fictional reader notes\n")
-        self.checkpoint("Note for fictional readers")
+        (self.history / "readers").mkdir()
+        (self.history / "readers/NOTES.txt").write_text("Fictional reader notes\n")
+        self.commit("Note for fictional readers")
 
     # Running the tool
 
@@ -243,7 +269,7 @@ class HistoryReplay(Fixture):
             code = format3_replay.main(
                 [
                     "--source",
-                    str(self.ledger),
+                    str(self.history),
                     "--workspace",
                     str(self.base / f"replay-{self.runs}"),
                     *args,
@@ -261,7 +287,7 @@ class HistoryReplay(Fixture):
         import format3_replay
 
         self.build_history()
-        before = tree_state(self.ledger)
+        before = tree_state(self.history)
 
         code, lines = self.replay()
         self.assertEqual(code, 0, lines)
@@ -327,18 +353,18 @@ class HistoryReplay(Fixture):
             self.mismatches(lines), ["mismatch · commit 3 · store document · accounts"]
         )
 
-        audit = self.ledger / "data/additions/2026.jsonl"
+        audit = self.history / "data/additions/2026.jsonl"
         audit.write_bytes(
             audit.read_bytes().replace(b'{"version":1', b'{"version": 1', 1)
         )
-        self.checkpoint("Fictional audit edit")
-        after = tree_state(self.ledger)
+        self.commit("Fictional audit edit")
+        after = tree_state(self.history)
         code, lines = self.replay()
         self.assertEqual(code, 1, lines)
         self.assertEqual(
             self.mismatches(lines), ["mismatch · commit 10 · audit · audit-log"]
         )
-        self.assertEqual(tree_state(self.ledger), after)
+        self.assertEqual(tree_state(self.history), after)
         self.assertNotEqual(before, after)
 
     def test_raw_plans_stay_out_of_the_server(self):
@@ -368,7 +394,7 @@ class HistoryReplay(Fixture):
         output = io.StringIO()
         with redirect_stdout(output):
             code = format3_replay.main(
-                ["--source", str(self.ledger), "--workspace", str(workspace)]
+                ["--source", str(self.history), "--workspace", str(workspace)]
             )
         return code, output.getvalue().splitlines()
 
@@ -400,7 +426,7 @@ def legacy_entry(
 
 
 class LegacyHistoryReplay(unittest.TestCase):
-    """A fictional format 0 history, the app's own upgrade to format 2, then format 2 hand commits."""
+    """A converted ledger's history: format 0, the app's own upgrade to format 2, then hand commits."""
 
     @classmethod
     def setUpClass(cls):

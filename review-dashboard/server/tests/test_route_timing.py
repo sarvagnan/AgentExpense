@@ -3,23 +3,19 @@
 import fcntl
 import json
 import os
-import sys
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from gzip import decompress
 from secrets import token_hex
-import unittest
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 from starlette.responses import JSONResponse
 
 from support import (
-    FORMAT3,
     Fixture,
     entry,
     external_locks,
-    format2_only,
     metadata,
     posting,
 )
@@ -200,71 +196,6 @@ class CommittedReadTests(Fixture):
         append(self.ledger, dict(answered, time=at.isoformat()))
         return cash, bank, recent, added
 
-    @format2_only("format2-tooling")
-    def test_format2_hand_commit_and_settings_save_invalidate_warm_projections(self):
-        import subprocess
-
-        from store import dump, read_json
-
-        _, _, recent, _ = self.seed_identity(datetime(2026, 11, 1, tzinfo=timezone.utc))
-        self.checkpoint("Seed review and statements")
-        with self.client(worker=False) as client:
-            queue = "/api/drafts?include_review=true"
-            review = "/api/review/details"
-            prefs = "/api/settings/retention"
-            prior_revision = client.get(queue).json()["review"]["revision"]
-            self.assertEqual(
-                client.get(review).json()["entries"][recent["id"]]["description"],
-                recent["description"],
-            )
-            before = client.get(prefs).json()
-            self.assertTrue(client.get("/api/trash").json()["items"])
-            filed = client.get("/api/statements").json()["filed"]
-            year = self.ledger / "data/expenses/2026.json"
-            rows = read_json(year)
-            rows[-1]["description"] = "Fictional changed expense"
-            dump(year, rows)
-            statement_path = self.ledger / "data/card-statements.json"
-            updated = read_json(statement_path)
-            updated[0]["reader"] = "custom-csv"
-            dump(statement_path, updated)
-            result = subprocess.run(
-                ["make", "commit", "m=Fictional hand edit", "by=user"],
-                cwd=self.settings.application,
-                env=dict(
-                    os.environ,
-                    LEDGER_DIR=str(self.ledger),
-                    LEDGER_PYTHON=sys.executable,
-                ),
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertNotEqual(
-                client.get(queue).json()["review"]["revision"], prior_revision
-            )
-            self.assertEqual(
-                client.get(review).json()["entries"][recent["id"]]["description"],
-                rows[-1]["description"],
-            )
-            expected_filed = [
-                {k: v for k, v in s.items() if k != "members"} for s in updated
-            ]
-            self.assertNotEqual(filed, expected_filed)
-            self.assertEqual(
-                client.get("/api/statements").json()["filed"], expected_filed
-            )
-            changed = dict(before, trash_days=14)
-            saved = client.post(
-                "/api/retention/operations/" + "a" * 32,
-                json=dict(action="settings", limits=changed),
-            )
-            self.assertEqual(saved.status_code, 200, saved.text)
-            self.assertEqual(client.get(prefs).json(), changed)
-            self.assertEqual(client.get("/api/trash").json()["limits"], changed)
-
-    @unittest.skipUnless(FORMAT3, "requires an activated SQLite fixture")
     def test_cold_and_warm_reads_use_no_ledger_or_export_lock_and_match_export(self):
         from app import create_app
         from audit import records
@@ -460,7 +391,6 @@ class CommittedReadTests(Fixture):
                     ],
                 )
 
-    @unittest.skipUnless(FORMAT3, "requires an activated SQLite fixture")
     def test_retention_inspector_checks_leased_receipt_after_live_file_removal(self):
         from app import create_app
         from audit import append, records
@@ -503,7 +433,6 @@ class CommittedReadTests(Fixture):
                 self.assertEqual(result.content, JSONResponse(expected).body)
                 lease.assert_any_call(generation, fcntl.LOCK_SH)
 
-    @unittest.skipUnless(FORMAT3, "requires an activated SQLite fixture")
     def test_review_pairs_audit_and_documents_and_invalidates_review_and_queue(self):
         from agentexpense_core import format3_committed_read
         from app import create_app
@@ -617,7 +546,6 @@ class CommittedReadTests(Fixture):
             [active[0]["id"], active[3]["id"]],
         )
 
-    @unittest.skipUnless(FORMAT3, "requires an activated SQLite fixture")
     def test_format3_delete_limit_saves_while_export_is_locked(self):
         with self.client(worker=False, ledger_check=False) as client:
             path = "/api/settings/retention"
@@ -648,7 +576,6 @@ class CommittedReadTests(Fixture):
                 self.assertEqual(client.get(path).json(), changed)
             self.assertNotEqual(self.head(), head)
 
-    @unittest.skipUnless(FORMAT3, "requires an activated SQLite fixture")
     def test_new_revision_invalidates_a_warm_retention_read(self):
         limits = "/api/settings/retention"
         with self.client() as client:
@@ -732,11 +659,11 @@ class CommittedReadTests(Fixture):
 
     def test_statements_list_omits_members_while_filed_detail_retains_them(self):
         from reconcile_statement import reconciliation_path
-        from store import dump, load
+        from store import dump
 
         at = datetime(2026, 11, 1, tzinfo=timezone.utc)
         _, bank, _, _ = self.seed_identity(at)
-        docs = load(self.ledger)
+        docs = self.load()
         stored = docs[self.ledger / "data/card-statements.json"][0]
         rec_path = reconciliation_path(
             self.ledger,

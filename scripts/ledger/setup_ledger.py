@@ -476,7 +476,8 @@ def apply(root, compute):
     return result
 
 
-def apply_format3(root, compute):
+def apply_format3(root, compute, description=None):
+    """Save what `compute` returns as one change; None saves nothing and returns False."""
     from audit import stamp
     from ledger_writer import LedgerWriter
 
@@ -487,6 +488,8 @@ def apply_format3(root, compute):
             manifest=documents[root / "ledger.json"],
             session=session,
         )
+        if planned is None:
+            return False
         changes, name = planned if isinstance(planned, tuple) else (planned, None)
         changes = {
             path.relative_to(root).as_posix(): value for path, value in changes.items()
@@ -496,9 +499,8 @@ def apply_format3(root, compute):
             "setup",
             dict(
                 action="commit_settings",
-                description=f"Add account {name}"
-                if name
-                else "Record opening balances",
+                description=description
+                or (f"Add account {name}" if name else "Record opening balances"),
                 documents=changes,
                 result={},
                 audit_note="Setup via command line",

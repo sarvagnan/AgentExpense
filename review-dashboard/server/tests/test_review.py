@@ -2,9 +2,7 @@
 
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
-import json
 import os
-from pathlib import Path
 import subprocess
 import sys
 import threading
@@ -13,19 +11,15 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 from app import create_app
 from support import (
-    FORMAT3,
     Fixture,
     entry as store_entry,
     posting,
     metadata,
-    format2_only,
     ready,
 )
 from store import dump, load, read_json, entries
-from audit import records, event, append
-from ledger_lock import ledger_lock
+from audit import records, event
 from review import snapshot, apply, import_preview, link_pair, merge_order
-from transactions import clean
 
 AT = datetime(2026, 11, 1, 12, tzinfo=timezone.utc)
 
@@ -56,7 +50,7 @@ class ReviewTests(Fixture):
         if statement:
             # A real membership statement on the second entry, separate card and
             # zero opening; its financial postings must survive merge unchanged.
-            declarations = read_json(self.ledger / "data/accounts.json")
+            declarations = self.stored("data/accounts.json")
             declarations["accounts"]["Liabilities:Card"] = metadata(
                 "Liabilities:Card", kind="card", currency="INR", label="Mosaic Card"
             )
@@ -133,14 +127,12 @@ class ReviewTests(Fixture):
         )
 
     def check_commit(self, before, expected):
-        self.assertTrue(clean(self.ledger))
-        self.assertNotEqual(
-            before, self.jj("log", "-r", "@-", "--no-graph", "-T", "commit_id")
-        )
-        self.assertEqual(records(self.ledger)[-1]["action"], expected)
+        self.assertTrue(self.ledger_clean())
+        self.assertNotEqual(before, self.head())
+        self.assertEqual(records(self.view)[-1]["action"], expected)
         self.assertIn(
             "Review: " + expected,
-            self.jj("log", "-r", "@-", "--no-graph", "-T", "description"),
+            self.last_change(),
         )
         subprocess.run(
             ["make", "verify-data"],
@@ -158,29 +150,24 @@ class ReviewTests(Fixture):
         rows = self.seed()
         identity = rows[0]["id"]
         unchanged = deepcopy(rows[0])
-        before = self.jj("log", "-r", "@-", "--no-graph", "-T", "commit_id")
+        before = self.head()
         body = self.body("followup", identity, decision=self.decide("followup"))
-        with patch("commit.commit", wraps=__import__("commit").commit) as run:
-            result = apply(self.settings, body)
+        count = len(self.changes())
+        apply(self.settings, body)
         self.check_commit(before, "followup")
-        self.assertEqual(
-            read_json(self.ledger / "data/expenses/2026.json")[0], unchanged
-        )
-        self.assertEqual(snapshot(self.ledger)["count"], 3)
-        self.assertEqual(run.call_count, 1)
-        self.assertGreaterEqual(run.call_args.kwargs["lock_fd"], 0)
-        parent = self.jj("log", "-r", "@-", "--no-graph", "-T", "commit_id")
+        self.assertEqual(self.stored("data/expenses/2026.json")[0], unchanged)
+        self.assertEqual(snapshot(self.view)["count"], 3)
+        self.assertEqual(len(self.changes()), count + 1)
+        parent = self.head()
         self.assertTrue(apply(self.settings, body)["replayed"])
-        self.assertEqual(
-            parent, self.jj("log", "-r", "@-", "--no-graph", "-T", "commit_id")
-        )
+        self.assertEqual(parent, self.head())
         with self.assertRaisesRegex(ValueError, "different action"):
             apply(self.settings, {**body, "action": "resolve"})
         with self.assertRaisesRegex(ValueError, "changed since"):
             apply(self.settings, {**body, "request_id": "1" * 32})
-        before = self.jj("log", "-r", "@-", "--no-graph", "-T", "commit_id")
+        before = self.head()
         apply(self.settings, self.body("resolve", identity, decision=self.decide()))
-        updated = read_json(self.ledger / "data/expenses/2026.json")[0]
+        updated = self.stored("data/expenses/2026.json")[0]
         self.assertEqual(updated["status"], "confirmed")
         self.assertEqual(updated["description"], "Willow class")
         self.assertEqual(
@@ -194,7 +181,7 @@ class ReviewTests(Fixture):
             ["Invented note 1", "Checked receipt", "Confirmed category"],
         )
         self.check_commit(before, "resolve")
-        self.assertEqual(snapshot(self.ledger)["count"], 2)
+        self.assertEqual(snapshot(self.view)["count"], 2)
 
     def test_pending_reasons_follow_category_notes_and_import_source(self):
         rows = self.seed()
@@ -214,7 +201,8 @@ class ReviewTests(Fixture):
         }
         path = self.ledger / "data/expenses/2026.json"
         dump(path, rows)
-        items = snapshot(self.ledger, clock=lambda: AT)["items"]
+        self.checkpoint("Edit fictional pending entries")
+        items = snapshot(self.view, clock=lambda: AT)["items"]
         self.assertEqual(
             [(i["reason"], i["canConfirm"]) for i in items],
             [
@@ -226,17 +214,18 @@ class ReviewTests(Fixture):
         self.assertEqual(items[0]["entries"][0]["notes"], rows[0]["notes"])
         rows[0]["notes"] = ["Waiting for a receipt, statement already filed."]
         dump(path, rows)
+        self.checkpoint("Edit fictional pending entries")
         self.assertEqual(
-            snapshot(self.ledger)["items"][0]["reason"], "Waiting for a receipt"
+            snapshot(self.view)["items"][0]["reason"], "Waiting for a receipt"
         )
         for note in ("No need for a receipt.", "We are not waiting for a statement."):
             rows[0]["notes"] = [note]
             dump(path, rows)
-            self.assertEqual(
-                snapshot(self.ledger)["items"][0]["reason"], "Still pending"
-            )
+            self.checkpoint("Edit fictional pending entries")
+            self.assertEqual(snapshot(self.view)["items"][0]["reason"], "Still pending")
         rows[0]["notes"] = ["Paid until the statement date."]
         dump(path, rows)
+        self.checkpoint("Edit fictional pending entries")
         with self.client(worker=False) as client:
             response = client.get("/api/review")
             self.assertEqual(response.status_code, 200, response.text)
@@ -271,13 +260,7 @@ class ReviewTests(Fixture):
         self.assertEqual(
             [r["action"] for r in audit], ["confirm-pending", "keep-pending"]
         )
-        message = (
-            json.loads((self.view / "ledger-format3.json").read_bytes())["tables"][
-                "changes"
-            ][-2]["message"]
-            if FORMAT3
-            else self.jj("log", "-r", "@--", "--no-graph", "-T", "description")
-        )
+        message = self.changes()[-2]["message"]
         self.assertIn(f"Edit {first['description']} via dashboard", message)
         self.assertIn('Changed: status: "pending" → "confirmed"', message)
         self.assertIn(f"Review: {body['request_id']}", message)
@@ -292,14 +275,20 @@ class ReviewTests(Fixture):
             posting("Expenses:Uncategorized", "7.50"),
             posting("Assets:Cash", "-12.50"),
         ]
+        row["evidence"] = []
+        for receipt in (self.ledger / "Bills").iterdir():
+            receipt.unlink()
         dump(path, [row])
+        declarations_path = self.ledger / "data/accounts.json"
+        declarations = read_json(declarations_path)
+        declarations["accounts"]["Expenses:Uncategorized"] = {"category": None}
+        dump(declarations_path, declarations)
         self.checkpoint("Pending fictional split")
-        item = snapshot(self.ledger)["items"][0]
+        item = snapshot(self.view)["items"][0]
         self.assertFalse(item["canConfirm"])
         body = self.body("confirm-pending", entry_id, entry_ids=[entry_id])
         self.assertIn(entry_id, apply(self.settings, body)["refused_entries"])
-        declarations_path = self.ledger / "data/accounts.json"
-        declarations = read_json(declarations_path)
+        declarations = self.stored("data/accounts.json")
         declarations["accounts"]["Expenses:Suspense"] = {"category": None}
         declarations["accounts"]["Assets:Wallet"] = metadata(
             "Assets:Wallet", kind="wallet", currency="INR"
@@ -338,7 +327,7 @@ class ReviewTests(Fixture):
                 decision=self.decide(account="Assets:Wallet"),
             )
             apply(self.settings, body)
-        updated = entries(load(self.ledger))[0]
+        updated = entries(self.load())[0]
         self.assertEqual(updated["status"], "confirmed")
         self.assertEqual(updated["postings"][0]["account"], "Assets:Wallet")
 
@@ -363,16 +352,16 @@ class ReviewTests(Fixture):
         legacy = dict(
             reviewVersion=2,
             transactions=[
-                dict(**snapshot(self.ledger)["entries"][entry_id], decision=decision)
+                dict(**snapshot(self.view)["entries"][entry_id], decision=decision)
             ],
         )
-        preview = import_preview(self.ledger, legacy)
+        preview = import_preview(self.view, legacy)
         with self.assertRaisesRegex(ValueError, "every posting"):
             apply(
                 self.settings,
                 self.body("import", payload=legacy, preview_token=preview["token"]),
             )
-        self.assertEqual(entries(load(self.ledger)), rows)
+        self.assertEqual(entries(self.load()), rows)
 
         corrected = first["notes"][0] + " (corrected)"
         expected_notes = [corrected, "Checked receipt", "Confirmed category"]
@@ -389,7 +378,7 @@ class ReviewTests(Fixture):
                 ),
             )
             self.assertEqual(
-                snapshot(self.ledger)["decisions"][entry_id]["notes"], "Request receipt"
+                snapshot(self.view)["decisions"][entry_id]["notes"], "Request receipt"
             )
             for row, account, text, replacement in (
                 (
@@ -415,15 +404,15 @@ class ReviewTests(Fixture):
                         },
                     ),
                 )
-        updated = entries(load(self.ledger))
+        updated = entries(self.load())
         self.assertEqual(updated[0]["notes"], expected_notes)
         self.assertEqual(updated[1]["notes"], second["notes"])
         self.assertEqual(
             [p["account"] for p in updated[0]["postings"]],
             ["Expenses:Food", "Expenses:Made Up", "Assets:Cash"],
         )
-        self.assertIn("Expenses:Made Up", read_json(declarations_path)["accounts"])
-        state = snapshot(self.ledger)
+        self.assertIn("Expenses:Made Up", self.stored("data/accounts.json")["accounts"])
+        state = snapshot(self.view)
         self.assertEqual(
             state["decisions"][entry_id]["notes"],
             "Checked receipt\nConfirmed category",
@@ -441,18 +430,16 @@ class ReviewTests(Fixture):
                 )
             ],
         )
-        for path in (self.ledger / "data/additions").glob("*.jsonl"):
-            path.unlink()
+        self.fresh_ledger()
         dump(self.ledger / "data/expenses/2026.json", rows)
-        self.checkpoint("Fictional original ledger for importing the notes")
-        preview = import_preview(self.ledger, payload)
+        preview = import_preview(self.view, payload)
         self.assertEqual(preview["valid"], 1)
         with patch("review.refresh", side_effect=lambda _, result: result):
             apply(
                 self.settings,
                 self.body("import", payload=payload, preview_token=preview["token"]),
             )
-        self.assertEqual(entries(load(self.ledger))[0], updated[0])
+        self.assertEqual(entries(self.load())[0], updated[0])
 
     def test_fully_refused_bulk_replay_does_not_act_after_entry_recovers(self):
         rows = self.seed()
@@ -470,8 +457,8 @@ class ReviewTests(Fixture):
         self.checkpoint("Fictional entry restored")
         replay = apply(self.settings, body)
         self.assertEqual(replay, {**refused, "replayed": True})
-        self.assertEqual(entries(load(self.ledger)), rows)
-        self.assertEqual(records(self.ledger), [])
+        self.assertEqual(entries(self.load()), rows)
+        self.assertEqual(records(self.view), [])
         with self.assertRaises(ValueError):
             apply(self.settings, {**body, "action": "keep-pending"})
 
@@ -483,35 +470,33 @@ class ReviewTests(Fixture):
                 self.subTest(action=action),
                 patch("review.refresh", side_effect=lambda _, result: result),
             ):
-                before = self.jj("log", "-r", "@-", "--no-graph", "-T", "commit_id")
+                count = len(self.changes())
                 body = self.body(action, *ids, entry_ids=ids)
                 body["versions"][ids[1]] = "stale"
                 result = apply(self.settings, body)
                 self.assertEqual([c["entry_id"] for c in result["changes"]], ids[::2])
                 self.assertIn("changed since", result["refused_entries"][ids[1]])
                 self.assertEqual(
-                    [i["id"] for i in snapshot(self.ledger)["items"]], ids[1:2]
+                    [i["id"] for i in snapshot(self.view)["items"]], ids[1:2]
                 )
-                self.assertEqual(
-                    self.jj("log", "-r", "@--", "--no-graph", "-T", "commit_id"), before
-                )
+                self.assertEqual(len(self.changes()), count + 1)
                 replay = apply(self.settings, body)
                 self.assertEqual(replay["refused_entries"], result["refused_entries"])
                 self.assertTrue(replay["replayed"])
                 self.assertEqual(
-                    self.jj("log", "-r", "@-", "--no-graph", "-T", "commit_id"),
+                    self.head(),
                     result["commit_id"],
                 )
                 if action == "keep-pending":
-                    actual = entries(load(self.ledger))
+                    actual = entries(self.load())
                     self.assertEqual(actual, rows)
                     for i in actual:
                         i["notes"].append("New fictional information")
                     dump(self.ledger / "data/expenses/2026.json", actual)
                     self.checkpoint("Update fictional pending entries")
-                    self.assertEqual(snapshot(self.ledger)["count"], 3)
+                    self.assertEqual(snapshot(self.view)["count"], 3)
         self.assertEqual(
-            [entry["status"] for entry in entries(load(self.ledger))],
+            [entry["status"] for entry in entries(self.load())],
             ["confirmed", "pending", "confirmed"],
         )
 
@@ -519,7 +504,7 @@ class ReviewTests(Fixture):
         rows = self.seed(pair=True)
         one, two = rows[0]["id"], rows[1]["id"]
         result = apply(self.settings, self.body("separate", one, two))
-        self.assertEqual(snapshot(self.ledger)["important"], 0)
+        self.assertEqual(snapshot(self.view)["important"], 0)
         with self.assertRaises(ValueError):
             apply(
                 self.settings,
@@ -532,16 +517,16 @@ class ReviewTests(Fixture):
         two = "0000000000000002"
         prior = deepcopy(next(e for e in rows if e["id"] == two))
         result = apply(self.settings, self.body("merge", one, two))
-        state = snapshot(self.ledger)
+        state = snapshot(self.view)
         self.assertNotIn(one, state["entries"])
-        kept = next(e for e in entries(load(self.ledger)) if e["id"] == two)
+        kept = next(e for e in entries(self.load()) if e["id"] == two)
         self.assertEqual(kept["postings"], prior["postings"])
         self.assertEqual(kept["status"], prior["status"])
         self.assertEqual(kept["notes"], ["Invented note 2", "Invented note 1"])
         self.assertIn("Bills/receipt-1.md", kept["evidence"])
         self.assertEqual(result["changes"][0]["kept_id"], two)
-        self.assertTrue(clean(self.ledger))
-        self.assertEqual(snapshot(self.ledger)["important"], 0)
+        self.assertTrue(self.ledger_clean())
+        self.assertEqual(snapshot(self.view)["important"], 0)
 
     def test_merge_uses_first_addition_not_date_or_id_and_retargets_other_edges(self):
         rows = self.seed(pair=True)
@@ -562,7 +547,7 @@ class ReviewTests(Fixture):
         self.checkpoint("Another uncertain pair")
         before = deepcopy(rows[0]["postings"])
         apply(self.settings, self.body("merge", one, two))
-        current = entries(load(self.ledger))
+        current = entries(self.load())
         self.assertEqual(current[0]["postings"], before)
         self.assertEqual(
             current[0]["possible-duplicate-of"],
@@ -582,7 +567,7 @@ class ReviewTests(Fixture):
         self.checkpoint("Dated duplicate evidence")
         expected = deepcopy(rows[1]["evidence"])
         apply(self.settings, self.body("merge", one, two))
-        kept = next(e for e in entries(load(self.ledger)) if e["id"] == one)
+        kept = next(e for e in entries(self.load()) if e["id"] == one)
         self.assertTrue(
             all(
                 source in kept["evidence"] and (self.ledger / source).is_file()
@@ -594,13 +579,13 @@ class ReviewTests(Fixture):
         rows = self.seed()
         rows[0]["status"] = "confirmed"
         rows[0]["postings"][0]["account"] = "Assets:Wallet"
-        declarations = read_json(self.ledger / "data/accounts.json")
+        declarations = self.stored("data/accounts.json")
         declarations["accounts"]["Assets:Wallet"] = metadata(
             "Assets:Wallet", kind="wallet", currency="INR"
         )
         dump(self.ledger / "data/accounts.json", declarations)
         dump(self.ledger / "data/expenses/2026.json", rows)
-        self.assertEqual(snapshot(self.ledger, clock=lambda: AT)["important"], 0)
+        self.assertEqual(snapshot(self.view, clock=lambda: AT)["important"], 0)
         for i, offset in enumerate(
             [timedelta(days=7), timedelta(days=7, microseconds=1), timedelta(days=6)]
         ):
@@ -621,35 +606,27 @@ class ReviewTests(Fixture):
                 entry_id=rows[i]["id"],
             )
             record["time"] = (AT - offset).isoformat()
-            append(self.ledger, record)
+            self.add_audit(record)
         self.checkpoint("Fictional doubtful additions")
-        state = snapshot(self.ledger, clock=lambda: AT)
+        state = snapshot(self.view, clock=lambda: AT)
         self.assertEqual(state["count"], 3)
         self.assertEqual(state["important"], 2)
         self.assertEqual(
             [i["kind"] for i in state["items"]], ["doubt", "doubt", "pending"]
         )
-        if not FORMAT3:
-            important = rows[2]["id"]
-            for action in ("keep-pending", "confirm-pending"):
-                bulk = self.body(action, important, entry_ids=[important])
-                bulk.pop("entry_id")
-                result = apply(self.settings, bulk, clock=lambda: AT)
-                self.assertIn(important, result["refused_entries"])
-                self.assertEqual(result["changes"], [])
         audit_file = self.ledger / "data/additions/2026.jsonl"
-        before_audit = audit_file.read_bytes()
+        before_audit = (self.view / audit_file.relative_to(self.ledger)).read_bytes()
         apply(self.settings, self.body("acknowledge", rows[0]["id"]), clock=lambda: AT)
-        self.assertEqual(snapshot(self.ledger, clock=lambda: AT)["important"], 1)
+        self.assertEqual(snapshot(self.view, clock=lambda: AT)["important"], 1)
         self.assertEqual(
-            snapshot(self.ledger, clock=lambda: AT)["count"],
+            snapshot(self.view, clock=lambda: AT)["count"],
             2,
             "Acknowledging the confirmed entry settles its doubt without changing postings",
         )
-        exported = snapshot(self.ledger, clock=lambda: AT)
+        exported = snapshot(self.view, clock=lambda: AT)
         self.assertEqual(
             import_preview(
-                self.ledger,
+                self.view,
                 dict(
                     reviewVersion=2,
                     transactions=[
@@ -672,33 +649,17 @@ class ReviewTests(Fixture):
                 )
             ],
         )
-        for path in (self.ledger / "data/additions").glob("*.jsonl"):
-            path.unlink()
+        self.fresh_ledger()
         audit_file.write_bytes(before_audit)
-        self.checkpoint("Fictional original doubt audit for portable import")
-        preview = import_preview(self.ledger, portable, clock=lambda: AT)
+        preview = import_preview(self.view, portable, clock=lambda: AT)
         self.assertEqual(preview["valid"], 1)
         apply(
             self.settings,
             self.body("import", payload=portable, preview_token=preview["token"]),
             clock=lambda: AT,
         )
-        self.assertEqual(snapshot(self.ledger, clock=lambda: AT)["important"], 1)
-        self.assertEqual(entries(load(self.ledger))[0]["postings"], rows[0]["postings"])
-        if not FORMAT3:
-            important, ordinary = rows[2]["id"], rows[1]["id"]
-            body = self.body(
-                "confirm-pending", important, ordinary, entry_ids=[important, ordinary]
-            )
-            result = apply(self.settings, body, clock=lambda: AT)
-            self.assertEqual(
-                result["refused_entries"],
-                {important: "Review important entries individually"},
-            )
-            self.assertEqual(
-                [change["entry_id"] for change in result["changes"]], [ordinary]
-            )
-            self.assertEqual(entries(load(self.ledger))[2]["status"], "pending")
+        self.assertEqual(snapshot(self.view, clock=lambda: AT)["important"], 1)
+        self.assertEqual(entries(self.load())[0]["postings"], rows[0]["postings"])
 
     def test_review_cache_rebuilds_at_midnight_without_a_doubt_transition(self):
         self.seed()
@@ -715,11 +676,10 @@ class ReviewTests(Fixture):
             after = client.get(
                 "/api/review", headers={"If-None-Match": before.headers["etag"]}
             )
-            self.assertEqual(after.status_code, 304 if FORMAT3 else 200)
-            self.assertEqual(after.content, b"" if FORMAT3 else before.content)
+            self.assertEqual(after.status_code, 304)
+            self.assertEqual(after.content, b"")
             self.assertEqual(build.call_count, 2)
 
-    @format2_only("format2-transaction")
     def test_review_cache_observes_an_audit_only_commit(self):
         row = self.seed()[0]
         route = "/api/review/details"
@@ -736,7 +696,7 @@ class ReviewTests(Fixture):
 
     def test_repayment_doubt_shows_a_later_offset_without_resolving_it(self):
         person = "Assets:People:Willow"
-        docs = load(self.ledger)
+        docs = self.load()
         accounts = docs[self.ledger / "data/accounts.json"]["accounts"]
         accounts[person] = metadata(person, kind="person", currency="INR")
         repayment = store_entry(
@@ -848,7 +808,7 @@ class ReviewTests(Fixture):
                 entry_id=item["id"],
             )
             line["time"] = AT.isoformat()
-            append(self.ledger, line)
+            self.add_audit(line)
         self.checkpoint("Two shared purchases with equal shares")
         with TestClient(
             create_app(self.settings, start_worker=False, review_clock=lambda: AT)
@@ -1023,7 +983,7 @@ class ReviewTests(Fixture):
                 entry_id=row["id"],
             )
             line["time"] = (AT - timedelta(days=1)).isoformat()
-            append(self.ledger, line)
+            self.add_audit(line)
         self.checkpoint("Fictional answered doubts")
         app = create_app(self.settings, start_worker=False, review_clock=lambda: AT)
         with TestClient(app) as client:
@@ -1053,7 +1013,7 @@ class ReviewTests(Fixture):
             entry_id=row["id"],
         )
         line["time"] = (AT - timedelta(days=7)).isoformat()
-        append(self.ledger, line)
+        self.add_audit(line)
         self.checkpoint("Fictional review doubt")
         at = AT
         app = create_app(self.settings, start_worker=False, review_clock=lambda: at)
@@ -1157,7 +1117,7 @@ class ReviewTests(Fixture):
 
     def test_import_preview_old_ids_changed_unknown_one_commit_and_replay(self):
         rows = self.seed()
-        state = snapshot(self.ledger)
+        state = snapshot(self.view)
         one = {**state["entries"][rows[0]["id"]], "decision": self.decide()}
         two = {
             **state["entries"][rows[1]["id"]],
@@ -1177,7 +1137,7 @@ class ReviewTests(Fixture):
             drafts={},
             unmatched={},
         )
-        preview = import_preview(self.ledger, payload)
+        preview = import_preview(self.view, payload)
         self.assertEqual(
             [preview[k] for k in ("valid", "unknown", "changed")], [2, 1, 1]
         )
@@ -1190,42 +1150,42 @@ class ReviewTests(Fixture):
                 )
             },
         )
-        recovered = import_preview(self.ledger, recovery)
+        recovered = import_preview(self.view, recovery)
         self.assertEqual((recovered["valid"], recovered["drafts"]), (0, 1))
         recovery["drafts"][rows[0]["id"]]["notes"] = []
         with self.assertRaisesRegex(ValueError, "invalid unsent edits"):
-            import_preview(self.ledger, recovery)
+            import_preview(self.view, recovery)
 
         body = self.body("import", payload=payload, preview_token=preview["token"])
         result = apply(self.settings, body)
-        self.assertEqual(len(records(self.ledger)), 1)
+        self.assertEqual(len(records(self.view)), 1)
         self.assertEqual(len(result["changes"]), 2)
-        self.assertEqual(snapshot(self.ledger)["count"], 2)
+        self.assertEqual(snapshot(self.view)["count"], 2)
         self.assertTrue(apply(self.settings, body)["replayed"])
-        self.assertEqual(import_preview(self.ledger, payload)["already"], 2)
+        self.assertEqual(import_preview(self.view, payload)["already"], 2)
 
     def test_import_stale_atomicity_and_verification_rollback(self):
         rows = self.seed()
-        state = snapshot(self.ledger)
+        state = snapshot(self.view)
         payload = dict(
             reviewVersion=2,
             transactions=[
                 {**e, "decision": self.decide()} for e in state["entries"].values()
             ],
         )
-        preview = import_preview(self.ledger, payload)
+        preview = import_preview(self.view, payload)
         before = self.bytes()
         with (
-            patch("commit.verify", side_effect=ValueError("Injected failure")),
-            self.assertRaisesRegex(RuntimeError, "failed verification"),
+            self.failing_save(ValueError("Injected failure")),
+            self.assertRaisesRegex(ValueError, "Injected failure"),
         ):
             apply(
                 self.settings,
                 self.body("import", payload=payload, preview_token=preview["token"]),
             )
         self.assertEqual(self.bytes(), before)
-        self.assertTrue(clean(self.ledger))
-        self.assertEqual(records(self.ledger), [])
+        self.assertTrue(self.ledger_clean())
+        self.assertEqual(records(self.view), [])
         apply(
             self.settings,
             self.body("followup", rows[0]["id"], decision=self.decide("followup")),
@@ -1249,13 +1209,11 @@ class ReviewTests(Fixture):
                 ).status_code,
                 403,
             )
-            if FORMAT3:
-                # Format 3 has no working copy: unrelated root files never block a save.
-                (self.ledger / "unfinished").write_text("Human work")
-                saved = client.post("/api/review/actions", json=body)
-                self.assertEqual(saved.status_code, 200, saved.text)
-                self.assertEqual(len(records(self.view)), 1)
-                return
+            (self.ledger / "unfinished").write_text("Human work")
+            saved = client.post("/api/review/actions", json=body)
+            self.assertEqual(saved.status_code, 200, saved.text)
+            self.assertEqual(len(records(self.view)), 1)
+            return
             (self.ledger / "unfinished").write_text("Human work")
             response = client.post("/api/review/actions", json=body)
             self.assertEqual(response.status_code, 409, response.text)
@@ -1266,7 +1224,7 @@ class ReviewTests(Fixture):
         from statement_rules import plan
 
         self.seed(statement=True)
-        docs = load(self.ledger)
+        docs = self.load()
         card = "Liabilities:Card"
         candidate = next(e for e in entries(docs) if e["id"] == "0000000000000003")
         candidate.update(date="2026-11-06", description="Fable Shop")
@@ -1313,12 +1271,13 @@ class ReviewTests(Fixture):
         )
 
     def test_statement_uncertain_candidates_survive_pending_apply(self):
+        from ledger_writer import LedgerWriter
         from statement_rules import plan
         from statement_fixtures import statement_pdf
         from statements import StatementTransaction, fingerprint
 
         rows = self.seed(statement=True)
-        docs = load(self.ledger)
+        docs = self.load()
         card = "Liabilities:Card"
         # Unbilled same-amount charge four days before the printed date.
         candidate = next(e for e in entries(docs) if e["id"] == "0000000000000003")
@@ -1353,7 +1312,7 @@ class ReviewTests(Fixture):
                 )
             ],
         )
-        planned = plan(load(self.ledger), statement, self.ledger)
+        planned = plan(self.load(), statement, self.ledger)
         item = planned["items"][0]
         self.assertTrue(item["needs_user"])
         self.assertEqual(item["candidates"][0]["dayDistance"], 4)
@@ -1376,11 +1335,12 @@ class ReviewTests(Fixture):
         (sessions.folder(session["id"]) / "read.pdf").write_bytes(
             statement_pdf("Fictional statement")
         )
-        with ledger_lock(self.ledger) as fd:
-            result = StatementTransaction(
-                self.settings, sessions, session
-            ).apply_statement(fd)
-        actual = entries(load(self.ledger))
+        with LedgerWriter(self.ledger).session() as writing:
+            transaction = StatementTransaction(
+                self.settings, sessions, session, writing
+            )
+            result = transaction.apply_statement(writing.fd)
+        actual = entries(self.load())
         pairs = [(e, l) for e in actual for l in e.get("possible-duplicate-of", [])]
         self.assertEqual(len(pairs), 1)
         self.assertEqual(pairs[0][1]["reason"], "amount-date-gap")
@@ -1388,7 +1348,7 @@ class ReviewTests(Fixture):
             {pairs[0][0]["id"], pairs[0][1]["id"]},
             {candidate["id"], result["entry_ids"][0]},
         )
-        self.assertTrue(clean(self.ledger))
+        self.assertTrue(self.ledger_clean())
 
     def test_resolved_export_retains_predecision_identity_for_portability(self):
         rows = self.seed()
@@ -1400,7 +1360,7 @@ class ReviewTests(Fixture):
         apply(
             self.settings, self.body("resolve", rows[0]["id"], decision=self.decide())
         )
-        state = snapshot(self.ledger)
+        state = snapshot(self.view)
         exported = state["export_entries"][rows[0]["id"]]
         self.assertEqual(exported["description"], original[0]["description"])
         self.assertEqual(exported["currentAccount"], "Expenses:Food")
@@ -1410,13 +1370,11 @@ class ReviewTests(Fixture):
             transactions=[dict(**exported, decision=state["decisions"][rows[0]["id"]])],
         )
         # A separate device's copy of the original ledger can import the decision.
-        for path in (self.ledger / "data/additions").glob("*.jsonl"):
-            path.unlink()
+        self.fresh_ledger()
         dump(self.ledger / "data/expenses/2026.json", original)
-        self.checkpoint("Fictional original ledger for portable import")
-        self.assertEqual(import_preview(self.ledger, payload)["valid"], 1)
+        self.assertEqual(import_preview(self.view, payload)["valid"], 1)
 
-    def test_simultaneous_identical_requests_and_interrupted_commit_receipt(self):
+    def test_simultaneous_identical_requests_save_once(self):
         from concurrent.futures import ThreadPoolExecutor
 
         rows = self.seed()
@@ -1429,24 +1387,16 @@ class ReviewTests(Fixture):
 
         with ThreadPoolExecutor(max_workers=2) as pool:
             results = list(pool.map(lambda _: submit(), range(2)))
-        self.assertEqual(len(records(self.ledger)), 1)
+        self.assertEqual(len(records(self.view)), 1)
         self.assertEqual(sum(r.get("replayed", False) for r in results), 1)
-        receipt = next(r for r in results if not r.get("replayed"))
-        # An interrupted process can leave its durable transaction journal after
-        # the commit. Recovery discovers the exact Review marker before replay.
-        folder = self.ledger / "drafts/review" / body["request_id"]
-        (folder / "transaction.json").write_text(json.dumps(dict(result=receipt)))
-        parent = self.jj("log", "-r", "@-", "--no-graph", "-T", "commit_id")
+        parent = self.head()
         self.assertTrue(apply(self.settings, body)["replayed"])
-        self.assertFalse((folder / "transaction.json").exists())
-        self.assertEqual(len(records(self.ledger)), 1)
-        self.assertEqual(
-            parent, self.jj("log", "-r", "@-", "--no-graph", "-T", "commit_id")
-        )
+        self.assertEqual(len(records(self.view)), 1)
+        self.assertEqual(parent, self.head())
 
     def test_review_amounts_retain_separate_currencies_and_refund_kind(self):
         rows = self.seed()
-        declarations = read_json(self.ledger / "data/accounts.json")
+        declarations = self.stored("data/accounts.json")
         declarations["accounts"]["Assets:Travel"] = metadata(
             "Assets:Travel", kind="bank", currency="USD"
         )
@@ -1458,7 +1408,8 @@ class ReviewTests(Fixture):
         rows[1]["postings"][0]["amount"] = "-12.50"
         rows[1]["postings"][1]["amount"] = "12.50"
         dump(self.ledger / "data/expenses/2026.json", rows)
-        state = snapshot(self.ledger)
+        self.checkpoint("Edit fictional amounts")
+        state = snapshot(self.view)
         self.assertEqual(
             state["entries"][rows[0]["id"]]["amounts"], dict(INR="12.50", USD="7.00")
         )
@@ -1478,16 +1429,17 @@ class ReviewTests(Fixture):
                 )
             )
         payload = dict(reviewVersion=2, transactions=exported)
-        self.assertEqual(import_preview(self.ledger, payload)["valid"], 1)
+        self.assertEqual(import_preview(self.view, payload)["valid"], 1)
         conflicting = deepcopy(payload)
         conflicting["transactions"][1]["decision"]["account"] = "Expenses:Different"
         with self.assertRaisesRegex(ValueError, "Conflicting decisions"):
-            import_preview(self.ledger, conflicting)
+            import_preview(self.view, conflicting)
 
         # Legacy version-2 exports compacted whitespace and named absent evidence.
         rows[2]["evidence"] = []
         rows[2]["description"] = "Willow  Workshop 3"
         dump(self.ledger / "data/expenses/2026.json", rows)
+        self.checkpoint("Edit fictional amounts")
         legacy = dict(
             id="old-derived-id",
             description="Willow Workshop 3",
@@ -1499,7 +1451,7 @@ class ReviewTests(Fixture):
             decision=self.decide(),
         )
         self.assertEqual(
-            import_preview(self.ledger, dict(reviewVersion=2, transactions=[legacy]))[
+            import_preview(self.view, dict(reviewVersion=2, transactions=[legacy]))[
                 "valid"
             ],
             1,
@@ -1507,6 +1459,7 @@ class ReviewTests(Fixture):
 
     def test_merge_keeps_earlier_import_even_when_its_id_and_date_are_later(self):
         rows = self.seed()
+        self.activate_format3()
         older = rows[1]
         newer = deepcopy(rows[0])
         newer["id"] = "0000000000000000"
@@ -1518,10 +1471,12 @@ class ReviewTests(Fixture):
         )
         dump(self.ledger / "data/expenses/2026.json", rows)
         self.checkpoint("Import a later receipt with an earlier calendar date")
-        result = apply(self.settings, self.body("merge", newer["id"], older["id"]))
+        # A converted ledger keeps the order its entries were first committed in.
+        with patch("review.entry_ranks", return_value={older["id"]: 0, newer["id"]: 1}):
+            result = apply(self.settings, self.body("merge", newer["id"], older["id"]))
         self.assertEqual(result["changes"][0]["kept_id"], older["id"])
         self.assertEqual(
-            snapshot(self.ledger)["entries"][older["id"]]["postings"], older["postings"]
+            snapshot(self.view)["entries"][older["id"]]["postings"], older["postings"]
         )
 
     def test_review_details_scopes_entries_and_accepts_extra_ids(self):

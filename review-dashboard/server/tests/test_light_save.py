@@ -10,17 +10,16 @@ import time
 import unittest
 from unittest.mock import patch
 
-from support import FORMAT3, Fixture, format2_only
+from support import Fixture
 from ledger_lock import ledger_lock
-from store import load, dump, read_json
-import strict_check
+from store import read_json
 
 
 class LightSaveTests(Fixture):
     def test_snapshot_failure_keeps_commit_visible_and_can_retry(self):
         with self.client(worker=False) as client:
             job = self.idle(client)
-            stages = ("snapshot", "serve_requests") if FORMAT3 else ("snapshot",)
+            stages = ("snapshot", "serve_requests")
             for stage in stages:
                 with self.subTest(stage=stage):
                     self.check_refresh_failure(client, job, stage)
@@ -31,33 +30,29 @@ class LightSaveTests(Fixture):
         name = f"Saved despite {stage} failure"
 
         def fail(**kwargs):
-            if FORMAT3:
-                self.assertTrue(release.wait(10))
+            self.assertTrue(release.wait(10))
             raise OSError(error)
 
         with patch.object(job, stage, side_effect=fail):
             result = client.post("/api/settings/name", json={"name": name})
-            if FORMAT3:
-                wait = job.condition.wait
+            wait = job.condition.wait
 
-                def observed_wait(timeout=None):
-                    waiting.set()
-                    return wait(timeout)
+            def observed_wait(timeout=None):
+                waiting.set()
+                return wait(timeout)
 
-                with (
-                    patch.object(job.condition, "wait", observed_wait),
-                    ThreadPoolExecutor(1) as pool,
-                ):
-                    settled = pool.submit(job.wait_idle, 10)
-                    try:
-                        self.assertTrue(waiting.wait(5))
-                    finally:
-                        release.set()
-                    self.assertTrue(settled.result(3))
+            with (
+                patch.object(job.condition, "wait", observed_wait),
+                ThreadPoolExecutor(1) as pool,
+            ):
+                settled = pool.submit(job.wait_idle, 10)
+                try:
+                    self.assertTrue(waiting.wait(5))
+                finally:
+                    release.set()
+                self.assertTrue(settled.result(3))
         self.assertEqual(result.status_code, 200, result.text)
         self.assertTrue(result.json()["data_stale"])
-        if not FORMAT3:
-            self.assertIn(error, result.json()["refresh_error"])
         self.assertIn(error, job.status()["refresh_error"])
         self.assertEqual(read_json(self.view / "ledger.json")["name"], name)
         self.assertEqual(client.post("/api/data-refresh").status_code, 200)
@@ -70,35 +65,26 @@ class LightSaveTests(Fixture):
         return job
 
     def audit_only_save(self, client):
-        from outcomes import OutcomeTransaction, draft_event
-        from transactions import clean
+        from outcomes import draft_event
 
         drafts = client.app.state.drafts
         draft = drafts.create("Fictional audit-only outcome")
         draft["saved_at"] = draft["created_at"]
         record = draft_event(draft, "not_expense")
-        if FORMAT3:
-            from audit import audit_path, line_bytes
+        from audit import audit_path, line_bytes
 
-            path = audit_path(self.ledger, record)
-            self.freeze(0o644)
-            try:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                with path.open("ab") as stream:
-                    stream.write(line_bytes(record))
-                self.checkpoint("Seed an audit-only SQLite change")
-            finally:
-                self.freeze(0)
-        else:
-            with ledger_lock(self.ledger) as fd:
-                self.assertTrue(clean(self.ledger))
-                OutcomeTransaction(self.settings, drafts, draft, record).apply_record(
-                    fd
-                )
+        path = audit_path(self.ledger, record)
+        self.freeze(0o644)
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("ab") as stream:
+                stream.write(line_bytes(record))
+            self.checkpoint("Seed an audit-only SQLite change")
+        finally:
+            self.freeze(0)
         revision = self.head()
         job = client.app.state.data_refresh
-        if FORMAT3:
-            job.request(revision, day=job.today())
+        job.request(revision, day=job.today())
         with job.condition:
             self.assertTrue(
                 job.condition.wait_for(
@@ -153,77 +139,6 @@ class LightSaveTests(Fixture):
                 self.assertEqual(provenance["day"], "2026-11-02")
                 self.assertEqual(provenance["builder"], job.builder)
 
-    def extension_baseline(self):
-        from support import entry, posting
-        from save_service import SaveService
-
-        definition = {
-            "name": "work",
-            "description": "Fictional work fields.",
-            "fields": {
-                "client": {
-                    "type": "text",
-                    "filled-by": "agent",
-                    "description": "Client.",
-                    "journal-tag": "work-client",
-                },
-                "billable": {
-                    "type": "yes-no",
-                    "filled-by": "person",
-                    "description": "Billable.",
-                    "journal-tag": "work-billable",
-                },
-            },
-        }
-        path = self.ledger / "extensions/work.json"
-        path.parent.mkdir(exist_ok=True)
-        path.write_text(json.dumps(definition))
-        manifest = read_json(self.ledger / "ledger.json")
-        manifest["extensions"]["work"] = {"ask": True}
-        dump(self.ledger / "ledger.json", manifest)
-        year = self.ledger / "data/expenses/2026.json"
-        rows = [
-            entry(
-                "a" * 16,
-                "2026-10-29",
-                "Fictional work payment",
-                [posting("Expenses:Food", "1.00"), posting("Assets:Cash", "-1.00")],
-                extensions={
-                    "fuel": None,
-                    "work": {"client": "Fixture client", "billable": True},
-                },
-            )
-        ]
-        dump(year, rows)
-        service = SaveService(self.settings)
-        service.start()
-        self.addCleanup(service.close)
-        self.assertIsNotNone(service.index)
-        definition["fields"] = dict(reversed(list(definition["fields"].items())))
-        path.write_text(json.dumps(definition))
-        return service, year, rows
-
-    def test_extension_order_change_cannot_reuse_a_canonical_verdict_on_reload(self):
-        from check_store import _check
-
-        service, year, rows = self.extension_baseline()
-        with self.assertRaisesRegex(ValueError, "is not canonical"):
-            _check(self.ledger, emit=lambda *args: None)
-        with ledger_lock(self.ledger):
-            service.before()
-        self.assertIsNone(
-            service.index, "A reload accepted what the full verifier refused"
-        )
-
-    def test_extension_order_change_cannot_skip_an_unchanged_document_write(self):
-        from check_store import _check
-
-        service, year, rows = self.extension_baseline()
-        old = year.read_bytes()
-        dump(year, rows)
-        self.assertNotEqual(year.read_bytes(), old)
-        _check(self.ledger, emit=lambda *args: None)
-
     def test_old_current_generation_is_retained_for_ten_minutes_after_supersession(
         self,
     ):
@@ -249,6 +164,32 @@ class LightSaveTests(Fixture):
                         ).status_code,
                         expected,
                     )
+
+    def test_a_build_that_fails_at_once_is_not_started_again(self):
+        with self.client(worker=False) as client:
+            job = self.idle(client)
+            attempts, discarded = [], job.discard
+
+            def fail(candidate):
+                attempts.append(candidate["id"])
+                raise RuntimeError("injected quick failure")
+
+            def discard_after_the_build(candidate):
+                # The request thread finishes its own work only once the build has failed.
+                job.thread.join(10)
+                discarded(candidate)
+
+            work = self.settings.ledger / "drafts/superseded"
+            job.runner = fail
+            with patch.object(job, "discard", discard_after_the_build):
+                with job.condition:
+                    job.pending = dict(
+                        id="superseded", work=work, source=work, eligible=False
+                    )
+                job.prepare_current(force=True)
+                self.assertTrue(job.wait_idle(10))
+            self.assertEqual(len(attempts), 1)
+            self.assertIn("injected", job.status()["refresh_error"])
 
     def test_async_daily_failure_backs_off_and_cannot_supersede_a_persons_retry(self):
         from daily_refresh import DailyRefresh
@@ -391,20 +332,6 @@ class LightSaveTests(Fixture):
             self.idle(client)
             self.assertNotEqual(job.generation, previous)
 
-    @format2_only("format2-transaction")
-    def test_refresh_refuses_large_untracked_store_input_before_snapshotting(self):
-        with self.client(worker=False) as client:
-            job = self.idle(client)
-            generation = job.generation
-            (self.ledger / "data/expenses/2099.json").write_text(
-                "[" + " " * (2 * 1024 * 1024) + "]"
-            )
-            response = client.post("/api/data-refresh")
-            self.assertEqual(response.status_code, 409)
-            self.assertIn("Finish the ledger changes", response.json()["detail"])
-            self.assertEqual(job.generation, generation)
-            self.assertIsNone(job.pending)
-
     def test_process_exit_between_commit_and_build_is_repaired_on_startup(self):
         # A real abrupt exit, rather than normal lifespan cleanup, leaves the
         # pre-commit durable marker and old complete generation on disk.
@@ -444,112 +371,34 @@ class MixedSaveAgreementTests(unittest.TestCase):
     def test_mixed_server_saves_match_full_journal_reports_and_dashboard(self):
         import tempfile
         from bench_save import Bench
-        from incremental_check import LedgerIndex
+        from compare_outputs import normalize, snapshot, strip_header
+        from format3_store import pinned_export
         from generate_ledger import render
-        from compare_outputs import snapshot, normalize
-        from store import _model_memos
 
-        checked, stores = [], []
-        from save_checks import SaveChecks, _core
-
-        original = LedgerIndex.check
-        run_checks = SaveChecks.run
-        case = self
-
-        def verdict(function):
-            try:
-                function()
-                return None
-            except ValueError as exc:
-                return type(exc).__name__, str(exc)
-
-        def agreement(index, documents, root):
-            incremental = verdict(lambda: original(index, documents, root))
-            full = verdict(lambda: strict_check.check(documents, root))
-            case.assertEqual(incremental, full)
-            from check_store import _check, check_card_statements
-            from store import validate
-
-            loaded = documents, validate(documents, root)
-            inc_store = verdict(
-                lambda: _check(
-                    root,
-                    loaded=loaded,
-                    strict_checker=lambda d, r: original(index, d, r),
-                    membership_checker=index.check_membership,
-                    emit=lambda *args: None,
-                )
-            )
-            full_store = verdict(
-                lambda: _check(
-                    root,
-                    loaded=loaded,
-                    strict_checker=strict_check.check,
-                    membership_checker=check_card_statements,
-                    emit=lambda *args: None,
-                )
-            )
-            case.assertEqual(inc_store, full_store)
-            stores.append(1)
-            checked.append(1)
-            if full is not None:
-                strict_check.check(documents, root)
-
-        def compare_checks(checks, root, loaded, canonical_cache, emit):
-            if checks.index is not None:
-                agreement(checks.index, loaded[0], root)
-            result = run_checks(checks, root, loaded, canonical_cache, emit)
-            if _core() is not None:
-                case.assertIsNotNone(checks.validated)
-            return result
+        case, saves = self, []
 
         class CheckedBench(Bench):
             def record(self, *args, **kwargs):
-                result = super().record(*args, **kwargs)
-                documents = load(self.ledger)
-                case.assertEqual(
-                    (self.ledger / "expense_ledger.ledger").read_text(),
-                    render(documents, self.ledger),
-                )
-                # Full store verification also runs without the model memo.
-                memo = _model_memos.pop(self.ledger.resolve(), None)
-                try:
-                    from check_store import _check
+                from check_store import _check
+                from store import load
 
-                    _check(self.ledger, emit=lambda *args: None)
-                finally:
-                    if memo is not None:
-                        _model_memos[self.ledger.resolve()] = memo
+                result = super().record(*args, **kwargs)
+                with pinned_export(self.ledger) as view:
+                    _check(view, emit=lambda *args: None)
+                    case.assertEqual(
+                        (view / "expense_ledger.ledger").read_text(),
+                        render(load(view), view),
+                    )
+                saves.append(1)
                 return result
 
             def rename(self, rep):
                 result = super().rename(rep)
                 if rep == self.reps:
-                    full = snapshot(self.ledger)
-                    journal = (self.ledger / "expense_ledger.ledger").read_text()
-                    from compare_outputs import strip_header
-
+                    with pinned_export(self.ledger) as view:
+                        full = snapshot(view)
+                        journal = (view / "expense_ledger.ledger").read_text()
                     case.assertEqual(full["journal"], strip_header(journal))
-                    from second_check import find_hledger
-
-                    hledger = find_hledger()
-                    if hledger:
-                        for name, args in [
-                            ("print", ["print"]),
-                            ("bal", ["bal", "--flat"]),
-                            ("bal-cost", ["bal", "--flat", "-B"]),
-                            ("reg", ["reg"]),
-                        ]:
-                            actual = subprocess.check_output(
-                                [
-                                    hledger,
-                                    "-f",
-                                    str(self.ledger / "expense_ledger.ledger"),
-                                    *args,
-                                ],
-                                text=True,
-                            )
-                            case.assertEqual(actual, full[name])
                     for key, expected in normalize(full, ()).items():
                         if not key.startswith("dashboard/"):
                             continue
@@ -571,9 +420,7 @@ class MixedSaveAgreementTests(unittest.TestCase):
             ) as temp,
             patch.dict(os.environ),
         ):
-            with patch.object(SaveChecks, "run", compare_checks):
-                bench = CheckedBench(Path(temp), None, 1, 7)
-                bench.run()
-                self.assertEqual(len(bench.samples), 9)
-                self.assertGreaterEqual(len(checked), 9)
-                self.assertGreaterEqual(len(stores), 9)
+            bench = CheckedBench(Path(temp), None, 1, 7)
+            bench.run()
+            self.assertEqual(len(bench.samples), 9)
+            self.assertGreaterEqual(len(saves), 9)

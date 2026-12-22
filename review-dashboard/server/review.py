@@ -1974,6 +1974,7 @@ def _apply(settings, body, clock):
 
 def save_decided(session, root, planned, record, result, message, moves):
     """Format 3: commit the documents a Review decision changed, checked again before apply."""
+    from confirmed_balances import raise_failure
     from review_write import save_format3
 
     if moves:
@@ -1988,6 +1989,11 @@ def save_decided(session, root, planned, record, result, message, moves):
     candidate = {
         session.ledger / path: value for path, value in {**before, **changed}.items()
     }
+
+    def check(_):
+        session.validate_documents(candidate)
+        raise_failure(candidate, session.ledger)
+
     return save_format3(
         session,
         dict(
@@ -2001,7 +2007,7 @@ def save_decided(session, root, planned, record, result, message, moves):
         operation=record["request_id"],
         row=record,
         actor="user",
-        checks=(lambda _: session.validate_documents(candidate),),
+        checks=(check,),
         mismatch="This request id was already used for a different action",
     )
 

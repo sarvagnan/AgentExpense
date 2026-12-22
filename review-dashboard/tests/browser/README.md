@@ -285,12 +285,10 @@ account dialogs and all step 4B Add/Queue and group-5 Review states. `CAPTURE=0 
 `TRACE_SCREENSHOTS=0` keeps trace DOM/network records without screenshot streams;
 WebKit trace screenshots are always disabled.
 `ENGINES` and `PERSONA` accept comma-separated subsets.
-`BROWSER_LEDGER_FORMAT=3` activates each seeded ledger as format 3 (SQLite) with
-`upgrade_ledger.py --to 3 --disposable` before its server starts; it needs `make core`. There
+Each seeded ledger becomes a SQLite ledger before its server starts, which needs `make core`.
 `/__test/reset-review` installs a store snapshot the host takes at startup (`format3_snapshot`) on
 the FIFO worker, and seeding controls save one raw plan through the store's checked writer
-(`fixture_seed.save_fixture_format3`). The
-"Browsers and update" workflow takes the same choice as its `ledger_format` input (default 2).
+(`fixture_seed.save_fixture_format3`).
 
 ### Responsiveness measurement
 
@@ -303,8 +301,7 @@ ENGINES=chromium PERSONA=asha THEMES=light BROWSER_FOCUS=responsiveness \
 ```
 
 Use `BROWSER_CASE=light-412` or `light-1440` to run one viewport, and
-`BROWSER_LARGE=1` for the 4,500-entry fixture. Use `BROWSER_LEDGER_FORMAT=3`
-to repeat on SQLite with its supported actions. The server timing log is
+`BROWSER_LARGE=1` for the 4,500-entry fixture. The server timing log is
 `asha/server.log` under the retained browser results directory. Analyse it
 with `python3 scripts/bench/summarize_routes.py <server.log>`.
 This case allows up to 120 seconds for fixture server startup on loaded hosts.
@@ -627,20 +624,13 @@ first agent-status read while `?settings=1` has Settings open (nothing under the
 moves) and holds Retry's read after an unreadable first load.
 
 Step 9-2 adds `first-run.mjs` to every default case (`BROWSER_FOCUS=first-run` alone).
-`/__test/first-run` turns the persona's ledger into a fresh template ledger in its own
-currency and locale (and configures the fake agent's cited reading), then
-`{restore:true}` puts every original file back. Both paths run through the real
-endpoints: About you, Start from today with a second currency, More kinds, validation
-and Finish; Bring in past statements with a built-in reading, an agent reading, an
-unread file, inline account creation, a currency mismatch that blocks Finish and its
-resolution, then Finish. Timing tests: a controlled clock (separate context, because
-`page.clock` belongs to the whole context) checks the 1.5-second reading poll; a held
-poll answer never brings back a removed file; a held account creation keeps another
-file's typed account and position; Finish held in flight sends one request on both
-paths. Captures: `first-about`, `first-start`, `first-accounts`,
-`first-accounts-mixed`, `first-accounts-more`, `first-import`,
-`first-import-mismatch`, `first-import-resolved`, `first-done-today`,
-`first-done-import`.
+`/__test/first-run` installs a fresh SQLite ledger in the persona's own currency and
+locale, then `{restore:true}` puts the persona's store back. The path runs through the
+real endpoints: About you, Start from today with a second currency, More kinds,
+validation and Finish. Finish held in flight sends one request. Statement import during
+setup is closed on SQLite ledgers, so it has no browser flow. Captures: `first-about`,
+`first-start`, `first-accounts`, `first-accounts-mixed`, `first-accounts-more`,
+`first-done-today`.
 
 Timing sweep part 1 holds the confirmed-balance refusal's Discard (a verified Trash
 commit) open in `confirmed-balances.mjs`: the input is free at once, the notice cannot act

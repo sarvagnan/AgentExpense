@@ -247,9 +247,12 @@ class Statements:
         return getattr(self._view, "root", None) or self.settings.ledger
 
     @contextmanager
-    def committed(self):
-        """Format 3 reads a pinned export; its checklist pin is taken first, so never newer."""
-        if getattr(self._view, "root", None) or not activated(self.settings.ledger):
+    def committed(self, *, fresh=False):
+        """Format 3 reads a pinned export; its checklist pin is taken first, so never newer.
+
+        An inner use keeps the outer export, unless it asks for a fresh one."""
+        outer = getattr(self._view, "root", None), getattr(self._view, "pin", None)
+        if (outer[0] and not fresh) or not activated(self.settings.ledger):
             yield
             return
         from format3_store import pinned_export
@@ -260,7 +263,7 @@ class Statements:
             try:
                 yield
             finally:
-                self._view.root = self._view.pin = None
+                self._view.root, self._view.pin = outer
 
     def current_fingerprint(self):
         return getattr(self._view, "pin", None) or fingerprint(self.settings.ledger)
@@ -1075,7 +1078,7 @@ class Statements:
         # A model reading can outlast a cooperating CLI/price writer. Match a
         # fresh snapshot and bind its fingerprint under the same ledger lock;
         # never bless an old checklist with the new store's fingerprint.
-        with ledger_lock(self.settings.ledger), self.committed():
+        with ledger_lock(self.settings.ledger), self.committed(fresh=True):
             if not self.current_generation(session):
                 return
             documents = load(self.ledger)

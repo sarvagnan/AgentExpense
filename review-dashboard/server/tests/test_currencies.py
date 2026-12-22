@@ -1,23 +1,16 @@
 """Offline multi-currency proposals, settings commits and statement application."""
 
 from decimal import Decimal
-import os
-import subprocess
-import sys
 import threading
-from unittest import skipIf
 from unittest.mock import patch
 from support import (
-    FORMAT3,
-    SERVER,
     Fixture,
-    format2_only,
     ready,
     entry as store_entry,
     posting,
     meta,
 )
-from transactions import to_store, check, ProposalError, clean
+from transactions import to_store, check, ProposalError
 from store import dump, load, read_json, entries
 from setup_writes import plan_setup
 from statement_pdf import parse_text
@@ -75,49 +68,51 @@ class CurrencyTests(Fixture):
         question = self.proposal(cost=False)
         question.update(status="question", question="Whose expense is this?")
         self.assertIsNone(
-            currency_request(question, self.ledger),
+            currency_request(question, self.view),
             "A known charge must retain its ordinary question",
         )
         question["question"] = "How much was charged?"
         question["entry"]["postings"][1]["amount"] = "0.00"
-        self.assertEqual(currency_request(question, self.ledger)["kind"], "expense")
+        self.assertEqual(currency_request(question, self.view)["kind"], "expense")
         question["entry"]["postings"][1]["commodity"] = "EUR"
         self.assertIsNone(
-            currency_request(question, self.ledger),
+            currency_request(question, self.view),
             "The marker must use the declared paying currency",
         )
         question["entry"]["postings"][0]["amount"] = "NaN"
-        self.assertIsNone(currency_request(question, self.ledger))
+        self.assertIsNone(currency_request(question, self.view))
         malformed = self.proposal(cost=False)
         malformed.update(status="question")
         malformed["entry"]["postings"][0]["commodity"] = "not-a-currency"
-        self.assertIsNone(currency_request(malformed, self.ledger))
+        self.assertIsNone(currency_request(malformed, self.view))
         with self.assertRaisesRegex(
             ProposalError, "needs the amount charged or a rate"
         ):
-            to_store(self.proposal(cost=False), self.ledger, 0)
-        entry, decl, _ = to_store(self.proposal(), self.ledger, 0)
-        check(entry, decl, self.ledger)
+            to_store(self.proposal(cost=False), self.view, 0)
+        entry, decl, _ = to_store(self.proposal(), self.view, 0)
+        check(entry, decl, self.view)
         self.assertEqual(
             entry["postings"][0]["cost"],
             dict(amount="51.48", commodity="USD", per="total"),
         )
         # INR is a valid foreign commodity on a USD account too.
-        entry, decl, _ = to_store(self.proposal(original="INR"), self.ledger, 0)
-        check(entry, decl, self.ledger)
+        entry, decl, _ = to_store(self.proposal(original="INR"), self.view, 0)
+        check(entry, decl, self.view)
         answer = self.proposal(original="USD", cost=False)
         answer["entry"]["original-amount"] = None
         answer["entry"]["postings"][1]["amount"] = "-46.80"
-        entry, decl, _ = to_store(answer, self.ledger, 0)
-        check(entry, decl, self.ledger)
+        entry, decl, _ = to_store(answer, self.view, 0)
+        check(entry, decl, self.view)
         self.assertIsNone(entry["postings"][0]["cost"])
         answer["entry"]["original-amount"] = dict(amount="46.80", commodity="USD")
-        normalised, _, _ = to_store(answer, self.ledger, 0)
+        normalised, _, _ = to_store(answer, self.view, 0)
         self.assertIsNone(normalised["original-amount"])
         draft = dict(
             files=[], text="foreign lunch", saved_at="2026-10-31T12:00:00+00:00"
         )
-        prompt, _ = prompt_for(self.settings, draft, self.base, self.base)
+        prompt, _ = prompt_for(
+            self.settings, draft, self.base, self.base, view=self.view
+        )
         prompt = " ".join(prompt.split())
         self.assertIn(
             "When neither the charged or received amount nor the rate is known, ask for one.",
@@ -202,14 +197,6 @@ class CurrencyTests(Fixture):
                 headers={"origin": "https://foreign.invalid"},
             )
             self.assertEqual(denied.status_code, 403)
-            if not FORMAT3:
-                (self.ledger / "uncommitted.txt").write_text("Unfinished work")
-                response = client.post(
-                    "/api/settings/default-currency", json={"currency": "EUR"}
-                )
-                self.assertEqual(response.status_code, 409)
-                self.assertIn("uncommitted", response.text)
-                (self.ledger / "uncommitted.txt").unlink()
             response = client.post(
                 "/api/accounts/currency", json={"account": BANK, "currency": "EUR"}
             )
@@ -273,92 +260,6 @@ class CurrencyTests(Fixture):
                 ],
             )
 
-    @format2_only("format2-transaction")
-    def test_repeating_account_currency_cli_keeps_the_published_shared_opening(self):
-        self.seed_shared_opening()
-        command = [
-            "make",
-            "--no-print-directory",
-            "set-account-currency",
-            f"ARGS='{TRAVEL}' USD",
-        ]
-        env = {
-            **os.environ,
-            "LEDGER_DIR": str(self.ledger),
-            "LEDGER_PYTHON": sys.executable,
-        }
-        subprocess.run(
-            command,
-            cwd=self.application,
-            env=env,
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        self.checkpoint("Publish the staged currency change")
-        before = self.bytes()
-        retry = subprocess.run(
-            command,
-            cwd=self.application,
-            env=env,
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        self.assertIn("Nothing changed", retry.stdout)
-        self.assertEqual(self.bytes(), before)
-        postings = entries(load(self.ledger))[0]["postings"]
-        self.assertEqual(
-            [(p["commodity"], p["amount"]) for p in postings],
-            [("USD", "40.00"), ("USD", "50.00"), ("USD", "-40.00"), ("USD", "-50.00")],
-        )
-
-    @format2_only("format2-transaction")
-    def test_account_currency_cli_refuses_the_current_points_code(self):
-        account = "Assets:Points:Fern Rewards"
-        path = self.ledger / "data/accounts.json"
-        declared = read_json(path)
-        declared["commodities"].append("FERNPTS")
-        declared["accounts"][account] = meta(kind="points", currency="FERNPTS")
-        dump(path, declared)
-        self.checkpoint("Declare a fictional points account")
-        before = self.bytes()
-
-        command = [
-            "make",
-            "--no-print-directory",
-            "set-account-currency",
-            f"ARGS='{account}' FERNPTS",
-        ]
-        env = {
-            **os.environ,
-            "LEDGER_DIR": str(self.ledger),
-            "LEDGER_PYTHON": sys.executable,
-        }
-        result = subprocess.run(
-            command, cwd=self.application, env=env, capture_output=True, text=True
-        )
-        self.assertNotEqual(result.returncode, 0, result.stdout)
-        self.assertIn(
-            "The programme code is fixed for a points account.", result.stderr
-        )
-        self.assertEqual(self.bytes(), before)
-
-    @format2_only("format2-transaction")
-    def test_failed_settings_verification_rolls_back(self):
-        self.setup_currencies()
-        self.checkpoint("Currency baseline")
-        before = self.bytes()
-        from currency_settings import update_currency
-
-        with (
-            patch("commit.verify", side_effect=ValueError("injected failure")),
-            self.assertRaisesRegex(RuntimeError, "failed verification"),
-        ):
-            update_currency(self.settings, "EUR")
-        self.assertEqual(self.bytes(), before)
-        self.assertTrue(clean(self.ledger))
-
     def test_usd_statement_applies_foreign_cost_and_replaces_estimate(self):
         self.setup_currencies()
         opening = store_entry(
@@ -393,10 +294,10 @@ class CurrencyTests(Fixture):
         sessions.work(threading.Event())
         session = sessions.get(session["id"])
         self.assertEqual(session["state"], "applied", session.get("error"))
-        self.assertTrue(clean(self.ledger))
+        self.assertTrue(self.ledger_clean())
         entry = next(
             e
-            for e in entries(load(self.ledger))
+            for e in entries(self.load())
             if (e["statement"] or {}).get("serial") == "EX-001"
         )
         self.assertEqual(
@@ -550,7 +451,6 @@ class CurrencyTests(Fixture):
         with self.assertRaisesRegex(ValueError, "explicit currency"):
             statement_result(answer)
 
-    @skipIf(FORMAT3, "Format 3 Add is closed until R2")
     def test_currency_form_validates_rounds_commits_and_records_estimate_without_another_agent(
         self,
     ):
@@ -587,23 +487,20 @@ class CurrencyTests(Fixture):
             )
             self.assertEqual(response.status_code, 200, response.text)
             result = self.wait(client, identity, "added")
-            entry = entries(load(self.ledger))[0]
+            entry = entries(self.load())[0]
             self.assertEqual(
                 entry["postings"][0]["cost"],
                 dict(amount="51.48", commodity="USD", per="total"),
             )
             self.assertEqual(entry["postings"][1]["amount"], "-51.48")
-            self.assertIn(
-                "EUR", read_json(self.ledger / "data/accounts.json")["commodities"]
-            )
+            self.assertIn("EUR", self.stored("data/accounts.json")["commodities"])
             self.assertIn("estimate", entry["notes"][-1])
             self.assertEqual(len(self.calls()), 1)
             self.assertEqual(
                 result["questions"][-1]["answer"], "51.48 USD charged (estimate)"
             )
-            self.assertTrue(clean(self.ledger))
+            self.assertTrue(self.ledger_clean())
 
-    @skipIf(FORMAT3, "Format 3 Add is closed until R2")
     def test_transfer_form_saves_both_amounts(self):
         self.setup_currencies()
         self.checkpoint("Transfer form baseline")
@@ -628,7 +525,7 @@ class CurrencyTests(Fixture):
             )
             self.assertEqual(response.status_code, 200, response.text)
             self.wait(client, identity, "added")
-            entry = entries(load(self.ledger))[0]
+            entry = entries(self.load())[0]
             self.assertEqual(entry["postings"][1]["amount"], "920.13")
             self.assertEqual(entry["postings"][0]["cost"]["amount"], "920.13")
             self.assertEqual(entry["postings"][0]["amount"], "-1000.00")
@@ -715,98 +612,8 @@ class CurrencyTests(Fixture):
         self.assertIn(opening["id"], applied["result"]["entry_ids"])
         self.assertTrue(self.ledger_clean())
 
-    @format2_only("format2-transaction")
-    def test_account_creation_rolls_back_verification_failure_and_rejects_dirty_ledger(
-        self,
-    ):
-        from currency_settings import create_account
-
-        before = self.bytes()
-        with patch("commit.verify", side_effect=ValueError("injected failure")):
-            with self.assertRaisesRegex(RuntimeError, "failed verification"):
-                create_account(self.settings, "card", "Willow Card", "EUR")
-        self.assertEqual(self.bytes(), before)
-        self.assertTrue(clean(self.ledger))
-        (self.ledger / "unfinished.txt").write_text("Human work")
-        with self.assertRaisesRegex(ValueError, "uncommitted"):
-            create_account(self.settings, "bank", "Willow Current", "EUR")
-
 
 class CommittedSettingsTests(Fixture):
-    @format2_only("format2-transaction")
-    def test_currency_recovery_after_commit_before_main(self):
-        from audit import records
-
-        crash = """
-import os, sys
-from pathlib import Path
-from currency_settings import update_currency
-from settings import Settings
-import commit
-
-jj = commit.jj
-def stop_before_bookmark(root, *args):
-    if args[:2] == ('bookmark', 'set'):
-        os._exit(73)
-    return jj(root, *args)
-
-commit.jj = stop_before_bookmark
-update_currency(Settings(ledger=Path(sys.argv[1]), state_dir=Path(sys.argv[2])), sys.argv[3])
-"""
-        env = {
-            **os.environ,
-            "PYTHONPATH": os.pathsep.join(
-                filter(None, (str(SERVER), os.environ.get("PYTHONPATH")))
-            ),
-        }
-        with self.client(worker=False) as client:
-            previous = self.head()
-            audit_before = len(list(records(self.ledger)))
-            ran = subprocess.run(
-                [sys.executable, "-c", crash, str(self.ledger), str(self.base), "GBP"],
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=60,
-            )
-            self.assertEqual(ran.returncode, 73, ran.stderr)
-            self.assertEqual(self.head(), previous)
-            unpublished = self.jj("log", "-r", "@-", "--no-graph", "-T", "commit_id")
-            self.assertNotEqual(unpublished, previous)
-            self.jj("bookmark", "create", "keep-settings", "-r", unpublished)
-            (journal,) = (self.ledger / "drafts/settings").rglob("transaction.json")
-            before = journal.read_bytes()
-
-            checked = client.get("/api/settings")
-            self.assertEqual(checked.status_code, 200, checked.text)
-            self.assertEqual(self.head(), previous)
-            self.assertEqual(journal.read_bytes(), before)
-
-            retry = client.post(
-                "/api/settings/default-currency", json={"currency": "GBP"}
-            )
-            self.assertEqual(retry.status_code, 200, retry.text)
-            current = self.head()
-            self.assertNotIn(current, (previous, unpublished))
-            self.assertEqual(retry.json()["commit_id"], current)
-            self.assertEqual(
-                self.jj(
-                    "log",
-                    "-r",
-                    f"{unpublished} & ancestors(main)",
-                    "--no-graph",
-                    "-T",
-                    "commit_id",
-                ),
-                unpublished,
-            )
-            self.assertEqual(
-                self.jj("log", "-r", "keep-settings", "--no-graph", "-T", "commit_id"),
-                unpublished,
-            )
-            self.assertFalse(journal.exists())
-            self.assertEqual(len(list(records(self.ledger))), audit_before + 2)
-
     def test_current_settings_read_is_locked_committed_and_makes_no_commit(self):
         with self.client() as client:
             before = self.head()
@@ -817,18 +624,3 @@ update_currency(Settings(ledger=Path(sys.argv[1]), state_dir=Path(sys.argv[2])),
                 response.json()["name"], read_json(self.view / "ledger.json")["name"]
             )
         self.assertEqual(self.head(), before)
-
-    @format2_only("format2-transaction")
-    def test_current_settings_never_acknowledges_an_uncommitted_candidate(self):
-        from ledger_lock import ledger_lock
-
-        with self.client() as client:
-            with ledger_lock(self.ledger):
-                path = self.ledger / "ledger.json"
-                value = read_json(path)
-                value["name"] = "Fictional uncommitted candidate"
-                dump(path, value)
-            response = client.get("/api/settings")
-            self.assertEqual(response.status_code, 409, response.text)
-            self.assertIn("uncommitted changes", response.json()["detail"])
-            self.assertNotIn("Fictional uncommitted candidate", response.text)

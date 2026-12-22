@@ -2,24 +2,20 @@ import os
 
 """Versioned readers on wholly fictional sources; never run an agent/model."""
 from copy import deepcopy
-from decimal import Decimal
-import csv
-import io
 import json
 from pathlib import Path
 import tempfile
 import threading
 import unittest
 from unittest.mock import patch
-import sys
 
 from persona_guard import persona_sensitive
-from support import FORMAT3, APPLICATION, Fixture, meta, entry as store_entry, posting
-from statement_readers import Registry, Reader, check_statement
+from support import APPLICATION, Fixture, build, meta, entry as store_entry, posting
+from statement_readers import Registry, check_statement
 from statements import Statements
 from store import load, dump, entries
 from audit import records
-from transactions import clean
+from format3_store import pinned_export
 from check_store import check_card_statements
 
 
@@ -292,7 +288,7 @@ class ReaderContract(unittest.TestCase):
 
 class BankApply(Fixture):
     def setup_bank(self, *, start=None, options=None):
-        declarations = load(self.ledger)[self.ledger / "data/accounts.json"]
+        declarations = self.load()[self.ledger / "data/accounts.json"]
         meta = deepcopy(META)
         if options is not None:
             meta["statement"]["options"] = options
@@ -317,7 +313,7 @@ class BankApply(Fixture):
             ],
         )
         if start:
-            manifest = json.loads((self.ledger / "ledger.json").read_text())
+            manifest = self.stored("ledger.json")
             manifest["startDate"] = start
             dump(self.ledger / "ledger.json", manifest)
         self.checkpoint("Fictional bank baseline")
@@ -345,10 +341,9 @@ class BankApply(Fixture):
         sessions.work(threading.Event())
         applied = sessions.get(session["id"])
         self.assertEqual(applied["state"], "applied", applied.get("error"))
-        self.assertTrue(clean(self.ledger))
+        self.assertTrue(self.ledger_clean())
         return applied
 
-    @unittest.skipUnless(FORMAT3, "requires format 3's durable statement receipt")
     def test_format3_bank_apply_validates_publishes_and_replays(self):
         self.setup_bank()
         with self.client(worker=False) as client:
@@ -387,69 +382,21 @@ class BankApply(Fixture):
                 self.assertEqual((self.head(), records(self.view)), (revision, audit))
                 request.assert_called_once_with(revision)
 
-    def test_bank_apply_recovers_receipt_after_interrupted_completion(self):
-        sessions = self.setup_bank()
-        session = self.read_bank(sessions)
-        self.queue_bank(sessions, session)
-        identity = session["id"]
-        folder = sessions.folder(identity)
-        journal = folder / "transaction.json"
-        main = self.jj("log", "-r", "main", "--no-graph", "-T", "commit_id")
-        unlink = Path.unlink
-
-        def fail_cleanup(path, *args, **kwargs):
-            if path == journal and sessions.get(identity).get("committed_result"):
-                raise OSError("Injected bank journal cleanup failure")
-            return unlink(path, *args, **kwargs)
-
-        with (
-            patch.object(Path, "unlink", fail_cleanup),
-            patch("statements.refresh", side_effect=KeyboardInterrupt),
-        ):
-            with self.assertRaises(KeyboardInterrupt):
-                sessions.work(threading.Event())
-        saved = sessions.get(identity)
-        self.assertEqual(saved["state"], "applying")
-        commit = saved["committed_result"]["commit_id"]
-        self.assertNotEqual(commit, main)
-        self.assertEqual(
-            commit, self.jj("log", "-r", "main", "--no-graph", "-T", "commit_id")
-        )
-        self.assertTrue(journal.exists())
-        self.assertEqual((folder / "original.csv").read_bytes(), CSV)
-
-        restarted = Statements(self.settings)
-        restarted.recover_work()
-        self.assertTrue(restarted.work(threading.Event()))
-        self.assertFalse(restarted.work(threading.Event()))
-        saved = restarted.get(identity)
-        self.assertEqual(saved["state"], "applied", saved.get("error"))
-        self.assertEqual(saved["result"]["commit_id"], commit)
-        self.assertEqual(
-            commit, self.jj("log", "-r", "main", "--no-graph", "-T", "commit_id")
-        )
-        self.assertEqual((self.ledger / saved["result"]["source"]).read_bytes(), CSV)
-        self.assertFalse(journal.exists())
-        self.assertFalse((folder / "original.csv").exists())
-        self.assertEqual(
-            [r["id"] for r in records(self.ledger)], [saved["result"]["audit_id"]]
-        )
-
     def test_bank_apply_summary_membership_assertion_evidence_audit_commit(self):
         sessions = self.setup_bank()
         session = self.read_bank(sessions)
         applied = self.apply_bank(sessions, session)
-        docs = load(self.ledger)
+        docs = self.load()
         summary = docs[self.ledger / "data/card-statements.json"][0]
         self.assertEqual(summary["opening-balance"], "100.00")
         self.assertEqual(summary["closing-balance"], "92.00")
         self.assertEqual(len(summary["members"]), 2)
         self.assertEqual(applied["result"]["added"], 2)
-        self.assertEqual(len(check_card_statements(docs, self.ledger)["statements"]), 1)
-        self.assertEqual(records(self.ledger)[0]["kind"], "statement")
+        self.assertEqual(len(self.check_statements()["statements"]), 1)
+        self.assertEqual(records(self.view)[0]["kind"], "statement")
         self.assertIn(
             "Reconcile Example Current statement",
-            self.jj("log", "-r", "@-", "--no-graph", "-T", "description"),
+            self.last_change(),
         )
         with self.client(worker=False) as client:
             filed = client.get(
@@ -463,11 +410,11 @@ class BankApply(Fixture):
         first = self.apply_bank(sessions, self.read_bank(sessions))
         pending_ids = {
             e["id"]
-            for e in entries(load(self.ledger))
+            for e in entries(self.load())
             if e["id"] in first["result"]["entry_ids"] and e["status"] == "pending"
         }
         self.assertEqual(len(pending_ids), 2)
-        options = load(self.ledger)[self.ledger / "data/accounts.json"]
+        options = self.load()[self.ledger / "data/accounts.json"]
         options["accounts"][BANK]["statement"]["options"]["period"]["end"] = (
             "2026-02-28"
         )
@@ -485,7 +432,7 @@ class BankApply(Fixture):
         applied = self.apply_bank(sessions, second)
         self.assertEqual(applied["result"]["added"], 1)
         self.assertEqual(applied["result"]["skipped"], 2)
-        documents = load(self.ledger)
+        documents = self.load()
         self.assertTrue(
             all(
                 e["status"] == "pending"
@@ -497,14 +444,14 @@ class BankApply(Fixture):
             {i["id"]: i["reason"] for i in applied["result"]["pending_matches"]},
             dict.fromkeys(pending_ids, "A category still needs to be chosen."),
         )
-        check_card_statements(documents, self.ledger)
+        self.check_statements()
 
     def test_bank_tie_stays_pending_when_an_overlapping_statement_matches_its_members(
         self,
     ):
         sessions = self.setup_bank()
         path = self.ledger / "data/expenses/2026.json"
-        rows = load(self.ledger)[path]
+        rows = self.load()[path]
         pending_ids = {"b" * 16, "c" * 16}
         rows.extend(
             store_entry(
@@ -531,7 +478,7 @@ class BankApply(Fixture):
             dict.fromkeys(pending_ids, "Other entries matched equally well."),
         )
         declarations_path = self.ledger / "data/accounts.json"
-        declarations = load(self.ledger)[declarations_path]
+        declarations = self.load()[declarations_path]
         declarations["accounts"][BANK]["statement"]["options"]["period"]["end"] = (
             "2026-02-28"
         )
@@ -557,7 +504,7 @@ class BankApply(Fixture):
         self.assertEqual(
             {
                 e["id"]: e["status"]
-                for e in entries(load(self.ledger))
+                for e in entries(self.load())
                 if e["id"] in pending_ids
             },
             dict.fromkeys(pending_ids, "pending"),
@@ -568,7 +515,7 @@ class BankApply(Fixture):
         options["period"]["end"] = "2026-02-28"
         sessions = self.setup_bank(options=options)
         path = self.ledger / "data/expenses/2026.json"
-        rows = load(self.ledger)[path]
+        rows = self.load()[path]
         row = store_entry(
             "b" * 16,
             "2026-01-31",
@@ -595,7 +542,7 @@ class BankApply(Fixture):
         options["columns"].pop("balance")
         sessions = self.setup_bank(options=options)
         self.apply_bank(sessions, self.read_bank(sessions))
-        declarations = load(self.ledger)[self.ledger / "data/accounts.json"]
+        declarations = self.load()[self.ledger / "data/accounts.json"]
         declarations["accounts"][BANK]["statement"]["options"]["period"]["end"] = (
             "2026-02-28"
         )
@@ -609,12 +556,12 @@ class BankApply(Fixture):
         self.assertEqual(
             session["plan"]["items"][0]["duplicate_reason"], "overlapping-statements"
         )
-        before = len(entries(load(self.ledger)))
+        before = len(entries(self.load()))
         self.apply_bank(sessions, session)
         self.assertEqual(
-            len(entries(load(self.ledger))), before + 2
+            len(entries(self.load())), before + 2
         )  # One new row and closing assertion.
-        state = snapshot(self.ledger)
+        state = snapshot(self.view)
         overlaps = [i for i in state["items"] if i["kind"] == "overlap"]
         self.assertEqual(len(overlaps), 2)
         self.assertTrue(all(i["important"] for i in overlaps))
@@ -632,7 +579,7 @@ class BankApply(Fixture):
             ),
         )
         self.assertEqual(
-            len([i for i in snapshot(self.ledger)["items"] if i["kind"] == "overlap"]),
+            len([i for i in snapshot(self.view)["items"] if i["kind"] == "overlap"]),
             1,
         )
 
@@ -643,10 +590,8 @@ class BankApply(Fixture):
         self.assertEqual(session["plan"]["items"][0]["rule"], "pre_start")
         applied = self.apply_bank(sessions, session)
         self.assertEqual(applied["result"]["added"], 2)
-        self.assertFalse(
-            any(e["date"] < "2026-01-02" for e in entries(load(self.ledger)))
-        )
-        check_card_statements(load(self.ledger), self.ledger)
+        self.assertFalse(any(e["date"] < "2026-01-02" for e in entries(self.load())))
+        self.check_statements()
 
     def test_bad_running_balance_and_continuity_never_reach_matching_or_agents(self):
         sessions = self.setup_bank()
@@ -665,9 +610,10 @@ class BankApply(Fixture):
         self,
     ):
         sessions = self.setup_bank()
-        declarations = load(self.ledger)[self.ledger / "data/accounts.json"]
+        declarations = self.load()[self.ledger / "data/accounts.json"]
         declarations["accounts"]["Assets:Deposits:Other"] = deepcopy(META)
         dump(self.ledger / "data/accounts.json", declarations)
+        self.checkpoint("Configure a second fictional account")
         session = sessions.create(CSV, "Example.csv")
         sessions.read(session)
         self.assertEqual(sessions.get(session["id"])["state"], "account_needed")
@@ -677,6 +623,7 @@ class BankApply(Fixture):
         declarations["accounts"].pop("Assets:Deposits:Other")
         declarations["accounts"][BANK]["statement"]["options"]["currency"] = "USD"
         dump(self.ledger / "data/accounts.json", declarations)
+        self.checkpoint("Configure a fictional currency mismatch")
         blocked = sessions.create(CSV, "Mismatch.csv")
         sessions.read(blocked)
         self.assertEqual(sessions.get(blocked["id"])["state"], "currency_mismatch")
@@ -688,26 +635,20 @@ class BankApply(Fixture):
             sessions.decide(
                 session["id"], item["row"]["serial"], dict(action="pending")
             )
-        before = {p: p.read_bytes() for p in self.ledger.glob("data/**/*.json")}
+        before = self.bytes()
         sessions.queue_apply(session["id"])
-        import threading
-
-        with patch(
-            "commit.verify", side_effect=ValueError("Fictional verification failure")
-        ):
+        with self.failing_save(ValueError("Fictional verification failure")):
             sessions.work(threading.Event())
         self.assertEqual(sessions.get(session["id"])["state"], "failed")
-        self.assertEqual(
-            before, {p: p.read_bytes() for p in self.ledger.glob("data/**/*.json")}
-        )
+        self.assertEqual(before, self.bytes())
         self.assertFalse(list((self.ledger / "Bills").glob("**/*.csv")))
-        self.assertTrue(clean(self.ledger))
+        self.assertTrue(self.ledger_clean())
 
     def test_card_pdf_pre_start_rows_are_covered_and_later_rows_apply(self):
         from statement_fixtures import statement_pdf
 
         sessions = self.setup_bank(start="2026-01-02")
-        declarations = load(self.ledger)[self.ledger / "data/accounts.json"]
+        declarations = self.load()[self.ledger / "data/accounts.json"]
         declarations["accounts"][BANK] = meta(
             kind="card",
             currency="INR",
@@ -715,7 +656,7 @@ class BankApply(Fixture):
             statement=dict(reader="example-card-pdf", identifier="5678"),
         )
         dump(self.ledger / "data/accounts.json", declarations)
-        opening = load(self.ledger)[self.ledger / "data/expenses/2026.json"]
+        opening = self.load()[self.ledger / "data/expenses/2026.json"]
         opening[0]["postings"][0].update(
             amount="-110.00", **{"assert": dict(amount="-110.00", commodity="INR")}
         )
@@ -741,19 +682,17 @@ Date | Serial | Description | Amount | Direction | Foreign amount | Currency
         self.assertEqual(session["plan"]["items"][0]["rule"], "pre_start")
         applied = self.apply_bank(sessions, session)
         self.assertEqual(applied["result"]["added"], 1)
-        summary = load(self.ledger)[self.ledger / "data/card-statements.json"][0]
+        summary = self.load()[self.ledger / "data/card-statements.json"][0]
         self.assertEqual(summary["closing-balance"], "-120.00")
-        self.assertFalse(
-            any(e["date"] < "2026-01-02" for e in entries(load(self.ledger)))
-        )
-        check_card_statements(load(self.ledger), self.ledger)
+        self.assertFalse(any(e["date"] < "2026-01-02" for e in entries(self.load())))
+        self.check_statements()
 
     def test_generic_card_export_uses_signed_balance_continuity(self):
         sessions = self.setup_bank()
-        declarations = load(self.ledger)[self.ledger / "data/accounts.json"]
+        declarations = self.load()[self.ledger / "data/accounts.json"]
         declarations["accounts"][BANK]["kind"] = "card"
         dump(self.ledger / "data/accounts.json", declarations)
-        opening = load(self.ledger)[self.ledger / "data/expenses/2026.json"]
+        opening = self.load()[self.ledger / "data/expenses/2026.json"]
         opening[0]["postings"][0].update(
             amount="-100.00", **{"assert": dict(amount="-100.00", commodity="INR")}
         )
@@ -765,13 +704,13 @@ Date | Serial | Description | Amount | Direction | Foreign amount | Currency
         applied = self.apply_bank(sessions, session)
         self.assertEqual(session["statement"]["openingBalance"], "-100.00")
         self.assertEqual(session["statement"]["closingBalance"], "-108.00")
-        check_card_statements(load(self.ledger), self.ledger)
+        self.check_statements()
 
     def test_bank_foreign_estimate_with_one_clear_match_converts_and_preserves_original(
         self,
     ):
         sessions = self.setup_bank()
-        documents = load(self.ledger)
+        documents = self.load()
         documents[self.ledger / "data/accounts.json"]["accounts"][BANK]["statement"][
             "options"
         ]["columns"].update(foreign_amount="Foreign", foreign_currency="Currency")
@@ -805,7 +744,7 @@ Date | Serial | Description | Amount | Direction | Foreign amount | Currency
         )
         applied = self.apply_bank(sessions, sessions.get(session["id"]))
         self.assertEqual(applied["result"]["converted"], 1)
-        entry = next(e for e in entries(load(self.ledger)) if e["id"] == "b" * 16)
+        entry = next(e for e in entries(self.load()) if e["id"] == "b" * 16)
         self.assertEqual(entry["postings"][0]["amount"], "2.00")
         self.assertEqual(entry["postings"][0]["cost"]["amount"], "10.00")
         self.assertEqual(entry["postings"][1]["amount"], "-10.00")
@@ -813,7 +752,7 @@ Date | Serial | Description | Amount | Direction | Foreign amount | Currency
 
     def test_printed_identifier_detects_account_and_mismatches_are_refused(self):
         sessions = self.setup_bank()
-        declarations = load(self.ledger)[self.ledger / "data/accounts.json"]
+        declarations = self.load()[self.ledger / "data/accounts.json"]
         first = declarations["accounts"][BANK]
         first["statement"]["identifier"] = "ID-ONE"
         first["statement"]["options"]["columns"]["identifier"] = "Account"
@@ -831,7 +770,7 @@ Date | Serial | Description | Amount | Direction | Foreign amount | Currency
 
     def test_generic_mismatch_reassigns_to_new_currency_account_and_keeps_mapping(self):
         sessions = self.setup_bank()
-        documents = load(self.ledger)
+        documents = self.load()
         declarations = documents[self.ledger / "data/accounts.json"]
         declarations["accounts"][BANK]["statement"]["options"]["currency"] = "USD"
         other = "Assets:Deposits:Currency Account"
@@ -849,9 +788,7 @@ Date | Serial | Description | Amount | Direction | Foreign amount | Currency
         self.assertEqual(found["state"], "found")
         self.assertEqual(found["statement"]["account"], other)
         self.apply_bank(sessions, found)
-        actual = load(self.ledger)[self.ledger / "data/accounts.json"]["accounts"][
-            other
-        ]
+        actual = self.load()[self.ledger / "data/accounts.json"]["accounts"][other]
         self.assertEqual(actual["statement"]["reader"], "generic-csv")
         again = sessions.create(CSV, "Again.csv")
         sessions.read(again)
@@ -887,14 +824,14 @@ Date | Serial | Description | Amount | Direction | Foreign amount | Currency
         self.assertEqual(found["statement"]["openingBalance"], "50.005")
         self.assertEqual(found["opening"]["postings"][0]["amount"], "50.005")
         self.apply_bank(sessions, found)
-        docs = load(self.ledger)
+        docs = self.load()
         row = next(
             e
             for e in entries(docs)
             if (e["references"] or {}).get("reference") == "REF-001"
         )
         self.assertEqual(row["postings"][1]["amount"], "-0.005")
-        check_card_statements(docs, self.ledger)
+        self.check_statements()
 
     @persona_sensitive
     def test_every_persona_pdf_applies_with_preserved_existing_entries(self):
@@ -915,12 +852,9 @@ Date | Serial | Description | Amount | Direction | Foreign amount | Currency
                 (root / ".gitignore").write_text(
                     "/drafts/\n/.lock\n/expense_ledger.ledger\n"
                 )
-                self.jj("git", "init", "--colocate", str(root), at=root)
-                self.jj("commit", "-m", "Fictional card import baseline", at=root)
-                self.jj("bookmark", "set", "main", "-r", "@-", at=root)
-                settings = replace(self.settings, ledger=root)
-                sessions = Statements(settings)
                 before = {e["id"]: deepcopy(e["postings"]) for e in entries(load(root))}
+                build(root)
+                sessions = Statements(replace(self.settings, ledger=root))
                 source = APPLICATION / "fixtures/statements" / persona / "card.pdf"
                 session = sessions.create(source.read_bytes(), "Fictional-Card.pdf")
                 with patch("agent.run") as run:
@@ -964,15 +898,16 @@ Date | Serial | Description | Amount | Direction | Foreign amount | Currency
                 sessions.work(threading.Event())
                 applied = sessions.get(found["id"])
                 self.assertEqual(applied["state"], "applied", applied.get("error"))
-                after = {e["id"]: e["postings"] for e in entries(load(root))}
-                self.assertTrue(
-                    all(
-                        after[identity] == postings
-                        for identity, postings in before.items()
+                with pinned_export(root) as saved:
+                    documents = load(saved)
+                    after = {e["id"]: e["postings"] for e in entries(documents)}
+                    self.assertTrue(
+                        all(
+                            after[identity] == postings
+                            for identity, postings in before.items()
+                        )
                     )
-                )
-                check_card_statements(load(root), root)
-                self.assertTrue(clean(root))
+                    check_card_statements(documents, saved)
 
     def test_unconfigured_personal_pdf_reader_cannot_displace_builtin_or_new_opening(
         self,
@@ -980,7 +915,7 @@ Date | Serial | Description | Amount | Direction | Foreign amount | Currency
         from statement_fixtures import statement_pdf
 
         sessions = self.setup_bank()
-        declarations = load(self.ledger)[self.ledger / "data/accounts.json"]
+        declarations = self.load()[self.ledger / "data/accounts.json"]
         declarations["accounts"][BANK] = meta(
             kind="card",
             currency="INR",
@@ -1002,7 +937,7 @@ Date | Serial | Description | Amount | Direction | Foreign amount | Currency
         from statement_fixtures import statement_pdf
 
         sessions = self.setup_bank()
-        declarations = load(self.ledger)[self.ledger / "data/accounts.json"]
+        declarations = self.load()[self.ledger / "data/accounts.json"]
         declarations["accounts"][BANK] = meta(
             kind="card",
             currency="INR",
@@ -1021,4 +956,4 @@ Date | Serial | Description | Amount | Direction | Foreign amount | Currency
         self.assertEqual(session["statement"]["reader"], "personal-card")
         self.assertEqual(session["statement"]["kind"], "bank")
         self.apply_bank(sessions, session)
-        check_card_statements(load(self.ledger), self.ledger)
+        self.check_statements()

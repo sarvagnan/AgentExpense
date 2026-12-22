@@ -178,10 +178,8 @@ check the database, export the documents and compare their bytes. The command
 prints counts and timings. `make bench-reads` reports the shadow build time and
 size, and compares cold, warm, price-only and held-save reads across the three
 sources. The cold comparison includes separate timings for a live shadow
-refresh and a first request against an already current shadow. It also times
-the first account-details read after a checked edit and after a price-only
-change. Use `BENCH_COMPARE_CHECKS=1 make bench-save` for the Python and Rust
-checked-edit comparison alone. Both accept `ARGS="--fixture both --entries 4500 --repeats 20"`.
+refresh and a first request against an already current shadow. It
+accepts `ARGS="--fixture both --entries 4500 --repeats 20"`.
 
 ## Save checks
 
@@ -316,22 +314,11 @@ workspaces and source-local operator tools can update derived or runtime files.
 Their independent writes are outside the financial transaction inventory.
 Ledger upgrades are tracked separately.
 
-### Porting checklist
+### Testing a write
 
-| Track | Planner, adapter and routing checklist | Parity and documentation checklist |
-| --- | --- | --- |
-| W1 `add_edit` | Add typed Add/Edit/ApplyReceipt commands and prepared-input versions. Route worker, corrections, receipt choice and operator Add/Edit through the format 2 writer. | Compare same-day insertion, account consent, moved/shared evidence, receipt choices, stale versions and structured balance refusals. Update Add/Edit and CLI contracts here. |
-| W2 `rules` | Rule and bill operations plan through the format 2 adapter. Usual uses the Add planner. Add, Edit and statement Apply share the payment effects in `commands/rules/payments.rs`. | Compare each lifecycle and bulk action, no-op receipts, paid bill, amount doubts and stale pins. Update this table and [RULES.md](RULES.md). |
-| W3 `statements` | Card and balance-style Apply, first-run import and both preparation commands use the format 2 adapter. Readers and confirmation state stay in Python. Rust shares the W2 payment effects. | Compare filed evidence and rows, ordering, balance assertions, duplicate and stale coverage, totals, membership and interrupted Apply. See the [statement workflow](../scripts/statements/README.md). |
-| W4 `retention` | Delete, Restore, Remove, Queue discard/restore and time limits use the format 2 adapter. The sweep invokes the same commands. The snapshot pins ledger and Queue inputs, and the checked writer publishes runtime intents after commit. | Parity covers expiry, confirmation, statement refusals, evidence ownership, replay and rollback/recovery. See [Queue, Trash and retention](../review-dashboard/server/README.md#queue-trash-and-retention). |
-| W5 `review` | Review actions, Keep, owner messages, reviewer replies, weekly batch and finish, backfilled attribution, terminal verdicts and draft outcomes use their existing checked format 2 transactions. Rust hashes the final entries for Review action versions. Merge preserves the surviving entry's position and checks statement and balance locks before publication. Apply suggestion uses the linked entry or rule edit. | `test_write_review_parity.py` compares documents, audit order, evidence, refusal messages and rollback across the fictional ledgers. |
-| W6 `setup` | Plans setup, settings, account and opening documents, currency relabels, extension updates, price reconciliation, formatting and audited hand commits. The format 2 adapter uses the original staged or checked write path. | `test_write_setup_parity.py` compares paths, bytes, audit rows, commit messages and failures on the fictional fixtures. See [SAVES.md](SAVES.md). |
-
-Use `review-dashboard/server/tests/write_parity.py` and the family's
-`test_write_<family>_parity.py`. Start with a fictional fixture, inject matching
-clock and IDs, invoke each normal entry point and assert success or the
-existing refusal code/message/details. For a staged CLI, pass `expect_clean=False`. The harness compares committed
-descriptions, document and evidence bytes, raw audit bytes and results across
-both copies. Commit IDs are matched by position on each copy's main. Inject a
-fault after the first durable mutation, then check rollback or restart
-recovery. Add cases for retries and stale dependencies before enabling routing.
+`review-dashboard/server/tests/write_case.py` runs one write on a copy of a fictional SQLite
+ledger, with a fixed clock and IDs, and returns the saved files, audit lines, change messages and
+result. Each family has a `test_write_<family>.py`. Call the entry point the app calls, and compare
+with literal expected values. A write that must be refused names its message and code in
+`refusals`; without it, a refusal fails the test. `failing_save` stops a save just before the store
+writes. Cover retries and stale inputs too.

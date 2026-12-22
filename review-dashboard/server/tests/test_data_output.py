@@ -60,7 +60,7 @@ class DataOutputTests(Fixture):
         )
 
     def test_refresh_refusal_changes_no_output_and_reports_failure(self):
-        self.activate_format3()  # In format 3 test mode refresh reads the activated store.
+        self.activate_format3()  # Refresh reads the store.
         settings = replace(self.settings, dashboard_data=self.base / "published-output")
         output = settings.dashboard_data
         stamp = output / "app/data/.source-ledger.json"
@@ -136,26 +136,8 @@ class DataOutputTests(Fixture):
         self.assertEqual(env["LEDGER_DIR"], str(self.ledger.resolve()))
         self.assertEqual(os.environ["npm_config_update_notifier"], "false")
 
-    def test_refresh_override_replaces_the_other_source_and_its_published_data(self):
-        settings = replace(self.settings, dashboard_data=self.base / "replace-output")
-        stamp = settings.dashboard_data / "app/data/.source-ledger.json"
-        stamp.parent.mkdir(parents=True)
-        stamp.write_text(json.dumps(dict(format=1, ledger=str(self.base / "another"))))
-        old = settings.dashboard_data / "public/data/old.json.gz"
-        old.parent.mkdir(parents=True)
-        old.write_bytes(b"old")
-        with patch.dict(os.environ, {"DASHBOARD_DATA_REPLACE": "1"}):
-            result = refresh(settings, {})
-        self.assertFalse(result["data_stale"], result)
-        self.assertEqual(
-            json.loads(stamp.read_text()),
-            dict(format=1, ledger=str(self.ledger.resolve())),
-        )
-        self.assertFalse(old.exists())
-        self.assertTrue((old.parent / "dashboard.json.gz").is_file())
-
     def test_server_refresh_override_replaces_the_other_source(self):
-        # The server's background build; in format 3 test mode it builds from the store.
+        # The server's background build, which reads the store.
         output = self.base / "server-replace-output"
         stamp = output / "app/data/.source-ledger.json"
         stamp.parent.mkdir(parents=True)
@@ -172,22 +154,3 @@ class DataOutputTests(Fixture):
             json.loads(stamp.read_text()),
             dict(format=1, ledger=str(self.ledger.resolve())),
         )
-
-    def test_commit_checks_selected_data_without_running_code_tests(self):
-        import importlib.util
-
-        script = self.application / "scripts/ledger/commit.py"
-        spec = importlib.util.spec_from_file_location("selected_ledger_commit", script)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        module.APPLICATION_ROOT = self.application
-        # If saves accidentally run the code suite this disposable commit fails.
-        (self.application / "scripts/ledger/tests/run_tests.py").write_text(
-            'raise RuntimeError("code tests must not run on a save")\n'
-        )
-        with patch.dict(os.environ, {"LEDGER_DIR": str(self.base / "wrong-ledger")}):
-            committed = module.commit(self.ledger, "Fictional data-only save")
-        self.assertEqual(
-            committed, self.jj("log", "-r", "main", "--no-graph", "-T", "commit_id")
-        )
-        self.assertTrue((self.ledger / "expense_ledger.ledger").is_file())

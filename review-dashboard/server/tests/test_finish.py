@@ -562,13 +562,11 @@ class FinishTests(Fixture):
         from statements import Statements
         from statement_fixtures import statement_pdf
         from cited_statement_fixtures import answer, file_bytes
-        from store import dump, load
+        from store import dump
 
         card = "Liabilities:Plastic:Main"
-        currency = json.loads((self.ledger / "ledger.json").read_text())[
-            "defaultCurrency"
-        ]
-        documents = load(self.ledger)
+        currency = self.stored("ledger.json")["defaultCurrency"]
+        documents = self.load()
         documents[self.ledger / "data/accounts.json"]["accounts"][card] = meta(
             kind="card",
             currency=currency,

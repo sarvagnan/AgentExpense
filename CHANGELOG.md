@@ -17,12 +17,36 @@ that fails and keep its output.
 - `make new-ledger` creates the ledger directly in SQLite, with no JSON files,
   repository or later conversion. It needs the native engine and no longer
   takes `VCS`. Setup commands save each account and opening balance themselves.
+- `make demo` builds its ledger in SQLite and no longer needs jj.
+- Tests start only SQLite ledgers, so `make test` needs `make core`.
+  `make test-server-format3`, `EXPENSES_TEST_FORMAT`, `BROWSER_LEDGER_FORMAT` and
+  `BENCH_COMPARE_CHECKS` are gone.
 
 ### Fixed
 
 - Adding a receipt to a usual payment keeps the payment date, account and amount
   choice already made. They went back to their defaults, so the date became today.
+- Payments of a recurring rule whose amount varies can be corrected again on
+  SQLite ledgers. Every such correction was refused with "Format 3 keeps
+  data/additions in SQLite"; nothing was saved or damaged.
+- When the ledger changes while the agent reads a statement, the reading is
+  matched against the changed ledger on SQLite ledgers too, and a changed account
+  or locale stops it. It was matched against the ledger from before the reading;
+  Apply still refused the outdated checklist.
+- When hledger refuses a save on a SQLite ledger, the Ledger check item names the
+  problem and the changed entries. After an earlier check had passed, it said only
+  that the second check couldn't run.
+- `scripts/ledger/rules.py match` works on SQLite ledgers.
 - `make build-dashboard` works when a SQLite ledger is selected.
+- Merging duplicate payments that would change a confirmed balance says so and
+  names the balance. On SQLite ledgers the refusal showed an internal message.
+- Adding a usual payment no longer fails with "This rule changed" because something
+  else was saved meanwhile. On SQLite ledgers any save had that effect, so retrying
+  straight after a confirmed-balance refusal could fail.
+- On SQLite ledgers, a background rebuild of the views that fails at once is no longer
+  started a second time straight away; the daily refresh waits its 10 minutes.
+- `make set-default-currency` and `make set-account-currency` save on SQLite
+  ledgers. They stopped with a traceback.
 - `make commit` saves a hand edit after `make format` has run on it.
 - `make extension-update` works on SQLite ledgers. It adds an extension listed in
   the open hand edit to every entry and saves both as one change.

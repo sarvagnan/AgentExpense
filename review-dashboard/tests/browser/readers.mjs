@@ -121,15 +121,15 @@ export async function runReaderWorkflows({
       await link.click();
       await expect(page.locator("#transaction-inspector")).toContainText(confirmed.description);
     }
-    const summary = JSON.parse(
-      await readFile(join(stage.ledger, "data/card-statements.json")),
-    ).find((s) => s.account === config.account);
+    const summary = (await stage.json("data/card-statements.json")).find(
+      (s) => s.account === config.account,
+    );
     assert.equal(summary.kind, "bank");
     assert.equal(summary["closing-balance"], "965.00");
     assert.equal(summary.members.length, 4);
     assert.equal(session.result.skipped, 1);
     assert.equal(summary.members[0].disposition, "pre-start");
-    const entries = JSON.parse(await readFile(join(stage.ledger, "data/expenses/2026.json")));
+    const entries = await stage.json("data/expenses/2026.json");
     assert.ok(entries.find((e) => e.id === summary["assertion-id"]).postings[0].assert);
     assert.ok((await readFile(join(stage.ledger, summary.source))).equals(buffer));
     await go("queue/?filed=2026-11-28&account=" + encodeURIComponent(config.account));
@@ -215,9 +215,9 @@ export async function runReaderWorkflows({
   );
   session = await get("statements/" + session.id);
   assert.ok(session.result.commit_id);
-  const accounts = JSON.parse(await readFile(join(stage.ledger, "data/accounts.json"))).accounts;
+  const accounts = (await stage.json("data/accounts.json")).accounts;
   assert.equal(accounts[config.account].statement.reader, "generic-csv");
-  const summary = JSON.parse(await readFile(join(stage.ledger, "data/card-statements.json"))).find(
+  const summary = (await stage.json("data/card-statements.json")).find(
     (s) => s.account === config.account,
   );
   assert.equal(summary["closing-balance"], "92.00");

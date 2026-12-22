@@ -4,7 +4,7 @@ from copy import deepcopy
 import json
 from secrets import token_hex
 
-from support import FORMAT3, Fixture, posting, rule
+from support import Fixture, posting, rule
 
 import audit
 from adapters.base import Result
@@ -153,11 +153,7 @@ class WeeklyReviewDecisionTests(Fixture):
             from unittest.mock import patch
             from payment_matches import apply
 
-            failure = (
-                "ledger_writer.Session.validate_documents"
-                if FORMAT3
-                else "transactions.Transaction.verified_commit"
-            )
+            failure = "ledger_writer.Session.validate_documents"
             before = audit.records(self.view)
             with patch(failure, side_effect=ValueError("verification refused")):
                 with self.assertRaisesRegex(ValueError, "verification refused"):
@@ -300,7 +296,7 @@ class WeeklyReviewDecisionTests(Fixture):
         item["references"] = {"reference": "INV-42", "order-id": []}
         dump(self.ledger / "data/expenses/2026.json", [item])
         source = self.add(entry_id=item["id"])
-        form = wire_entry(self.settings, item)
+        form = wire_entry(self.reader, item)
         form["entry"]["references"] = {"reference": None, "order-id": ["INV-42"]}
         issue = self.review_suggestions(
             (source, dict(kind="entry", target=item["id"], answer=form))
@@ -326,7 +322,7 @@ class WeeklyReviewDecisionTests(Fixture):
         item["references"] = {"reference": "INV-42", "order-id": ["Earlier"]}
         dump(self.ledger / "data/expenses/2026.json", [item])
         source = self.add(entry_id=item["id"])
-        proposed = wire_entry(self.settings, item)
+        proposed = wire_entry(self.reader, item)
         proposed["entry"]["references"] = {
             "reference": None,
             "order-id": ["Earlier", "INV-42"],
@@ -428,7 +424,7 @@ class WeeklyReviewDecisionTests(Fixture):
             )
             from replacements import entry_hash
 
-            form = wire_entry(self.settings, item)
+            form = wire_entry(self.reader, item)
             form["entry"]["date"] = "2026-11-02"
             saved = client.post(
                 f"/api/entries/{item['id']}/corrections/{token_hex(16)}",
@@ -455,7 +451,7 @@ class WeeklyReviewDecisionTests(Fixture):
             questions={lines[1]: "Is the amount correct?"},
         )
         first, second = [issues[line]["id"] for line in lines]
-        form = wire_entry(self.settings, item)
+        form = wire_entry(self.reader, item)
         form["entry"]["notes"] = ["Receipt checked"]
         with self.client(worker=False) as client:
             close = f"/api/review/issues/{first}/keep/" + token_hex(16)
@@ -629,12 +625,12 @@ class WeeklyReviewDecisionTests(Fixture):
         )
         dump(self.ledger / "data/forecast.json", [renewal])
         dump(self.ledger / "data/expenses/2026.json", [item])
-        proposed = wire_entry(self.settings, item)
+        proposed = wire_entry(self.reader, item)
         proposed["entry"]["notes"] = ["The receipt identifies this renewal."]
         changed = deepcopy(proposed)
         changed["entry"]["description"] = "A different payment"
         self.assertIsNotNone(
-            entry_card_limit(item, changed, wire_entry(self.settings, item), [])
+            entry_card_limit(item, changed, wire_entry(self.reader, item), [])
         )
         lines = [
             self.add(
@@ -706,7 +702,7 @@ class WeeklyReviewDecisionTests(Fixture):
         entry = self.purchase()
         line = self.add(entry_id=entry["id"])
         self.checkpoint("Fictional purchase for isolated repair")
-        form = wire_entry(self.settings, entry)
+        form = wire_entry(self.reader, entry)
         form["entry"]["notes"].append("Invoice checked.")
         correct = dict(
             kind="entry", target=entry["id"], answer={**form, "billing-period": None}
@@ -807,10 +803,10 @@ class WeeklyReviewDecisionTests(Fixture):
             [posting("Expenses:Food", "10.00"), posting("Assets:Cash", "-10.00")],
         )
         dump(self.ledger / "data/forecast.json", [recurring])
-        locked_form = wire_entry(self.settings, locked)
+        locked_form = wire_entry(self.reader, locked)
         locked_form["entry"]["postings"][0]["amount"] = "13.50"
         locked_form["entry"]["postings"][1]["amount"] = "-13.50"
-        entry_form = wire_entry(self.settings, ordinary)
+        entry_form = wire_entry(self.reader, ordinary)
         entry_form["entry"]["description"] = "Willow Workshop admission"
         rule_form = {
             key: deepcopy(recurring[key])
@@ -853,7 +849,7 @@ class WeeklyReviewDecisionTests(Fixture):
 
         entry = self.purchase()
         source = self.add(entry_id=entry["id"])
-        first = wire_entry(self.settings, entry)
+        first = wire_entry(self.reader, entry)
         second = deepcopy(first)
         first["entry"]["description"] = "Willow Hall"
         second["entry"]["description"] = "Willow Cafe"
@@ -893,7 +889,7 @@ class WeeklyReviewDecisionTests(Fixture):
             )
             self.assertEqual(card["alternative"]["id"], other["id"])
             self.assertEqual(
-                card["alternative"]["baseline"], wire_entry(self.settings, entry)
+                card["alternative"]["baseline"], wire_entry(self.reader, entry)
             )
             self.assertFalse(card.get("choices"))
             url = f"/api/review/issues/{issue['id']}/suggestion/{other['id']}"
@@ -1028,7 +1024,7 @@ class WeeklyReviewDecisionTests(Fixture):
     def test_invalid_second_choice_preserves_checked_first_after_repair_fails(self):
         entry = self.purchase()
         source = self.add(entry_id=entry["id"])
-        first = wire_entry(self.settings, entry)
+        first = wire_entry(self.reader, entry)
         first["entry"]["description"] = "Willow Hall"
         second = deepcopy(first)
         second["entry"]["postings"][0]["amount"] = "15.50"
@@ -1049,7 +1045,7 @@ class WeeklyReviewDecisionTests(Fixture):
     def test_invalid_first_choice_shape_keeps_the_valid_sibling(self):
         entry = self.purchase()
         source = self.add(entry_id=entry["id"])
-        valid = wire_entry(self.settings, entry)
+        valid = wire_entry(self.reader, entry)
         valid["entry"]["description"] = "Willow Hall"
         issue = self.review_suggestions(
             (
@@ -1064,7 +1060,7 @@ class WeeklyReviewDecisionTests(Fixture):
 
     def test_review_suggestion_stale_at_open_or_save(self):
         entry = test_review.ReviewTests.seed(self)[0]
-        original = wire_entry(self.settings, entry)
+        original = wire_entry(self.reader, entry)
         suggested = deepcopy(original)
         suggested["entry"]["description"] = "Willow Workshop admission"
         source = self.add(entry_id=entry["id"])
@@ -1128,7 +1124,7 @@ class WeeklyReviewDecisionTests(Fixture):
 
         stale_entry, accepted_entry = test_review.ReviewTests.seed(self)[:2]
         proposals = {
-            e["id"]: wire_entry(self.settings, e) for e in (stale_entry, accepted_entry)
+            e["id"]: wire_entry(self.reader, e) for e in (stale_entry, accepted_entry)
         }
         for proposal in proposals.values():
             proposal["entry"]["notes"].append("The receipt confirms the shop name.")
@@ -1164,10 +1160,10 @@ class WeeklyReviewDecisionTests(Fixture):
             items = client.get(queue).json()["review"]["items"]
             accepted, change = suggestion(accepted_entry, items)
             self.assertEqual(
-                change["baseline"], wire_entry(self.settings, accepted_entry)
+                change["baseline"], wire_entry(self.reader, accepted_entry)
             )
             stale, _ = suggestion(stale_entry, items)
-            edited = wire_entry(self.settings, stale_entry)
+            edited = wire_entry(self.reader, stale_entry)
             edited["entry"]["notes"].append("The owner added a newer note.")
             url = f"/api/entries/{stale_entry['id']}/corrections/"
             update = client.post(
@@ -1212,10 +1208,9 @@ class WeeklyReviewDecisionTests(Fixture):
         from threading import Event
         from unittest.mock import patch
         from rules_service import snapshot
-        from transactions import Transaction
 
         entry = test_review.ReviewTests.seed(self)[0]
-        original = wire_entry(self.settings, entry)
+        original = wire_entry(self.reader, entry)
         suggested = deepcopy(original)
         suggested["entry"]["description"] = "Willow Workshop admission"
         recurring = rule(
@@ -1260,7 +1255,7 @@ class WeeklyReviewDecisionTests(Fixture):
             note="Check the archived source",
             reviewer="Offline reviewer",
         )
-        audit.append(self.ledger, legacy)
+        self.add_audit(legacy)
         self.checkpoint("Fictional legacy issue")
         with self.client(worker=False) as client:
 
@@ -1307,17 +1302,9 @@ class WeeklyReviewDecisionTests(Fixture):
             keep = f"/api/review/issues/{keep_issue}/keep/" + token_hex(16)
             note = dict(note="Confirmed the original details")
             # A save that fails before its commit: format 2's verifier, or format 3's last check.
-            with (
-                patch(
-                    "ledger_writer.Pins.check",
-                    side_effect=RuntimeError("Offline verifier refusal"),
-                )
-                if FORMAT3
-                else patch.object(
-                    Transaction,
-                    "verified_commit",
-                    side_effect=RuntimeError("Offline verifier refusal"),
-                )
+            with patch(
+                "ledger_writer.Pins.check",
+                side_effect=RuntimeError("Offline verifier refusal"),
             ):
                 self.assertEqual(client.post(correct, json=entry_body).status_code, 409)
                 self.assertEqual(client.post(keep, json=note).status_code, 409)
@@ -1458,64 +1445,3 @@ class WeeklyReviewDecisionTests(Fixture):
             kept.json()["audit_id"],
             {r["id"] for r in audit.unreviewed(audit.records(self.view))},
         )
-
-    def test_review_attributes_a_missing_actor_once(self):
-        from audit_changes import identity
-        from store import read_json
-
-        manifest_path = self.ledger / "ledger.json"
-        manifest = read_json(manifest_path)
-        manifest["auditStart"] = {"after": identity(self.ledger, "main")["commit"]}
-        dump(manifest_path, manifest)
-        self.checkpoint("Begin checking fictional history")
-        test_review.ReviewTests.seed(self)
-        commit = identity(self.ledger, "main")["commit"]
-
-        with self.client(worker=False) as client:
-
-            def items():
-                return client.get("/api/drafts?include_review=true").json()["review"][
-                    "items"
-                ]
-
-            found = next(row for row in items() if row["kind"] == "missing-actor")
-            self.assertEqual(found["id"], commit)
-            url = f"/api/review/unattributed/{commit}"
-            self.assertEqual(
-                client.post(url, json={"actor": "reviewer"}).status_code, 422
-            )
-            self.assertEqual(
-                client.post(
-                    "/api/review/unattributed/" + "b" * 40, json={"actor": "user"}
-                ).status_code,
-                409,
-            )
-            saved = client.post(url, json={"actor": "agent"})
-            self.assertEqual(saved.status_code, 200, saved.text)
-            self.assertEqual(saved.json()["actor"], "agent")
-            replay = client.post(url, json={"actor": "user"}).json()
-            self.assertEqual(replay["actor"], "agent")
-            self.assertEqual(replay["audit_id"], saved.json()["audit_id"])
-            self.assertEqual(items(), [])
-            changes = [
-                row
-                for row in audit.unreviewed(audit.records(self.view))
-                if row["kind"] == "change"
-            ]
-            if FORMAT3:
-                from format3_review import revision_info
-
-                for row in changes:
-                    row["commit"] = revision_info(self.ledger, row["id"])["commit"]
-            self.assertEqual(
-                [(row["commit"], row["actor"]) for row in changes], [(commit, "agent")]
-            )
-            if FORMAT3:
-                return  # Moving the audit boundary is a root (format 2) change.
-
-            manifest["auditStart"]["after"] = "b" * 40
-            dump(manifest_path, manifest)
-            self.checkpoint("Fictional moved audit boundary")
-            (diagnostic,) = items()
-            self.assertEqual(diagnostic["kind"], "history-diagnostic")
-            self.assertNotIn("actors", diagnostic)

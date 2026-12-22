@@ -1,10 +1,8 @@
 """Settings writes and read-only shell state, using only disposable ledgers."""
 
 from unittest.mock import patch
-import subprocess
-from support import FORMAT3, Fixture, entry, format2_only, metadata, posting
+from support import Fixture, entry, metadata, posting
 from store import dump, read_json
-from transactions import clean
 
 
 class ShellSettingsTests(Fixture):
@@ -38,7 +36,7 @@ class ShellSettingsTests(Fixture):
             self.assertEqual(self.head(), other.json()["commit_id"])
 
     def test_name_commits_and_preserves_accounts_under_existing_access_rules(self):
-        before = (self.ledger / "data/accounts.json").read_bytes()
+        before = (self.view / "data/accounts.json").read_bytes()
         with self.client(worker=False) as client:
             response = client.post(
                 "/api/settings/name", json={"name": "  River Ledger  "}
@@ -63,28 +61,7 @@ class ShellSettingsTests(Fixture):
                 ).status_code,
                 403,
             )
-            if not FORMAT3:  # Format 3 has no working copy for unfinished hand edits.
-                (self.ledger / "unfinished.txt").write_text("Unfinished")
-                self.assertEqual(
-                    client.post(
-                        "/api/settings/name", json={"name": "Denied"}
-                    ).status_code,
-                    409,
-                )
         self.assertEqual(read_json(self.view / "ledger.json")["name"], "River Ledger")
-
-    @format2_only("format2-transaction")
-    def test_name_verification_failure_rolls_back(self):
-        from currency_settings import update_name
-
-        before = self.bytes()
-        with (
-            patch("commit.verify", side_effect=ValueError("injected failure")),
-            self.assertRaisesRegex(RuntimeError, "failed verification"),
-        ):
-            update_name(self.settings, "River Ledger")
-        self.assertEqual(self.bytes(), before)
-        self.assertTrue(clean(self.ledger))
 
     def test_status_read_never_rechecks_or_runs_agent(self):
         with self.client(worker=False) as client:

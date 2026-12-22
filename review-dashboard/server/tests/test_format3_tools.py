@@ -1,8 +1,6 @@
-"""Format 3 outside the dashboard: the price job, verify, private checks and snapshots.
+"""Outside the dashboard: the price job, verify, private checks and snapshots."""
 
-Every test activates its own disposable ledger, so the module runs the same in both test modes."""
-
-from contextlib import ExitStack, redirect_stdout
+from contextlib import redirect_stdout
 from dataclasses import replace
 from datetime import date
 from importlib.util import find_spec, module_from_spec, spec_from_file_location
@@ -18,7 +16,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from support import Fixture, entry, ledger_files, posting
+from support import Fixture, entry, posting
 from audit import stamp
 from settings import APPLICATION
 from store import dump, read_json
@@ -70,19 +68,6 @@ def wait_for(predicate, timeout=60):
 
 @needs_core
 class Format3ToolsTests(Fixture):
-    def activate_any(self):
-        """Activate in either test mode, with the root copies unreadable as format 3 test mode leaves them."""
-        from format3_activation import activate
-
-        if self.jj("diff", "--summary"):
-            self.checkpoint("Fixture setup before format 3 activation")
-        with redirect_stdout(io.StringIO()):
-            activate(self.ledger)
-        self.format3_files = ledger_files(self.ledger)
-        self.format3_leases = ExitStack()
-        self.addCleanup(self.format3_leases.close)
-        self.freeze(0)
-
     def price_ledger(self):
         manifest = read_json(self.ledger / "ledger.json")
         manifest["modules"] = dict(
@@ -128,7 +113,7 @@ class Format3ToolsTests(Fixture):
         self,
     ):
         self.price_ledger()
-        self.activate_any()
+        self.activate_format3()
         before, audit = self.head(), self.audit_lines()
 
         def stopped(result, current):
@@ -176,7 +161,7 @@ class Format3ToolsTests(Fixture):
 
     def test_a_direct_price_run_commits_and_a_run_with_nothing_new_saves_nothing(self):
         self.price_ledger()
-        self.activate_any()
+        self.activate_format3()
         before = self.head()
         with self.recorded():
             self.assertTrue(self.run_prices())
@@ -229,7 +214,7 @@ class Format3ToolsTests(Fixture):
                 )
             ],
         )
-        self.activate_any()
+        self.activate_format3()
         before = self.head()
         for target, args in (
             ("add-account", '--kind points --label "Fern Rewards" --currency FERNPTS'),
@@ -298,7 +283,7 @@ class Format3ToolsTests(Fixture):
             twin,
             ignore=shutil.ignore_patterns(".jj", ".git", ".lock", "drafts"),
         )
-        self.activate_any()
+        self.activate_format3()
         passing, failing = self.base / "hledger-passes", self.base / "hledger-fails"
         passing.write_text("#!/bin/sh\nexit 0\n")
         failing.write_text(
@@ -342,7 +327,7 @@ class Format3ToolsTests(Fixture):
             '        self.assertEqual(manifest["format"], 2)\n'
             '        json.loads((root / "data/accounts.json").read_text())\n'
         )
-        self.activate_any()
+        self.activate_format3()
         output = io.StringIO()
         self.assertEqual(private_checks.run(self.ledger, output), 0, output.getvalue())
         self.assertIn("1 of 1 private checks passed.", output.getvalue())
@@ -356,7 +341,7 @@ class Format3ToolsTests(Fixture):
 
         path = "Bills/proof.md"
         (self.ledger / path).write_bytes(b"Fictional payment")
-        self.activate_any()
+        self.checkpoint("Fictional evidence")
         prior = self.head()
         snapshot = publish_snapshot(self.ledger, self.base / "backups")
         restored = self.base / "restored"
@@ -402,7 +387,7 @@ class Format3ToolsTests(Fixture):
         from ledger_lock import ledger_lock
         from ledger_writer import LedgerWriter
 
-        self.activate_any()
+        self.activate_format3()
         destination = self.base / "backups"
 
         def publish():
@@ -450,7 +435,7 @@ class Format3ToolsTests(Fixture):
         from format3_store import Compatibility, connect
         from ledger_writer import LedgerWriter, retain
 
-        self.activate_any()
+        self.activate_format3()
         before, inside = self.head(), threading.Event()
 
         class Slow(Compatibility):
@@ -488,7 +473,7 @@ class Format3ToolsTests(Fixture):
         receipt.parent.mkdir(parents=True)
         receipt.write_text("Fictional receipt\n")  # Filed evidence: the backup pins it.
         self.checkpoint("Fictional evidence")
-        self.activate_any()
+        self.activate_format3()
         before, deferred = self.head(), False
         with LedgerWriter(self.ledger).session() as session:
             save = rename(session, "River Ledger")
@@ -508,7 +493,7 @@ class Format3ToolsTests(Fixture):
         from format3_snapshot import MIRRORED
         from ledger_writer import LedgerWriter
 
-        self.activate_any()
+        self.activate_format3()
         folder = self.base / "sync"
 
         def mirrored():
@@ -547,7 +532,7 @@ class Format3ToolsTests(Fixture):
             (self.ledger / name).parent.mkdir(parents=True, exist_ok=True)
             (self.ledger / name).write_text(f"Fictional receipt {n}\n" * 2000)
         self.checkpoint("Fictional evidence")
-        self.activate_any()
+        self.activate_format3()
         folder = self.base / "sync"
         older = publish_snapshot(self.ledger, folder)  # What 0.3.0 left in the folder.
         snapshot = folder / MIRROR
@@ -610,7 +595,7 @@ class Format3ToolsTests(Fixture):
         from format3_server import Mirror, sync_snapshot
         from format3_snapshot import MANIFEST, MIRROR, MIRRORED, publish_snapshot
 
-        self.activate_any()
+        self.activate_format3()
         folder = self.base / "sync"
         older = publish_snapshot(self.ledger, folder)
         record = dict(revision=self.head(), snapshot=older.name, mirrored_at="")
@@ -649,13 +634,9 @@ class Format3ToolsTests(Fixture):
             ("list", "--unreviewed", "--json"),
         ]
         save("River Ledger")
-        format2 = [audit(*args)[:2] for args in listings]
-        self.assertEqual(len(json.loads(format2[2][1])), 1)
-        if (
-            self.format3_files is None
-        ):  # Format 3 test mode activates at the first client.
-            self.activate_any()
-        self.assertEqual([audit(*args)[:2] for args in listings], format2)
+        found = [audit(*args) for args in listings]
+        self.assertEqual([code for code, *_ in found], [0] * len(listings))
+        self.assertEqual(len(json.loads(found[2][1])), 1)
         self.assertNotIn("format 2", audit("list", "--unreviewed")[2])
         save(
             "Cedar Ledger"

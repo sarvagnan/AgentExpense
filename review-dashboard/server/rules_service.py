@@ -1304,7 +1304,16 @@ def compact_snapshot(state):
 def read_match_inputs(root, *, raw=(None, None, None)):
     from store_models import Accounts, Forecast
 
-    forecast, accounts, _ = (root / path for path in TYPING_PATHS)
+    forecast, accounts, manifest = (root / path for path in TYPING_PATHS)
+    if activated(root):
+        from read_cache import committed_inputs
+
+        documents = committed_inputs(root, list(TYPING_PATHS))[1]
+        return (
+            documents[forecast],
+            documents[accounts]["accounts"],
+            documents[manifest],
+        )
     rules, declarations = (
         read_json(forecast, raw=raw[0]),
         read_json(accounts, raw=raw[1]),

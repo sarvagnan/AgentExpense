@@ -400,15 +400,19 @@ def main():
         raise ValueError("The selected server test inventory is empty")
     suite = unittest.TestSuite(chosen)
     groups = batches(suite)
+    # EXPENSES_TEST_SHARD=2/4 runs the second quarter, to split the suite between machines.
+    if shard := os.environ.get("EXPENSES_TEST_SHARD"):
+        part, parts = map(int, shard.split("/"))
+        if not 1 <= part <= parts:
+            raise ValueError("EXPENSES_TEST_SHARD must be K/N with 1 <= K <= N")
+        groups = groups[part - 1 :: parts]
     # Scheduler contracts create their own two-worker pools. Run them only after
     # the ordinary pool closes, keeping the number of active tests bounded.
     contracts = [group for group in groups if group[0].startswith("test_runner.")]
     groups = [group for group in groups if group not in contracts]
     workers = min(workers, max(1, len(groups)))
-    ledger_format = os.environ.get("EXPENSES_TEST_FORMAT") or "2"
     print(
-        f"Running {mode} offline inventory: {len(chosen)} of {len(discovered)} tests in {workers} isolated worker processes"
-        + (", test ledgers in format 3" if ledger_format == "3" else ""),
+        f"Running {mode} offline inventory: {len(chosen)} of {len(discovered)} tests in {workers} isolated worker processes",
         flush=True,
     )
     result = run_batches(groups, workers)
@@ -428,7 +432,6 @@ def main():
     result.update(
         persona=ledger.name,
         mode=mode,
-        format=ledger_format,
         discovered=len(discovered),
         seconds=time.perf_counter() - started,
         workers=workers,

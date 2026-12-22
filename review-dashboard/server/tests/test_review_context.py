@@ -20,7 +20,7 @@ from review_decisions import (
     targets,
 )
 from review_lookup import ReviewLookup, issue_grant, line_entry_ids
-from store import dump, load
+from store import dump
 import test_review
 
 
@@ -67,7 +67,7 @@ class ReviewContextTests(Fixture):
     def test_nested_owner_resolution_context_survives_selected_older_correction(self):
         first, sibling = self.seed()
         with self.client(worker=False) as client:
-            form = wire_entry(self.settings, first)
+            form = wire_entry(self.reader, first)
             form["entry"]["notes"] = ["Current session; owner checked the date."]
             saved = client.post(
                 f"/api/entries/{first['id']}/corrections/{token_hex(16)}",
@@ -359,7 +359,7 @@ class ReviewContextTests(Fixture):
             "date": "2026-09-28",
             "rule": None,
         }
-        accounts = load(self.ledger)[self.ledger / "data/accounts.json"]
+        accounts = self.load()[self.ledger / "data/accounts.json"]
         accounts["accounts"]["Liabilities:Card"] = metadata(
             "Liabilities:Card", kind="card", currency="INR"
         )
@@ -424,7 +424,7 @@ class ReviewContextTests(Fixture):
         audit.append(self.ledger, source)
         self.checkpoint("Fictional confirmed source")
         lookup = self.lookup(source["id"])
-        form = wire_entry(self.settings, first)
+        form = wire_entry(self.reader, first)
         form["entry"]["status"] = "pending"
         item = dict(
             line=source["id"],
@@ -486,7 +486,7 @@ class ReviewContextTests(Fixture):
         )
         link = dict(review_issue_id=issue["id"], review_suggestion_id=suggestion["id"])
         with self.assertRaisesRegex(ValueError, "out of date"):
-            current_suggestion([issue], link, baseline=wire_entry(self.settings, first))
+            current_suggestion([issue], link, baseline=wire_entry(self.reader, first))
         with self.assertRaisesRegex(ValueError, "out of date"):
             save_link(
                 [issue],
@@ -495,7 +495,7 @@ class ReviewContextTests(Fixture):
                 first["id"],
                 suggestion["version"],
                 form,
-                baseline=wire_entry(self.settings, first),
+                baseline=wire_entry(self.reader, first),
             )
         result = queue_projection(
             self.settings,
@@ -528,7 +528,7 @@ class ReviewContextTests(Fixture):
             choices=item["choices"],
             suggestion=suggestion,
         )
-        audit.append(self.ledger, issue)
+        self.add_audit(issue)
         self.checkpoint("Fictional legacy conflicting card")
         with self.client(worker=False) as client:
             before = self.head()
@@ -560,7 +560,7 @@ class ReviewContextTests(Fixture):
         self.assertEqual(
             check_suggestion(self.settings, lookup, item)["kind"], "question-only"
         )
-        baseline = wire_entry(self.settings, first)
+        baseline = wire_entry(self.reader, first)
         # A genuine date change remains available when saved, including on a
         # pending entry. A status-only pending question remains available too.
         for change, question, choices in (

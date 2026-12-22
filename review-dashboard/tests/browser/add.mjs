@@ -1,8 +1,6 @@
 // Revision-3 Add: production UI and routing, offline fakes and disposable ledgers.
 import assert from "node:assert/strict";
 import { runAddTiming, holdAddResponse } from "./add-timing.mjs";
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
 import { networkIdle } from "./idle.mjs";
 export async function runAdd({
   page,
@@ -35,7 +33,7 @@ export async function runAdd({
     button = page.getByRole("button", { name: "Continue", exact: true });
   const shots = (state) => snap("add-r3-" + state);
   const visit = async (results) => {
-    const manifest = JSON.parse(await readFile(join(stage.ledger, "ledger.json"), "utf8"));
+    const manifest = await stage.json("ledger.json");
     await page.evaluate(
       ({ key, results }) => {
         sessionStorage.setItem(key, JSON.stringify(results));
@@ -348,7 +346,7 @@ export async function runAdd({
   await words.fill("bank statement for October");
   await expect(understood).toContainText("Attach the statement file");
   await expect(button).toBeDisabled();
-  const metadata = JSON.parse(await readFile(join(stage.ledger, "data/accounts.json"))).accounts,
+  const metadata = (await stage.json("data/accounts.json")).accounts,
     identifier = metadata[config.account].statement.identifier;
   const pdf = async (query) =>
     Buffer.from(

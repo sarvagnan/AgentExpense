@@ -976,7 +976,8 @@ Pass log files or pipe the service log through
 lock waits, cache hits and status counts grouped by method and route.
 
 `make bench-save` (application root) generates a large fictional ledger with
-`scripts/fixtures/generate_large.py` under the test run's `/tmp` root and runs Add
+`scripts/fixtures/generate_large.py` under the test run's `/tmp` root, builds it into
+SQLite and runs Add
 (fake agent), hand form, Edit, Delete, Restore, a rule bill, statement Apply, a Review
 decision and a settings change through the in-process server. It prints per-operation
 medians and 95th percentiles of the response, the time to the commit and every step,

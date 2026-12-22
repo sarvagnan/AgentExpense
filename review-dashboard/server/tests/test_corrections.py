@@ -12,23 +12,20 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 from app import create_app
 from support import (
-    FORMAT3,
     Fixture,
     png,
     entry as store_entry,
     posting,
     rule as store_rule,
-    format2_only,
 )
 from store import load, entries, dump
 from drafts import Drafts
 from corrections import apply, open_form, wire_entry
 from replacements import entry_hash, enforce_statement, move_evidence, safe_evidence
-from transactions import Transaction, payment, clean
+from transactions import Transaction, payment
 from rules_service import queue_usual
 from ledger_lock import ledger_lock
 from audit import records
-from worker import Worker
 from receipts import read, choose, validate_reading
 
 
@@ -42,9 +39,7 @@ class CorrectionTests(Fixture):
         reference="original-ref",
         order_ids=(),
     ):
-        self.currency = json.loads((self.ledger / "ledger.json").read_text())[
-            "defaultCurrency"
-        ]
+        self.currency = self.stored("ledger.json")["defaultCurrency"]
         e = store_entry(
             "a" * 16,
             day,
@@ -84,7 +79,7 @@ class CorrectionTests(Fixture):
     def body(self, e):
         return dict(
             version=entry_hash(e),
-            proposal=wire_entry(self.settings, e),
+            proposal=wire_entry(self.reader, e),
             sources=e["evidence"],
             approved_accounts=[],
             reason="Corrected from the receipt",
@@ -93,49 +88,6 @@ class CorrectionTests(Fixture):
     def save(self, e, body=None, op=None):
         return apply(
             self.settings, e["id"], op or secrets.token_hex(16), body or self.body(e)
-        )
-
-    def test_save_after_interrupted_correction_recovery_edits_the_requested_entry(self):
-        from corrections import CorrectionRecords
-
-        first = self.seed(evidence=False)
-        second = {**first, "id": "b" * 16, "description": "Second fictional payment"}
-        path = self.ledger / "data/expenses/2026.json"
-        dump(path, [first, second])
-        self.checkpoint("Two fictional payments")
-        store = CorrectionRecords(self.ledger)
-        interrupted = dict(
-            id=secrets.token_hex(16),
-            files=[],
-            hand_form=self.body(first)["proposal"],
-            correction=dict(
-                entry_id=first["id"], version=entry_hash(first), sources=[]
-            ),
-        )
-        store.put(interrupted)
-        tx = Transaction(self.settings, store, interrupted)
-        with ledger_lock(self.ledger):
-            self.assertTrue(tx.clean())
-            tx.snapshot([path])
-            dump(path, [{**first, "description": "Interrupted edit"}, second])
-
-        body = self.body(second)
-        body["proposal"]["entry"]["description"] = "Checked second payment"
-        operation = secrets.token_hex(16)
-        result = self.save(second, body, operation)
-        self.assertEqual(result["entry_id"], second["id"])
-        self.assertEqual(
-            entries(load(self.ledger)),
-            [first, {**second, "description": "Checked second payment"}],
-        )
-        self.assertEqual(
-            [r["entry_id"] for r in records(self.ledger) if r["kind"] == "correction"],
-            [second["id"]],
-        )
-        self.assertFalse(tx.journal.exists())
-        self.assertIn(
-            "Draft: " + operation,
-            self.jj("log", "-r", "main", "--no-graph", "-T", "description"),
         )
 
     def test_reload_can_reclaim_with_the_token_kept_before_a_lost_claim_reply(self):
@@ -325,7 +277,7 @@ class CorrectionTests(Fixture):
     def test_fix_discard_restore_keeps_agent_proposal_separate_from_owner_edits(self):
         e = self.seed()
         drafts = Drafts(self.ledger)
-        d = open_form(self.settings, drafts, e["id"])
+        d = open_form(self.reader, drafts, e["id"])
         d["ledger_fix"] = dict(
             state="ready", title="Fictional check", summary="Proposed correction"
         )
@@ -374,8 +326,8 @@ class CorrectionTests(Fixture):
     ):
         e = self.seed()
         drafts = Drafts(self.ledger)
-        d = open_form(self.settings, drafts, e["id"])
-        old = open_form(self.settings, drafts, e["id"])
+        d = open_form(self.reader, drafts, e["id"])
+        old = open_form(self.reader, drafts, e["id"])
         old["correction"]["before"] = {"description": "Older entry"}
         drafts.put(old)
         with (
@@ -396,9 +348,9 @@ class CorrectionTests(Fixture):
         e = self.seed()
         drafts = Drafts(self.ledger)
         with self.client(worker=False) as client:
-            for fix in (False,) if FORMAT3 else (True, False):
+            for fix in (False,):
                 with self.subTest(fix=fix):
-                    d = open_form(self.settings, drafts, e["id"])
+                    d = open_form(self.reader, drafts, e["id"])
                     if fix:
                         d["ledger_fix"] = dict(state="ready", title="Fictional fix")
                         drafts.put(d)
@@ -454,21 +406,17 @@ class CorrectionTests(Fixture):
         drafts.completed(
             added, dict(outcome="ready", entry_id=e["id"], description=e["description"])
         )
-        pending = open_form(self.settings, drafts, e["id"])
+        pending = open_form(self.reader, drafts, e["id"])
         pending["correction_save"] = secrets.token_hex(16)
         drafts.put(pending)
-        saved = open_form(self.settings, drafts, e["id"])
+        saved = open_form(self.reader, drafts, e["id"])
         op = secrets.token_hex(16)
         saved["correction_save"] = op
         drafts.put(saved)
         body = {**self.body(e), "draft_id": saved["id"]}
         body["proposal"]["entry"]["description"] = "Committed before restart"
         with (
-            (
-                patch("format3_server.settle_correction", side_effect=Interrupted)
-                if FORMAT3
-                else patch.object(drafts, "completed", side_effect=Interrupted)
-            ),
+            patch("format3_server.settle_correction", side_effect=Interrupted),
             self.assertRaises(Interrupted),
         ):
             apply(self.settings, e["id"], op, body, drafts=drafts)
@@ -481,11 +429,10 @@ class CorrectionTests(Fixture):
             self.assertEqual(completed["state"], "added")
             self.assertNotIn("correction_save", completed)
             self.assertEqual(completed["result"]["entry_id"], e["id"])
-            if FORMAT3:
-                self.assertEqual(
-                    drafts.get(added["id"])["result"]["description"],
-                    "Committed before restart",
-                )
+            self.assertEqual(
+                drafts.get(added["id"])["result"]["description"],
+                "Committed before restart",
+            )
             token = client.post(
                 "/api/drafts/" + pending["id"] + "/claim", json={}
             ).json()["claim_token"]
@@ -502,7 +449,7 @@ class CorrectionTests(Fixture):
     def test_a_timed_out_fix_can_be_checked_saved_once_and_replayed(self):
         e = self.seed()
         drafts = Drafts(self.ledger)
-        draft = open_form(self.settings, drafts, e["id"])
+        draft = open_form(self.reader, drafts, e["id"])
         draft.update(
             state="failed",
             ledger_fix=dict(
@@ -563,7 +510,7 @@ class CorrectionTests(Fixture):
             current = next(
                 row for row in entries(load(self.view)) if row["id"] == e["id"]
             )
-            ordinary = open_form(self.settings, drafts, e["id"])
+            ordinary = open_form(self.reader, drafts, e["id"])
             ordinary["state"] = "failed"
             drafts.put(ordinary)
             forbidden = {**self.body(current), "draft_id": ordinary["id"]}
@@ -578,7 +525,7 @@ class CorrectionTests(Fixture):
     def test_retry_requires_confirmation_before_replacing_kept_fix_edits(self):
         e = self.seed()
         drafts = Drafts(self.ledger)
-        d = open_form(self.settings, drafts, e["id"])
+        d = open_form(self.reader, drafts, e["id"])
         d.update(state="failed", ledger_fix=dict(state="failed", title="Fictional fix"))
         drafts.put(d)
         with self.client(worker=False) as client:
@@ -631,7 +578,7 @@ class CorrectionTests(Fixture):
         e = self.seed()
         drafts = Drafts(self.ledger)
         with self.client(worker=False) as client:
-            d = open_form(self.settings, drafts, e["id"])
+            d = open_form(self.reader, drafts, e["id"])
             d["correction_save"] = secrets.token_hex(16)
             drafts.put(d)
             url = "/api/drafts/" + d["id"]
@@ -682,7 +629,7 @@ class CorrectionTests(Fixture):
 
     def test_cancel_fix_preserves_proposal_and_releases_claim(self):
         e = self.seed()
-        draft = open_form(self.settings, Drafts(self.ledger), e["id"])
+        draft = open_form(self.reader, Drafts(self.ledger), e["id"])
         draft["ledger_fix"] = dict(
             state="ready", title="Fictional check", summary="Proposed correction"
         )
@@ -721,7 +668,7 @@ class CorrectionTests(Fixture):
         )
         op = secrets.token_hex(16)
         result = self.save(before, body, op)
-        current = entries(load(self.ledger))[0]
+        current = entries(self.load())[0]
         self.assertEqual(current["id"], before["id"])
         self.assertEqual(current["references"], before["references"])
         self.assertEqual(current["classification"], before["classification"])
@@ -729,12 +676,12 @@ class CorrectionTests(Fixture):
         self.assertEqual(current["evidence"], ["Bills/2027-01-02/Willow.png"])
         self.assertFalse((self.ledger / before["evidence"][0]).exists())
         self.assertTrue((self.ledger / current["evidence"][0]).is_file())
-        self.assertEqual(load(self.ledger)[self.ledger / "data/expenses/2026.json"], [])
-        line = records(self.ledger)[-1]
+        self.assertEqual(self.load()[self.ledger / "data/expenses/2026.json"], [])
+        line = records(self.view)[-1]
         self.assertEqual(line["kind"], "correction")
         self.assertEqual(line["before"], before)
         self.assertEqual(line["after"], current)
-        message = self.jj("log", "-r", "@-", "--no-graph", "-T", "description")
+        message = self.last_change()
         for field in [
             "Edit Willow corrected via dashboard",
             "Entry: " + before["id"],
@@ -746,9 +693,9 @@ class CorrectionTests(Fixture):
             "Added-by: user (correction)",
         ]:
             self.assertIn(field, message)
-        shutil.rmtree(self.ledger / "drafts/corrections")
+        shutil.rmtree(self.ledger / "drafts/corrections", ignore_errors=True)
         self.assertTrue(self.save(before, body, op)["replayed"])
-        self.assertTrue(clean(self.ledger))
+        self.assertTrue(self.ledger_clean())
         with self.assertRaisesRegex(ValueError, "Open the saved entry and compare"):
             self.save(before, {**body, "reason": "different"}, op)
 
@@ -768,31 +715,16 @@ class CorrectionTests(Fixture):
         e = self.seed()
         body = self.body(e)
         body["proposal"]["entry"]["date"] = "2027-01-02"
-        with ledger_lock(self.ledger):
-            pass
-        before = {
-            str(p.relative_to(self.ledger)): p.read_bytes()
-            for p in self.ledger.rglob("*")
-            if p.is_file() and not any(x in p.parts for x in (".git", ".jj", "drafts"))
-        }
-        with patch.object(
-            Transaction,
-            "verified_commit",
-            side_effect=RuntimeError("injected verification failure"),
-        ):
+        before = self.bytes()
+        with self.failing_save(RuntimeError("injected verification failure")):
             with self.assertRaisesRegex(RuntimeError, "injected"):
                 self.save(e, body)
-        after = {
-            str(p.relative_to(self.ledger)): p.read_bytes()
-            for p in self.ledger.rglob("*")
-            if p.is_file() and not any(x in p.parts for x in (".git", ".jj", "drafts"))
-        }
-        self.assertEqual(before, after)
-        self.assertTrue(clean(self.ledger))
+        self.assertEqual(before, self.bytes())
+        self.assertTrue(self.ledger_clean())
 
     def test_exclusive_moves_shared_citations_and_collision(self):
         e = self.seed()
-        docs = load(self.ledger)
+        docs = self.load()
         after = deepcopy(e)
         after["date"] = "2027-01-02"
         target = self.ledger / "Bills/2027-01-02/Willow.png"
@@ -814,7 +746,7 @@ class CorrectionTests(Fixture):
 
     def test_statement_financial_fields_lock_and_metadata_retention(self):
         e = self.seed()
-        docs = load(self.ledger)
+        docs = self.load()
         docs[self.ledger / "data/card-statements.json"] = [
             dict(members=[{"entry-id": e["id"]}])
         ]
@@ -864,7 +796,7 @@ class CorrectionTests(Fixture):
             self.assertEqual(notice["status"], "dropped")
             self.assertEqual(notice["previous"], "2026-11-29")
             self.assertEqual(entries(load(self.view))[0], before)
-            form["entry"]["postings"] = wire_entry(self.settings, before)["entry"][
+            form["entry"]["postings"] = wire_entry(self.reader, before)["entry"][
                 "postings"
             ]
             self.assertNotIn("forecast_warning", preview())
@@ -883,13 +815,13 @@ class CorrectionTests(Fixture):
         result = self.save(e, body)
         self.assertEqual(result["rule"]["status"], "kept")
         self.assertEqual(result["rule"]["next_due"], "2026-11-29")
-        e = entries(load(self.ledger))[0]
+        e = entries(self.load())[0]
         body = self.body(e)
         body["proposal"]["entry"]["postings"][0]["amount"] = "90.00"
         body["proposal"]["entry"]["postings"][1]["amount"] = "-90.00"
         result = self.save(e, body)
         self.assertEqual(result["rule"]["status"], "dropped")
-        self.assertIsNone(entries(load(self.ledger))[0]["rule"])
+        self.assertIsNone(entries(self.load())[0]["rule"])
 
     def test_new_account_consent_and_cli_same_service(self):
         e = self.seed()
@@ -901,7 +833,7 @@ class CorrectionTests(Fixture):
         body["approved_accounts"] = ["Expenses:Learning"]
         self.save(e, body)
         path = self.base / "correction.json"
-        e = entries(load(self.ledger))[0]
+        e = entries(self.load())[0]
         body = self.body(e)
         body["proposal"]["entry"]["notes"].append("Operator correction")
         path.write_text(json.dumps(body))
@@ -921,7 +853,7 @@ class CorrectionTests(Fixture):
             env={**__import__("os").environ, "LEDGER_DIR": str(self.ledger)},
         )
         self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertEqual(records(self.ledger)[-1]["actor"], "user")
+        self.assertEqual(records(self.view)[-1]["actor"], "user")
 
     def test_http_form_claim_checks_attachments_and_save(self):
         e = self.seed()
@@ -996,17 +928,15 @@ class CorrectionTests(Fixture):
             )
             self.assertEqual(refusal.status_code, 409, refusal.text)
             self.assertIn("changed since the form opened", refusal.text)
-            if FORMAT3:
-                shutil.rmtree(self.ledger / "drafts" / draft["id"])
-                replay = client.post(operation, json=body)
-                self.assertEqual(replay.status_code, 200, replay.text)
-                self.assertTrue(replay.json()["replayed"])
+            shutil.rmtree(self.ledger / "drafts" / draft["id"])
+            replay = client.post(operation, json=body)
+            self.assertEqual(replay.status_code, 200, replay.text)
+            self.assertTrue(replay.json()["replayed"])
             self.assertEqual(self.head(), committed)
 
-    @format2_only("format2-direct-writer")
     def test_typed_date_declines_monotonic_and_no_rule_effects(self):
         e = self.seed(rule=True, evidence=False)
-        rule = load(self.ledger)[self.ledger / "data/forecast.json"][0]
+        rule = self.load()[self.ledger / "data/forecast.json"][0]
         with self.client(worker=False) as client:
             draft = client.post(
                 "/api/drafts",
@@ -1041,20 +971,19 @@ class CorrectionTests(Fixture):
         d = drafts.create("Willow monthly membership")
         d["declined_rules"] = [rule["id"]]
         d["finished_by"] = dict(actor="user", reason="hand")
-        d["hand_form"] = wire_entry(self.settings, e)
+        d["hand_form"] = wire_entry(self.reader, e)
         d["hand_form"]["entry"]["date"] = "2026-12-29"
         d["hand_form"]["attachment-names"] = []
         drafts.save_time(d)
-        with ledger_lock(self.ledger) as fd:
-            result = Transaction(self.settings, drafts, d).apply(d["hand_form"], fd)
+        result = self.save_add(drafts, d, d["hand_form"])
         self.assertIsNone(result.get("rule"))
         self.assertEqual(result.get("resume_rules", []), [])
         self.assertIsNone(
-            next(
-                e for e in entries(load(self.ledger)) if e["id"] == result["entry_id"]
-            )["rule"]
+            next(e for e in entries(self.load()) if e["id"] == result["entry_id"])[
+                "rule"
+            ]
         )
-        self.assertEqual(len(load(self.ledger)[self.ledger / "data/forecast.json"]), 1)
+        self.assertEqual(len(self.load()[self.ledger / "data/forecast.json"]), 1)
 
     def test_statement_correction_preserves_membership_and_refuses_money_changes(self):
         from test_review import ReviewTests
@@ -1066,7 +995,7 @@ class CorrectionTests(Fixture):
             description="Corrected statement workshop", date="2027-01-02"
         )
         result = self.save(e, body)
-        after = next(r for r in entries(load(self.ledger)) if r["id"] == e["id"])
+        after = next(r for r in entries(self.load()) if r["id"] == e["id"])
         for key in ("statement", "evidence", "postings"):
             self.assertEqual(after[key], e[key])
         body = self.body(after)
@@ -1077,7 +1006,7 @@ class CorrectionTests(Fixture):
 
     def test_unit_cost_hidden_fields_and_account_metadata_survive(self):
         e = self.seed()
-        declarations = load(self.ledger)[self.ledger / "data/accounts.json"]
+        declarations = self.load()[self.ledger / "data/accounts.json"]
         foreign = next(c for c in declarations["commodities"] if c != self.currency)
         e["postings"][0].update(
             amount="20.00",
@@ -1098,22 +1027,20 @@ class CorrectionTests(Fixture):
         body = self.body(e)
         body["proposal"]["entry"]["notes"].append("A receipt note")
         self.save(e, body)
-        after = entries(load(self.ledger))[0]
+        after = entries(self.load())[0]
         for key in ("postings", "original-amount", "references", "statement"):
             self.assertEqual(after[key], e[key])
-        self.assertEqual(
-            load(self.ledger)[self.ledger / "data/accounts.json"], declarations
-        )
+        self.assertEqual(self.load()[self.ledger / "data/accounts.json"], declarations)
         after["extensions"] = {"fuel": {"litres": "5.00", "trip-km": "50.00"}}
         dump(self.ledger / "data/expenses/2026.json", [after])
-        manifest = json.loads((self.ledger / "ledger.json").read_text())
+        manifest = self.stored("ledger.json")
         manifest["extensions"]["fuel"]["ask"] = False
         dump(self.ledger / "ledger.json", manifest)
         self.checkpoint("An extension the agent is no longer asked for")
         body = self.body(after)
         body["proposal"]["entry"]["description"] = "Corrected history label"
         self.save(after, body)
-        updated = entries(load(self.ledger))[0]
+        updated = entries(self.load())[0]
         self.assertEqual(updated["extensions"], after["extensions"])
 
     def test_edit_entry_sets_and_clears_every_extension_type(self):
@@ -1163,7 +1090,7 @@ class CorrectionTests(Fixture):
         e = self.seed()
         (self.ledger / "extensions").mkdir(exist_ok=True)
         (self.ledger / "extensions/work.json").write_text(json.dumps(work) + "\n")
-        manifest = json.loads((self.ledger / "ledger.json").read_text())
+        manifest = self.stored("ledger.json")
         manifest["extensions"]["work"] = {"ask": False}
         dump(self.ledger / "ledger.json", manifest)
         e["extensions"] = {"fuel": None, "work": None}
@@ -1183,9 +1110,9 @@ class CorrectionTests(Fixture):
         }
         body["proposal"]["entry"]["extensions"]["work"] = values
         self.save(e, body)
-        after = entries(load(self.ledger))[0]
+        after = entries(self.load())[0]
         self.assertEqual(after["extensions"], {"fuel": None, "work": values})
-        journal = (self.ledger / "expense_ledger.ledger").read_text()
+        journal = (self.view / "expense_ledger.ledger").read_text()
         for line in (
             "; work-rate: 12.50",
             "; work-client: Fictional Studio",
@@ -1204,7 +1131,7 @@ class CorrectionTests(Fixture):
         body["proposal"]["entry"]["extensions"]["work"] = None
         self.save(after, body)
         self.assertEqual(
-            entries(load(self.ledger))[0]["extensions"], {"fuel": None, "work": None}
+            entries(self.load())[0]["extensions"], {"fuel": None, "work": None}
         )
         for invalid in (
             {"hours": "3"},
@@ -1224,32 +1151,28 @@ class CorrectionTests(Fixture):
         drafts = Drafts(self.ledger)
         d = drafts.create("Usual payment")
         queue_usual(self.settings, drafts, d, dict(rule_id="f" * 16, date="2026-11-29"))
-        with ledger_lock(self.ledger) as fd:
-            Transaction(self.settings, drafts, d).apply(d["proposal"], fd)
-        current_rule = deepcopy(
-            load(self.ledger)[self.ledger / "data/forecast.json"][0]
-        )
+        self.save_add(drafts, d, d["proposal"])
+        current_rule = deepcopy(self.load()[self.ledger / "data/forecast.json"][0])
         self.assertEqual(current_rule["date"], "2026-12-29")
         d = drafts.create("Older payment")
         queue_usual(self.settings, drafts, d, dict(rule_id="f" * 16, date="2026-09-29"))
-        with ledger_lock(self.ledger) as fd:
-            Transaction(self.settings, drafts, d).apply(d["proposal"], fd)
+        self.save_add(drafts, d, d["proposal"])
         self.assertEqual(
-            load(self.ledger)[self.ledger / "data/forecast.json"][0], current_rule
+            self.load()[self.ledger / "data/forecast.json"][0], current_rule
         )
         body = self.body(e)
         body["proposal"]["entry"]["date"] = "2026-08-29"
         result = self.save(e, body)
         self.assertEqual(result["rule"]["status"], "kept")
         self.assertEqual(
-            load(self.ledger)[self.ledger / "data/forecast.json"][0], current_rule
+            self.load()[self.ledger / "data/forecast.json"][0], current_rule
         )
 
     def test_declined_removed_rule_still_covers_its_payment(self):
         from rules_service import addition_effects
 
         e = self.seed(rule=True)
-        docs = load(self.ledger)
+        docs = self.load()
         rule = docs[self.ledger / "data/forecast.json"][0]
         rule.update(
             lifecycle="removed", removal={"date": "2026-10-01", "entry-ids": []}
@@ -1267,65 +1190,10 @@ class CorrectionTests(Fixture):
         result = addition_effects(self.ledger, entry["id"], draft)
         self.assertEqual(result["made_rules"], [])
         self.assertEqual(result["resume_rules"], [])
-        self.assertEqual(len(load(self.ledger)[self.ledger / "data/forecast.json"]), 1)
-
-    def test_fifo_correction_waits_for_clean_ledger_without_a_model(self):
-        import threading
-
-        e = self.seed()
-        body = self.body(e)
-        body["proposal"]["entry"]["description"] = "Checked FIFO correction"
-        dirty = self.ledger / "owner-work.txt"
-        dirty.write_text("Unfinished owner work")
-        drafts = Drafts(self.ledger)
-        worker = Worker(self.settings, drafts)
-        worker.retry_interval = 0.01
-        observed = threading.Event()
-        results = []
-        errors = []
-        original_clean = Transaction.clean
-
-        def check(transaction):
-            result = original_clean(transaction)
-            if not result:
-                observed.set()
-            return result
-
-        def run():
-            try:
-                results.append(
-                    worker.call(
-                        lambda: apply(
-                            self.settings, e["id"], secrets.token_hex(16), body
-                        )
-                    )
-                )
-            except Exception as exc:
-                errors.append(exc)
-
-        with (
-            patch.object(Transaction, "clean", new=check),
-            patch.object(worker.daily_refresh, "tick"),
-        ):
-            worker.start()
-            thread = threading.Thread(target=run)
-            thread.start()
-            try:
-                self.assertTrue(observed.wait(5))
-                self.assertTrue(thread.is_alive())
-                dirty.unlink()
-                thread.join(180)
-                self.assertFalse(thread.is_alive())
-                self.assertEqual(errors, [])
-                self.assertEqual(results[0]["entry_id"], e["id"])
-                self.assertEqual(self.calls(), [])
-            finally:
-                dirty.unlink(missing_ok=True)
-                worker.close()
-                thread.join(5)
+        self.assertEqual(len(self.load()[self.ledger / "data/forecast.json"]), 1)
 
     def test_total_outgoing_split_refund_and_incoming_repayment(self):
-        code = json.loads((self.ledger / "ledger.json").read_text())["defaultCurrency"]
+        code = self.stored("ledger.json")["defaultCurrency"]
         p = lambda a, n: dict(account=a, amount=n, commodity=code)
         result = payment(
             dict(
@@ -1394,7 +1262,7 @@ class ReceiptTests(Fixture):
             ),
         )
         drafts.put(draft)
-        worker = Worker(self.settings, drafts)
+        worker = self.app_worker(drafts)
         read(worker, draft)
         return drafts, drafts.get(draft["id"]), worker
 
@@ -1433,7 +1301,7 @@ class ReceiptTests(Fixture):
             e, merchant_order_ids=["receipt-invoice", "owner-order", "receipt-invoice"]
         )
         self.assertEqual(d["receipt_reading"]["state"], "done")
-        after = entries(load(self.ledger))[0]
+        after = entries(self.load())[0]
         self.assertEqual(after["postings"], e["postings"])
         self.assertEqual(
             after["references"],
@@ -1444,10 +1312,10 @@ class ReceiptTests(Fixture):
         )
         self.assertIn("Receipt reference: receipt-reference", after["notes"])
         self.assertIn("Willow recipient", " ".join(after["notes"]))
-        self.assertEqual(records(self.ledger)[-1]["receipt"]["choice"], "agree")
+        self.assertEqual(records(self.view)[-1]["receipt"]["choice"], "agree")
         self.assertIn(
             "(receipt details for " + e["id"] + ")",
-            self.jj("log", "-r", "@-", "--no-graph", "-T", "description"),
+            self.last_change(),
         )
         self.assertTrue(self.calls())
         self.assertFalse(
@@ -1467,7 +1335,7 @@ class ReceiptTests(Fixture):
             ],
         )
         self.assertEqual(draft["receipt_reading"]["state"], "done")
-        after = entries(load(self.ledger))[0]
+        after = entries(self.load())[0]
         self.assertEqual(
             after["references"],
             {"reference": None, "order-id": ["fictional-invoice", "fictional-order"]},
@@ -1482,7 +1350,7 @@ class ReceiptTests(Fixture):
             notes=["Printed identifier with unclear purpose: fictional-detail"],
         )
         self.assertEqual(draft["receipt_reading"]["state"], "done")
-        after = entries(load(self.ledger))[0]
+        after = entries(self.load())[0]
         self.assertEqual(
             after["references"],
             {
@@ -1501,7 +1369,7 @@ class ReceiptTests(Fixture):
             entry, payment_references=None, merchant_order_ids=["", " "]
         )
         self.assertEqual(draft["receipt_reading"]["state"], "done")
-        self.assertIsNone(entries(load(self.ledger))[0]["references"])
+        self.assertIsNone(entries(self.load())[0]["references"])
 
     def test_pending_legacy_receipt_preserves_unclassified_identifiers_as_notes(self):
         entry = self.seed(reference=None)
@@ -1518,7 +1386,7 @@ class ReceiptTests(Fixture):
         drafts.put(draft)
         result = choose(self.settings, drafts, draft, "keep")
         self.assertEqual(result["receipt_reading"]["state"], "done")
-        after = entries(load(self.ledger))[0]
+        after = entries(self.load())[0]
         self.assertIsNone(after["references"])
         self.assertEqual(
             after["notes"].count("Receipt identifier: fictional-identifier"), 1
@@ -1532,11 +1400,11 @@ class ReceiptTests(Fixture):
             e, notes=["First receipt detail.\n\nSecond receipt detail."]
         )
         self.assertEqual(draft["receipt_reading"]["state"], "done")
-        after = entries(load(self.ledger))[0]
+        after = entries(self.load())[0]
         self.assertIn(
             "First receipt detail.\n\nSecond receipt detail.", "\n".join(after["notes"])
         )
-        journal = (self.ledger / "expense_ledger.ledger").read_text()
+        journal = (self.view / "expense_ledger.ledger").read_text()
         self.assertIn(
             "    ; First receipt detail.\n    ; \n    ; Second receipt detail.", journal
         )
@@ -1544,7 +1412,7 @@ class ReceiptTests(Fixture):
             after, notes=["First receipt detail.\n\nSecond receipt detail."]
         )
         self.assertEqual(repeated["receipt_reading"]["state"], "done")
-        self.assertEqual(entries(load(self.ledger))[0]["notes"], after["notes"])
+        self.assertEqual(entries(self.load())[0]["notes"], after["notes"])
         for field, value in [
             ("notes", ["Hidden\u200b detail"]),
             ("payee", "Fictional\nrecipient"),
@@ -1564,8 +1432,8 @@ class ReceiptTests(Fixture):
             with self.subTest(choice=choice):
                 # Independent entry state, same disposable repository.
                 e = (
-                    entries(load(self.ledger))[0]
-                    if (self.ledger / "data/expenses/2026.json").read_text().strip()
+                    entries(self.load())[0]
+                    if (self.view / "data/expenses/2026.json").read_text().strip()
                     != "[]"
                     else self.seed()
                 )
@@ -1575,12 +1443,12 @@ class ReceiptTests(Fixture):
                     )["defaultCurrency"]
                 drafts, d, worker = self.receipt(e, date="2026-10-28", amount="120.00")
                 self.assertEqual(d["receipt_reading"]["state"], "question")
-                self.assertEqual(entries(load(self.ledger))[0], e)
+                self.assertEqual(entries(self.load())[0], e)
                 drafts.purge(datetime.now(timezone.utc) + timedelta(days=2))
                 self.assertTrue(drafts.folder(d["id"]).exists())
                 result = choose(self.settings, drafts, d, choice)
                 self.assertEqual(result["receipt_reading"]["state"], "done")
-                after = entries(load(self.ledger))[0]
+                after = entries(self.load())[0]
                 self.assertEqual(
                     after["date"], "2026-10-28" if choice == "use" else e["date"]
                 )
@@ -1588,7 +1456,7 @@ class ReceiptTests(Fixture):
                     after["postings"][0]["amount"],
                     "120.00" if choice == "use" else e["postings"][0]["amount"],
                 )
-                self.assertEqual(records(self.ledger)[-1]["receipt"]["choice"], choice)
+                self.assertEqual(records(self.view)[-1]["receipt"]["choice"], choice)
                 self.assertEqual(
                     choose(self.settings, drafts, result, choice)["receipt_reading"][
                         "state"
@@ -1603,7 +1471,7 @@ class ReceiptTests(Fixture):
         self.assertEqual(d["receipt_reading"]["state"], "question")
         result = choose(self.settings, drafts, d, "use")
         self.assertEqual(result["receipt_reading"]["state"], "done")
-        after = entries(load(self.ledger))[0]
+        after = entries(self.load())[0]
         self.assertEqual(
             [p["amount"] for p in after["postings"]], ["500.00", "-500.00"]
         )
@@ -1623,7 +1491,7 @@ class ReceiptTests(Fixture):
         self.assertEqual(zoned["receipt_reading"]["answer"]["date"], "2026-03-02")
         self.assertIn(
             f"Receipt payment time: {printed_time}",
-            entries(load(self.ledger))[0]["notes"],
+            entries(self.load())[0]["notes"],
         )
 
     def test_receipt_payment_uses_the_offsets_at_the_payment_instant(self):
@@ -1710,11 +1578,10 @@ class ReceiptTests(Fixture):
             drafts.get(draft["id"])["receipt_reading"]["state"], "question"
         )
         head = self.head()
-        if FORMAT3:
-            with self.client(worker=False):
-                self.assertEqual(
-                    drafts.get(draft["id"])["receipt_reading"]["state"], "done"
-                )
+        with self.client(worker=False):
+            self.assertEqual(
+                drafts.get(draft["id"])["receipt_reading"]["state"], "done"
+            )
         done = choose(self.settings, drafts, draft, "use")
         self.assertEqual(done["receipt_reading"]["state"], "done")
         with self.assertRaisesRegex(ValueError, "already answered"):
@@ -1729,11 +1596,11 @@ class ReceiptTests(Fixture):
         body = self.body(entry)
         body["proposal"]["entry"]["date"] = "2026-10-28"
         self.save(entry, body)
-        current = entries(load(self.ledger))[0]
+        current = entries(self.load())[0]
 
         done = choose(self.settings, drafts, draft, "keep")
         self.assertEqual(done["receipt_reading"]["state"], "done")
-        _, receipt_edit = records(self.ledger)
+        _, receipt_edit = records(self.view)
         self.assertEqual(receipt_edit["before"], current)
         self.assertEqual(receipt_edit["receipt"]["choice"], "agree")
         self.assertIn("Printed receipt detail", receipt_edit["after"]["notes"])
@@ -1744,7 +1611,7 @@ class ReceiptTests(Fixture):
         e = self.seed()
         drafts, d, worker = self.receipt(e, read_ok=False)
         self.assertEqual(d["receipt_reading"]["state"], "unreadable")
-        self.assertEqual(records(self.ledger), [])
+        self.assertEqual(records(self.view), [])
         for source in ["../outside.png", "Bills/../outside.png", "/tmp/outside.png"]:
             with self.assertRaises(ValueError):
                 safe_evidence(self.ledger, source)
@@ -1768,11 +1635,11 @@ class ReceiptTests(Fixture):
         with self.assertRaisesRegex(ValueError, "split payment"):
             choose(self.settings, drafts, d, "use")
         choose(self.settings, drafts, d, "keep")
-        self.assertEqual(entries(load(self.ledger))[0]["postings"], e["postings"])
+        self.assertEqual(entries(self.load())[0]["postings"], e["postings"])
 
     def test_conversion_refusal_and_agreement_resume_without_another_read(self):
         e = self.seed()
-        declarations = load(self.ledger)[self.ledger / "data/accounts.json"]
+        declarations = self.load()[self.ledger / "data/accounts.json"]
         foreign = next(c for c in declarations["commodities"] if c != self.currency)
         e["postings"][0].update(
             amount="20.00",
@@ -1794,7 +1661,7 @@ class ReceiptTests(Fixture):
             refusal.json()["detail"]["message"],
         )
         choose(self.settings, drafts, d, "keep")
-        e = entries(load(self.ledger))[0]
+        e = entries(self.load())[0]
         with patch(
             "receipts.choose", side_effect=RuntimeError("interrupted before correction")
         ):
@@ -1819,10 +1686,10 @@ class ReceiptTests(Fixture):
         self.checkpoint("Fictional planned conversion")
         _, draft, _ = self.receipt(entry, amount="10.00", currency="USD")
         self.assertEqual(draft["receipt_reading"]["state"], "done")
-        self.assertEqual(entries(load(self.ledger))[0]["postings"], entry["postings"])
-        self.assertEqual(records(self.ledger)[-1]["receipt"]["choice"], "agree")
+        self.assertEqual(entries(self.load())[0]["postings"], entry["postings"])
+        self.assertEqual(records(self.view)[-1]["receipt"]["choice"], "agree")
 
-        current = entries(load(self.ledger))[0]
+        current = entries(self.load())[0]
         drafts, draft, _ = self.receipt(
             current, amount="10.00", currency="USD", date="2026-10-28"
         )
@@ -1831,7 +1698,7 @@ class ReceiptTests(Fixture):
             choose(self.settings, drafts, draft, "use")["receipt_reading"]["state"],
             "done",
         )
-        self.assertEqual(entries(load(self.ledger))[0]["postings"], entry["postings"])
+        self.assertEqual(entries(self.load())[0]["postings"], entry["postings"])
 
     def test_active_receipt_cannot_be_discarded_and_missing_record_keeps_worker_alive(
         self,
@@ -1907,14 +1774,13 @@ class ReceiptTests(Fixture):
         ]
         queue_usual(self.settings, drafts, d, dict(rule_id="f" * 16, date="2026-11-29"))
         with patch("agent.run", side_effect=AssertionError("Addition called agent")):
-            with ledger_lock(self.ledger) as fd:
-                result = Transaction(self.settings, drafts, d).apply(d["proposal"], fd)
+            result = self.save_add(drafts, d, d["proposal"])
             drafts.completed(d, result)
         self.assertEqual(d["receipt_reading"]["state"], "queued")
         self.assertTrue(
             all((self.ledger / p).is_file() for p in d["receipt_reading"]["sources"])
         )
-        worker = Worker(self.settings, drafts)
+        worker = self.app_worker(drafts)
         worker.pause.fail("auth")
         self.assertTrue(worker.pause.blocked())
         self.assertEqual(drafts.get(d["id"])["receipt_reading"]["state"], "queued")
@@ -1933,26 +1799,12 @@ class ReceiptTests(Fixture):
             paying_account="Assets:Cash",
             notes=None,
         )
-        dirty = self.ledger / "owner-work.txt"
-        dirty.write_text("Unfinished owner work")
         with (
             patch("agent.run", return_value=(answer, {})) as run,
             patch.object(worker.daily_refresh, "tick"),
         ):
             worker.start()
             try:
-                with drafts.changed:
-                    waiting = drafts.changed.wait_for(
-                        lambda: (
-                            drafts.get(d["id"])["receipt_reading"]["state"] == "ready"
-                            and bool(drafts.get(d["id"]).get("waiting"))
-                        ),
-                        timeout=5,
-                    )
-                self.assertTrue(
-                    waiting, "Retain the extracted answer and wait for a clean ledger"
-                )
-                dirty.unlink()
                 with drafts.changed:
                     done = drafts.changed.wait_for(
                         lambda: (
@@ -1964,5 +1816,4 @@ class ReceiptTests(Fixture):
                 self.assertEqual(run.call_count, 1)
                 self.assertIsNone(drafts.get(d["id"])["waiting"])
             finally:
-                dirty.unlink(missing_ok=True)
                 worker.close()

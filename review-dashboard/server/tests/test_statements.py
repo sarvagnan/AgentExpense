@@ -5,33 +5,29 @@ import io
 import json
 import secrets
 import threading
-from unittest import skipUnless
 from unittest.mock import patch
 from pypdf import PdfWriter
 from support import (
-    FORMAT3,
     Fixture,
     ready,
     meta,
     entry as store_entry,
     posting,
-    format2_only,
 )
 from statements import Statements, StatementTransaction
 from statement_pdf import parse_text
 from statement_fixtures import TEXT, statement_pdf, statement_answer
 
 CARD = "Liabilities:Plastic:Main"
-from store import load, entries
+from store import entries
 from audit import records
-from transactions import clean
 
 
 class StatementTests(Fixture):
     def matching_statement(self):
         from store import dump
 
-        documents = load(self.ledger)
+        documents = self.load()
         accounts = documents[self.ledger / "data/accounts.json"]["accounts"]
         accounts.update(
             {
@@ -258,7 +254,7 @@ class StatementTests(Fixture):
         s.update(
             state="review",
             statement=statement,
-            plan=plan(load(self.ledger), statement, self.ledger),
+            plan=plan(self.load(), statement, self.ledger),
             fingerprint=fingerprint(self.ledger),
             opening=None,
         )
@@ -282,6 +278,7 @@ class StatementTests(Fixture):
         row, credit = statement["rows"]
         documents[year] = [e for e in documents[year] if e["id"] != "c" * 16]
         dump(year, documents[year])
+        self.checkpoint("Change the fictional ledger under the checklist")
         with self.client(worker=False) as client:
             listed = client.get("/api/statements").json()["sessions"]
             updated = next(x for x in listed if x["id"] == s["id"])
@@ -333,6 +330,7 @@ class StatementTests(Fixture):
             }
         )
         dump(year, documents[year])
+        self.checkpoint("Change the fictional ledger under the checklist")
         with self.client(worker=False) as client:
             updated = client.get("/api/statements/" + s["id"]).json()
         self.assertEqual(
@@ -356,6 +354,7 @@ class StatementTests(Fixture):
         revision = sessions.get(s["id"]).get("checklist_revision")
         documents[year] = [e for e in documents[year] if e["id"] != "c" * 16]
         dump(year, documents[year])
+        self.checkpoint("Change the fictional ledger under the checklist")
         with self.client(worker=False) as client:
             fresh = client.get(endpoint).json()
             refused = client.post(
@@ -384,6 +383,7 @@ class StatementTests(Fixture):
         before = sessions.get(s["id"])
         documents[year] = [e for e in documents[year] if e["id"] != "c" * 16]
         dump(year, documents[year])
+        self.checkpoint("Change the fictional ledger under the checklist")
         with (
             patch(
                 "statements.plan",
@@ -401,32 +401,24 @@ class StatementTests(Fixture):
         )
         self.assertNotIn("replanned", kept)
 
-    # The seed files a statement without members, which the full checks at activation refuse.
-    @format2_only("format2-reseed")
     def test_replan_finds_the_statement_already_filed(self):
-        from store import dump
-
-        sessions, s, documents, year, entry, statement = self.pending_after_choices()
-        path = self.ledger / "data/card-statements.json"
-        filed = documents[path] + [
-            dict(
-                kind="card",
-                id="0" * 15 + "9",
-                account=CARD,
-                start=statement["periodStart"],
-                end=statement["periodEnd"],
-                source="Bills/statement.pdf",
-                **{
-                    "previous-balance": "0.00",
-                    "purchases": "120.00",
-                    "cash-advances": None,
-                    "credits": "30.00",
-                    "total-due": "90.00",
-                    "rows": 2,
-                },
-            )
-        ]
-        dump(path, filed)
+        sessions, s, *_ = self.pending_after_choices()
+        other = sessions.create(
+            (sessions.folder(s["id"]) / "read.pdf").read_bytes(), "same.pdf"
+        )
+        saved = sessions.get(s["id"])
+        other.update(
+            {k: saved[k] for k in ("statement", "plan", "fingerprint", "opening")},
+            state="review",
+            decisions=saved["decisions"],
+            extraction="parser",
+            runs=[],
+        )
+        sessions.put(other)
+        sessions.queue_apply(other["id"])
+        sessions.work(threading.Event())
+        applied = sessions.get(other["id"])
+        self.assertEqual(applied["state"], "applied", applied.get("error"))
         with (
             patch.object(Statements, "remove_files") as removed,
             self.client(worker=False) as client,
@@ -474,7 +466,7 @@ class StatementTests(Fixture):
     def test_two_cards_without_identifiers_stop_before_any_agent(self):
         from store import dump
 
-        declarations = load(self.ledger)[self.ledger / "data/accounts.json"]
+        declarations = self.load()[self.ledger / "data/accounts.json"]
         declarations["accounts"].update(
             {
                 name: meta(
@@ -498,7 +490,7 @@ class StatementTests(Fixture):
     def test_printed_identifier_selects_one_of_two_unconventional_cards(self):
         from store import dump
 
-        declarations = load(self.ledger)[self.ledger / "data/accounts.json"]
+        declarations = self.load()[self.ledger / "data/accounts.json"]
         declarations["accounts"].update(
             {
                 CARD: meta(
@@ -542,7 +534,7 @@ class StatementTests(Fixture):
         from store import dump
         from statements import fingerprint
 
-        declarations = load(self.ledger)[self.ledger / "data/accounts.json"]
+        declarations = self.load()[self.ledger / "data/accounts.json"]
         declarations["accounts"].update(
             {
                 CARD: meta(
@@ -616,7 +608,7 @@ class StatementTests(Fixture):
         )
         added = next(
             e
-            for e in entries(load(self.ledger))
+            for e in entries(self.load())
             if (e["statement"] or {}).get("serial") == row["serial"]
         )
         self.assertEqual(added["status"], "pending")
@@ -633,7 +625,7 @@ class StatementTests(Fixture):
             ),
         )
         self.assertEqual(added["postings"][1]["amount"], "-900.00")
-        self.assertTrue(clean(self.ledger))
+        self.assertTrue(self.ledger_clean())
 
     def test_agent_statement_answer_preserves_file_for_handover(self):
         writer = PdfWriter()
@@ -675,7 +667,7 @@ class StatementTests(Fixture):
     def setup_card(self):
         from store import dump
 
-        declarations = load(self.ledger)[self.ledger / "data/accounts.json"]
+        declarations = self.load()[self.ledger / "data/accounts.json"]
         declarations["accounts"].update(
             {
                 CARD: meta(
@@ -796,14 +788,12 @@ class StatementTests(Fixture):
             [(e["id"], e["reason"]) for e in result["pending_matches"]],
             [(receipt["id"], "Waiting for a receipt.")],
         )
-        self.assertEqual(
-            records(self.ledger)[-1]["confirmed_entry_ids"], [matched["id"]]
-        )
+        self.assertEqual(records(self.view)[-1]["confirmed_entry_ids"], [matched["id"]])
         self.assertIn(
             f"Confirmed: {matched['id']}",
-            self.jj("log", "-r", "main", "--no-graph", "-T", "description"),
+            self.last_change(),
         )
-        by_id = {e["id"]: e for e in entries(load(self.ledger))}
+        by_id = {e["id"]: e for e in entries(self.load())}
         self.assertEqual(by_id[matched["id"]]["status"], "confirmed")
         self.assertEqual(by_id[receipt["id"]]["status"], "pending")
         self.assertEqual(by_id[unmatched["id"]], unmatched)
@@ -823,7 +813,7 @@ class StatementTests(Fixture):
         self.assertTrue(items["EX-001"]["tiebreak"])
         self.assertEqual(result["changed"], 2)
         self.assertNotIn("confirmed", result)
-        actual = {e["id"]: e for e in entries(load(self.ledger))}
+        actual = {e["id"]: e for e in entries(self.load())}
         for entry in (matched, second):
             saved = actual[entry["id"]]
             self.assertEqual(saved["status"], "pending")
@@ -870,17 +860,16 @@ class StatementTests(Fixture):
             (kept[foreign["id"]]["date"], kept[foreign["id"]]["amount"]),
             ("2026-01-06", "50.00"),
         )
-        actual = {e["id"]: e for e in entries(load(self.ledger))}
+        actual = {e["id"]: e for e in entries(self.load())}
         self.assertTrue(
             all(actual[entry_id]["status"] == "pending" for entry_id in kept)
         )
-        self.assertNotIn("confirmed_entry_ids", records(self.ledger)[-1])
+        self.assertNotIn("confirmed_entry_ids", records(self.view)[-1])
         self.assertIn(
             "Confirmed: none",
-            self.jj("log", "-r", "main", "--no-graph", "-T", "description"),
+            self.last_change(),
         )
 
-    @skipUnless(FORMAT3, "requires format 3's durable statement receipt")
     def test_format3_card_apply_publishes_and_replays_by_session_and_generation(self):
         self.setup_card()
         with self.client(worker=False) as client:
@@ -920,7 +909,6 @@ class StatementTests(Fixture):
                 self.assertEqual(records(self.view), audit)
                 request.assert_called_once_with(revision)
 
-    @skipUnless(FORMAT3, "requires format 3's durable statement receipt")
     def test_format3_startup_finishes_apply_and_files_other_attempts_from_the_receipt(
         self,
     ):
@@ -960,7 +948,6 @@ class StatementTests(Fixture):
             self.assertFalse((sessions.folder(identity) / "read.pdf").exists())
             self.assertEqual(self.head(), revision)
 
-    @skipUnless(FORMAT3, "requires format 3's checked native write")
     def test_format3_apply_refusals_change_nothing_and_busy_evidence_waits(self):
         from ledger_writer import StoreBusy
 
@@ -1051,7 +1038,7 @@ class StatementTests(Fixture):
         s = sessions.get(s["id"])
         self.assertEqual(s["state"], "applied", s.get("error"))
         self.assertTrue((self.ledger / s["result"]["source"]).exists())
-        docs = load(self.ledger)
+        docs = self.load()
         self.assertEqual(
             docs[self.ledger / "data/card-statements.json"][0]["account"], CARD
         )
@@ -1069,21 +1056,21 @@ class StatementTests(Fixture):
 
         self.assertTrue(
             reconciliation_path(
-                self.ledger, "2026-01-28", CARD, {"label": "Test Card"}
+                self.view, "2026-01-28", CARD, {"label": "Test Card"}
             ).exists()
         )
-        self.assertEqual(records(self.ledger)[0]["kind"], "statement")
+        self.assertEqual(records(self.view)[0]["kind"], "statement")
         self.assertIn(
             "Reconcile Test Card statement",
-            self.jj("log", "-r", "@-", "--no-graph", "-T", "description"),
+            self.last_change(),
         )
         self.assertNotIn("invented-test-password", json.dumps(s))
-        self.assertTrue(clean(self.ledger))
+        self.assertTrue(self.ledger_clean())
 
     def test_totals_failure_cannot_reach_reconciliation_rules(self):
         from store import dump
 
-        declarations = load(self.ledger)[self.ledger / "data/accounts.json"]
+        declarations = self.load()[self.ledger / "data/accounts.json"]
         declarations["accounts"][CARD] = meta(
             kind="card",
             currency="INR",
@@ -1111,4 +1098,4 @@ class StatementTests(Fixture):
             )
             agent.assert_not_called()
             rules.assert_not_called()
-        self.assertEqual(load(self.ledger)[self.ledger / "data/expenses/2026.json"], [])
+        self.assertEqual(self.load()[self.ledger / "data/expenses/2026.json"], [])

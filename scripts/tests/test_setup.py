@@ -9,9 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
-import sys
 import shlex
 import tempfile
 import unittest
@@ -33,8 +31,6 @@ INHERITED = (
     "ARGS",
     "PERSONA",
     "BROWSER_PERSONA",
-    "JJ_CONFIG",
-    "GIT_CONFIG_GLOBAL",
 )
 SETUP_DOCUMENTS = [
     "SETUP.md",
@@ -60,22 +56,10 @@ class SetupCase(unittest.TestCase):
         )
         self.addCleanup(temporary.cleanup)
         self.work = Path(temporary.name).resolve()
-        (self.work / "jj.toml").write_text(
-            '[user]\nname = "Setup Fixture"\nemail = "setup@example.invalid"\n'
-        )
-        (self.work / "gitconfig").write_text(
-            "[user]\n\tname = Setup Fixture\n\temail = setup@example.invalid\n"
-            "[init]\n\tdefaultBranch = main\n"
-        )
         self.environ = {
             key: value for key, value in os.environ.items() if key not in INHERITED
         }
-        self.environ.update(
-            JJ_CONFIG=str(self.work / "jj.toml"),
-            GIT_CONFIG_GLOBAL=str(self.work / "gitconfig"),
-            GIT_CONFIG_NOSYSTEM="1",
-            PYTHONDONTWRITEBYTECODE="1",
-        )
+        self.environ["PYTHONDONTWRITEBYTECODE"] = "1"
 
     def make(self, *arguments, ledger=None, **extra):
         env = dict(self.environ, **extra)
@@ -268,10 +252,20 @@ class DemoTests(SetupCase):
         before = {path: path.stat().st_mtime_ns for path in generated if path.exists()}
         parent = self.work / "demo-parent"
         parent.mkdir()
+        # The demo ledger is in SQLite: nothing calls jj.
+        tools = self.work / "tools"
+        tools.mkdir()
+        (tools / "jj").write_text(f'#!/bin/sh\ntouch "{tools}/called"\nexit 1\n')
+        (tools / "jj").chmod(0o755)
         code, output = self.make(
-            "demo", "SMOKE=1", "PERSONA=empty", AGENTEXPENSE_DEMO_PARENT=str(parent)
+            "demo",
+            "SMOKE=1",
+            "PERSONA=empty",
+            AGENTEXPENSE_DEMO_PARENT=str(parent),
+            PATH=f"{tools}{os.pathsep}{os.environ['PATH']}",
         )
         self.assertEqual(code, 0, output)
+        self.assertFalse((tools / "called").exists())
         self.assertIn("Smoke check passed at http://127.0.0.1:", output)
         self.assertIn("agent ready", output)
         self.assertIn("Demo stopped; removed", output)

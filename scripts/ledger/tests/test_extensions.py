@@ -3,15 +3,12 @@
 from contextlib import redirect_stdout
 import io
 import json
-import os
-from pathlib import Path
-import subprocess
-from unittest.mock import patch
 
+from sqlite_case import SqliteCase
 from test_ledger import Fixture, entry, write
 from store import dump, load, read_json
 from generate_ledger import render
-from extension_update import message, plan, update
+from extension_update import message, update
 
 WORK = {
     "name": "work",
@@ -217,132 +214,51 @@ class ExtensionTests(Fixture):
             models.form.model_json_schema()["$defs"]["FormExtensions"]["properties"],
         )
 
-    def test_update_commits_once_with_a_reviewable_message(self):
-        config = self.root.parent / (self.root.name + "-jj.toml")
-        config.write_text(
-            '[user]\nname="Offline extension test"\nemail="test@example.invalid"\n'
-        )
-        self.addCleanup(config.unlink)
-        environment = patch.dict(
-            os.environ, {"JJ_CONFIG": str(config), "LEDGER_DIR": str(self.root)}
-        )
-        environment.start()
-        self.addCleanup(environment.stop)
-        (self.root / ".gitignore").write_text("/.lock\n/expense_ledger.ledger\n")
-        subprocess.run(
-            ["jj", "git", "init", "--colocate", str(self.root)],
-            cwd=self.root,
-            check=True,
-            capture_output=True,
-        )
-        subprocess.run(
-            ["jj", "commit", "-m", "Fictional baseline"],
-            cwd=self.root,
-            check=True,
-            capture_output=True,
-        )
-        self.define(work={"ask": True})
-        subprocess.run(
-            ["jj", "commit", "-m", "List the work extension"],
-            cwd=self.root,
-            check=True,
-            capture_output=True,
-        )
-        subprocess.run(
-            ["jj", "bookmark", "set", "main", "-r", "@-"],
-            cwd=self.root,
-            check=True,
-            capture_output=True,
-        )
-        boundary = subprocess.check_output(
-            ["jj", "log", "-r", "@-", "--no-graph", "-T", "commit_id"],
-            cwd=self.root,
-            text=True,
-        ).strip()
-        dump(
-            self.root / "ledger.json",
-            {**read_json(self.root / "ledger.json"), "auditStart": {"after": boundary}},
-        )
-        with redirect_stdout(io.StringIO()):
-            result = update(self.root, "work", actor="user")
-        self.assertTrue(result["commit"])
-        from audit import records
-        from audit_changes import unrecorded
 
-        self.assertEqual([r["kind"] for r in records(self.root)], ["change"])
-        self.assertEqual(unrecorded(self.root, records(self.root)), [])
-        description = subprocess.run(
-            ["jj", "log", "-r", "@-", "--no-graph", "-T", "description"],
-            cwd=self.root,
-            check=True,
-            capture_output=True,
-            text=True,
-        ).stdout
-        for line in (
-            "Update extension work via make extension-update",
-            "Listed: yes",
-            "Entries changed: 1",
-            "Added-by: user (extension update)",
-        ):
-            self.assertIn(line, description)
+class SqliteExtensionTests(SqliteCase):
+    """`make extension-update` saves the open hand edit (more: test_format3_hand.py)."""
+
+    def list_work(self, *, ask):
+        tree = self.hand_edit()
+        (tree / "extensions").mkdir(exist_ok=True)
+        (tree / "extensions/work.json").write_text(json.dumps(WORK))
+        manifest = read_json(tree / "ledger.json")
+        dump(tree / "ledger.json", manifest | {"extensions": {"work": {"ask": ask}}})
+
+    def update(self):
+        with redirect_stdout(io.StringIO()):
+            return update(self.root, "work", actor="user")
+
+    def test_the_message_says_what_the_update_changed(self):
+        self.build()
+        self.list_work(ask=True)
+        self.assertEqual(self.update()["changed"], 1)
         self.assertEqual(
-            subprocess.run(
-                ["jj", "diff", "--summary"],
-                cwd=self.root,
-                capture_output=True,
-                text=True,
-            ).stdout.strip(),
-            "",
+            self.messages()[-1],
+            "Update extension work via make extension-update\n\n"
+            "Listed: yes\n"
+            "Fields added: none\n"
+            "Fields removed: none\n"
+            "Entries changed: 1\n"
+            "Added-by: user (extension update)",
         )
 
-    def test_update_commits_ledger_json_and_the_definition_when_no_entry_changes(self):
-        # Listing on a ledger with no entries, or changing only `ask`, changes files but no entry:
-        # the update still makes its one verified commit, and with nothing changed it makes none.
-        config = self.root.parent / (self.root.name + "-jj.toml")
-        config.write_text(
-            '[user]\nname="Offline extension test"\nemail="test@example.invalid"\n'
-        )
-        self.addCleanup(config.unlink)
-        environment = patch.dict(
-            os.environ, {"JJ_CONFIG": str(config), "LEDGER_DIR": str(self.root)}
-        )
-        environment.start()
-        self.addCleanup(environment.stop)
-        (self.root / ".gitignore").write_text("/.lock\n/expense_ledger.ledger\n")
+    def test_a_listing_is_saved_when_no_entry_changes(self):
         dump(self.year, [])
-        jj = lambda *args: (
-            subprocess.run(
-                ["jj", *args], cwd=self.root, check=True, capture_output=True, text=True
-            ).stdout
-        )
-        subprocess.run(
-            ["jj", "git", "init", "--colocate", str(self.root)],
-            cwd=self.root,
-            check=True,
-            capture_output=True,
-        )
-        jj("commit", "-m", "Fictional empty baseline")
-        jj("bookmark", "set", "main", "-r", "@-")
-        self.define(work={"ask": True})
-        with redirect_stdout(io.StringIO()):
-            result = update(self.root, "work", actor="user")
-        self.assertEqual(result["changed"], 0)
-        self.assertTrue(result["commit"])
-        self.assertIn(
-            "Entries changed: 0",
-            jj("log", "-r", "@-", "--no-graph", "-T", "description"),
-        )
-        self.assertEqual(jj("diff", "--summary").strip(), "")
-        self.assertIn("extensions/work.json", jj("diff", "--summary", "-r", "@-"))
-        dump(
-            self.root / "ledger.json",
-            {
-                **read_json(self.root / "ledger.json"),
-                "extensions": {"work": {"ask": False}},
-            },
-        )
-        with redirect_stdout(io.StringIO()):
-            self.assertTrue(update(self.root, "work", actor="user")["commit"])
-        self.assertEqual(jj("diff", "--summary").strip(), "")
-        with redirect_stdout(io.StringIO()):
-            self.assertIsNone(update(self.root, "work", actor="user")["commit"])
+        self.build()
+        for ask in (True, False):
+            with self.subTest(ask=ask):
+                self.list_work(ask=ask)
+                result = self.update()
+                self.assertEqual(
+                    (result["changed"], result["commit"]), (0, self.revision())
+                )
+                self.assertIn("Entries changed: 0", self.messages()[-1])
+                self.assertEqual(
+                    self.saved("ledger.json")["extensions"], {"work": {"ask": ask}}
+                )
+        self.assertEqual(self.saved("extensions/work.json"), WORK)
+        saved = self.revision()
+        self.hand_edit()
+        self.assertIsNone(self.update()["commit"])
+        self.assertEqual(self.revision(), saved)

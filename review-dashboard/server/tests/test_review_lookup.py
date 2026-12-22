@@ -4,6 +4,7 @@ from dataclasses import replace
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -61,14 +62,14 @@ class ReviewLookupTests(Fixture):
     def revision(self, line):
         from review_lookup import issue_grant
 
-        with patch("review_lookup.committed_snapshot", return_value=self.ledger):
+        with patch("review_lookup.committed_snapshot", return_value=self.view):
             return issue_grant(self.ledger, self.work, "a" * 40, [line], {})
 
     def test_history_pages_read_one_diff_and_require_the_complete_cursor(self):
         from audit import records
         from review_lookup import PAGE, ReviewLookup, encode
 
-        line = records(self.ledger)[0]["id"]
+        line = records(self.view)[0]["id"]
         receipts = self.work / "cursor-receipts.jsonl"
         grant = replace(self.revision(line), link_changes=True)
         lookup = ReviewLookup(self.ledger, grant, receipts=receipts)
@@ -111,7 +112,7 @@ class ReviewLookupTests(Fixture):
         from audit import records
         from review_lookup import PAGE, ReviewLookup, encode
 
-        line = records(self.ledger)[0]["id"]
+        line = records(self.view)[0]["id"]
         grant = self.revision(line)
         store = ReviewLookup(self.ledger, grant)
         selected = store.pending()["items"][0]
@@ -249,7 +250,7 @@ class ReviewLookupTests(Fixture):
         from audit import records
         from review_lookup import ReviewLookup
 
-        line = records(self.ledger)[0]["id"]
+        line = records(self.view)[0]["id"]
         grant = self.revision(line)
         store = ReviewLookup(self.ledger, grant)
         self.assertEqual(store.audit_line("ungranted"), {"status": "outside_grant"})
@@ -362,8 +363,7 @@ class ReviewLookupTests(Fixture):
 
 class CommittedReviewTests(Fixture):
     def test_review_transports_use_the_same_committed_batch(self):
-        from audit import audit_path, event
-        from audit_changes import change_line
+        from audit import event
         from PIL import Image
         from review_lookup import committed_snapshot, review_task
         from store import dump
@@ -380,14 +380,16 @@ class CommittedReviewTests(Fixture):
             [posting("Assets:Cash", "-10.00"), posting("Expenses:Food", "10.00")],
             evidence=["Bills/folder/receipt.png"],
         )
-        expenses = self.ledger / "data/expenses/2026.json"
-        dump(expenses, [original])
-        (self.ledger / ".gitattributes").write_text("data/expenses/* export-ignore\n")
-        self.checkpoint("Fictional evidence revision")
-        original_revision = self.jj(
-            "log", "-r", "main", "--no-graph", "-T", "commit_id"
-        )
-        hand = change_line(self.ledger, original_revision, "user", recorded=True)
+        content = proof.read_bytes()
+        shutil.rmtree(proof.parent)
+
+        def edit(tree):
+            dump(tree / "data/expenses/2026.json", [original])
+            (tree / "Bills/folder").mkdir(parents=True)
+            (tree / "Bills/folder/receipt.png").write_bytes(content)
+
+        hand = self.hand_edit(edit)
+        original_revision = self.head()
         record = event(
             "draft",
             draft_id="f" * 32,
@@ -409,15 +411,9 @@ class CommittedReviewTests(Fixture):
             error=None,
             entry_id=identity,
         )
-        path = audit_path(self.ledger, record)
-        path.parent.mkdir(exist_ok=True)
-        path.write_text(json.dumps(record) + "\n" + json.dumps(hand) + "\n")
-        Image.new("RGB", (10, 10), "black").save(proof)
+        self.add_audit(record)
         self.checkpoint("Fictional committed review fixture")
-        revision = self.jj("log", "-r", "main", "--no-graph", "-T", "commit_id")
-        dump(expenses, [{**original, "description": "Uncommitted edit"}])
-        proof.unlink()
-        proof.symlink_to(expenses)
+        revision = self.head()
         snapshot = committed_snapshot(self.ledger, self.base, revision)
         review, required, _ = scope(
             self.ledger,
@@ -429,7 +425,10 @@ class CommittedReviewTests(Fixture):
         grant = replace(review.grant, required=required)
         self.assertEqual(
             [source["revision"] for source in grant.evidence.values()],
-            [revision, original_revision, revision],
+            [
+                revision,
+                revision,
+            ],  # A filed receipt never changes: one version serves both.
         )
         evidence = next(iter(grant.evidence))
         task = review_task(
@@ -448,10 +447,10 @@ class CommittedReviewTests(Fixture):
             ("review_entry", {"entry_id": identity}),
             ("review_evidence", {"evidence_id": evidence}),
         ]
-        self.assertEqual(len(tools.images), 2)
-        for image, color in zip(tools.images, [(0, 0, 0), (255, 255, 255)]):
+        self.assertEqual(len(tools.images), 1)
+        for image in tools.images:
             with Image.open(image) as prepared:
-                self.assertEqual(prepared.getpixel((0, 0)), color)
+                self.assertEqual(prepared.getpixel((0, 0)), (255, 255, 255))
         history = json.loads(
             tools.call("review_revision", {"line_id": hand["id"]})["data"]
         )
@@ -488,12 +487,11 @@ class CommittedReviewTests(Fixture):
             json.loads(tools.call(*calls[2])["data"])["visuals"],
             [{"page": 1, "image": 1}],
         )
-        _, historical, current = grant.evidence
-        for handle, visual in [(historical, 2), (current, 1)]:
+        for handle in grant.evidence:
             shown = json.loads(
                 tools.call("review_evidence", {"evidence_id": handle})["data"]
             )
-            self.assertEqual(shown["visuals"], [{"page": 1, "image": visual}])
+            self.assertEqual(shown["visuals"], [{"page": 1, "image": 1}])
         scan = io.BytesIO()
         Image.new("RGB", (1100, 600), "white").save(scan, "PDF")
         scan_store = ReviewLookup(self.ledger, grant)
@@ -654,18 +652,18 @@ class CommittedReviewTests(Fixture):
         from review_lookup import ReviewLookup, probe_grant
 
         limit = 25 * 1024 * 1024
-        path = "Bills/fictional-large.txt"
-        with (self.ledger / path).open("wb") as file:
-            file.truncate(limit)
+        path, over = "Bills/fictional-large.txt", "Bills/fictional-too-large.txt"
+        for name, size in ((path, limit), (over, limit + 1)):
+            with (self.ledger / name).open("wb") as file:
+                file.truncate(size)
         self.checkpoint("File fictional evidence at the upload cap")
-        revision = self.jj("log", "-r", "@-", "--no-graph", "-T", "commit_id")
-        lookup = ReviewLookup(self.ledger, probe_grant(self.ledger))
+        revision = self.head()
+        grant = replace(probe_grant(self.ledger), revision=revision)
+        lookup = ReviewLookup(self.ledger, grant)
         for pinned in (None, revision):
             with self.subTest(revision=pinned):
                 self.assertEqual(len(lookup.source(path, pinned) or b""), limit)
-        with (self.ledger / path).open("ab") as file:
-            file.write(b"X")
-        self.assertIsNone(lookup.source(path, None))
+        self.assertIsNone(lookup.source(over, None))
 
     def test_review_keeps_required_image_when_owner_file_exceeds_byte_budget(self):
         from review_lookup import ReviewLookup, probe_grant
@@ -764,6 +762,10 @@ class CommittedReviewTests(Fixture):
 
         # Write a 4 KiB blob into the ledger's git object store and fetch it 600 times
         # (24.6 KiB stdin > 16 KiB pipe buffer, 2.4 MiB stdout) to prove no pipe deadlock.
+        subprocess.run(
+            ["jj", "git", "init", "--quiet", "--colocate", str(self.ledger)],
+            check=True,
+        )
         payload = b"ledger-blob-" * 342  # 4104 bytes
         hashed = subprocess.run(
             [

@@ -7,7 +7,7 @@ import fcntl
 from hashlib import file_digest
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import shutil
 import stat
@@ -226,6 +226,54 @@ def _projection_complete(generation: Path, *, use_cache: bool = False) -> bool:
         while len(_VERIFIED_PROJECTIONS) > _VERIFIED_PROJECTIONS_MAX:
             _VERIFIED_PROJECTIONS.popitem(last=False)
     return True
+
+
+EVIDENCE = ("Bills/", "data/trash-files/")
+STORE = {
+    "ledger.json",
+    "data/accounts.json",
+    "data/forecast.json",
+    "data/card-statements.json",
+    "data/recurring-settings.json",
+    "data/trash.json",
+}
+FUEL, PRICES, PRICE_OPTIONS = (
+    "data/fuel-log.json",
+    "data/prices/mutual-funds.prices",
+    "data/prices/fund-sources.json",
+)
+
+
+def role(path):
+    """What the store holds at a ledger-relative path, or None."""
+    name = PurePosixPath(path)
+    if path.startswith(EVIDENCE):
+        return "evidence"
+    if (
+        len(name.parts) == 3
+        and path.startswith("data/additions/")
+        and path.endswith(".jsonl")
+    ):
+        return "audit"
+    if path in STORE or (
+        len(name.parts) == 3
+        and path.startswith("data/expenses/")
+        and path.endswith(".json")
+    ):
+        return "document"
+    if (
+        len(name.parts) == 3
+        and path.startswith("data/statements/")
+        and path.endswith(".json")
+    ):
+        return "document"
+    if path in (FUEL, PRICES, PRICE_OPTIONS) or (
+        len(name.parts) == 2
+        and path.startswith("extensions/")
+        and path.endswith(".json")
+    ):
+        return "text"
+    return None
 
 
 class Compatibility:

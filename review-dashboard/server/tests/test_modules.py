@@ -9,22 +9,23 @@ import sys
 import tempfile
 from unittest.mock import patch
 
-from support import Fixture, ready, SERVER
-from agent import prompt_for, schema_for, lookup_names, command_for
+from support import Fixture, ready
+from agent import prompt_for, schema_for, lookup_names
+from adapters.base import LookupTools
 from agent_check import inspect_prompt, NESTED_TOOLS
 from agent_gate import fingerprint
-from transactions import to_store, ProposalError
-from store import read_json, dump
+from transactions import to_store
+from store import dump
 from ledger_manifest import deprecated_old_ledger
 
 
 class ModuleServerTests(Fixture):
     def configure(self, *, fuel=None, **modules):
-        manifest = read_json(self.ledger / "ledger.json")
+        manifest = self.stored("ledger.json")
         manifest["modules"] = modules
         if fuel is not None:
             manifest["extensions"] = {"fuel": {"ask": True}} if fuel else {}
-            rows = read_json(self.ledger / "data/expenses/2026.json")
+            rows = self.stored("data/expenses/2026.json")
             dump(self.ledger / "ledger.json", manifest)
             dump(
                 self.ledger / "data/expenses/2026.json",
@@ -32,6 +33,7 @@ class ModuleServerTests(Fixture):
             )
         else:
             dump(self.ledger / "ledger.json", manifest)
+        self.checkpoint("Fictional settings")
         return replace(self.settings, old_ledger=None)
 
     def prompt(self, settings):
@@ -44,17 +46,12 @@ class ModuleServerTests(Fixture):
         with tempfile.TemporaryDirectory(
             dir=os.environ.get("EXPENSES_TEST_TMP", "/tmp")
         ) as folder:
-            return prompt_for(settings, draft, self.base, Path(folder))[0]
+            return prompt_for(settings, draft, self.base, Path(folder), view=self.view)[
+                0
+            ]
 
     def tools(self, settings):
-        command = command_for(settings, "", [])
-        args = json.loads(
-            next(
-                a.split("=", 1)[1]
-                for a in command
-                if a.startswith("mcp_servers.ledger.args=")
-            )
-        )
+        _, *args = LookupTools.for_settings(settings, view=self.view).command
         result = subprocess.run(
             [sys.executable, "-S", *args],
             input=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
@@ -67,7 +64,7 @@ class ModuleServerTests(Fixture):
 
     def test_fuel_on_off_schema_prompt_and_proposal(self):
         settings = self.configure(fuel=True)
-        schema = schema_for(settings)
+        schema = schema_for(settings, self.view)
         self.assertIn("extensions", schema["$defs"]["AnswerEntry"]["required"])
         self.assertEqual(
             set(schema["$defs"]["AnswerFuelExtension"]["properties"]),
@@ -79,12 +76,12 @@ class ModuleServerTests(Fixture):
         answer = ready(new=False)
         answer["attachment-names"] = []
         answer["entry"]["extensions"] = {"fuel": {"litres": "8.00", "trip-km": None}}
-        entry, _, _ = to_store(answer, self.ledger, 0)
+        entry, _, _ = to_store(answer, self.view, 0)
         self.assertEqual(
             entry["extensions"], {"fuel": {"litres": "8.00", "trip-km": None}}
         )
         settings = self.configure(fuel=False, investments=False, weeklyReview=False)
-        schema = schema_for(settings)
+        schema = schema_for(settings, self.view)
         self.assertNotIn("extensions", schema["$defs"]["AnswerEntry"]["properties"])
         self.assertNotIn("## Fuel log", self.prompt(settings))
         self.assertIn("# Personal rules for this ledger", self.prompt(settings))
@@ -94,17 +91,17 @@ class ModuleServerTests(Fixture):
         from answers import AnswerError, check
 
         with self.assertRaisesRegex(AnswerError, "extensions"):
-            check(answer, self.ledger, form=False)
+            check(answer, self.view, form=False)
         del answer["entry"]["extensions"]
-        check(answer, self.ledger, form=False)
-        self.assertEqual(to_store(answer, self.ledger, 0)[0]["extensions"], {})
+        check(answer, self.view, form=False)
+        self.assertEqual(to_store(answer, self.view, 0)[0]["extensions"], {})
 
     def test_history_readable_null_and_unreadable_gate_prompt_tools_and_cache(self):
         deprecated_old_ledger.cache_clear()
         self.addCleanup(deprecated_old_ledger.cache_clear)
         with patch.dict("os.environ", {"EXPENSES_OLD_LEDGER": ""}):
             settings = self.configure(history={"oldLedger": None})
-            names = lookup_names(settings)
+            names = lookup_names(settings, self.view)
             self.assertEqual(names, {"search_entries", "entries_near", "list_accounts"})
             self.assertEqual(self.tools(settings), names)
             self.assertNotIn("search_old_ledger", self.prompt(settings))
@@ -112,7 +109,7 @@ class ModuleServerTests(Fixture):
             old = self.ledger / "old.ledger"
             old.write_text("; fictional archive\n")
             settings = self.configure(history={"oldLedger": "old.ledger"})
-            names = lookup_names(settings)
+            names = lookup_names(settings, self.view)
             self.assertIn("search_old_ledger", names)
             self.assertEqual(self.tools(settings), names)
             self.assertIn("search_old_ledger", self.prompt(settings))
@@ -123,12 +120,21 @@ class ModuleServerTests(Fixture):
 
     def test_investments_and_weekly_add_no_agent_fields_or_tools(self):
         settings = self.configure(investments=False, weeklyReview=False)
-        before = schema_for(settings), self.tools(settings), self.prompt(settings)
+        before = (
+            schema_for(settings, self.view),
+            self.tools(settings),
+            self.prompt(settings),
+        )
         settings = self.configure(
             investments={"prices": "mutual-fund-nav"}, weeklyReview=True
         )
         self.assertEqual(
-            (schema_for(settings), self.tools(settings), self.prompt(settings)), before
+            (
+                schema_for(settings, self.view),
+                self.tools(settings),
+                self.prompt(settings),
+            ),
+            before,
         )
 
     def test_diagnostic_allowlist_refuses_unoffered_history_tool(self):

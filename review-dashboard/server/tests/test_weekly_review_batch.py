@@ -11,7 +11,6 @@ from support import Fixture, entry, png, posting, rule
 import audit
 from adapters.base import Result
 from store import dump
-from transactions import Transaction
 
 
 class WeeklyReviewBatchTests(Fixture):
@@ -80,7 +79,7 @@ class WeeklyReviewBatchTests(Fixture):
         for path in paths:
             (self.ledger / path).write_text("🧾" * 9000)
         account = "Liabilities:Card"
-        declarations = json.loads((self.ledger / "data/accounts.json").read_text())
+        declarations = json.loads((self.view / "data/accounts.json").read_text())
         declarations["accounts"]["Equity:Opening Balances"] = {}
         declarations["accounts"][account] = metadata(
             account, kind="card", currency="INR", label="Fictional card"
@@ -165,7 +164,7 @@ class WeeklyReviewBatchTests(Fixture):
             entry_ids=[identity],
             extraction="parser",
         )
-        audit.append(self.ledger, row)
+        self.add_audit(row)
         self.checkpoint("Fictional large statement")
         self.activate_format3()
         return row["id"]
@@ -722,7 +721,6 @@ class WeeklyReviewBatchTests(Fixture):
 
         line, identity, pinned_receipt = self.file_later_receipt()
         path = freeze_run(self.settings)
-        (self.ledger / "Bills/later.png").write_bytes(b"Uncommitted receipt")
 
         def inspect(task):
             call = task.lookups.call
@@ -754,14 +752,12 @@ class WeeklyReviewBatchTests(Fixture):
         self.assertEqual(
             self.run_batch(path, adapter, one_turn=True)["status"], "prepared"
         )
-        (self.ledger / "Bills/later.png").write_bytes(pinned_receipt)
         self.assertEqual(
             self.run_batch(path, adapter, one_turn=True)["status"], "committed"
         )
 
     def test_review_opens_the_filed_statement_for_an_interest_entry_moved_by_hand(self):
         from support import metadata
-        from audit_changes import change_line
         from store import read_json
         from weekly_review_batch import freeze_run
 
@@ -851,12 +847,12 @@ class WeeklyReviewBatchTests(Fixture):
         dump(self.ledger / "data/card-statements.json", [summary])
         self.checkpoint("File the fictional Cedar statement")
         interest["date"] = "2026-10-29"
-        dump(expenses, [opening, interest, closing])
-        self.checkpoint("Move the interest entry by one day")
-        revision = self.jj("log", "-r", "main", "--no-graph", "-T", "commit_id")
-        hand = change_line(self.ledger, revision, "user", recorded=True)
-        audit.append(self.ledger, hand)
-        self.checkpoint("Record who moved the fictional entry")
+        hand = self.hand_edit(
+            lambda tree: dump(
+                tree / "data/expenses/2026.json", [opening, interest, closing]
+            ),
+            "Move the interest entry by one day",
+        )
 
         def inspect(task):
             call = task.lookups.call
@@ -1580,7 +1576,7 @@ class WeeklyReviewBatchTests(Fixture):
         with self.client(worker=False, timeout=15) as client:
             weekly = client.app.state.worker.weekly
             weekly.gate = Mock()
-            proposal = wire_entry(self.settings, expense)
+            proposal = wire_entry(self.reader, expense)
             proposal["entry"]["references"] = None
             result = client.post(
                 f"/api/entries/{identity}/corrections/{token_hex(16)}",
@@ -1661,7 +1657,7 @@ class WeeklyReviewBatchTests(Fixture):
         from review_lookup import ReviewLookup, issue_grant
 
         line, _, _ = self.file_later_receipt()
-        revision = self.jj("log", "-r", "main", "--no-graph", "-T", "commit_id")
+        revision = self.head()
         grant = issue_grant(self.ledger, self.base, revision, [line])
         self.assertEqual(
             [source["path"] for source in grant.evidence.values()],
@@ -1676,10 +1672,9 @@ class WeeklyReviewBatchTests(Fixture):
 
     def test_review_compares_ledger_names_at_the_setting_change(self):
         from currency_settings import update_name
-        from store import read_json
         from weekly_review_batch import freeze_run
 
-        old = read_json(self.ledger / "ledger.json")["name"]
+        old = self.stored("ledger.json")["name"]
         renamed = update_name(self.settings, "River Ledger")["commit_id"]
         line = audit.records(self.view)[-1]["id"]
         update_name(self.settings, "Hill Ledger")
@@ -1689,8 +1684,15 @@ class WeeklyReviewBatchTests(Fixture):
             call("review_audit_line", {"line_id": line})
             change = json.loads(call("review_revision", {"line_id": line})["data"])
             self.assertEqual(change["commit"], renamed)
-            self.assertIn(f'-  "name": "{old}",', change["diff"])
-            self.assertIn('+  "name": "River Ledger",', change["diff"])
+            (settings,) = [
+                item
+                for item in json.loads(change["diff"])
+                if item["path"] == "ledger.json"
+            ]
+            self.assertEqual(
+                [settings[side]["name"] for side in ("before", "after")],
+                [old, "River Ledger"],
+            )
             return Result(self.answer(line))
 
         adapter = self.reviewer(None)
@@ -1764,7 +1766,7 @@ class WeeklyReviewBatchTests(Fixture):
                 adapter.run.side_effect = review
                 with patch.object(
                     self,
-                    "settings",
+                    "_settings",
                     replace(self.settings, review_profile=(("adapter", profile),)),
                 ):
                     retry = self.run_batch(path, adapter, one_turn=True)
@@ -1836,12 +1838,16 @@ class WeeklyReviewBatchTests(Fixture):
         invoke = adapter.run.side_effect
 
         def concurrent(task):
-            audit.review(
-                self.ledger,
-                self.answer(first)["lines"],
-                "Offline reviewer",
-                "Fictional manual review",
+            self.add_audit(
+                audit.event(
+                    "review",
+                    line_id=first,
+                    verdict="ok",
+                    note="Fictional manual review",
+                    reviewer="Offline reviewer",
+                )
             )
+            self.checkpoint("Fictional manual review")
             return invoke(task)
 
         adapter.run.side_effect = concurrent
@@ -2190,22 +2196,24 @@ class WeeklyReviewBatchTests(Fixture):
                 ]
                 self.assertEqual(verdicts, ["ok"] if count == 12 else ["issue"])
 
-    def test_review_recovers_after_append_and_after_commit(self):
+    def test_review_recovers_from_a_stop_before_and_after_the_save(self):
         from weekly_review_batch import freeze_run
+
+        review = audit.review
+
+        def interrupt(*args, **kwargs):
+            review(*args, **kwargs)
+            raise SystemExit("Interrupted")
 
         for after_commit in (False, True):
             line = self.add()
             self.checkpoint("Fictional recovery batch")
             path, adapter = freeze_run(self.settings), self.reviewer(self.answer(line))
-            original = Transaction.verified_commit
-
-            def interrupt(transaction, *args, **kwargs):
-                if after_commit:
-                    original(transaction, *args, **kwargs)
-                raise SystemExit("Interrupted")
 
             with (
-                patch.object(Transaction, "verified_commit", interrupt),
+                patch("audit.review", interrupt)
+                if after_commit
+                else self.failing_save(SystemExit("Interrupted")),
                 self.assertRaises(SystemExit),
             ):
                 self.run_batch(path, adapter)
@@ -2221,30 +2229,7 @@ class WeeklyReviewBatchTests(Fixture):
                 1,
             )
 
-    def test_recovery_preserves_conflicting_bytes(self):
-        from weekly_review_batch import freeze_run
-
-        line = self.add()
-        self.checkpoint("Fictional recovery conflict")
-        main = self.jj("log", "-r", "main", "--no-graph", "-T", "commit_id")
-        path, adapter = freeze_run(self.settings), self.reviewer(self.answer(line))
-        with (
-            patch.object(Transaction, "verified_commit", side_effect=SystemExit),
-            self.assertRaises(SystemExit),
-        ):
-            self.run_batch(path, adapter)
-        audit_log = audit.audit_path(self.ledger, {"time": audit.stamp()})
-        changed = audit_log.read_bytes() + b"An intervening edit"
-        audit_log.write_bytes(changed)
-        with self.assertRaisesRegex(RuntimeError, "conflicting ledger edits"):
-            self.run_batch(path, adapter)
-        self.assertTrue((path.parent / "1/transaction.json").is_file())
-        self.assertEqual(audit_log.read_bytes(), changed)
-        self.assertEqual(
-            main, self.jj("log", "-r", "main", "--no-graph", "-T", "commit_id")
-        )
-
-    def test_evidence_digest_changes_and_unrelated_audit_appends(self):
+    def test_unrelated_audit_appends_keep_a_batch_current(self):
         from weekly_review_batch import freeze_run
 
         evidence = self.ledger / "Bills/fictional.png"
@@ -2262,18 +2247,8 @@ class WeeklyReviewBatchTests(Fixture):
         adapter = self.reviewer(self.answer(line))
         invoke = adapter.run.side_effect
 
-        def changed(task):
-            self.assertEqual(len(task.images), 1)
-            from PIL import Image
-
-            Image.new("RGB", (12, 12), "white").save(evidence)
-            self.checkpoint("Replaced fictional attachment")
-            return invoke(task)
-
-        adapter.run.side_effect = changed
-        self.assertEqual(self.run_batch(path, adapter)["status"], "stale")
-
         def unrelated(task):
+            self.assertEqual(len(task.images), 1)
             self.add()
             self.checkpoint("Unrelated fictional outcome")
             return invoke(task)
@@ -2303,18 +2278,17 @@ class WeeklyReviewBatchTests(Fixture):
             files=[dict(original_name="Fictional PDF", filed_path="Bills/heavy.pdf")]
         )
         excluded = self.add()
-        audit.append(
-            self.ledger,
+        self.add_audit(
             audit.event(
                 "review",
                 line_id=excluded,
                 verdict="ok",
                 note="Checked",
                 reviewer="Offline",
-            ),
+            )
         )
         with patch(
-            "audit_changes.unrecorded", return_value=[dict(commit="a" * 40)]
+            "weekly_review_batch.unattributed", return_value=[("a" * 40, None, "")]
         ) as missing:
             self.checkpoint("Fictional plan")
             plan = json.loads(freeze_run(self.settings).read_text())

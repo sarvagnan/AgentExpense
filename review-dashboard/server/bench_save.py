@@ -1,8 +1,8 @@
 """Time representative saves on a generated large fictional ledger (`make bench-save`).
 
 Every operation goes through the real server (in-process, over its HTTP API), its
-FIFO worker, ledger lock, verification, commit and data rebuild, against a ledger
-from `scripts/fixtures/generate_large.py` in a disposable /tmp folder. Add uses the
+FIFO worker, ledger lock, checks, commit and data rebuild, against a SQLite ledger
+built from `scripts/fixtures/generate_large.py` in a disposable /tmp folder. Add uses the
 offline fake agent; no model ever runs and nothing touches the network.
 
 Environment:
@@ -67,22 +67,13 @@ OPERATIONS = (
     "settings",
 )
 STEP_COLUMNS = (
+    "before_snapshot",
     "agent",
     "prepare",
+    "rules",
     "lock_wait",
-    "snapshot",
-    "journal",
-    "store_check",
-    "schema",
-    "strict_check",
-    "hledger",
-    "verify",
-    "commit_jj",
-    "data_snapshot",
     "commit",
-    "jj",
-    "other",
-    "index",
+    "response_tail",
     "data",
     "commit_to_fresh",
 )
@@ -104,12 +95,7 @@ class Sample:
         return self.line["total"] - steps.get("data", 0.0) - steps.get("agent", 0.0)
 
     def step(self, name):
-        steps = self.line["steps"]
-        if name == "other":  # committed time outside every named top-level step
-            return self.committed - sum(
-                steps.get(s, 0.0) for s in ("prepare", "lock_wait", "commit", "jj")
-            )
-        return steps.get(name)
+        return self.line["steps"].get(name)
 
 
 def percentile(values, fraction):
@@ -160,8 +146,9 @@ class Bench:
     # --- setup -----------------------------------------------------------
     def build(self):
         import generate_large
+        import sqlite_ledger
 
-        args = ["--dir", str(self.root / "ledger")]
+        args = ["--dir", str(self.root / "ledger"), "--no-repository"]
         if self.entries:
             args += ["--entries", str(self.entries)]
         if self.seed is not None:
@@ -169,7 +156,9 @@ class Bench:
         started = time.perf_counter()
         self.ledger = generate_large.main(args)
         self.notes.append(f"Generated in {time.perf_counter() - started:.1f} s")
-        journal = self.ledger / "expense_ledger.ledger"
+        started = time.perf_counter()
+        sqlite_ledger.build(self.ledger)
+        self.notes.append(f"SQLite ledger in {time.perf_counter() - started:.1f} s")
         self.config = self.root / "fake.json"
         self.config.write_text(
             json.dumps(
@@ -212,7 +201,6 @@ class Bench:
             timeout=self.timeout,
             old_ledger=None,
         )
-        return journal
 
     def start(self, stack: ExitStack):
         import save_timing
@@ -253,14 +241,9 @@ class Bench:
 
     # --- helpers ---------------------------------------------------------
     def documents(self):
-        from ledger_manifest import activated
-        from store import load
+        from read_cache import committed_inputs
 
-        if activated(self.ledger):
-            from read_cache import committed_inputs
-
-            return committed_inputs(self.ledger)[1]
-        return load(self.ledger)
+        return committed_inputs(self.ledger)[1]
 
     def actual(self):
         from store import entries
@@ -694,7 +677,7 @@ class Bench:
 
     # --- run ---------------------------------------------------------------
     def run(self):
-        journal = self.build()
+        self.build()
         with ExitStack() as stack:
             self.start(stack)
             documents = self.documents()
@@ -723,7 +706,7 @@ class Bench:
             self.rename(0)
             self.samples.clear()
             self.notes.append(
-                f"{len(actual)} entries, journal {journal.stat().st_size / 1e6:.2f} MB, "
+                f"{len(actual)} entries, "
                 f"{len(documents[self.ledger / 'data/forecast.json'])} recurring rules"
             )
             for rep in range(self.reps):
@@ -769,8 +752,8 @@ class Bench:
         out.append(
             "Seconds, median / 95th percentile (nearest rank). Committed: the server's operation time up to the commit "
             "(the recorded commit boundary, excluding the agent). Response: the saved response, before background data work. "
-            "commit contains verify (journal, store_check with schema and strict_check; hledger runs after the commit, in the background) and commit_jj; "
-            "jj is the server's own jj calls; other is committed time outside prepare, lock_wait, commit and jj."
+            "before_snapshot is everything before the save, with agent, prepare and rules inside it; commit is the checked "
+            "change in the store."
         )
         failures = []
         if targets:

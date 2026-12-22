@@ -33,9 +33,6 @@ for (const theme of themes)
 const personas = (process.env.PERSONA || "asha,empty,jordan,sam").split(",");
 for (const engine of engines) assert.ok(["chromium", "firefox", "webkit"].includes(engine));
 for (const persona of personas) assert.ok(["asha", "empty", "jordan", "sam"].includes(persona));
-// BROWSER_LEDGER_FORMAT=3 activates each seeded ledger as format 3 (SQLite) before its server starts.
-const ledgerFormat = process.env.BROWSER_LEDGER_FORMAT || "2";
-assert.ok(["2", "3"].includes(ledgerFormat), "BROWSER_LEDGER_FORMAT must be 2 or 3");
 const artifacts = await mkdtemp(
   join(process.env.AGENTEXPENSE_TEST_ROOT, "agentexpense-5-browser-"),
 );
@@ -174,11 +171,6 @@ async function staging(persona) {
   fixtureManifest.auditStart = { after: null };
   await writeFile(manifestPath, JSON.stringify(fixtureManifest, null, 2) + "\n");
   await writeFile(join(ledger, ".gitignore"), "/drafts/\n/.lock\n/expense_ledger.ledger\n");
-  const jjConfig = join(root, "jj.toml");
-  await writeFile(
-    jjConfig,
-    '[user]\nname = "Browser Fixture"\nemail = "browser@example.invalid"\n',
-  );
   const fake = join(root, "fake-agent");
   await writeFile(
     fake,
@@ -206,7 +198,6 @@ async function staging(persona) {
     npm_config_cache: join(root, "npm-cache"),
     NODE_COMPILE_CACHE: join(root, "node-cache"),
     EXPENSES_TEST_ORACLE_CACHE: join(root, "hledger-oracles"),
-    JJ_CONFIG: jjConfig,
     LEDGER_DIR: ledger,
     EXPENSES_STATE_DIR: join(root, "state"),
     EXPENSES_CODEX_HOME: join(root, "agent-home"),
@@ -217,9 +208,6 @@ async function staging(persona) {
     EXPENSES_AGENT_TIMEOUT: "10",
     BROWSER_PERSONA: persona,
   };
-  await run("jj", ["git", "init", "--colocate", ledger], { cwd: app, env });
-  await run("jj", ["-R", ledger, "commit", "-m", "Fictional browser baseline"], { cwd: app, env });
-  await run("jj", ["-R", ledger, "bookmark", "set", "main", "-r", "@-"], { cwd: app, env });
   await run(python, [join(app, "scripts/ledger/generate_ledger.py")], { cwd: app, env });
   await run("npm", ["--prefix", "review-dashboard", "run", "data"], {
     cwd: app,
@@ -247,25 +235,12 @@ async function staging(persona) {
       },
     },
   });
-  // The app's own activation, as make upgrade-ledger ARGS="--to 3" runs it; it needs the native wheel (make core).
-  if (ledgerFormat === "3")
-    await run(
-      python,
-      [
-        join(app, "scripts/ledger/upgrade_ledger.py"),
-        "--root",
-        ledger,
-        "--to",
-        "3",
-        "--disposable",
-      ],
-      { cwd: app, env, log: join(root, "format3.log") },
-    );
-  // Activation changes the format 2 working copy (the format marker and ignore rules) by design.
-  const activated =
-    ledgerFormat === "3"
-      ? execFileSync("jj", ["-R", ledger, "diff", "--summary"], { env, encoding: "utf8" }).trim()
-      : "";
+  // The page data and build above read the fixture's readable files; the server reads only SQLite.
+  await run(python, [join(app, "scripts/fixtures/sqlite_ledger.py"), ledger], {
+    cwd: app,
+    env,
+    log: join(root, "sqlite.log"),
+  });
   env.EXPENSES_PORT = String(await port());
   const log = await open(join(root, "server.log"), "w");
   // Unbuffered, so a traceback is whole in the log even if the server is killed after it.
@@ -294,7 +269,24 @@ async function staging(persona) {
     `Fixture server did not become healthy within ${startupTimeout} ms:\n` +
       (await readFile(join(root, "server.log"), "utf8")),
   );
+  const get = async (path) => {
+    const response = await fetch(base + "__test/" + path, { method: "POST" });
+    assert.ok(response.ok, `${path}: ${response.status}`);
+    return response;
+  };
+  // Committed ledger files, from an export of the store.
+  const file = (path) => get("ledger-file?path=" + encodeURIComponent(path));
   return {
+    text: async (path) => (await file(path)).text(),
+    json: async (path) => (await file(path)).json(),
+    audit: async () => {
+      const years = await (await file("data/additions")).json();
+      const logs = await Promise.all(
+        years.map(async (year) => (await file("data/additions/" + year)).text()),
+      );
+      return logs.flatMap((text) => text.split("\n").filter(Boolean).map(JSON.parse));
+    },
+    lastChange: async () => (await get("last-change")).json(),
     root,
     app,
     dash,
@@ -302,9 +294,6 @@ async function staging(persona) {
     env,
     base,
     persona,
-    activated,
-    format3: ledgerFormat === "3",
-    filedEvidence: [],
   };
 }
 async function launch(engine, root) {
@@ -468,17 +457,6 @@ try {
     }
     await stop(activeServer);
     activeServer = null;
-    // SQLite owns the filed receipt. The rest of the legacy working copy stays frozen.
-    const filed = stage.filedEvidence.map((path) => `root-file:${JSON.stringify(path)}`);
-    const paths = filed.length ? [`~(${filed.join(" | ")})`] : [];
-    assert.equal(
-      execFileSync("jj", ["-R", stage.ledger, "diff", "--summary", ...paths], {
-        env: stage.env,
-        encoding: "utf8",
-      }).trim(),
-      stage.activated,
-      "Fixture working copy remains clean",
-    );
   }
 } catch (error) {
   console.error(error);

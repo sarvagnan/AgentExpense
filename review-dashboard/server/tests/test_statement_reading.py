@@ -3,8 +3,6 @@
 from copy import deepcopy
 from dataclasses import replace
 import json
-from pathlib import Path
-import tempfile
 import threading
 from unittest.mock import patch
 
@@ -13,7 +11,7 @@ from agent_pause import AgentPause
 from statement_reading import extract, verify, learn_mapping, safe_source
 from statement_readers import Registry, check_statement
 from statements import Statements
-from store import load, dump
+from store import dump
 from audit import records
 from support import Fixture, meta, entry as store_entry, posting
 from cited_statement_fixtures import answer, file_bytes
@@ -24,11 +22,9 @@ ACCOUNT = "Assets:Deposits:Cited Export"
 class StatementReading(Fixture):
     def setUp(self):
         super().setUp()
-        self.currency = json.loads((self.ledger / "ledger.json").read_text())[
-            "defaultCurrency"
-        ]
+        self.currency = self.stored("ledger.json")["defaultCurrency"]
         self.meta = meta(kind="bank", currency=self.currency, label="Cited Export")
-        docs = load(self.ledger)
+        docs = self.load()
         docs[self.ledger / "data/accounts.json"]["accounts"][ACCOUNT] = self.meta
         dump(
             self.ledger / "data/accounts.json", docs[self.ledger / "data/accounts.json"]
@@ -115,9 +111,7 @@ class StatementReading(Fixture):
             verify(result, altered, self.meta)
         other = next(
             c
-            for c in load(self.ledger)[self.ledger / "data/accounts.json"][
-                "commodities"
-            ]
+            for c in self.load()[self.ledger / "data/accounts.json"]["commodities"]
             if c != self.currency
         )
         altered = deepcopy(source)
@@ -200,7 +194,7 @@ class StatementReading(Fixture):
         self.assertEqual(len(self.calls()), 1)
         self.assertIsNotNone(result["learning"])
         self.assertIsNone(
-            load(self.ledger)[self.ledger / "data/accounts.json"]["accounts"][ACCOUNT][
+            self.load()[self.ledger / "data/accounts.json"]["accounts"][ACCOUNT][
                 "statement"
             ]
         )
@@ -214,11 +208,11 @@ class StatementReading(Fixture):
         sessions.work(threading.Event())
         result = sessions.get(session["id"])
         self.assertEqual(result["state"], "applied", result.get("error"))
-        saved = load(self.ledger)[self.ledger / "data/accounts.json"]["accounts"][
-            ACCOUNT
-        ]["statement"]
+        saved = self.load()[self.ledger / "data/accounts.json"]["accounts"][ACCOUNT][
+            "statement"
+        ]
         self.assertEqual(saved["reader"], "generic-csv")
-        self.assertEqual(records(self.ledger)[-1]["extraction"], "agent")
+        self.assertEqual(records(self.view)[-1]["extraction"], "agent")
         self.assertFalse((sessions.folder(session["id"]) / "read.csv").exists())
 
     def test_apply_rechecks_source_and_discard_does_not_learn(self):
@@ -238,11 +232,11 @@ class StatementReading(Fixture):
         self.assertIn("source changed", sessions.get(s["id"])["error"])
         sessions.discard(s["id"])
         self.assertIsNone(
-            load(self.ledger)[self.ledger / "data/accounts.json"]["accounts"][ACCOUNT][
+            self.load()[self.ledger / "data/accounts.json"]["accounts"][ACCOUNT][
                 "statement"
             ]
         )
-        self.assertEqual(records(self.ledger), [])
+        self.assertEqual(records(self.view), [])
 
     def test_unknown_add_interpretation_is_read_only_and_queues_own_session(self):
         self.set_answers(answer(self.currency))
@@ -352,14 +346,11 @@ class StatementReading(Fixture):
 
     def test_three_timeouts_fail_statement_with_audit_retry_and_next_task(self):
         from test_attachment_timeouts import timeout
-        from worker import Worker
         from drafts import Drafts
 
         sessions, s = self.session()
         sessions.agent_pause = AgentPause(self.ledger)
-        before = {
-            p: p.read_bytes() for p in (self.ledger / "data").rglob("*") if p.is_file()
-        }
+        before = self.bytes()
         with patch("agent.run", side_effect=timeout()):
             for i in range(3):
                 self.assertTrue(sessions.work(threading.Event()))
@@ -376,17 +367,13 @@ class StatementReading(Fixture):
         self.assertEqual(len(current["audit_pending"]), 1)
         self.assertEqual(
             before,
-            {
-                p: p.read_bytes()
-                for p in (self.ledger / "data").rglob("*")
-                if p.is_file()
-            },
+            self.bytes(),
         )
-        worker = Worker(self.settings, Drafts(self.ledger))
+        worker = self.app_worker(Drafts(self.ledger))
         worker.statements = sessions
         worker.flush_audits()
         self.assertFalse(sessions.get(s["id"]).get("audit_pending"))
-        self.assertEqual(records(self.ledger)[-1]["outcome"], "failed")
+        self.assertEqual(records(self.view)[-1]["outcome"], "failed")
         with self.client(worker=False) as client:
             response = client.post("/api/statements/" + s["id"] + "/retry")
             self.assertEqual(response.status_code, 200, response.text)
@@ -424,7 +411,7 @@ class StatementReading(Fixture):
             with self.subTest(extension=extension):
                 # Each format uses an independent account/period identity.
                 account = ACCOUNT + " " + extension
-                docs = load(self.ledger)
+                docs = self.load()
                 docs[self.ledger / "data/accounts.json"]["accounts"][account] = (
                     deepcopy(self.meta)
                 )
@@ -452,7 +439,7 @@ class StatementReading(Fixture):
                 s = sessions.get(s["id"])
                 self.assertEqual(s["state"], "applied", s.get("error"))
                 self.assertIsNone(
-                    load(self.ledger)[self.ledger / "data/accounts.json"]["accounts"][
+                    self.load()[self.ledger / "data/accounts.json"]["accounts"][
                         account
                     ]["statement"]
                 )
@@ -477,7 +464,7 @@ class StatementReading(Fixture):
         from statement_fixtures import statement_pdf
 
         card = "Liabilities:Plastic:Recognised"
-        docs = load(self.ledger)
+        docs = self.load()
         docs[self.ledger / "data/accounts.json"]["accounts"][card] = meta(
             kind="card",
             currency=self.currency,
@@ -624,7 +611,6 @@ class StatementReading(Fixture):
     def test_reading_reloads_concurrent_ledger_changes_and_locks_checklist_snapshot(
         self,
     ):
-        from ledger_lock import ledger_lock
         from statements import fingerprint
         import fcntl, os
 
@@ -635,37 +621,34 @@ class StatementReading(Fixture):
 
         def concurrent_writer(*args, **kwargs):
             result = real_run(*args, **kwargs)
-            with ledger_lock(self.ledger):
-                docs = load(self.ledger)
-                docs[self.ledger / "data/accounts.json"]["accounts"][
-                    "Equity:Opening Balances"
-                ] = {}
-                docs[self.ledger / "data/expenses/2026.json"] = [
-                    store_entry(
-                        "a" * 16,
-                        "2026-01-01",
-                        "Concurrent opening",
-                        [
-                            posting(ACCOUNT, "100.00", self.currency),
-                            posting(
-                                "Equity:Opening Balances", "-100.00", self.currency
-                            ),
-                        ],
-                    ),
-                    store_entry(
-                        "b" * 16,
-                        "2026-01-02",
-                        "Fable Shop",
-                        [
-                            posting("Expenses:Food", "10.00", self.currency),
-                            posting(ACCOUNT, "-10.00", self.currency),
-                        ],
-                        references={"reference": "CITED-001", "order-id": []},
-                    ),
-                ]
-                for path, value in docs.items():
-                    dump(path, value)
-                self.checkpoint("Fictional concurrent addition")
+            docs = self.load()
+            docs[self.ledger / "data/accounts.json"]["accounts"][
+                "Equity:Opening Balances"
+            ] = {}
+            docs[self.ledger / "data/expenses/2026.json"] = [
+                store_entry(
+                    "a" * 16,
+                    "2026-01-01",
+                    "Concurrent opening",
+                    [
+                        posting(ACCOUNT, "100.00", self.currency),
+                        posting("Equity:Opening Balances", "-100.00", self.currency),
+                    ],
+                ),
+                store_entry(
+                    "b" * 16,
+                    "2026-01-02",
+                    "Fable Shop",
+                    [
+                        posting("Expenses:Food", "10.00", self.currency),
+                        posting(ACCOUNT, "-10.00", self.currency),
+                    ],
+                    references={"reference": "CITED-001", "order-id": []},
+                ),
+            ]
+            for path, value in docs.items():
+                dump(path, value)
+            self.checkpoint("Fictional concurrent addition")
             return result
 
         def locked_plan(*args, **kwargs):
@@ -693,44 +676,39 @@ class StatementReading(Fixture):
         self.assertEqual(len(self.calls()), 1)
 
     def test_account_or_locale_change_during_reading_stops_before_matching(self):
-        from ledger_lock import ledger_lock
 
-        original_manifest = json.loads((self.ledger / "ledger.json").read_text())
+        original_manifest = self.stored("ledger.json")
         real_run = agent.run
         for field in ("currency", "locale"):
             with self.subTest(field=field):
-                with ledger_lock(self.ledger):
-                    docs = load(self.ledger)
-                    docs[self.ledger / "data/accounts.json"]["accounts"][ACCOUNT] = (
-                        deepcopy(self.meta)
-                    )
-                    dump(
-                        self.ledger / "data/accounts.json",
-                        docs[self.ledger / "data/accounts.json"],
-                    )
-                    dump(self.ledger / "ledger.json", original_manifest)
-                    self.checkpoint("Fictional reading context baseline")
+                docs = self.load()
+                docs[self.ledger / "data/accounts.json"]["accounts"][ACCOUNT] = (
+                    deepcopy(self.meta)
+                )
+                dump(
+                    self.ledger / "data/accounts.json",
+                    docs[self.ledger / "data/accounts.json"],
+                )
+                dump(self.ledger / "ledger.json", original_manifest)
+                self.checkpoint("Fictional reading context baseline")
                 self.set_answers(answer(self.currency))
                 sessions, s = self.session()
 
                 def changed_context(*args, **kwargs):
                     result = real_run(*args, **kwargs)
-                    with ledger_lock(self.ledger):
-                        if field == "currency":
-                            docs = load(self.ledger)
-                            declarations = docs[self.ledger / "data/accounts.json"]
-                            declarations["accounts"][ACCOUNT]["currency"] = next(
-                                c
-                                for c in declarations["commodities"]
-                                if c != self.currency
-                            )
-                            dump(self.ledger / "data/accounts.json", declarations)
-                        else:
-                            dump(
-                                self.ledger / "ledger.json",
-                                {**original_manifest, "locale": "de-DE"},
-                            )
-                        self.checkpoint("Fictional concurrent reading context change")
+                    if field == "currency":
+                        docs = self.load()
+                        declarations = docs[self.ledger / "data/accounts.json"]
+                        declarations["accounts"][ACCOUNT]["currency"] = next(
+                            c for c in declarations["commodities"] if c != self.currency
+                        )
+                        dump(self.ledger / "data/accounts.json", declarations)
+                    else:
+                        dump(
+                            self.ledger / "ledger.json",
+                            {**original_manifest, "locale": "de-DE"},
+                        )
+                    self.checkpoint("Fictional concurrent reading context change")
                     return result
 
                 with (

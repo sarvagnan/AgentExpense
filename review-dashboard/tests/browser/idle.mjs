@@ -28,3 +28,12 @@ export async function networkIdle(page) {
     console.log("Ignored a cancelled save-progress request whose end Playwright missed");
   }
 }
+
+// Just after a save the rules list may still be the previous one, marked fresh: false.
+export async function freshRules(expect, get) {
+  let list;
+  await expect
+    .poll(async () => (list = await get("rules")).fresh ?? true, { timeout: 30000 })
+    .toBe(true);
+  return list;
+}

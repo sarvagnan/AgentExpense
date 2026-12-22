@@ -522,8 +522,12 @@ def sqlite_changed_entries(target, base):
         else:
             before.setdefault(change["object_id"], None)
     changed = []
-    for row in tables["entries"]:
-        entry = row["body"]
+    # The table's own rows keep postings, notes and evidence in other tables.
+    for entry in [
+        entry
+        for path in sorted((target / "data/expenses").glob("*.json"))
+        for entry in json.loads(path.read_text(encoding="utf-8"))
+    ]:
         identity = entry["id"]
         if identity in before and before[identity] != entry:
             changed.append(

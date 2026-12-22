@@ -682,10 +682,5 @@ and a build publishes only while its revision is still wanted).
   `make hand-edit ARGS=--rebase` copies those files into the folder and moves its base to the
   current revision, refusing with the files both sides changed (per file, not per entry).
 
-`review-dashboard/server/tests/test_ledger_writer.py` holds the seam tests and the format 2
-versus format 3 oracle: one request sequence on a format 2 ledger and its activated twin must
-give the same public results, documents, audit rows, save messages and Queue after a restart,
-apart from IDs, times, revisions and publication state. `bench_format3.py` times format 3
-saves on an activated copy (`--fixture asha` or `--fixture large`), and `save_baseline.py`
-records normalized format 2 save outputs from an application tree, to compare a change with
-its base (`diff -r`), with native planning on and with `EXPENSES_CORE=0`.
+`review-dashboard/server/tests/test_ledger_writer.py` holds the seam tests. `bench_format3.py`
+times saves and publication on a disposable ledger (`--fixture asha` or `--fixture large`).

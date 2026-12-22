@@ -7,7 +7,7 @@ import threading
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
-from support import Fixture, ready, format2_only
+from support import Fixture, ready
 from agent_gate import get_gate
 from drafts import Drafts
 import worker as worker_module
@@ -65,7 +65,6 @@ class WorkerWakeTests(Fixture):
             [f"Submission {n}" for n in range(2, 6)],
         )
 
-    @format2_only("format2-worker-loop")
     def test_pause_and_claim_expiry_resume_queued_work_when_the_deadline_fires(self):
         for kind, expected in [("pause", 5), ("claim", 3), ("claim-at-inspection", 0)]:
             with self.subTest(kind=kind), self.client(worker=False) as client:
@@ -73,6 +72,7 @@ class WorkerWakeTests(Fixture):
                 answer["attachment-names"] = []
                 self.set_answers(answer)
                 worker, drafts = client.app.state.worker, client.app.state.drafts
+                worker.sqlite_ready = threading.Event()  # As `start` does.
                 wall, monotonic = [datetime.now(timezone.utc)], [100]
                 worker.pause.clock = drafts.clock = lambda: wall[0]
                 clock_reads = []
@@ -123,7 +123,7 @@ class WorkerWakeTests(Fixture):
 
     def test_finished_pause_recheck_wakes_the_worker(self):
         wall = [datetime.now(timezone.utc)]
-        worker = Worker(self.settings, Drafts(self.ledger))
+        worker = self.app_worker(Drafts(self.ledger))
         worker.pause.clock = lambda: wall[0]
         worker.pause.fail("auth")
         wall[0] += timedelta(seconds=30)
@@ -265,9 +265,7 @@ class AgentLaneTests(Fixture):
 
     def entry(self, description, status="confirmed"):
         import agent
-        from ledger_lock import ledger_lock
-        from store import entries, load
-        from transactions import Transaction
+        from store import entries
 
         drafts = Drafts(self.ledger)
         draft = drafts.create(description)
@@ -275,12 +273,9 @@ class AgentLaneTests(Fixture):
         answer = ready(new=False)
         answer["attachment-names"] = []
         answer["entry"].update(description=description, status=status)
-        with ledger_lock(self.ledger) as fd:
-            result = Transaction(self.settings, drafts, draft).apply(answer, fd)
+        result = self.save_add(drafts, draft, answer)
         drafts.completed(draft, result)
-        return next(
-            e for e in entries(load(self.ledger)) if e["id"] == result["entry_id"]
-        )
+        return next(e for e in entries(self.load()) if e["id"] == result["entry_id"])
 
     def prompt(self, pool, call, *args, **kwargs):
         # A guard, not a timing: before the agent lane these waited for the held agent.
@@ -443,7 +438,7 @@ class AgentLaneTests(Fixture):
         answer["new-accounts"] = ["Assets:Bank:Rowan"]
         answer["entry"]["postings"][1]["account"] = "Assets:Bank:Rowan"
         self.set_answers(answer)
-        before = entries(load(self.ledger))
+        before = entries(self.load())
         with (
             self.held_agent() as (started, release, runs),
             self.client() as client,

@@ -110,15 +110,6 @@ jobs:
           make core
           # The parity suite generates a large fictional ledger without a repository.
           PROPTEST_CASES=1024 AGENTEXPENSE_CORE_LARGE_ENTRIES=4500 make test-core
-      - name: Python and Rust writers save the same (Linux)
-        # The offline server job has no core wheel, so it skips these.
-        if: runner.os == 'Linux'
-        env:
-          AGENTEXPENSE_REQUIRE_CORE: "1"
-          EXPENSES_TIMING_LOG: "0"
-        run: |
-          LEDGER_DIR="$PWD/fixtures/ledgers/asha" uv run --offline --locked --directory review-dashboard/server \
-            python -m unittest discover -s tests -p 'test_write_*_parity.py'
 
   offline:
     name: Offline suites and build (${{ matrix.persona }})
@@ -133,6 +124,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
+      - uses: ./.github/actions/core
       - run: make doctor
       - name: Lint, type and format checks
         if: matrix.persona == 'asha'

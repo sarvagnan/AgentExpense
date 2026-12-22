@@ -2,17 +2,15 @@
 
 from copy import deepcopy
 import io
-import json
 from datetime import timedelta
 from stat import S_IMODE
 import threading
 import time
 from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
-from unittest import skipUnless
 from unittest.mock import patch
 from pypdf import PdfReader, PdfWriter
-from support import FORMAT3, Fixture, png, meta, ready
+from support import Fixture, png, meta, ready
 from store import dump, load
 from test_readers import CSV, OPTIONS
 from test_statements import statement_pdf
@@ -21,9 +19,7 @@ from test_statements import statement_pdf
 class AddIntake(Fixture):
     def setUp(self):
         super().setUp()
-        self.currency = json.loads((self.ledger / "ledger.json").read_text())[
-            "defaultCurrency"
-        ]
+        self.currency = self.stored("ledger.json")["defaultCurrency"]
         self.bank = "Assets:Bank:Example Current"
         self.meta = meta(
             kind="bank",
@@ -32,7 +28,7 @@ class AddIntake(Fixture):
             aliases=["everyday"],
             statement=dict(reader="generic-csv", options=deepcopy(OPTIONS)),
         )
-        data = load(self.ledger)[self.ledger / "data/accounts.json"]
+        data = self.load()[self.ledger / "data/accounts.json"]
         data["accounts"][self.bank] = self.meta
         dump(self.ledger / "data/accounts.json", data)
 
@@ -139,7 +135,7 @@ class AddIntake(Fixture):
     def test_workbook_extensions_use_registry_and_retain_mapping(self):
         import openpyxl, xlwt
 
-        data = load(self.ledger)[self.ledger / "data/accounts.json"]
+        data = self.load()[self.ledger / "data/accounts.json"]
         data["accounts"][self.bank]["statement"]["reader"] = "generic-sheet"
         dump(self.ledger / "data/accounts.json", data)
         for extension in ("xlsx", "xls"):
@@ -194,7 +190,7 @@ class AddIntake(Fixture):
             self.assertEqual(self.calls(), [])
 
     def test_csv_encoding_is_owned_by_the_configured_reader(self):
-        data = load(self.ledger)[self.ledger / "data/accounts.json"]
+        data = self.load()[self.ledger / "data/accounts.json"]
         data["accounts"][self.bank]["statement"]["options"]["encoding"] = "cp1252"
         dump(self.ledger / "data/accounts.json", data)
         content = CSV.decode().replace("Fable Shop", "Fable Café").encode("cp1252")
@@ -794,12 +790,10 @@ class AddIntake(Fixture):
     def test_currency_mismatch_is_blocked_and_account_creation_is_only_staged(self):
         other = next(
             c
-            for c in load(self.ledger)[self.ledger / "data/accounts.json"][
-                "commodities"
-            ]
+            for c in self.load()[self.ledger / "data/accounts.json"]["commodities"]
             if c != self.currency
         )
-        data = load(self.ledger)[self.ledger / "data/accounts.json"]
+        data = self.load()[self.ledger / "data/accounts.json"]
         data["accounts"][self.bank]["statement"]["options"]["currency"] = other
         dump(self.ledger / "data/accounts.json", data)
         with self.client(worker=False) as client:
@@ -972,7 +966,6 @@ class AddIntake(Fixture):
                     for session in retried.json()["statements"]:
                         client.app.state.statements.discard(session["id"])
 
-    @skipUnless(FORMAT3, "requires format 3's account receipt")
     def test_format3_continue_finds_its_created_account_after_a_stop(self):
         from currency_settings import create_account
 

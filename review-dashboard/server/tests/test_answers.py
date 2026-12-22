@@ -211,7 +211,7 @@ class AnswerTests(Fixture):
             APPLICATION / "fixtures/ledgers/jordan/extensions/learning.json",
             self.ledger / "extensions/learning.json",
         )
-        manifest = read_json(self.ledger / "ledger.json")
+        manifest = self.stored("ledger.json")
         manifest["extensions"]["learning"] = {"ask": ask}
         dump(self.ledger / "ledger.json", manifest)
         self.checkpoint("A fictional custom extension")
@@ -328,7 +328,7 @@ class AnswerTests(Fixture):
         worse = self.answer()
         worse["entry"]["extensions"]["learning"]["level"] = "fictional-level"
         self.set_answers(bad, worse, self.answer())
-        before = (self.ledger / "data/expenses/2026.json").read_bytes()
+        before = (self.view / "data/expenses/2026.json").read_bytes()
         with self.client() as client:
             identity = self.create(client, "pottery class 100 cash")
             self.save(client, identity)

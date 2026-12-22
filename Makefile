@@ -310,14 +310,11 @@ correct:
 	uv run --locked --directory review-dashboard/server python ../../scripts/ledger/correct.py $(ARGS)
 
 # Nested test targets share their parent run root and cleanup boundary.
-.PHONY: test test-server test-server-format3 dashboard personas browser-tests test-scanner test-ledger test-migrations browser-capture
+.PHONY: test test-server dashboard personas browser-tests test-scanner test-ledger test-migrations browser-capture
 test:
 	@scripts/test-run.sh $(MAKE) --no-print-directory test-inside
 test-server:
 	@scripts/test-run.sh $(MAKE) --no-print-directory test-server-inside
-# The server suite with every test ledger activated as format 3 (SQLite); needs make core.
-test-server-format3:
-	@EXPENSES_TEST_FORMAT=3 scripts/test-run.sh $(MAKE) --no-print-directory test-server-inside
 dashboard:
 	@scripts/test-run.sh $(MAKE) --no-print-directory dashboard-inside
 personas:
@@ -385,13 +382,8 @@ private-checks:
 .PHONY: bench-save
 bench-save:
 	@scripts/test-run.sh $(MAKE) --no-print-directory bench-save-inside
-ifeq ($(BENCH_COMPARE_CHECKS),1)
-bench-save-inside:
-	uv run --locked --offline --project review-dashboard/server python scripts/bench/bench_reads.py --save-only $(ARGS)
-else
 bench-save-inside: node-modules
 	uv run --locked --directory review-dashboard/server python bench_save.py
-endif
 
 # After listing, changing or removing an extension: bring every entry in line, in one verified commit.
 .PHONY: extension-update

@@ -211,7 +211,7 @@ export async function runWorkflows({
   assert.ok(added.result.commit_id);
   assert.equal(added.result.sources.length, 1);
   assert.ok((await readFile(join(stage.ledger, added.result.sources[0]))).length > 0);
-  const rows = JSON.parse(await readFile(join(stage.ledger, "data/expenses/2026.json")));
+  const rows = await stage.json("data/expenses/2026.json");
   assert.ok(rows.some((r) => r.id === added.result.entry_id));
   await go("add/?draft=" + addedId);
   await refresh();
@@ -260,7 +260,7 @@ export async function runWorkflows({
   await save.click();
   const converted = await wait(conversion, "added");
   assert.equal(converted.result.outcome, "ready");
-  const expense = JSON.parse(await readFile(join(stage.ledger, "data/expenses/2026.json"))).find(
+  const expense = (await stage.json("data/expenses/2026.json")).find(
     (r) => r.id === converted.result.entry_id,
   );
   assert.equal(expense.postings[0].cost.amount, "51.48");
@@ -294,9 +294,9 @@ export async function runWorkflows({
   await snap("draft-transfer-filled");
   await saveTransfer.click();
   const transferred = await wait(transfer, "added");
-  const savedTransfer = JSON.parse(
-    await readFile(join(stage.ledger, "data/expenses/2026.json")),
-  ).find((r) => r.id === transferred.result.entry_id);
+  const savedTransfer = (await stage.json("data/expenses/2026.json")).find(
+    (r) => r.id === transferred.result.entry_id,
+  );
   assert.deepEqual(
     savedTransfer.postings.map((p) => p.commodity),
     [config.sourceCurrency, config.destinationCurrency],
@@ -334,7 +334,7 @@ export async function runWorkflows({
   // Real statement upload reads printed totals, replaces the conversion estimate,
   // and forces every unsafe row choice before the checked apply.
   config = await control("scenario", { mode: "ready" });
-  const metadata = JSON.parse(await readFile(join(stage.ledger, "data/accounts.json"))).accounts;
+  const metadata = (await stage.json("data/accounts.json")).accounts;
   const identifier = metadata[config.account].statement?.identifier || "5678";
   const pdf = Buffer.from(
     await (
@@ -417,7 +417,7 @@ export async function runWorkflows({
   await expect(page.getByRole("heading", { name: "Statement applied", exact: true })).toBeVisible({
     timeout: 180000,
   });
-  const posted = JSON.parse(await readFile(join(stage.ledger, "data/expenses/2026.json"))).find(
+  const posted = (await stage.json("data/expenses/2026.json")).find(
     (r) => r.id === converted.result.entry_id,
   );
   assert.equal(posted.postings[0].cost.amount, "51.62");
@@ -481,9 +481,9 @@ export async function runWorkflows({
   await expect(page.locator(".add-savebar strong")).not.toHaveText(/^Choose an account/);
   await snap("statement-add-account");
   assert.equal(
-    Object.values(
-      JSON.parse(await readFile(join(stage.ledger, "data/accounts.json"))).accounts,
-    ).some((m) => m.label === "Willow Statement " + theme + " " + width),
+    Object.values((await stage.json("data/accounts.json")).accounts).some(
+      (m) => m.label === "Willow Statement " + theme + " " + width,
+    ),
     false,
   );
   await page.getByRole("button", { name: "Continue", exact: true }).click();

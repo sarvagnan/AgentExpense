@@ -1549,7 +1549,8 @@ def create_app(
         def pin():
             if active_sqlite:
                 revision, documents, audit, *_ = committed_inputs(root, audit=True)
-                return revision, (revision, documents, audit)
+                stamp = typing_stamp(root, documents=documents)
+                return revision, (stamp, documents, audit)
             cached_docs = None
             with ledger_read(root):
                 paths = store_module.store_paths(root)
@@ -1649,11 +1650,8 @@ def create_app(
 
         def pin():
             if active_sqlite:
-                stamp, documents, *_ = committed_inputs(root, paths=TYPING_PATHS)
-                forecast, accounts, manifest = (
-                    documents[root / path] for path in TYPING_PATHS
-                )
-                return stamp, (forecast, accounts["accounts"], manifest)
+                revision, documents, *_ = committed_inputs(root, paths=TYPING_PATHS)
+                return revision, documents
             with ledger_read(root, blocking=blocking):
                 stamp = typing_signature(root)
                 inputs = tuple((root / path).read_bytes() for path in TYPING_PATHS)
@@ -1662,9 +1660,16 @@ def create_app(
             return stamp, inputs
 
         def project(inputs):
-            if not active_sqlite:
+            stamp = None
+            if active_sqlite:
+                stamp = typing_stamp(root, documents=inputs)
+                forecast, accounts, manifest = (
+                    inputs[root / path] for path in TYPING_PATHS
+                )
+                inputs = forecast, accounts["accounts"], manifest
+            else:
                 inputs = read_match_inputs(root, raw=inputs)
-            return inputs, match_index(*inputs[:2])
+            return inputs, match_index(*inputs[:2]), stamp
 
         return rule_match_cache.snapshot(project, pin=pin, blocking=blocking)
 
@@ -1689,8 +1694,9 @@ def create_app(
                         warm_rules()
                 latest = previous
                 authority["fresh"] = False
-        _, signature, (inputs, index) = latest
-        return inputs, index, dict(authority, stamp=typing_stamp(root, signature))
+        _, signature, (inputs, index, stamp) = latest
+        authority["stamp"] = stamp or typing_stamp(root, signature)
+        return inputs, index, authority
 
     def match_reply(text, day, currency, projection):
         from rules_service import match

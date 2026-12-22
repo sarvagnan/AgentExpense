@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { networkIdle } from "./idle.mjs";
+import { freshRules, networkIdle } from "./idle.mjs";
 
 export async function runVarying({
   page,
@@ -27,7 +27,7 @@ export async function runVarying({
     assert.ok(r.ok, await r.clone().text());
     return r.json();
   };
-  const rule = async () => (await get("rules")).rules.find((r) => r.id === seed.rule_id);
+  const rule = async () => (await freshRules(expect, get)).rules.find((r) => r.id === seed.rule_id);
   const guess = () => page.getByRole("complementary", { name: "Usual payment" }),
     words = () => page.locator("#expense-words");
   const type = async (text) => {
@@ -96,7 +96,7 @@ export async function runVarying({
   await guess().getByLabel("Pay by (optional)", { exact: true }).fill("2026-11-20");
   await expect(guess().getByRole("button", { name: "Save bill", exact: true })).toBeEnabled();
   await snap("varying-bill-only");
-  const countBefore = (await get("rules")).rules[0].varying.history.length;
+  const countBefore = (await freshRules(expect, get)).rules[0].varying.history.length;
   const saved = await clickSave("Save bill", "bill");
   assert.equal(saved.result.outcome, "bill");
   assert.equal(saved.result.can_undo, undefined);

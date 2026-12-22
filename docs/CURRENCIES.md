@@ -35,7 +35,8 @@ relabels its opening amounts and assertions, preserving the numbers. Shared open
 entries split only the corresponding equity amount. Ordinary transactions, forecast
 rules and filed statements fix an account's currency; refusal identifies the cause.
 Opening equity entries and zero-amount balance assertions on `startDate` do not fix it.
-CLI changes hold the shared ledger lock and remain in the working copy for review.
+On a SQLite ledger each command saves its change itself. On readable files, such as an
+open hand edit, it holds the shared ledger lock and leaves the change for `make commit`.
 
 The server provides `POST /api/settings/default-currency` with `{"currency":"EUR"}`
 and `POST /api/accounts/currency` with `{"account":"Assets:Bank:Willow Travel","currency":"EUR"}`.

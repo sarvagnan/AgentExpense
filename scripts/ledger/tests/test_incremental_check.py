@@ -203,23 +203,6 @@ class IncrementalAgreementTests(Base):
         self.assertGreater(totals["advances"], 5)
         print("FUZZ_AGREEMENT", json.dumps(totals, sort_keys=True))
 
-    def test_repository_operation_head_changes_invalidate_the_source_stamp(self):
-        from incremental_check import fingerprint
-
-        ledger = self.copy("operation-heads")
-        heads = ledger.root / ".jj/repo/op_heads/heads"
-        heads.mkdir(parents=True, exist_ok=True)
-        previous = fingerprint(ledger.root)
-        head = heads / "fictional-operation-head"
-        head.write_text("first")
-        self.assertNotEqual(fingerprint(ledger.root), previous)
-        previous = fingerprint(ledger.root)
-        head.write_text("replacement")
-        self.assertNotEqual(fingerprint(ledger.root), previous)
-        previous = fingerprint(ledger.root)
-        head.unlink()
-        self.assertNotEqual(fingerprint(ledger.root), previous)
-
     def verdict(self, root, index=None):
         try:
             with redirect_stdout(io.StringIO()):

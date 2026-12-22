@@ -45,7 +45,8 @@ class Format3ReviewTests(WriterFixture):
         """Pending entries, one open issue and one hand commit with no actor, then activation."""
         from audit_changes import identity
 
-        manifest = read_json(self.ledger / "ledger.json")
+        self.repository()
+        manifest = self.stored("ledger.json")
         manifest["auditStart"] = {"after": identity(self.ledger, "main")["commit"]}
         dump(self.ledger / "ledger.json", manifest)
         self.checkpoint("Begin checking fictional history")
@@ -72,7 +73,7 @@ class Format3ReviewTests(WriterFixture):
                 notes="",
             ),
         )
-        self.activate_any()
+        self.activate_format3()
         return rows, hand, issue["id"], confirm
 
     def published(self):
@@ -158,10 +159,25 @@ class Format3ReviewTests(WriterFixture):
         with self.client(worker=False) as client:
             queue = client.get("/api/drafts?include_review=true").json()["review"]
             self.assertIn(hand, [item["id"] for item in queue["items"]])
+            for commit, actor, status in (
+                (hand, "reviewer", 422),
+                ("b" * 40, "user", 409),
+            ):
+                refused = client.post(
+                    f"/api/review/unattributed/{commit}", json=dict(actor=actor)
+                )
+                self.assertEqual(refused.status_code, status, refused.text)
             saved = client.post(
                 f"/api/review/unattributed/{hand}", json=dict(actor="user")
             )
             self.assertEqual(saved.status_code, 200, saved.text)
+            again = client.post(
+                f"/api/review/unattributed/{hand}", json=dict(actor="agent")
+            )
+            self.assertEqual(
+                (again.json()["actor"], again.json()["audit_id"]),
+                ("user", saved.json()["audit_id"]),
+            )
             queue = client.get("/api/drafts?include_review=true").json()["review"]
             self.assertNotIn(hand, [item["id"] for item in queue["items"]])
         change = next(r for r in audit.records(self.view) if r["kind"] == "change")
@@ -307,6 +323,7 @@ class Format3ReviewTests(WriterFixture):
 
         self.seed_review()
         self.assertEqual(json.loads(self.history(1))["number"], 1)
+        self.format3_leases.close()
         # A separate process keeps CPython's and the native library's SQLite locks apart.
         subprocess.check_call(
             [
@@ -352,7 +369,7 @@ class Format3ReviewTests(WriterFixture):
             [posting("Expenses:Food", "10.00"), posting("Assets:Cash", "-10.00")],
         )
         dump(self.ledger / "data/forecast.json", [recurring])
-        answer = wire_entry(self.settings, entry)
+        answer = wire_entry(self.reader, entry)
         answer["entry"]["description"] = "Willow Workshop admission"
         form = {key: deepcopy(recurring[key]) for key in EDIT_FIELDS}
         form["description"] = "Willow membership"
@@ -369,7 +386,7 @@ class Format3ReviewTests(WriterFixture):
                 )
             ],
         )
-        self.activate_any()
+        self.activate_format3()
         return entry, recurring, findings[entry_line], findings[rule_line]
 
     def test_a_ledger_fix_publishes_replays_and_completes_after_a_stop(self):
@@ -377,13 +394,13 @@ class Format3ReviewTests(WriterFixture):
         from format3_server import initialize
 
         rows = self.seed()
-        self.activate_any()
+        self.activate_format3()
         seen, hook = self.published()
         with hook, self.client(worker=False) as client:
             drafts = client.app.state.drafts
 
             def fix(row, words):
-                draft = open_form(self.settings, drafts, row["id"])
+                draft = open_form(self.reader, drafts, row["id"])
                 draft.update(
                     state="question",
                     ledger_fix=dict(state="ready", title="Fictional check"),

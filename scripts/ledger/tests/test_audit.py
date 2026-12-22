@@ -2,7 +2,6 @@
 
 from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
-from datetime import datetime, timezone
 import io
 import json
 import os
@@ -22,10 +21,14 @@ from audit import (
     missing_entries,
     records,
     review,
-    stamp,
+    unreviewed,
 )
-from ledger_lock import LOCK_FD_ENV, ledger_lock
+from ledger_lock import ledger_lock
 from ledger_manifest import CURRENT_FORMAT
+from ledger_writer import LedgerWriter
+from sqlite_case import SqliteCase
+from store import dump
+from test_ledger import rule as new_rule
 
 
 def draft(**changes):
@@ -53,13 +56,45 @@ def draft(**changes):
     )
 
 
+def outcome():
+    """A draft that added nothing, so it needs no entry or evidence in the ledger."""
+    return {**draft(), "outcome": "not_expense", "files": [], "entry_id": None}
+
+
+def verdict(line_id):
+    return event(
+        "review",
+        line_id=line_id,
+        verdict="ok",
+        note="Checked",
+        reviewer="Offline reviewer",
+    )
+
+
+def hand_change(**fields):
+    return event(
+        "change",
+        actor="user",
+        message="Correct the purchase",
+        change_id="k" * 32,
+        entries=[
+            dict(
+                id="0" * 16,
+                action="changed",
+                changed_fields={"description": dict(before="Old", after="New")},
+            )
+        ],
+        rules=[],
+        paths=[dict(path="data/expenses/2026.json", status="modified")],
+        **{"commit": None, **fields},
+    )
+
+
 class AuditTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="expense-audit-")
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        from store import dump
-
         dump(
             self.root / "ledger.json",
             dict(
@@ -173,45 +208,6 @@ class AuditTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "wrong year"):
             records(self.root)
 
-    def test_list_period_readable_and_json(self):
-        one = draft()
-        self.add(one)
-        old = {**draft(), "time": "2000-01-01T00:00:00+00:00"}
-        self.add(old)
-        out = io.StringIO()
-        with redirect_stdout(out):
-            main(["--root", str(self.root), "list", "--since", "7d", "--json"])
-        self.assertEqual(json.loads(out.getvalue()), [one])
-        out = io.StringIO()
-        with redirect_stdout(out):
-            main(["--root", str(self.root), "list", "--since", "7d"])
-        self.assertIn(one["id"], out.getvalue())
-        self.assertIn("Words", out.getvalue())
-        self.assertNotIn(old["id"], out.getvalue())
-
-    def test_unreviewed_lists_lines_without_a_verdict_of_any_age(self):
-        old = {**draft(), "time": "2000-01-01T00:00:00+00:00"}
-        self.add(old)
-        one = draft()
-        self.add(one)
-        done = draft()
-        self.add(done)
-        self.add(
-            event(
-                "review",
-                line_id=done["id"],
-                verdict="ok",
-                note="Fine",
-                reviewer="Offline reviewer",
-            )
-        )
-        out = io.StringIO()
-        with redirect_stdout(out):
-            main(["--root", str(self.root), "list", "--unreviewed", "--json"])
-        self.assertEqual(
-            [r["id"] for r in json.loads(out.getvalue())], [old["id"], one["id"]]
-        )
-
     def test_a_missing_ledger_is_an_error_not_an_empty_log(self):
         for command in (
             ["list", "--unreviewed"],
@@ -235,167 +231,6 @@ class AuditTests(unittest.TestCase):
                 )
             self.assertIn("No ledger at", err.getvalue())
 
-    def test_review_appends_every_verdict_and_commits_once_under_the_lock(self):
-        one = draft()
-        two = draft()
-        self.add(one)
-        self.add(two)
-        before = audit_path(self.root, one).read_bytes()
-        messages = []
-        # Under make commit (the server tests) a stale inherited lock descriptor could match ours.
-        env = mock.patch.dict(os.environ)
-        env.start()
-        self.addCleanup(env.stop)
-        os.environ.pop(LOCK_FD_ENV, None)
-
-        def commit(root, message, lock_fd):
-            with self.assertRaises(BlockingIOError), ledger_lock(root, blocking=False):
-                pass
-            messages.append(message)
-            return "c" * 40
-
-        commit_id, ids = review(
-            self.root,
-            [
-                {"line": one["id"], "verdict": "ok", "note": "Fine"},
-                {"line": two["id"], "verdict": "issue", "note": "Check account"},
-            ],
-            "Offline reviewer",
-            "Review the week",
-            clean=lambda root: True,
-            commit=commit,
-        )
-        self.assertEqual((commit_id, messages), ("c" * 40, ["Review the week"]))
-        self.assertTrue(audit_path(self.root, one).read_bytes().startswith(before))
-        reviews = [r for r in records(self.root) if r["kind"] == "review"]
-        self.assertEqual(
-            [
-                (r["id"], r["line_id"], r["verdict"], r["note"], r["reviewer"])
-                for r in reviews
-            ],
-            [
-                (ids[0], one["id"], "ok", "Fine", "Offline reviewer"),
-                (ids[1], two["id"], "issue", "Check account", "Offline reviewer"),
-            ],
-        )
-
-    def test_review_that_fails_to_commit_leaves_the_log_exactly_as_it_was(self):
-        old = {**draft(), "time": "2000-01-01T00:00:00+00:00"}
-        self.add(old)
-        before = audit_path(self.root, old).read_bytes()
-
-        def commit(root, message, lock_fd):
-            raise RuntimeError("verify failed")
-
-        with self.assertRaisesRegex(RuntimeError, "verify failed"):
-            review(
-                self.root,
-                [{"line": old["id"], "verdict": "ok", "note": "Fine"}],
-                "Offline reviewer",
-                "Review",
-                clean=lambda root: True,
-                commit=commit,
-            )
-        self.assertEqual(audit_path(self.root, old).read_bytes(), before)
-        self.assertFalse(audit_path(self.root, {"time": stamp()}).exists())
-        one = draft()
-        self.add(one)
-        before = audit_path(self.root, one).read_bytes()
-        with self.assertRaisesRegex(RuntimeError, "verify failed"):
-            review(
-                self.root,
-                [{"line": one["id"], "verdict": "ok", "note": "Fine"}],
-                "Offline reviewer",
-                "Review",
-                clean=lambda root: True,
-                commit=commit,
-            )
-        self.assertEqual(audit_path(self.root, one).read_bytes(), before)
-
-    def test_review_refuses_bad_batches_and_a_dirty_ledger_without_writing(self):
-        one = draft()
-        self.add(one)
-        earlier = event(
-            "review",
-            line_id=one["id"],
-            verdict="issue",
-            note="Check account",
-            reviewer="Offline reviewer",
-        )
-        self.add(earlier)
-        before = audit_path(self.root, one).read_bytes()
-
-        def never(root, message, lock_fd):
-            self.fail("committed")
-
-        ok = {"line": one["id"], "verdict": "ok", "note": "Resolved"}
-        for batch, pattern in [
-            ([], "No verdicts"),
-            ([{**ok, "line": "f" * 32}], "must identify"),
-            ([{**ok, "line": earlier["id"]}], "must identify"),
-            ([{**ok, "line": ["x"]}], "must identify"),
-            ([ok, ok], "more than once"),
-            ([{**ok, "verdict": "maybe"}], "ok or issue"),
-            ([{**ok, "note": " "}], "needs a note"),
-            ([{**ok, "extra": 1}], "exactly line, verdict and note"),
-        ]:
-            with (
-                self.subTest(pattern=pattern),
-                self.assertRaisesRegex(ValueError, pattern),
-            ):
-                review(
-                    self.root,
-                    batch,
-                    "Offline reviewer",
-                    "Review",
-                    clean=lambda root: True,
-                    commit=never,
-                )
-        with self.assertRaisesRegex(ValueError, "named"):
-            review(
-                self.root, [ok], " ", "Review", clean=lambda root: True, commit=never
-            )
-        with self.assertRaisesRegex(ValueError, "uncommitted"):
-            review(
-                self.root,
-                [ok],
-                "Offline reviewer",
-                "Review",
-                clean=lambda root: False,
-                commit=never,
-            )
-        self.assertEqual(audit_path(self.root, one).read_bytes(), before)
-        verdicts = self.root / "verdicts.json"
-        for content, message in [
-            (
-                json.dumps([{**ok, "line": earlier["id"]}]),
-                "must identify a draft or statement audit line",
-            ),
-            (json.dumps(ok), "must hold a JSON list"),
-            ('[{"line":"a","line":"b"}]', "Duplicate JSON key"),
-        ]:
-            verdicts.write_text(content)
-            err = io.StringIO()
-            with (
-                self.subTest(message=message),
-                self.assertRaises(SystemExit),
-                redirect_stdout(io.StringIO()),
-                redirect_stderr(err),
-            ):
-                main(
-                    [
-                        "--root",
-                        str(self.root),
-                        "review",
-                        "--verdicts",
-                        str(verdicts),
-                        "--reviewer",
-                        "Offline reviewer",
-                    ]
-                )
-            self.assertIn(message, err.getvalue())
-        self.assertEqual(audit_path(self.root, one).read_bytes(), before)
-
     def test_incomplete_log_not_repaired_or_rewritten(self):
         one = draft()
         self.add(one)
@@ -407,7 +242,6 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(path.read_bytes(), value)
 
     def test_check_store_rejects_bad_log_but_warns_about_missing_entry(self):
-        from store import dump
         from check_store import check
 
         dump(self.root / "data/accounts.json", {"commodities": ["INR"], "accounts": {}})
@@ -435,111 +269,181 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(len(data.splitlines()), 1)
         self.assertEqual(records(self.root), [line])
 
-    def test_mixed_rule_verdicts_are_append_only_locked_and_do_not_mutate_rules(self):
-        from store import dump
-        from test_ledger import rule as new_rule
-
-        rule = new_rule(identity="f000000000000001", description="Willow club")
-        dump(
-            self.root / "data/accounts.json",
-            {
-                "commodities": ["INR"],
-                "accounts": {
-                    "Expenses:Test": {"category": None},
-                    "Liabilities:Credit Cards:Example Card": {
-                        "kind": "card",
-                        "currency": "INR",
-                        "label": None,
-                        "aliases": [],
-                        "statement": None,
-                    },
-                },
-            },
-        )
-        dump(self.root / "data/forecast.json", [rule])
-        one = draft()
-        self.add(one)
-        operation = event(
-            "rule",
-            rule_action="made",
-            request_id="1" * 32,
-            request_hash="2" * 64,
-            rule_changes=[dict(id=rule["id"], before=None, after=rule)],
-        )
-        self.add(operation)
-        path = audit_path(self.root, one)
+    def test_change_lines_hold_exactly_what_a_hand_change_records(self):
+        line = hand_change()
+        self.add(line)
+        path = audit_path(self.root, line)
         before = path.read_bytes()
-        financial = (self.root / "data/forecast.json").read_bytes()
-
-        def commit(root, message, fd):
-            self.assertEqual((root / "data/forecast.json").read_bytes(), financial)
-            return "3" * 40
-
-        result, ids = review(
-            self.root,
-            [
-                dict(line=one["id"], verdict="ok", note="Checked complete payment"),
-                dict(
-                    line=operation["id"], verdict="ok", note="Checked automatic origin"
-                ),
-                dict(
-                    rule=rule["id"],
-                    verdict="propose-removal",
-                    reason="Covered by another active rule",
-                ),
-            ],
-            "Offline reviewer",
-            "Review rules",
-            clean=lambda root: True,
-            commit=commit,
-        )
-        self.assertEqual(len(ids), 3)
-        self.assertEqual(result, "3" * 40)
-        self.assertTrue(path.read_bytes().startswith(before))
-        lines = records(self.root)
-        self.assertEqual(lines[-1]["kind"], "rule-review")
-        self.assertEqual(lines[-1]["rule_verdict"], "propose-removal")
-        self.assertEqual((self.root / "data/forecast.json").read_bytes(), financial)
-        from audit import unreviewed
-
-        self.assertEqual(unreviewed(lines), [])
-        committed = path.read_bytes()
-        for batch in (
-            [dict(rule=rule["id"], verdict="remove", reason="Never mutate")],
-            [dict(rule=rule["id"], verdict="confirm", reason=" ")],
-            [dict(rule="f000000000000099", verdict="confirm", reason="Unknown")],
-            [
-                dict(rule=rule["id"], verdict="confirm", reason="First"),
-                dict(rule=rule["id"], verdict="confirm", reason="Twice"),
-            ],
-        ):
-            with self.assertRaises(ValueError):
-                review(
-                    self.root,
-                    batch,
-                    "Offline reviewer",
-                    "Bad review",
-                    clean=lambda root: True,
-                    commit=commit,
-                )
-            self.assertEqual(path.read_bytes(), committed)
-
-        def fail(*args):
-            raise RuntimeError("Check failed")
-
-        with self.assertRaises(RuntimeError):
-            review(
-                self.root,
-                [
+        for fields in (
+            {"actor": "bad"},
+            {"commit": "x" * 40},
+            {"change_id": "a" * 32},
+            {"entries": [dict(id="x", action="added")]},
+            {"entries": [dict(id="x", action="changed", changed_fields={})]},
+            {
+                "entries": [
                     dict(
-                        rule=rule["id"],
-                        verdict="confirm",
-                        reason="Checked balanced rule",
+                        id="x",
+                        action="changed",
+                        entry={"id": "x"},
+                        changed_fields={"x": dict(before=1, after=2)},
                     )
-                ],
+                ]
+            },
+            {"rules": [dict(id="x", action="made", entry={})]},
+            {"paths": [dict(path="Bills/b", status="renamed")]},
+            {"paths": [dict(path="Bills/b", status="added", source="Bills/a")]},
+            # Fields of the other kinds.
+            {"outcome": "added"},
+            {"verdict": "ok"},
+            {"draft_id": "a" * 32},
+            {"baseline": {}},
+        ):
+            with self.subTest(fields=fields), self.assertRaises(ValidationError):
+                self.add({**line, "id": "f" * 32, **fields})
+        with self.assertRaises(ValidationError):
+            self.add({**verdict("a" * 32), "change_id": "k" * 32})
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_a_change_recorded_twice_is_refused_on_read(self):
+        first = hand_change(commit="a" * 40)
+        path = audit_path(self.root, first)
+        path.parent.mkdir(parents=True)
+        for fields in (
+            {"commit": "b" * 40},
+            {"change_id": "z" * 32},
+        ):
+            second = {**first, "id": "f" * 32, **fields}
+            path.write_text(json.dumps(first) + "\n" + json.dumps(second) + "\n")
+            with (
+                self.subTest(fields=fields),
+                self.assertRaisesRegex(ValueError, "Duplicate recorded change"),
+            ):
+                records(self.root)
+
+    def test_a_baseline_line_is_closed_and_only_the_application_writes_it(self):
+        line = event(
+            "baseline",
+            actor="application",
+            message="Initialize boundary",
+            baseline=dict(
+                from_format=2,
+                to_format=2,
+                checkpoint="a" * 40,
+                change_id="k" * 32,
+                paths=[dict(path="ledger.json", status="modified")],
+            ),
+        )
+        for value in (
+            {k: v for k, v in line.items() if k != "actor"},
+            {**line, "actor": "user"},
+            {**line, "outcome": "added"},
+            {**line, "verdict": "ok"},
+            {**line, "reviewer": "Offline"},
+            {**verdict("a" * 32), "actor": "application"},
+        ):
+            with self.subTest(value=value), self.assertRaises(ValidationError):
+                self.add(value)
+        self.add(line)
+        self.assertEqual(records(self.root), [line])
+
+
+class SqliteAuditTests(SqliteCase):
+    """The audit log of a SQLite ledger: `audit.py list` and the reviewer's verdicts."""
+
+    def seed(self, *lines):
+        with ledger_lock(self.root):
+            for line in lines:
+                append(self.root, line)
+        self.build()
+
+    def list(self, *arguments):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            main(["--root", str(self.root), "list", *arguments])
+        return out.getvalue(), err.getvalue()
+
+    def test_list_shows_the_last_days_or_every_unreviewed_line(self):
+        old = {**outcome(), "time": "2000-01-01T00:00:00+00:00"}
+        recent, reviewed = outcome(), outcome()
+        self.seed(old, recent, reviewed, verdict(reviewed["id"]))
+        listed = json.loads(self.list("--since", "7d", "--json")[0])
+        self.assertEqual(
+            [row["id"] for row in listed[:2]], [recent["id"], reviewed["id"]]
+        )
+        self.assertEqual([row["kind"] for row in listed], ["draft", "draft", "review"])
+        text, _ = self.list("--since", "7d")
+        self.assertIn(recent["id"], text)
+        self.assertIn("Words", text)
+        self.assertNotIn(old["id"], text)
+        # An unreviewed line shows whatever its age.
+        listed = json.loads(self.list("--unreviewed", "--json")[0])
+        self.assertEqual([row["id"] for row in listed], [old["id"], recent["id"]])
+
+    def test_an_unattributed_change_warns_beside_valid_json(self):
+        self.seed()
+        change = ("a" * 40, "k" * 32, "Fictional hand change\n")
+        with mock.patch("format3_review.unattributed", return_value=[change]):
+            out, err = self.list("--unreviewed", "--json")
+        self.assertEqual(json.loads(out), [])
+        self.assertEqual(
+            err,
+            f"WARNING: unrecorded ledger commit {'a' * 40} (change {'k' * 32}): "
+            '"Fictional hand change"\n'
+            "Answer Who made this change? for it in the dashboard's Queue, under Needs you.\n",
+        )
+
+    def review(self, *verdicts, operation="1" * 32):
+        with LedgerWriter(self.root).session() as session:
+            return review(
+                self.root,
+                list(verdicts),
                 "Offline reviewer",
-                "Review rollback",
-                clean=lambda root: True,
-                commit=fail,
+                "Review the week",
+                lock_fd=session.fd,
+                session=session,
+                operation=operation,
             )
-        self.assertEqual(path.read_bytes(), committed)
+
+    def test_verdicts_on_lines_and_rules_save_together_and_leave_the_rule(self):
+        rule = new_rule(identity="f000000000000001", description="Willow club")
+        dump(self.root / "data/forecast.json", [rule])
+        line = outcome()
+        self.seed(line)
+        saved = dict(rule=rule["id"], verdict="confirm", reason="Checked")
+        before = self.revision()
+        for verdicts, message in (
+            ([], "No verdicts given"),
+            ([{**saved, "verdict": "remove"}], "must be confirm or propose-removal"),
+            ([{**saved, "reason": " "}], "needs a concrete reason"),
+            ([saved, saved], "A rule has a verdict more than once"),
+        ):
+            with (
+                self.subTest(message=message),
+                self.assertRaisesRegex(ValueError, message),
+            ):
+                self.review(*verdicts)
+            self.assertEqual(self.revision(), before)
+        self.review(
+            dict(line=line["id"], verdict="ok", note="Checked complete payment"),
+            dict(
+                rule=rule["id"],
+                verdict="propose-removal",
+                reason="Covered by another active rule",
+            ),
+        )
+        lines = self.audit()
+        self.assertEqual(
+            [row["kind"] for row in lines], ["draft", "review", "rule-review"]
+        )
+        self.assertEqual(
+            (lines[1]["line_id"], lines[1]["note"], lines[1]["reviewer"]),
+            (line["id"], "Checked complete payment", "Offline reviewer"),
+        )
+        self.assertEqual(
+            (lines[2]["rule_id"], lines[2]["rule_verdict"], lines[2]["reason"]),
+            (rule["id"], "propose-removal", "Covered by another active rule"),
+        )
+        self.assertEqual(self.messages()[-1], "Review the week")
+        self.assertEqual(unreviewed(lines), [])
+        self.assertEqual(self.saved("data/forecast.json"), [rule])

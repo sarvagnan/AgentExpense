@@ -1,19 +1,14 @@
-"""The save seam on format 3, and the oracle comparing one request sequence on both formats.
-
-Every test activates its own disposable ledger, so the module runs the same in both test modes."""
+"""The save seam: every save goes through one checked, replayable path (`ledger_writer.py`)."""
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, redirect_stdout
-from dataclasses import replace
 import gzip
 from importlib.util import find_spec
 import io
 import json
 import os
 from pathlib import Path
-import re
 import secrets
-import shutil
 import subprocess
 import sys
 import threading
@@ -21,9 +16,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from fastapi.testclient import TestClient
 from support import Fixture, entry, ledger_files, posting
-from app import create_app
 from audit import stamp
 from ledger_lock import lock_progress
 from ledger_writer import (
@@ -41,16 +34,47 @@ needs_core = unittest.skipUnless(
 
 
 class WriterFixture(Fixture):
-    def activate_any(self):
-        """Activate this test's ledger in either test mode; later checkpoints seed through the writer."""
-        if self.format3_files is not None:
-            return
+    # A test about a ledger converted from format 2 calls `repository` before it writes
+    # fixture files; its checkpoints are jj commits until the converter activates it.
+    converted = False
+
+    def jj(self, *args):
+        command = ["jj", "--config", 'user.name="Offline Fixture"', "--config"]
+        command += ['user.email="fixture@example.invalid"', "-R", str(self.ledger)]
+        return subprocess.check_output(
+            [*command, *args], text=True, stderr=subprocess.PIPE
+        ).strip()
+
+    def repository(self):
+        self.converted = True
+        subprocess.run(
+            ["jj", "git", "init", "--colocate", str(self.ledger)],
+            check=True,
+            capture_output=True,
+        )
+        self.checkpoint("Fictional format 2 baseline")
+
+    def checkpoint(self, message):
+        if self.converted and self.format3_files is None:
+            self.jj("commit", "-m", message)
+            self.jj("bookmark", "set", "main", "-r", "@-", "--allow-backwards")
+        else:
+            super().checkpoint(message)
+
+    def activate_format3(self):
+        if not self.converted or self.format3_files is not None:
+            return super().activate_format3()
         from format3_activation import activate
 
         if self.jj("diff", "--summary"):
-            self.checkpoint("Fixture setup before format 3 activation")
+            self.checkpoint("Fixture setup before the conversion")
         with redirect_stdout(io.StringIO()):
             activate(self.ledger)
+        self.fixture_settings = b""
+        self.adopt()
+
+    def adopt(self):
+        """Take the ledger a test converted itself."""
         self.format3_files = ledger_files(self.ledger)
         self.format3_leases = ExitStack()
         self.addCleanup(self.format3_leases.close)
@@ -140,7 +164,7 @@ with sqlite3.connect(sys.argv[1]) as db:
     def test_scoped_snapshots_refuse_to_mix_revisions(self):
         from agentexpense_core import WriteConflict
 
-        self.activate_any()
+        self.activate_format3()
         with LedgerWriter(self.ledger).session() as session:
             versions, documents = session.snapshot("ledger.json")
             self.assertEqual(list(documents), ["ledger.json"])
@@ -153,7 +177,7 @@ with sqlite3.connect(sys.argv[1]) as db:
         from agentexpense_core import WriteConflict
 
         dump(self.ledger / "data/recurring-settings.json", {"never-automatic": []})
-        self.activate_any()
+        self.activate_format3()
         with LedgerWriter(self.ledger).session() as session:
             versions, _ = session.snapshot("ledger.json")
             self.foreign_sql(
@@ -166,7 +190,7 @@ with sqlite3.connect(sys.argv[1]) as db:
     def test_save_refuses_a_same_revision_edit_after_planning(self):
         from agentexpense_core import WriteConflict
 
-        self.activate_any()
+        self.activate_format3()
         with LedgerWriter(self.ledger).session() as session:
             operation = secrets.token_hex(16)
             save = self.rename(session, "River Ledger", operation, "key")
@@ -182,7 +206,7 @@ with sqlite3.connect(sys.argv[1]) as db:
             self.assertEqual(session.store.receipts(operation), [])
 
     def test_rename_still_checks_manifest(self):
-        self.activate_any()
+        self.activate_format3()
         with LedgerWriter(self.ledger).session() as session:
             store = session.store
             store.validate()
@@ -220,7 +244,7 @@ with sqlite3.connect(sys.argv[1]) as db:
         rows[0]["extensions"]["marker"] = {"value": "Fictional"}
         dump(self.ledger / "ledger.json", manifest)
         dump(self.ledger / path, rows)
-        self.activate_any()
+        self.activate_format3()
         with LedgerWriter(self.ledger).session() as session:
             store = session.store
             store.validate()
@@ -257,7 +281,7 @@ with sqlite3.connect(sys.argv[1]) as db:
 
     def test_warm_add_checks_unchanged_evidence_again(self):
         self.file_evidence("0000000000000a01", "2026-10-29", "first.txt")
-        self.activate_any()
+        self.activate_format3()
         with LedgerWriter(self.ledger).session() as session:
             store = session.store
             store.validate()
@@ -290,7 +314,7 @@ with sqlite3.connect(sys.argv[1]) as db:
                     receipt.symlink_to(moved.name)
 
     def test_other_connection_write_drops_warm_cache(self):
-        self.activate_any()
+        self.activate_format3()
         with LedgerWriter(self.ledger).session() as session:
             session.store.validate()
             before = session.store.snapshot()
@@ -317,7 +341,7 @@ with sqlite3.connect(sys.argv[1]) as db:
         from format3_store import connect
 
         dump(self.ledger / "data/recurring-settings.json", {"never-automatic": []})
-        self.activate_any()
+        self.activate_format3()
         with LedgerWriter(self.ledger).session() as session:
             before = session.store.snapshot()
             self.foreign_sql("""CREATE TRIGGER alter_settings AFTER UPDATE ON ledger_settings BEGIN
@@ -338,7 +362,7 @@ with sqlite3.connect(sys.argv[1]) as db:
             )
 
     def test_sqlite_statistics_allow_write_on_open_handle(self):
-        self.activate_any()
+        self.activate_format3()
         with LedgerWriter(self.ledger).session() as session:
             session.store.validate()
             stats = self.foreign_sql(
@@ -354,8 +378,9 @@ with sqlite3.connect(sys.argv[1]) as db:
     def prepare_evidence_copy(self, callbacks):
         from format3_store import connect
 
-        self.activate_any()
+        self.activate_format3()
         upload, target = "drafts/fictional.txt", "Bills/2026-12-01/fictional.txt"
+        (self.ledger / upload).parent.mkdir(exist_ok=True)
         (self.ledger / upload).write_text("Fictional evidence")
         store = connect(self.ledger, callbacks=callbacks)
         before, operation = store.snapshot(), secrets.token_hex(16)
@@ -410,7 +435,7 @@ with sqlite3.connect(sys.argv[1]) as db:
         self.assertEqual(destination.read_text(), "Unrelated file")
 
     def test_replay_by_intake_key_and_refusal_of_another_request(self):
-        self.activate_any()
+        self.activate_format3()
         writer, operation = LedgerWriter(self.ledger), secrets.token_hex(16)
         with writer.session() as session:
             self.assertIsNone(session.prior(operation, "first key"))
@@ -426,7 +451,7 @@ with sqlite3.connect(sys.argv[1]) as db:
         self.assertEqual(read_json(self.view / "ledger.json")["name"], "River Ledger")
 
     def test_imported_receipts_match_in_python_and_never_block_a_native_write(self):
-        self.activate_any()
+        self.activate_format3()
         # Seed the imported receipts with a foreign subprocess even before opening the writer.
         operation = "a" * 32
         self.foreign_sql(f"""INSERT INTO operation_receipts VALUES ('rule','{operation}',NULL,NULL,'{{"kept":true}}');
@@ -444,7 +469,7 @@ with sqlite3.connect(sys.argv[1]) as db:
             self.assertEqual(session.saved("a" * 32, "native key"), saved)
 
     def test_an_error_after_the_commit_finds_the_receipt(self):
-        self.activate_any()
+        self.activate_format3()
         from format3_store import Compatibility
 
         def fault(point):
@@ -463,7 +488,7 @@ with sqlite3.connect(sys.argv[1]) as db:
         self,
     ):
         self.file_evidence("0000000000000a01", "2026-10-29", "first.txt")
-        self.activate_any()
+        self.activate_format3()
         from format3_store import Compatibility, connect
 
         holding, release = threading.Event(), threading.Event()
@@ -486,15 +511,20 @@ with sqlite3.connect(sys.argv[1]) as db:
             finally:
                 del store  # The handle belongs to this thread.
 
+        self.file_evidence("0000000000000a02", "2026-10-30", "second.txt")
         exporter = threading.Thread(target=export)
         exporter.start()
         self.assertTrue(holding.wait(20))
-        # The timer needs the GIL while this thread's write waits for the guard inside Rust.
-        threading.Timer(0.4, release.set).start()
-        self.file_evidence("0000000000000a02", "2026-10-30", "second.txt")
         started = time.monotonic()
         stages = []
-        with lock_progress.set(stages.append):
+
+        def stage(name):
+            stages.append(name)
+            if len(stages) == 1:
+                # The timer needs the GIL while this thread waits for the guard inside Rust.
+                threading.Timer(0.4, release.set).start()
+
+        with lock_progress.set(stage):
             self.checkpoint("File a copy while an export holds the evidence guard")
         waited = time.monotonic() - started
         exporter.join(20)
@@ -504,7 +534,7 @@ with sqlite3.connect(sys.argv[1]) as db:
         self.assertTrue((self.view / "Bills/2026-10-30/second.txt").is_file())
 
     def test_frozen_files_refuse_also_through_a_link_and_exports_pass(self):
-        self.activate_any()
+        self.activate_format3()
         self.freeze(0o644)  # The guard refuses before any file access.
         (self.ledger / "extensions").mkdir(exist_ok=True)
         (self.ledger / "extensions/fictional.json").write_text("{}")
@@ -536,7 +566,7 @@ with sqlite3.connect(sys.argv[1]) as db:
     def test_a_failing_post_commit_step_never_refuses_and_a_replay_keeps_its_own_commit(
         self,
     ):
-        self.activate_any()
+        self.activate_format3()
         seen = []
 
         def failing(result, current):
@@ -563,7 +593,7 @@ with sqlite3.connect(sys.argv[1]) as db:
         self.assertEqual(read_json(self.view / "ledger.json")["name"], "Willow Ledger")
 
     def test_the_add_hint_reads_the_committed_store(self):
-        self.activate_any()
+        self.activate_format3()
         with self.client(worker=False) as client:
             response = client.post(
                 "/api/add/interpret", json={"text": "Fictional lunch 120 cash"}
@@ -572,7 +602,7 @@ with sqlite3.connect(sys.argv[1]) as db:
             self.assertEqual(response.json()["kind"], "expense")
 
     def test_a_same_name_rename_saves_nothing(self):
-        self.activate_any()
+        self.activate_format3()
         with self.client(worker=False) as client:
             first = client.post(
                 "/api/settings/name", json={"name": "River Ledger"}
@@ -587,7 +617,7 @@ with sqlite3.connect(sys.argv[1]) as db:
             self.assertTrue(client.app.state.data_refresh.wait_idle(60))
 
     def test_the_queue_review_read_keeps_its_revision_through_a_save_and_prune(self):
-        self.activate_any()
+        self.activate_format3()
         import review_followup
         from format3_store import pinned_export
 
@@ -637,8 +667,7 @@ with sqlite3.connect(sys.argv[1]) as db:
                 activation_gate(),
                 ["Format 3 cannot save 1 action yet (ledger-fix)"],
             )
-        if self.jj("diff", "--summary"):
-            self.checkpoint("Fictional empty ledger")
+        self.repository()
         code, message = self.upgrade()
         self.assertEqual(code, 1)
         self.assertEqual(
@@ -649,9 +678,7 @@ with sqlite3.connect(sys.argv[1]) as db:
         self.assertIsNone(sqlite_identity(self.ledger))
         self.assertEqual(self.upgrade("--disposable")[0], 0)
         self.assertIsNotNone(sqlite_identity(self.ledger))
-        self.format3_files = ledger_files(self.ledger)
-        self.format3_leases = ExitStack()
-        self.addCleanup(self.format3_leases.close)
+        self.adopt()
         with self.client(worker=False) as client:
             response = client.post("/api/setup/import", json={"sessions": ["a" * 32]})
         self.assertEqual(response.status_code, 409, response.text)
@@ -674,7 +701,7 @@ with sqlite3.connect(sys.argv[1]) as db:
         from format3_store import Compatibility, connect
         from outcomes import draft_event
 
-        self.activate_any()
+        self.activate_format3()
         entered, release = threading.Event(), threading.Event()
 
         class PauseAfterDocuments(Compatibility):
@@ -764,7 +791,7 @@ with sqlite3.connect(sys.argv[1]) as db:
         from data_refresh import DataRefresh
         from format3_store import pinned_export
 
-        self.activate_any()
+        self.activate_format3()
         refresh = DataRefresh(self.settings)
         with LedgerWriter(self.ledger).session() as session:
             saved = self.rename(session, "River Ledger", secrets.token_hex(16), "key")()
@@ -810,7 +837,7 @@ with sqlite3.connect(sys.argv[1]) as db:
     def stage_dashboard_rename(self):
         from data_refresh import DataRefresh
 
-        self.activate_any()
+        self.activate_format3()
         refresh = DataRefresh(self.settings)
         first = refresh.snapshot()
         refresh.build(first)
@@ -934,7 +961,7 @@ global.Date = class extends Clock {
 
     def test_publication_installs_only_the_newest_request(self):
         """Preparation of save A is held while B saves or Retry runs; A then finishes or fails."""
-        self.activate_any()
+        self.activate_format3()
         with self.client(worker=False) as client:
             refresh = client.app.state.data_refresh
             self.assertTrue(refresh.wait_idle(60))
@@ -990,7 +1017,7 @@ global.Date = class extends Clock {
 
     def test_teardown_right_after_a_save_stops_the_preparer_and_builder(self):
         """What close() guarantees; unused folders stay for the 10-minute prune, as in format 2."""
-        self.activate_any()
+        self.activate_format3()
         with self.client(worker=False) as client:
             refresh = client.app.state.data_refresh
             self.assertEqual(
@@ -1005,167 +1032,3 @@ global.Date = class extends Clock {
         self.assertFalse(preparer is not None and preparer.is_alive())
         self.assertFalse(refresh.thread is not None and refresh.thread.is_alive())
         self.assertFalse(refresh.running)
-
-
-@needs_core
-class Format3OracleTests(WriterFixture):
-    """One request sequence on a format 2 ledger and on its activated twin: the same public results,
-    documents, audit rows, save messages and Queue after a restart, apart from these representations."""
-
-    # IDs, clock times, the jj or store revision and data publication state. Format 3 lists hand-change
-    # history diagnostics from its activation cutover, so the Queue comparison leaves those items out.
-    REPRESENTATION = {
-        "id",
-        "time",
-        "audit_id",
-        "change_id",
-        "commit",
-        "commit_id",
-        "incarnation",
-        "change_number",
-        "operation_id",
-        "revision",
-        "data_stale",
-        "data_pending",
-        "refresh_error",
-    }
-    maxDiff = None
-    HEX = re.compile(r"\b[0-9a-f]{32}\b")
-
-    def strip(self, value):
-        if isinstance(value, dict):
-            return {
-                key: self.strip(item)
-                for key, item in value.items()
-                if key not in self.REPRESENTATION
-            }
-        if isinstance(value, list):
-            return [self.strip(item) for item in value]
-        return self.HEX.sub("<operation>", value) if isinstance(value, str) else value
-
-    def run_format(self, root, requests):
-        settings = replace(
-            self.settings,
-            ledger=root,
-            dashboard_data=root.parent / f"{root.name}-dashboard",
-            state_dir=root.parent / f"{root.name}-state",
-        )
-        settings.dashboard_data.mkdir()
-        with TestClient(create_app(settings, start_worker=False)) as client:
-            responses = [
-                [response.status_code, response.json()]
-                for response in (
-                    client.post(path, json=body) for path, body in requests
-                )
-            ]
-        with TestClient(
-            create_app(settings, start_worker=False)
-        ) as client:  # Queue state after a restart
-            after = {
-                path: client.get(path).json()
-                for path in (
-                    "/api/drafts?include_review=true",
-                    "/api/settings",
-                    "/api/settings/retention",
-                )
-            }
-        review = after["/api/drafts?include_review=true"]["review"]
-        history = [
-            item for item in review["items"] if item["kind"] == "history-diagnostic"
-        ]
-        review.update(
-            items=[item for item in review["items"] if item not in history],
-            needs_you=review["needs_you"] - len(history),
-        )
-        return self.strip(responses), self.strip(after)
-
-    def effects(self, files, messages, baseline):
-        documents = {
-            path: data
-            for path, data in files.items()
-            if path == "ledger.json"
-            or path.startswith("data/")
-            and not path.startswith("data/additions/")
-        }
-        audit = [
-            self.strip(json.loads(line))
-            for path, data in sorted(files.items())
-            if path.startswith("data/additions/")
-            for line in data.decode().splitlines()
-        ][baseline:]
-        return (
-            documents,
-            audit,
-            [self.HEX.sub("<operation>", message) for message in messages],
-        )
-
-    def test_rename_and_time_limits_match_on_both_formats(self):
-        twin = self.base / "format3-twin"
-        if self.jj("diff", "--summary"):
-            self.checkpoint("Fixture setup before the oracle")
-        shutil.copytree(self.ledger, twin, symlinks=True)
-        from format3_activation import activate
-
-        with redirect_stdout(io.StringIO()):
-            activate(twin)
-        operation, limits = (
-            secrets.token_hex(16),
-            dict(delete_days=30, trash_days=30, saved_hours=168),
-        )
-        body = dict(
-            action="settings",
-            limits=limits,
-            reason='Fictional "limits"',
-            client_time="2026-11-07T10:00:00+05:30",
-            client_zone="Asia/Kolkata",
-        )
-        requests = [
-            ("/api/settings/name", {"name": "  River Ledger  "}),
-            ("/api/retention/operations/" + operation, body),
-            ("/api/retention/operations/" + operation, body),
-            (
-                "/api/retention/operations/" + operation,
-                {**body, "reason": "Another fictional reason"},
-            ),
-        ]
-        audit_before = len(read_json_lines(self.ledger))
-        old = self.run_format(self.ledger, requests)
-        new = self.run_format(twin, requests)
-        self.assertEqual(new, old)
-        self.assertEqual([status for status, _ in old[0]], [200, 200, 200, 409])
-        log = self.jj(
-            "log",
-            "-r",
-            "main--..main",
-            "--no-graph",
-            "--reversed",
-            "-T",
-            'description ++ "\\0"',
-        )
-        format2 = self.effects(
-            ledger_files(self.ledger),
-            [m.strip() for m in log.split("\0") if m.strip()],
-            audit_before,
-        )
-        from format3_store import pinned_export
-
-        with pinned_export(twin) as export:
-            changes = json.loads((export / "ledger-format3.json").read_bytes())[
-                "tables"
-            ]["changes"][1:]
-            format3 = self.effects(
-                ledger_files(export),
-                [change["message"].strip() for change in changes],
-                audit_before,
-            )
-        self.assertEqual(format3[0], format2[0])
-        self.assertEqual(format3[1], format2[1])
-        self.assertEqual(format3[2], format2[2])
-
-
-def read_json_lines(root):
-    return [
-        line
-        for path in sorted((root / "data/additions").glob("*.jsonl"))
-        for line in path.read_text().splitlines()
-    ]

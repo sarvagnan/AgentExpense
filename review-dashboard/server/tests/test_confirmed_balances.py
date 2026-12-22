@@ -5,7 +5,6 @@ import json
 import os
 from pathlib import Path
 import secrets
-from unittest.mock import patch
 
 from support import (
     Fixture,
@@ -14,15 +13,12 @@ from support import (
     meta,
     rule as store_rule,
 )
-from store import dump, load, entries
+from store import dump, entries
 from add_entry import add_entry
-from confirmed_balances import BalanceRefusal, correction_locks, failures
+from confirmed_balances import BalanceRefusal, failures
 from corrections import open_form, wire_entry, apply
 from drafts import Drafts
 from hand_finish import preview
-from transactions import Transaction
-from worker import Worker
-from ledger_lock import ledger_lock
 from audit import records
 from rules_service import queue_usual
 
@@ -36,7 +32,7 @@ class ConfirmedBalanceTests(Fixture):
         source = Path(os.environ["LEDGER_DIR"]) / "ledger.json"
         code = json.loads(source.read_text())["defaultCurrency"]
         self.code = code
-        manifest = json.loads((self.ledger / "ledger.json").read_text())
+        manifest = self.stored("ledger.json")
         manifest.update(defaultCurrency=code)
         dump(self.ledger / "ledger.json", manifest)
         dump(
@@ -76,7 +72,7 @@ class ConfirmedBalanceTests(Fixture):
         close["postings"][0]["assert"] = dict(amount="900.00", commodity=code)
         dump(self.ledger / "data/expenses/2026.json", [opening, paid, close])
         self.checkpoint("Fictional monthly bank balance")
-        proposal = wire_entry(self.settings, paid)
+        proposal = wire_entry(self.reader, paid)
         proposal["entry"]["date"] = "2026-10-30"
         return paid, close, proposal
 
@@ -86,7 +82,7 @@ class ConfirmedBalanceTests(Fixture):
         entry.pop("id")
         entry["date"] = "2026-10-30"
         with self.assertRaises(BalanceRefusal) as caught:
-            add_entry(entry, root=self.ledger, dry_run=True)
+            add_entry(entry, root=self.view, dry_run=True)
         reason = caught.exception.refusal
         self.assertEqual(
             (reason["asserted"], reason["calculated"], reason["difference"]),
@@ -100,7 +96,7 @@ class ConfirmedBalanceTests(Fixture):
             [d["entry_id"] for d in reason["possible_duplicates"]], [paid["id"]]
         )
         # Outside the previous assertion's period, even near and equal, is excluded.
-        docs = load(self.ledger)
+        docs = self.load()
         rows = docs[self.ledger / "data/expenses/2026.json"]
         rows[0]["date"] = "2026-10-28"
         rows[0]["postings"][0]["amount"] = "100.00"
@@ -122,7 +118,7 @@ class ConfirmedBalanceTests(Fixture):
         from replacements import check_documents
 
         paid, close, proposal = self.seed()
-        docs = load(self.ledger)
+        docs = self.load()
         rows = docs[self.ledger / "data/expenses/2026.json"]
         again = deepcopy(paid)
         again["id"] = "0000000000000004"
@@ -132,7 +128,12 @@ class ConfirmedBalanceTests(Fixture):
         ]  # hledger would read a posting date
         rows.insert(2, again)
         with self.assertRaises(BalanceRefusal) as caught:
-            check_documents(docs, self.ledger, candidate=again)
+            check_documents(
+                docs,
+                self.ledger,
+                candidate=again,
+                manifest=docs[self.ledger / "ledger.json"],
+            )
         reason = caught.exception.refusal
         self.assertEqual(
             (reason["asserted"], reason["calculated"]), ("900.00", "800.00")
@@ -166,8 +167,8 @@ class ConfirmedBalanceTests(Fixture):
         refused = drafts.get(d["id"])
         self.assertEqual(refused["state"], "failed")
         self.assertEqual(refused["audit_pending"][0]["refusal"], refused["refusal"])
-        Worker(self.settings, drafts).flush_audits()
-        self.assertEqual(records(self.ledger)[-1]["refusal"], refused["refusal"])
+        self.app_worker(drafts).flush_audits()
+        self.assertEqual(records(self.view)[-1]["refusal"], refused["refusal"])
 
     def test_agent_refusal_has_one_run_no_retry_no_pause_and_audited_reason(self):
         paid, close, proposal = self.seed()
@@ -197,7 +198,7 @@ class ConfirmedBalanceTests(Fixture):
                 "/api/drafts/" + d["id"] + "/resolve-refusal", json={"action": "answer"}
             )
             self.assertEqual(answer.json()["state"], "question")
-        Worker(self.settings, drafts).flush_audits()
+        self.app_worker(drafts).flush_audits()
         self.assertEqual(records(self.view)[-1]["refusal"], failed["refusal"])
 
     def test_api_usual_reason_and_edit_recovery(self):
@@ -231,7 +232,7 @@ class ConfirmedBalanceTests(Fixture):
     def test_correction_locks_range_metadata_and_same_day_boundary(self):
         paid, close, proposal = self.seed()
         drafts = Drafts(self.ledger)
-        d = open_form(self.settings, drafts, paid["id"])
+        d = open_form(self.reader, drafts, paid["id"])
         locks = d["correction"]["balance_locks"]
         self.assertEqual(len(locks), 1)
         self.assertEqual(
@@ -242,7 +243,7 @@ class ConfirmedBalanceTests(Fixture):
         def body():
             return dict(
                 version=__import__("replacements").entry_hash(paid),
-                proposal=wire_entry(self.settings, paid),
+                proposal=wire_entry(self.reader, paid),
                 approved_accounts=[],
             )
 
@@ -267,14 +268,14 @@ class ConfirmedBalanceTests(Fixture):
         b["proposal"]["entry"]["postings"][0]["account"] = "Expenses:Learning"
         result = apply(self.settings, paid["id"], secrets.token_hex(16), b)
         self.assertIn("description", result["changed"])
-        after = next(e for e in entries(load(self.ledger)) if e["id"] == paid["id"])
+        after = next(e for e in entries(self.load()) if e["id"] == paid["id"])
         self.assertEqual(after["postings"][1], paid["postings"][1])
 
     def test_new_date_into_confirmed_period_and_receipt_choice_return_reason(self):
         paid, close, proposal = self.seed()
         extra = deepcopy(paid)
         extra.update(id="0000000000000004", date="2026-11-02")
-        docs = load(self.ledger)
+        docs = self.load()
         docs[self.ledger / "data/expenses/2026.json"].append(extra)
         dump(
             self.ledger / "data/expenses/2026.json",
@@ -283,7 +284,7 @@ class ConfirmedBalanceTests(Fixture):
         self.checkpoint("Fictional later payment")
         with self.client(worker=False) as client:
             d = client.post("/api/entries/" + extra["id"] + "/correction-form").json()
-            form = wire_entry(self.settings, extra)
+            form = wire_entry(self.reader, extra)
             form["entry"]["date"] = "2026-10-30"
             response = client.post(
                 "/api/entries/" + extra["id"] + "/corrections/" + secrets.token_hex(16),
@@ -331,7 +332,7 @@ class ConfirmedBalanceTests(Fixture):
 
     def test_same_day_existing_order_is_kept_and_other_currency_is_independent(self):
         paid, close, proposal = self.seed()
-        docs = load(self.ledger)
+        docs = self.load()
         rows = docs[self.ledger / "data/expenses/2026.json"]
         rows[1]["date"] = "2026-10-31"
         other = next(
@@ -364,7 +365,7 @@ class ConfirmedBalanceTests(Fixture):
             dump(path, value)
         self.checkpoint("Fictional same-day and separate currency balances")
         paid = rows[1]
-        form = wire_entry(self.settings, paid)
+        form = wire_entry(self.reader, paid)
         form["entry"]["notes"] = ["Same-day order retained"]
         result = apply(
             self.settings,
@@ -378,6 +379,6 @@ class ConfirmedBalanceTests(Fixture):
         )
         self.assertEqual(result["entry_id"], paid["id"])
         self.assertEqual(
-            [e["id"] for e in entries(load(self.ledger)) if e["date"] == "2026-10-31"],
+            [e["id"] for e in entries(self.load()) if e["date"] == "2026-10-31"],
             [paid["id"], close["id"], extra["id"]],
         )

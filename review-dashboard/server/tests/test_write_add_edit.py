@@ -1,60 +1,45 @@
-"""W1 parity on the four fictional ledgers with real commits and file writes."""
+"""What adding, editing and receipt answers save on a SQLite ledger, and what they refuse."""
 
+from contextlib import redirect_stdout
+import io
 import json
 from pathlib import Path
-import shutil
+import threading
 from unittest.mock import patch
 
-from write_parity import CLIENT, NOW, OPERATION, WriteParity, files
+from write_case import CLIENT, FIRST_ID, NOW, OPERATION, WriteCase, documents
 
 from add_entry import add_entry
 from answers import answer_extensions
 from confirmed_balances import BalanceRefusal
 from corrections import apply, open_form, wire_entry
 from drafts import Drafts
-from ledger_lock import ledger_lock
+import hand_commit
+from ledger_writer import LedgerWriter
 from proposal_consent import proposal_hash
 from receipts import choose, compare_entry, read
 from replacements import entry_hash
 from store import dump, empty_entry, load, posting
-from support import rule
+from support import hand_edit, rule
 from transactions import Transaction
 from worker import Worker
 
-# The matrix opens the checked-in ledgers, including the selected one.
 PERSONA_SENSITIVE = True
 
 DAY = "2026-11-25"
-CASH = "Assets:Cash:Parity Purse"
-EXPENSE = "Expenses:Parity Supplies"
-NEW = "Expenses:Parity Materials"
+CASH = "Assets:Cash:Harbour Purse"
+EXPENSE = "Expenses:Harbour Supplies"
+NEW = "Expenses:Harbour Materials"
 ID = "b1" * 8
 YEAR = Path("data/expenses/2026.json")
 SOURCE = f"Bills/{DAY}/Filed Slip.txt"
 SHARED = f"Bills/{DAY}/Shared Slip.txt"
 
 
-class AddEditCases:
+class AddEditWrites(WriteCase):
     def setUp(self):
         super().setUp()
-        fixture = (
-            Path(__file__).resolve().parents[3] / "fixtures/ledgers" / self.persona
-        )
-        shutil.rmtree(self.ledger)
-        shutil.copytree(
-            fixture,
-            self.ledger,
-            ignore=shutil.ignore_patterns(
-                ".git", ".jj", ".lock", "drafts", "expense_ledger.ledger"
-            ),
-        )
-        (self.ledger / ".gitignore").write_text(
-            "/drafts/\n/.lock\n/expense_ledger.ledger\n"
-        )
-        self.jj("git", "init", "--colocate", str(self.ledger), at=self.base)
-        self.currency = json.loads((self.ledger / "ledger.json").read_text())[
-            "defaultCurrency"
-        ]
+        self.use_persona()
         docs = load(self.ledger)
         accounts = docs[self.ledger / "data/accounts.json"]
         accounts["accounts"].update(
@@ -78,11 +63,6 @@ class AddEditCases:
         second = self.entry("b2" * 8, evidence=[SHARED])
         rows = [*docs.get(self.ledger / YEAR, []), first, second]
         dump(self.ledger / YEAR, sorted(rows, key=lambda row: row["date"]))
-        self.checkpoint("Fictional parity inputs")
-
-    def compare_write(self, *args, **kwargs):
-        # Keep deterministic allocations above the IDs already filed by the fixtures.
-        return super().compare_write(*args, first_id=0xAE01, **kwargs)
 
     def entry(self, identity=None, **fields):
         return empty_entry(
@@ -100,7 +80,7 @@ class AddEditCases:
     def seeded(self, settings):
         return next(
             row
-            for row in load(settings.ledger)[settings.ledger / YEAR]
+            for row in documents(settings.ledger)[settings.ledger / YEAR]
             if row["id"] == ID
         )
 
@@ -151,17 +131,41 @@ class AddEditCases:
         drafts.put(draft)
         return drafts, draft
 
+    def worker(self, settings, drafts):
+        """The app's worker for the copied ledger."""
+        worker = Worker(settings, drafts)
+        worker.active_sqlite = True
+        worker.sqlite_ready = threading.Event()
+        return worker
+
+    def audit(self, observed):
+        return [
+            json.loads(line)
+            for path in sorted(observed["audit"])
+            for line in observed["audit"][path].splitlines()
+        ]
+
+    def amounts(self, observed):
+        """The seeded entry's saved amounts."""
+        rows = json.loads(observed["files"][str(YEAR)])
+        entry = next(row for row in rows if row["id"] == ID)
+        return [leg["amount"] for leg in entry["postings"]]
+
+    def same_day(self, observed):
+        rows = json.loads(observed["files"][str(YEAR)])
+        return [row["id"] for row in rows if row["date"] == DAY]
+
     def add(self, settings, **kwargs):
         drafts, draft = self.draft_add(settings, **kwargs)
-        Worker(settings, drafts).process(draft)
+        self.worker(settings, drafts).process(draft)
         return drafts.get(draft["id"])["result"]
 
     def direct_add(self, settings, **kwargs):
         drafts, draft = self.draft_add(settings, **kwargs)
-        transaction = Transaction(settings, drafts, draft)
-        with ledger_lock(settings.ledger) as fd:
-            self.assertTrue(transaction.clean())
-            return transaction.apply(draft["proposal"], fd)
+        with LedgerWriter(settings.ledger).session() as session:
+            return Transaction(settings, drafts, draft).apply(
+                draft["proposal"], session.fd, session=session
+            )
 
     def correct(self, settings, mutate=None, *, repeat=False):
         before = self.seeded(settings)
@@ -204,9 +208,8 @@ class AddEditCases:
                 notes=["Receipt details"],
             ),
         )
-        compare_entry(
-            reading, before, load(root)[root / "data/accounts.json"]["accounts"]
-        )
+        accounts = documents(root)[root / "data/accounts.json"]["accounts"]
+        compare_entry(reading, before, accounts)
         draft.update(
             state="added",
             completed_at=NOW.isoformat(),
@@ -215,115 +218,108 @@ class AddEditCases:
         )
         drafts.put(draft)
         if read_ready:
-            read(Worker(settings, drafts), draft)
+            read(self.worker(settings, drafts), draft)
             return drafts.get(draft["id"])["receipt_reading"]["result"]
         return choose(
             settings, drafts, draft, choice, old_version or reading["version"]
         )["receipt_reading"].get("result")
 
     def refusals(self, cases):
-        original = files(self.ledger)
-        for name, run, plans, message in cases:
+        original = self.files()
+        for name, run, message in cases:
             with self.subTest(case=name):
-                try:
-                    observed = self.compare_write(
-                        run, plans=plans, refusals={"No changes yet": "no_change"}
-                    )
-                    self.assertIn(message, observed["refusal"][1])
-                    self.assertEqual(observed["files"], original)
-                    self.assertEqual(observed["messages"], [])
-                finally:
-                    for selected in ("0", "1"):
-                        shutil.rmtree(
-                            self.base / f"ledger-parity-{selected}", ignore_errors=True
-                        )
+                observed = self.write(run, refusals=True)
+                self.assertEqual(observed["refusal"][1], message)
+                self.assertEqual(observed["files"], original)
+                self.assertEqual(observed["messages"], [])
 
     def test_agent_add_files_duplicate_names_and_preserves_same_day_order(self):
-        observed = self.compare_write(self.add)
+        observed = self.write(self.add)
         result = observed["result"]
         self.assertEqual(
             result["sources"],
             [f"Bills/{DAY}/Étoile-Slip-2.txt", f"Bills/{DAY}/Étoile-Slip-3.txt"],
         )
-        same_day = [
-            row["id"]
-            for row in json.loads(observed["files"][str(YEAR)])
-            if row["date"] == DAY
-        ]
+        same_day = self.same_day(observed)
         self.assertEqual(same_day[-3:], [ID, "b2" * 8, result["entry_id"]])
-        self.assertIn("Added-by: dashboard agent", observed["messages"][0])
+        self.assertEqual(
+            observed["messages"],
+            [
+                "Add Étoile stationery via dashboard\n\n"
+                'Typed: "Fictional supplies\\n\\"filed\\""\n'
+                "Saved: 2026-11-25 12:00 +00:00 Etc/UTC\n"
+                f"Total: 10.00 {self.currency}, {CASH}\n"
+                f"Evidence: {', '.join(result['sources'])}\n"
+                'Asked: "Which receipt?\\n\\"first\\"" Answered: "Both"\n'
+                "Agent doubts: none\n"
+                "New accounts: none\n"
+                f"Draft: {FIRST_ID:032x}\n"
+                "Added-by: dashboard agent "
+                f"({self.settings.model}, {self.settings.effort})"
+            ],
+        )
 
     def test_hand_add_saves_exact_account_consent(self):
-        observed = self.compare_write(lambda settings: self.add(settings, hand=True))
+        observed = self.write(lambda settings: self.add(settings, hand=True))
         self.assertEqual(observed["result"]["new_accounts"], [NEW])
-        self.assertIn("finished by hand: owner finished", observed["messages"][0])
+        self.assertIn(f"\nNew accounts: {NEW}\n", observed["messages"][0])
+        self.assertTrue(
+            observed["messages"][0].endswith(
+                "\nAdded-by: user (finished by hand: owner finished)"
+            )
+        )
+        accounts = json.loads(observed["files"]["data/accounts.json"])["accounts"]
+        self.assertIn(NEW, accounts)
+        consent = self.audit(observed)[-1]["account_consent"]
+        self.assertEqual(consent["accounts"], [NEW])
+        self.assertEqual(consent["method"], "hand-ticks")
 
     def test_add_refusals(self):
         (self.ledger / "Bills/2027-02-01").symlink_to(DAY, target_is_directory=True)
-        self.checkpoint("Fictional symlink destination")
         self.refusals(
             [
                 (
                     "missing consent",
                     lambda s: self.direct_add(s, hand=True, consent=False),
-                    1,
-                    "Approve the exact proposal",
+                    "Approve the exact proposal before creating these accounts",
                 ),
                 (
                     "unsafe evidence",
                     lambda s: self.direct_add(s, invalid="evidence"),
-                    0,
                     "Evidence directory escapes Bills",
                 ),
                 (
                     "input schema",
                     lambda s: self.direct_add(s, invalid="schema"),
-                    0,
-                    "date",
+                    "Please check entry.date: Choose a real calendar date.",
                 ),
                 (
                     "posting balance",
                     lambda s: self.direct_add(s, invalid="unbalanced"),
-                    0,
-                    "balance exactly",
+                    f"the postings do not balance exactly in {self.currency}",
                 ),
             ]
         )
 
-    def test_add_dirty_wait_and_stale_prepared_consent(self):
-        def dirty(settings):
-            drafts, draft = self.draft_add(settings)
-            worker = Worker(settings, drafts)
-            marker = settings.ledger / "unrelated-fixture-edit.txt"
-            marker.write_text("Uncommitted fictional work")
-            try:
-                with patch.object(
-                    worker.stop_event,
-                    "wait",
-                    side_effect=lambda _: worker.stop_event.set(),
-                ):
-                    worker.process(draft)
-                return dict(waiting=drafts.get(draft["id"])["waiting"])
-            finally:
-                marker.unlink()
-
-        result = self.compare_write(dirty, plans=0)["result"]
-        self.assertIn("Waiting for a clean ledger", result["waiting"])
-        for selected in ("0", "1"):
-            shutil.rmtree(self.base / f"ledger-parity-{selected}")
-
+    def test_add_refuses_a_proposal_changed_after_consent(self):
         def changed(settings):
             drafts, draft = self.draft_add(settings, hand=True)
             transaction = Transaction(settings, drafts, draft)
             transaction.prepared_add(draft["proposal"], person=True)
             draft["proposal"]["entry"]["description"] = "Changed after checking"
             drafts.put(draft)
-            Worker(settings, drafts).process(draft)
-            return dict(question=drafts.get(draft["id"])["questions"][-1]["question"])
+            self.worker(settings, drafts).process(draft)
+            draft = drafts.get(draft["id"])
+            return dict(state=draft["state"], question=draft["questions"][-1])
 
-        observed = self.compare_write(changed)
-        self.assertIn("Approve the exact proposal", observed["result"]["question"])
-        self.assertEqual(observed["files"], files(self.ledger))
+        observed = self.write(changed)
+        self.assertEqual(observed["result"]["state"], "question")
+        self.assertEqual(
+            observed["result"]["question"]["question"],
+            "Approve the exact proposal before creating these accounts",
+        )
+        self.assertEqual(observed["files"], self.files())
+        self.assertEqual(observed["messages"], [])
 
     def test_confirmed_balance_refusals_keep_structured_details(self):
         path = self.ledger / YEAR
@@ -339,18 +335,19 @@ class AddEditCases:
             )
         ]
         dump(path, sorted([*docs[path], assertion], key=lambda row: row["date"]))
-        self.checkpoint("Fictional confirmed balance")
 
-        def refusal(run, settings):
-            try:
-                return run(settings)
-            except BalanceRefusal as error:
-                error.details = error.refusal
-                raise
+        original = self.files()
 
-        def staged(settings):
-            with ledger_lock(settings.ledger):
-                return add_entry(self.entry(), root=settings.ledger)
+        def details(run):
+            def refused(settings):
+                with self.assertRaises(BalanceRefusal) as caught:
+                    run(settings)
+                return str(caught.exception), caught.exception.refusal
+
+            observed = self.write(refused)
+            self.assertEqual(observed["files"], original)
+            self.assertEqual(observed["messages"], [])
+            return observed["result"]
 
         def edit(settings):
             def change(body):
@@ -363,36 +360,66 @@ class AddEditCases:
 
             return self.correct(settings, change)
 
-        self.refusals(
-            [
-                (
-                    "edit balance",
-                    lambda s: refusal(edit, s),
-                    0,
-                    "locked by a confirmed balance",
+        balance = dict(
+            kind="confirmed_balance",
+            account=CASH,
+            account_label="Harbour Purse",
+            date="2026-11-26",
+            entry_id="b3" * 8,
+            source=dict(kind="balance", label="Harbour Purse", date="2026-11-26"),
+            commodity=self.currency,
+            asserted="-20.00",
+        )
+        locked = (
+            "Amount and paying account are locked by a confirmed balance; "
+            "reopen the correction form."
+        )
+        for name, run in (
+            ("edit", edit),
+            ("receipt", lambda settings: self.receipt(settings, "use")),
+        ):
+            with self.subTest(case=name):
+                self.assertEqual(
+                    details(run),
+                    (
+                        locked,
+                        dict(
+                            balance,
+                            calculated="-24.00",
+                            difference="-4.00",
+                            possible_duplicates=[],
+                            detail=locked,
+                            restriction="locked_posting",
+                        ),
+                    ),
+                )
+        duplicate = dict(
+            date=DAY,
+            description="Paper supplies",
+            amount="-10.00",
+            commodity=self.currency,
+        )
+        self.assertEqual(
+            details(self.direct_add),
+            (
+                "Not saved: a confirmed balance would change",
+                dict(
+                    balance,
+                    calculated="-30.00",
+                    difference="-10.00",
+                    possible_duplicates=[
+                        dict(duplicate, entry_id=identity)
+                        for identity in (ID, "b2" * 8)
+                    ],
+                    detail=f"Balance assertion failed in {CASH} on 2026-11-26 "
+                    f"({'b3' * 8}): asserted -20.00 {self.currency}, "
+                    f"calculated -30.00 {self.currency}",
+                    other_problems=[],
                 ),
-                (
-                    "receipt balance",
-                    lambda s: refusal(lambda ledger: self.receipt(ledger, "use"), s),
-                    0,
-                    "locked by a confirmed balance",
-                ),
-                (
-                    "staged balance",
-                    lambda s: refusal(staged, s),
-                    1,
-                    "confirmed balance",
-                ),
-                (
-                    "saved balance",
-                    lambda s: refusal(self.direct_add, s),
-                    0,
-                    "confirmed balance",
-                ),
-            ]
+            ),
         )
 
-    def test_add_preserves_python_paid_bill_effects_and_audit_order(self):
+    def test_add_pays_the_saved_bill_and_audits_it_after_the_addition(self):
         root = self.ledger
         path = root / "data/forecast.json"
         docs = load(root)
@@ -411,89 +438,79 @@ class AddEditCases:
             ),
         )
         dump(path, [*docs[path], recurring])
-        self.checkpoint("Fictional unpaid rule bill")
-        observed = self.compare_write(self.add)
+        observed = self.write(self.add)
         self.assertEqual(observed["result"]["rule"]["id"], recurring["id"])
-        rows = [
-            json.loads(line)
-            for data in observed["audit"].values()
-            for line in data.splitlines()
-        ]
+        rows = self.audit(observed)
         self.assertEqual(rows[-2]["outcome"], "added")
         self.assertEqual(rows[-1]["rule_action"], "bill-paid")
+        self.assertEqual(rows[-1]["entry_id"], observed["result"]["entry_id"])
+        self.assertIn(SOURCE, observed["result"]["sources"])
         self.assertEqual(rows[-1]["files"], rows[-2]["files"])
 
-    def test_staged_cli_add_preserves_same_day_order_and_no_commit(self):
+    def test_add_entry_command_in_a_hand_edit_keeps_same_day_order(self):
         def run(settings):
-            with ledger_lock(settings.ledger):
-                return dict(entry_id=add_entry(self.entry(), root=settings.ledger))
+            hand_edit(
+                settings.ledger,
+                lambda tree: identities.append(add_entry(self.entry(), root=tree)),
+            )
 
-        observed = self.compare_write(run, expect_clean=False)
-        self.assertEqual(observed["messages"], [])
-        same_day = [
-            row["id"]
-            for row in json.loads(observed["files"][str(YEAR)])
-            if row["date"] == DAY
-        ]
-        self.assertEqual(same_day[-3:], [ID, "b2" * 8, observed["result"]["entry_id"]])
+        identities = []
+        observed = self.write(run)
+        self.assertEqual(len(observed["messages"]), 1)
+        self.assertEqual(self.same_day(observed)[-3:], [ID, "b2" * 8, *identities])
 
-    def test_stage_add_refusals_and_atomic_replace_fault(self):
-        def add(settings, **fields):
-            with ledger_lock(settings.ledger):
-                return add_entry({**self.entry(), **fields}, root=settings.ledger)
-
-        def undeclared(settings):
-            value = self.entry()["postings"]
-            value[0]["account"] = NEW
-            return add(settings, postings=value)
-
-        def unbalanced(settings):
-            value = self.entry()["postings"]
-            value[0]["amount"] = "11.00"
-            return add(settings, postings=value)
-
-        def fault(settings):
-            with patch.object(
-                Path,
-                "replace",
-                side_effect=RuntimeError("injected staged replacement fault"),
-            ):
-                return add(settings)
-
-        self.refusals(
-            [
-                ("id", lambda s: add(s, id=ID), 0, "Supply one format 2 entry"),
-                ("shape", lambda s: add(s, schedule={}), 0, "actual entries"),
-                ("missing date", lambda s: add(s, date=None), 0, "Entry needs a date"),
-                (
-                    "invalid date",
-                    lambda s: add(s, date="never"),
-                    1,
-                    "String should match pattern",
-                ),
-                ("undeclared", undeclared, 1, "Undeclared account"),
-                (
-                    "missing evidence",
-                    lambda s: add(s, evidence=["Bills/missing.txt"]),
-                    1,
-                    "Missing or invalid evidence path",
-                ),
-                ("strict", unbalanced, 1, "balance exactly"),
-                ("atomic replace", fault, 1, "injected staged replacement fault"),
-            ]
-        )
+    def test_add_entry_command_refusals_leave_the_hand_edit_unchanged(self):
+        root = self.settings.ledger
+        with redirect_stdout(io.StringIO()):
+            hand_commit.main(["edit", "--root", str(root)])
+        tree = hand_commit.find(root)
+        original = hand_commit.digests(tree)
+        undeclared, unbalanced = self.entry(), self.entry()
+        undeclared["postings"][0]["account"] = NEW
+        unbalanced["postings"][0]["amount"] = "11.00"
+        for name, entry, message in (
+            ("id", self.entry(ID), "Supply one format 2 entry"),
+            ("shape", {**self.entry(), "schedule": {}}, "actual entries"),
+            ("missing date", {**self.entry(), "date": None}, "Entry needs a date"),
+            (
+                "invalid date",
+                {**self.entry(), "date": "never"},
+                "String should match pattern",
+            ),
+            ("undeclared", undeclared, f"Undeclared account: {NEW}"),
+            (
+                "missing evidence",
+                self.entry(evidence=["Bills/missing.txt"]),
+                "Missing or invalid evidence path: Bills/missing.txt",
+            ),
+            ("strict", unbalanced, "balance exactly"),
+        ):
+            with self.subTest(case=name):
+                with self.assertRaises(ValueError) as refused:
+                    add_entry(entry, root=tree)
+                self.assertIn(message, str(refused.exception))
+                self.assertEqual(hand_commit.digests(tree), original)
+        with (
+            self.subTest(case="failed file write"),
+            patch.object(Path, "replace", side_effect=RuntimeError("injected fault")),
+            self.assertRaisesRegex(RuntimeError, "injected fault"),
+        ):
+            add_entry(self.entry(), root=tree)
+        self.assertEqual(hand_commit.digests(tree), original)
 
     def test_edit_cross_year_moves_exclusive_evidence_keeps_shared_and_replays(self):
         def change(body):
             body["proposal"]["entry"]["description"] = "Étoile — corrected"
             body["proposal"]["entry"]["date"] = "2027-01-02"
 
-        observed = self.compare_write(lambda s: self.correct(s, change, repeat=True))
+        observed = self.write(lambda s: self.correct(s, change, repeat=True))
         self.assertEqual(
             observed["result"]["sources"], ["Bills/2027-01-02/Filed Slip.txt", SHARED]
         )
         self.assertNotIn(SOURCE, observed["files"])
+        self.assertIn("Bills/2027-01-02/Filed Slip.txt", observed["files"])
         self.assertIn(SHARED, observed["files"])
+        self.assertEqual(len(observed["messages"]), 1)
 
     def test_edit_consent_stale_invalid_sources_and_no_change(self):
         def new_account(body):
@@ -508,28 +525,24 @@ class AddEditCases:
                 (
                     "entry ID",
                     lambda s: apply(s, "invalid", OPERATION, {}),
-                    0,
                     "Invalid correction identity",
                 ),
                 (
                     "entry version",
                     lambda s: self.correct(s, lambda b: b.update(version="outdated")),
-                    0,
-                    "entry changed",
+                    "This entry changed since the form opened. Reopen it and check the saved entry.",
                 ),
                 (
                     "sources",
                     lambda s: self.correct(s, invalid_sources),
-                    0,
-                    "Choose sources",
+                    "Choose sources already attached to this entry, or upload more attachments",
                 ),
                 (
                     "account consent",
                     lambda s: self.correct(s, new_account),
-                    1,
-                    "Tick every new account",
+                    "Tick every new account before correcting",
                 ),
-                ("no change", self.correct, 1, "No changes yet"),
+                ("no change", self.correct, "No changes yet"),
             ]
         )
 
@@ -558,15 +571,18 @@ class AddEditCases:
             with patch("replacements.statement_locked", return_value=True):
                 return self.receipt(settings, "use")
 
+        locked = (
+            "This entry belongs to a filed statement. Amounts, currencies, costs, "
+            "posting count and paying accounts are locked."
+        )
         self.refusals(
             [
-                ("review pin", review_pin, 0, "Suggestion is out of date"),
-                ("statement fields", statement, 0, "belongs to a filed statement"),
+                ("review pin", review_pin, "Suggestion is out of date"),
+                ("statement fields", statement, locked),
                 (
                     "receipt statement fields",
                     receipt_statement,
-                    0,
-                    "belongs to a filed statement",
+                    locked,
                 ),
             ]
         )
@@ -602,44 +618,44 @@ class AddEditCases:
                 )
             return saved
 
-        observed = self.compare_write(edit)
+        observed = self.write(edit)
         self.assertIn(f"Bills/{DAY}/Edited-slip.txt", observed["files"])
-        same_day = [
-            row["id"]
-            for row in json.loads(observed["files"][str(YEAR)])
-            if row["date"] == DAY
-        ]
+        same_day = self.same_day(observed)
         self.assertEqual(same_day[-2:], [ID, "b2" * 8])
 
-    def test_edit_fault_rolls_back_moved_evidence_and_audit(self):
+    def test_edit_fault_keeps_moved_evidence_and_saves_nothing(self):
         def run(settings):
-            with patch.object(
-                Transaction,
-                "verified_commit",
-                side_effect=RuntimeError("injected correction commit failure"),
-            ):
-                return self.correct(
-                    settings, lambda b: b["proposal"]["entry"].update(date="2027-01-02")
-                )
+            try:
+                with self.failing_save(RuntimeError("injected correction failure")):
+                    self.correct(
+                        settings,
+                        lambda b: b["proposal"]["entry"].update(date="2027-01-02"),
+                    )
+            finally:
+                self.assertTrue((settings.ledger / SOURCE).is_file())
+                self.assertFalse((settings.ledger / "Bills/2027-01-02").exists())
 
-        self.refusals(
-            [("Edit checked commit", run, 1, "injected correction commit failure")]
-        )
+        self.refusals([("failed edit", run, "injected correction failure")])
 
     def test_receipt_ready_agrees_and_preserves_amount(self):
-        observed = self.compare_write(
+        observed = self.write(
             lambda s: self.receipt(s, "agree", amount="10.00", read_ready=True)
         )
-        self.assertIn("receipt details for", observed["messages"][0])
+        self.assertIn(f"(receipt details for {ID})", observed["messages"][0])
         self.assertEqual(observed["result"]["changed"], ["notes", "references"])
+        self.assertEqual(self.amounts(observed), ["10.00", "-10.00"])
 
     def test_receipt_choice_use(self):
-        observed = self.compare_write(lambda s: self.receipt(s, "use"))
-        self.assertIn("postings", observed["result"]["changed"])
+        observed = self.write(lambda s: self.receipt(s, "use"))
+        self.assertEqual(
+            observed["result"]["changed"], ["notes", "postings", "references"]
+        )
+        self.assertEqual(self.amounts(observed), ["14.00", "-14.00"])
 
     def test_receipt_choice_keep(self):
-        observed = self.compare_write(lambda s: self.receipt(s, "keep"))
-        self.assertNotIn("postings", observed["result"]["changed"])
+        observed = self.write(lambda s: self.receipt(s, "keep"))
+        self.assertEqual(observed["result"]["changed"], ["notes", "references"])
+        self.assertEqual(self.amounts(observed), ["10.00", "-10.00"])
 
     def test_receipt_split_amount_requires_edit(self):
         path = self.ledger / YEAR
@@ -648,33 +664,24 @@ class AddEditCases:
         first["postings"][0]["amount"] = "5.00"
         first["postings"].insert(1, posting(EXPENSE, "5.00", self.currency))
         dump(path, rows)
-        self.checkpoint("Fictional split expense")
         self.refusals(
             [
                 (
                     "split receipt",
                     lambda s: self.receipt(s, "use"),
-                    0,
-                    "changes a split payment",
+                    "The receipt changes a split payment or currency conversion. "
+                    "Use Edit entry to allocate it, or Keep the entry.",
                 )
             ]
         )
 
     def test_receipt_version_choice_and_fault(self):
-        self.assertIsNone(
-            self.compare_write(
-                lambda s: self.receipt(s, "use", old_version="outdated"), plans=0
-            )["result"]
-        )
-        for selected in ("0", "1"):
-            shutil.rmtree(self.base / f"ledger-parity-{selected}")
+        observed = self.write(lambda s: self.receipt(s, "use", old_version="outdated"))
+        self.assertIsNone(observed["result"])
+        self.assertEqual(observed["files"], self.files())
 
         def fault(settings):
-            with patch.object(
-                Transaction,
-                "verified_commit",
-                side_effect=RuntimeError("injected receipt commit failure"),
-            ):
+            with self.failing_save(RuntimeError("injected receipt failure")):
                 return self.receipt(settings, "use")
 
         self.refusals(
@@ -682,31 +689,13 @@ class AddEditCases:
                 (
                     "unknown choice",
                     lambda s: self.receipt(s, "ignore"),
-                    0,
-                    "Choose Use the receipt",
+                    "Choose Use the receipt or Keep the entry",
                 ),
                 (
                     "disagreement without choice",
                     lambda s: self.receipt(s, "agree"),
-                    0,
-                    "disagreement needs a choice",
+                    "A receipt disagreement needs a choice",
                 ),
-                ("receipt checked commit", fault, 1, "injected receipt commit failure"),
+                ("failed save", fault, "injected receipt failure"),
             ]
         )
-
-
-class AshaWrites(AddEditCases, WriteParity):
-    persona = "asha"
-
-
-class EmptyWrites(AddEditCases, WriteParity):
-    persona = "empty"
-
-
-class JordanWrites(AddEditCases, WriteParity):
-    persona = "jordan"
-
-
-class SamWrites(AddEditCases, WriteParity):
-    persona = "sam"

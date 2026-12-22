@@ -498,13 +498,12 @@ class ReviewReferenceTests(TestCase):
 class ReviewDiagnosticsPersistenceTests(Fixture):
     def test_legacy_diagnostics_are_safe_in_status_and_on_save(self):
         from weekly_review_batch import save
-        from worker import Worker
         from drafts import Drafts
 
         raw = "A1" * 8
         error = f'text must use owner language without record or change IDs ("{raw}"). Please describe the expense by date, payee and amount.'
         self.activate_format3()
-        weekly = Worker(self.settings, Drafts(self.ledger)).weekly
+        weekly = self.app_worker(Drafts(self.ledger)).weekly
         weekly.folder.mkdir(parents=True, exist_ok=True)
         # Simulate an older version's state file rather than passing it through save().
         import json

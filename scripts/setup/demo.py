@@ -1,14 +1,16 @@
 """Try AgentExpense on a fictional ledger without setting anything up.
 
 `make demo [PERSONA=asha|jordan|sam|empty] [PORT=8790]` copies the application and
-a fixture ledger to a new folder under /tmp, builds the dashboard there and starts
-the server on 127.0.0.1 with an offline fake agent: no model runs and nothing
-contacts the network. Ctrl-C stops the server and removes the folder. Your own
-ledger, dashboard build, local.json and agent sign-ins are never read or changed.
+a fixture ledger to a new folder under /tmp, builds the dashboard and a SQLite
+ledger there and starts the server on 127.0.0.1 with an offline fake agent: no model
+runs and nothing contacts the network. Ctrl-C stops the server and removes the
+folder. Your own ledger, dashboard build, local.json and agent sign-ins are never
+read or changed.
 """
 
 import argparse
 from html.parser import HTMLParser
+from importlib.util import find_spec
 import json
 import os
 from pathlib import Path
@@ -128,7 +130,6 @@ class Demo:
                 "MAKELEVEL",
             )
         }
-        jj_config = self.root / "jj.toml"
         return {
             **inherited,
             "LEDGER_DIR": str(self.ledger),
@@ -142,7 +143,6 @@ class Demo:
             "EXPENSES_BASE_PATH": BASE_PATH,
             "EXPENSES_PORT": str(self.port),
             "EXPENSES_AGENT_TIMEOUT": "30",
-            "JJ_CONFIG": str(jj_config),
             "PYTHONDONTWRITEBYTECODE": "1",
             "UV_OFFLINE": "1",
             "npm_config_update_notifier": "false",
@@ -177,6 +177,11 @@ class Demo:
             raise RuntimeError(
                 "The dashboard packages are not installed; run make install first."
             )
+        if find_spec("agentexpense_core") is None:
+            raise RuntimeError(
+                "The demo ledger needs the native ledger engine; run make install, or make "
+                "core in a development checkout."
+            )
         for name in APPLICATION_PARTS:
             source = APPLICATION / name
             (
@@ -198,13 +203,7 @@ class Demo:
             if not entry.name.startswith(".vite"):
                 (modules / entry.name).symlink_to(entry)
         shutil.copytree(FIXTURES / self.persona, self.ledger, ignore=ignore)
-        (self.ledger / ".gitignore").write_text(
-            (APPLICATION / "templates/ledger/.gitignore").read_text()
-        )
         (self.root / "tmp").mkdir()
-        (self.root / "jj.toml").write_text(
-            '[user]\nname = "AgentExpense demo"\nemail = "demo@example.invalid"\n'
-        )
         source = (
             (APPLICATION / "review-dashboard/server/tests/fake_agent.py")
             .read_text()
@@ -228,31 +227,21 @@ class Demo:
         self.env = self.environment()
 
     def build(self):
-        if not shutil.which("jj", path=self.env.get("PATH")):
-            raise RuntimeError(
-                "make demo needs Jujutsu (jj) for its disposable ledger repository; run make doctor."
-            )
-        self.run(
-            ["jj", "git", "init", "--colocate", str(self.ledger)],
-            "jj.log",
-            cwd=self.root,
-        )
-        self.run(
-            ["jj", "-R", str(self.ledger), "commit", "-m", "Fictional demo ledger"],
-            "jj.log",
-            cwd=self.root,
-        )
-        self.run(
-            ["jj", "-R", str(self.ledger), "bookmark", "set", "main", "-r", "@-"],
-            "jj.log",
-            cwd=self.root,
-        )
         self.run(
             [sys.executable, str(self.app / "scripts/ledger/generate_ledger.py")],
             "journal.log",
         )
         self.run(["npm", "--prefix", str(self.dashboard), "run", "data"], "data.log")
         self.run(["npm", "--prefix", str(self.dashboard), "run", "build"], "build.log")
+        # The static views read the readable files, so the ledger moves into SQLite last.
+        self.run(
+            [
+                sys.executable,
+                str(self.app / "scripts/fixtures/sqlite_ledger.py"),
+                str(self.ledger),
+            ],
+            "ledger.log",
+        )
 
     def start(self, timeout=START_SECONDS):
         log = open(self.root / "server.log", "w")

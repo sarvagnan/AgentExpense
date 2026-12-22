@@ -7,7 +7,7 @@ from datetime import date, timedelta
 from threading import Event
 from unittest.mock import Mock, patch
 
-from support import FORMAT3, Fixture, entry, png, posting
+from support import Fixture, entry, png, posting
 import audit
 from adapters.base import Result
 from corrections import wire_entry
@@ -63,12 +63,6 @@ class WeeklyReviewFollowupTests(Fixture):
             )
 
         selected = self.add(entry_id=second)
-        if not FORMAT3:  # Format 3 refuses to save a failing assertion.
-            sessions[0]["postings"] = [
-                postings[0],
-                {**postings[1], "assert": {"amount": "0.00", "commodity": "INR"}},
-            ]
-            dump(path, sessions)
         self.checkpoint("Fictional outside-period imbalance")
         revision = self.head()
         grant = issue_grant(self.ledger, self.base, revision, [selected])
@@ -90,14 +84,13 @@ class WeeklyReviewFollowupTests(Fixture):
         )
         report = lookup("review_period_checks")
         self.assertEqual(report["suspected_duplicates"][0]["entries"], [first, second])
-        self.assertEqual(
-            "assertions"
-            in [
+        self.assertNotIn(
+            "assertions",
+            [
                 r["check"]
                 for r in report["mismatches"]
                 if r["scope"] == "outside_period"
             ],
-            not FORMAT3,
         )
         self.assertEqual(self.bytes(), before)
 
@@ -144,7 +137,7 @@ class WeeklyReviewFollowupTests(Fixture):
 
             weekly = client.app.state.worker.weekly
             weekly.gate = Mock()
-            proposal = wire_entry(self.settings, entry)
+            proposal = wire_entry(self.reader, entry)
             proposal["entry"]["description"] = "Willow Workshop pottery"
             explanation = "\n\n".join(
                 [
@@ -296,7 +289,6 @@ class WeeklyReviewFollowupTests(Fixture):
                 )
 
     def test_review_attachment_rollback_retains_temporary_upload(self):
-        from transactions import Transaction
 
         line = self.add()
         issue = self.review_suggestions((line, {"kind": "question-only"}))[line]["id"]
@@ -305,11 +297,7 @@ class WeeklyReviewFollowupTests(Fixture):
             url = f"/api/review/issues/{issue}/answer/{token_hex(16)}"
             # Format 3 refuses just before the write, after staging the upload.
             refusal = ValueError("Fictional verification refusal")
-            with (
-                patch("ledger_writer.Pins.check", side_effect=refusal)
-                if FORMAT3
-                else patch.object(Transaction, "verified_commit", side_effect=refusal)
-            ):
+            with patch("ledger_writer.Pins.check", side_effect=refusal):
                 self.assertEqual(
                     client.post(url, json={"draft_id": draft}).status_code, 409
                 )
@@ -499,7 +487,7 @@ class WeeklyReviewFollowupTests(Fixture):
                 f"{url}/answer/{token_hex(16)}", json={"text": message}
             )
             self.assertEqual(response.status_code, 200, response.text)
-            proposal = wire_entry(self.settings, item)
+            proposal = wire_entry(self.reader, item)
             proposal["entry"]["references"]["order-id"] = ["ORDER-42"]
             suggestion = dict(
                 kind="entry",
@@ -596,7 +584,7 @@ class WeeklyReviewFollowupTests(Fixture):
         bad = dict(
             kind="entry",
             target=token_hex(8),
-            answer={**wire_entry(self.settings, item), "billing-period": None},
+            answer={**wire_entry(self.reader, item), "billing-period": None},
         )
         adapter = Mock(
             run=Mock(
@@ -635,7 +623,7 @@ class WeeklyReviewFollowupTests(Fixture):
             self.assertEqual(replies[0]["suggestion"]["kind"], "question-only")
             # An explicit repair uses the recorded answer. It never asks the
             # owner to retype the decision or silently applies a correction.
-            proposal = wire_entry(self.settings, item)
+            proposal = wire_entry(self.reader, item)
             proposal["entry"]["notes"].append("Checked the number against the receipt.")
             adapter.run.side_effect = [
                 Result(
@@ -684,7 +672,7 @@ class WeeklyReviewFollowupTests(Fixture):
             [posting("Expenses:Food", "12.50"), posting("Assets:Cash", "-12.50")],
         )
         dump(self.ledger / "data/expenses/2026.json", [item])
-        first = wire_entry(self.settings, item)
+        first = wire_entry(self.reader, item)
         first["entry"]["description"] = "Willow pottery workshop"
         line = self.add(entry_id=item["id"])
         issue = self.review_suggestions(
@@ -693,7 +681,7 @@ class WeeklyReviewFollowupTests(Fixture):
         with self.client(worker=False, timeout=15) as client:
             weekly = client.app.state.worker.weekly
             weekly.ready = True
-            corrected = wire_entry(self.settings, item)
+            corrected = wire_entry(self.reader, item)
             corrected["entry"]["notes"] = ["Keep this newer note."]
             saved = client.post(
                 f"/api/entries/{item['id']}/corrections/{token_hex(16)}",

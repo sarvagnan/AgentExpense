@@ -27,7 +27,6 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { runReview } from "./review.mjs";
 import { runQueueProgress, runWorkflows } from "./workflows.mjs";
-import { execFileSync } from "node:child_process";
 import { gzipSync } from "node:zlib";
 import { networkIdle, trackRequests } from "./idle.mjs";
 
@@ -81,13 +80,13 @@ export async function runSuite({
   checkpoint = async () => {},
   themes = ["light", "dark"],
 }) {
-  const { base, persona, ledger } = stage;
+  const { base, persona } = stage;
   // macOS WebKit follows the system keyboard-access preference. Option-Tab
   // includes links and buttons even when full keyboard access is off.
   const shellTab = engine === "webkit" && process.platform === "darwin" ? "Alt+Tab" : "Tab";
-  const initialManifest = JSON.parse(await readFile(join(ledger, "ledger.json"), "utf8"));
-  const initialAccounts = await readFile(join(ledger, "data/accounts.json"), "utf8");
-  const originalExpenses = await readFile(join(ledger, "data/expenses/2026.json"), "utf8");
+  const initialManifest = await stage.json("ledger.json");
+  const initialAccounts = await stage.text("data/accounts.json");
+  const originalExpenses = await stage.text("data/expenses/2026.json");
   const money = (value, currency) =>
     new Intl.NumberFormat(locale[persona], {
       style: "currency",
@@ -195,15 +194,10 @@ export async function runSuite({
         results.push({ persona, engine, theme, width, test: name, pass: true });
         console.log(`  PASS ${persona} ${engine} ${theme} ${width}: ${name}`);
       };
-      const commits = () =>
-        execFileSync(
-          "jj",
-          ["-R", ledger, "log", "-r", "ancestors(@)", "--no-graph", "-T", "commit_id"],
-          { env: stage.env, encoding: "utf8" },
-        ).trim().length / 40;
+      const commits = async () => (await stage.lastChange()).number;
       const timed = async (name, run) => {
         if (process.env.BROWSER_PROFILE !== "1") return run();
-        const before = commits(),
+        const before = await commits(),
           started = performance.now();
         try {
           return await run();
@@ -217,7 +211,7 @@ export async function runSuite({
                 width,
                 name,
                 seconds: (performance.now() - started) / 1000,
-                commits: commits() - before,
+                commits: (await commits()) - before,
               }),
           );
         }
@@ -728,7 +722,7 @@ export async function runSuite({
           await checkpoint();
           continue;
         }
-        if (stage.format3) {
+        if (!process.env.BROWSER_FOCUS || process.env.BROWSER_FOCUS === "store-saves") {
           const api = async (path) => {
             const response = await fetch(base + "api/" + path);
             assert.ok(response.ok, `${path}: ${response.status}`);
@@ -738,7 +732,7 @@ export async function runSuite({
             await go(route + "/");
             await overflow(route);
           }
-          record("Format 3: every route renders from the committed store");
+          record("Saves: every route renders from the committed store");
           const before = await api("settings"),
             limits = await api("settings/retention"),
             weekly = await api("review/weekly?limit=1");
@@ -774,9 +768,7 @@ export async function runSuite({
           assert.deepEqual(await api("settings/retention"), limits);
           assert.equal((await api("settings")).currency, before.currency);
           assert.equal((await api("review/weekly?limit=1")).enabled, weekly.enabled);
-          record(
-            "Format 3: Name, main currency, weekly schedule and Delete limit save and restore",
-          );
+          record("Saves: Name, main currency, weekly schedule and Delete limit save and restore");
           if (persona === "asha") {
             const clickButton = async (name) => {
               const button = page.getByRole("button", { name, exact: true });
@@ -886,10 +878,9 @@ export async function runSuite({
             ).toBeVisible();
             for (const path of usual.result.sources) {
               assert.ok((await readFile(join(stage.ledger, path))).length > 0);
-              stage.filedEvidence.push(path);
             }
             record(
-              "Format 3: Add, Hand add, Edit, Usual and receipt choice reach Queue results. Cancel edit leaves the saved entry intact",
+              "Saves: Add, Hand add, Edit, Usual and receipt choice reach Queue results. Cancel edit leaves the saved entry intact",
             );
             const openDelete = async () => {
               await expect
@@ -942,7 +933,7 @@ export async function runSuite({
             await clickEnabled(rowRestore);
             await expect(row).toHaveCount(0);
             assert.equal((await api("drafts/" + draft)).state, "editing");
-            record("Format 3: Delete, Restore, Remove for good and Queue discard and restore");
+            record("Saves: Delete, Restore, Remove for good and Queue discard and restore");
             await go("forecast/?section=rules");
             await page
               .getByRole("article", { name: "Willow Energy", exact: true })
@@ -965,8 +956,8 @@ export async function runSuite({
             await clickButton("Save bill");
             await expect(page.locator(".just-added-row").first()).toContainText("Bill saved");
             await expect.poll(async () => (await editedRule())?.bill?.amount).toBe("650.00");
-            record("Format 3: rule edit and bill intake save");
-            const cardName = `Fictional-format3-${persona}-${theme}-${width}.pdf`;
+            record("Saves: rule edit and bill intake save");
+            const cardName = `Fictional-saves-${persona}-${theme}-${width}.pdf`;
             await go("add/");
             await page.getByLabel("Upload files", { exact: true }).setInputFiles({
               name: cardName,
@@ -1006,57 +997,17 @@ export async function runSuite({
             ).toBeVisible({ timeout: 120000 });
             const { source } = (await api("statements/" + card.id)).result;
             assert.ok((await readFile(join(stage.ledger, source))).length > 0);
-            stage.filedEvidence.push(source);
-            record("Format 3: statement Continue and Apply save");
+            record("Saves: statement Continue and Apply save");
           }
-          // Every save is open on format 3. reset-review installs the store snapshot taken at
-          // startup; the seeding controls save through the store's checked writer.
-          await timed("runWeeklyReview", () =>
-            runWeeklyReview({ page, base, persona, theme, expect, record, snap }),
-          );
-          await timed("runReview", () =>
-            runReview({
-              browser,
-              context,
-              page,
-              base,
-              persona,
-              engine,
-              theme,
-              width,
-              height,
-              stage,
-              expect,
-              control,
-              go,
-              overflow,
-              snap,
-              record,
-              quiesce,
-            }),
-          );
-          await timed("runWeeklyReviewIssue", () =>
-            runWeeklyReviewIssue({
-              persona,
-              page,
-              base,
-              expect,
-              go,
-              control,
-              refresh,
-              record,
-              snap,
-              quiesce,
-            }),
-          );
-          // Its last reset-review restored the activation snapshot, without the evidence filed above.
-          stage.filedEvidence.length = 0;
           await quiesce();
-          assert.deepEqual(errors, [], "No browser console errors or uncaught page errors");
-          await context.tracing.stop();
-          await context.close();
-          await checkpoint();
-          continue;
+          await control("reset-review", {});
+          if (process.env.BROWSER_FOCUS) {
+            assert.deepEqual(errors, [], "No browser console errors or uncaught page errors");
+            await context.tracing.stop();
+            await context.close();
+            await checkpoint();
+            continue;
+          }
         }
         if (process.env.BROWSER_FOCUS === "part-c-details") {
           const args = {
@@ -1828,7 +1779,7 @@ export async function runSuite({
         );
         if (theme === "light" && width === 1440) {
           const settingsStarted = performance.now(),
-            settingsBefore = commits();
+            settingsBefore = await commits();
           const changedName = initialManifest.name + " Test";
           const nextCurrency = initialManifest.defaultCurrency === "GBP" ? "USD" : "GBP";
           await openSettings();
@@ -1836,29 +1787,12 @@ export async function runSuite({
           await page.getByLabel("Main currency", { exact: true }).selectOption(nextCurrency);
           await page.getByRole("button", { name: "Save changes", exact: true }).click();
           await expect(page.getByRole("dialog")).toHaveCount(0, { timeout: 120000 });
-          const saved = JSON.parse(await readFile(join(ledger, "ledger.json"), "utf8"));
+          const saved = await stage.json("ledger.json");
           assert.equal(saved.name, changedName);
           assert.equal(saved.defaultCurrency, nextCurrency);
-          assert.equal(await readFile(join(ledger, "data/accounts.json"), "utf8"), initialAccounts);
-          assert.equal(
-            await readFile(join(ledger, "data/expenses/2026.json"), "utf8"),
-            originalExpenses,
-          );
-          assert.match(
-            execFileSync(
-              "jj",
-              ["-R", ledger, "log", "-r", "@-", "--no-graph", "-T", "description"],
-              { env: stage.env, encoding: "utf8" },
-            ),
-            /Change default currency/,
-          );
-          assert.equal(
-            execFileSync("jj", ["-R", ledger, "diff", "--summary"], {
-              env: stage.env,
-              encoding: "utf8",
-            }).trim(),
-            "",
-          );
+          assert.equal(await stage.text("data/accounts.json"), initialAccounts);
+          assert.equal(await stage.text("data/expenses/2026.json"), originalExpenses);
+          assert.match((await stage.lastChange()).message, /Change default currency/);
           await openSettings();
           await page.getByLabel("Name", { exact: true }).fill(initialManifest.name);
           await page
@@ -1875,7 +1809,7 @@ export async function runSuite({
                 width,
                 name: "settings",
                 seconds: (performance.now() - settingsStarted) / 1000,
-                commits: commits() - settingsBefore,
+                commits: (await commits()) - settingsBefore,
               }),
           );
           record(
@@ -2248,7 +2182,7 @@ export async function runSuite({
         }
         if (persona === "jordan") {
           const accountStarted = performance.now(),
-            accountBefore = commits();
+            accountBefore = await commits();
           await go(
             "account-summary/?account=" + encodeURIComponent("Assets:Bank:Meadow Savings") + "|USD",
           );
@@ -2270,7 +2204,7 @@ export async function runSuite({
           if (theme === "light" && width === 1440) {
             await page.getByRole("button", { name: "Save account", exact: true }).click();
             await expect(page.getByRole("dialog")).toHaveCount(0, { timeout: 120000 });
-            const saved = JSON.parse(await readFile(join(ledger, "data/accounts.json"), "utf8"));
+            const saved = await stage.json("data/accounts.json");
             assert.equal(saved.accounts["Assets:Bank:Meadow Savings"].currency, "EUR");
             const body = { account: "Assets:Bank:Meadow Savings", currency: "USD" };
             const response = await fetch(base + "api/accounts/currency", {
@@ -2290,7 +2224,7 @@ export async function runSuite({
                 width,
                 name: "account-currency",
                 seconds: (performance.now() - accountStarted) / 1000,
-                commits: commits() - accountBefore,
+                commits: (await commits()) - accountBefore,
               }),
           );
         }
@@ -2459,7 +2393,7 @@ export async function runSuite({
         }
         if (persona === "empty") {
           const openingStarted = performance.now(),
-            openingBefore = commits();
+            openingBefore = await commits();
           await control("openings", { enabled: true });
           await go("account-summary/");
           await expect(
@@ -2518,7 +2452,7 @@ export async function runSuite({
                 width,
                 name: "opening-balances",
                 seconds: (performance.now() - openingStarted) / 1000,
-                commits: commits() - openingBefore,
+                commits: (await commits()) - openingBefore,
               }),
           );
           record(

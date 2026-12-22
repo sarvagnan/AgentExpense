@@ -250,8 +250,14 @@ def correction_rules(documents, root, before, after):
     lines = []
     if varying:
         from audit import records
+        from ledger_manifest import activated
+        from read_cache import committed_inputs
 
-        lines = records(root)
+        lines = (
+            committed_inputs(root, [], audit=True)[2]
+            if activated(root)
+            else records(root)
+        )
         bill_payments = {
             r.get("entry_id")
             for r in lines

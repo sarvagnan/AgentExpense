@@ -454,6 +454,8 @@ export async function runLedgerCheck({
     // Discard loads the page the proposal was opened from; leaving before that load would cancel ours.
     await page.waitForURL(base + "queue/?check=ledger");
     await expect(form).toHaveCount(0);
+    // Firefox reports a page script still loading when the page is left.
+    await expect(item).toBeVisible();
     await go("trash/?item=" + proposalId);
     await page
       .locator(".trash-row")

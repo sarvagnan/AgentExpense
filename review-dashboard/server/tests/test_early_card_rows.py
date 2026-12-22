@@ -14,19 +14,18 @@ import secrets
 import threading
 
 from support import Fixture, meta, entry as store_entry, posting
-from store import load, dump, entries
+from store import dump, entries, load
 from statements import Statements
 from statement_fixtures import statement_pdf
 from statement_readers import check_statement
 from statement_reading import extract, verify
 from cited_statement_fixtures import answer, table
-from check_store import check_card_statements
 from confirmed_balances import failures, correction_locks
 from reconcile_statement import reconcile
 from retention_service import coverage, Retention
+from committed_reads import CommittedReads
 from replacements import statement_locked, enforce_statement, entry_hash
 from drafts import Drafts
-from add_entry import add_entry
 
 CARD = "Liabilities:Cards:Example"
 META = meta(
@@ -92,7 +91,7 @@ FEBRUARY = ("2026-01-29", "2026-02-28")
 
 class EarlyCardRows(Fixture):
     def card(self, *, personal=False, opening=True, start_date=None):
-        docs = load(self.ledger)
+        docs = self.load()
         accounts = docs[self.ledger / "data/accounts.json"]
         accounts["accounts"].update(
             {CARD: deepcopy(META), "Equity:Opening Balances": {}}
@@ -119,7 +118,7 @@ class EarlyCardRows(Fixture):
                 ],
             )
         if start_date:
-            manifest = json.loads((self.ledger / "ledger.json").read_text())
+            manifest = self.stored("ledger.json")
             manifest["startDate"] = start_date
             dump(self.ledger / "ledger.json", manifest)
         self.checkpoint("Fictional card account")
@@ -127,7 +126,7 @@ class EarlyCardRows(Fixture):
 
     def record(self, *rows):
         """Entries typed before their statement arrived, in a later commit than the baseline."""
-        docs = load(self.ledger)
+        docs = self.load()
         for row in rows:
             docs.setdefault(
                 self.ledger / f"data/expenses/{row['date'][:4]}.json", []
@@ -154,7 +153,7 @@ class EarlyCardRows(Fixture):
         sessions.work(threading.Event())
         session = sessions.get(session["id"])
         self.assertEqual(session["state"], "applied", session.get("error"))
-        return load(self.ledger)
+        return self.load()
 
     def item(self, session, day):
         return next(i for i in session["plan"]["items"] if i["row"]["date"] == day)
@@ -190,20 +189,17 @@ class EarlyCardRows(Fixture):
             ["2025-12-29", "2025-12-31", "2026-01-05"],
         )
         self.assertEqual(
-            [
-                r["result"]
-                for r in check_card_statements(docs, self.ledger)["statements"]
-            ],
+            [r["result"] for r in self.check_statements()["statements"]],
             ["PASS"],
         )
-        self.assertEqual(check_card_statements(docs, self.ledger)["unbilled"], [])
+        self.assertEqual(self.check_statements()["unbilled"], [])
         report = reconcile(
-            docs,
+            load(self.view),
             self.reconciliation(JANUARY[1]),
             start=JANUARY[0],
             end=JANUARY[1],
             account=CARD,
-            root=self.ledger,
+            root=self.view,
         )
         self.assertEqual(
             sorted(i["row"]["date"] for i in report["alreadyMembers"]),
@@ -250,9 +246,7 @@ class EarlyCardRows(Fixture):
             refused["error"],
             r"^A row's date doesn't fit this statement.*2025-11-30.*more than 31 days.*page 1, line \d+$",
         )
-        self.assertEqual(
-            load(self.ledger)[self.ledger / "data/card-statements.json"], []
-        )
+        self.assertEqual(self.load()[self.ledger / "data/card-statements.json"], [])
 
     def test_account_statements_keep_rows_inside_their_period(self):
         row = dict(
@@ -296,7 +290,7 @@ class EarlyCardRows(Fixture):
     def reconciliation(self, end):
         return next(
             json.loads(p.read_text())
-            for p in (self.ledger / "data/statements").glob("*.json")
+            for p in (self.view / "data/statements").glob("*.json")
             if json.loads(p.read_text())["periodEnd"] == end
         )["rows"]
 
@@ -313,20 +307,13 @@ class EarlyCardRows(Fixture):
             ),
         )
         january = {
-            e["id"]
-            for e in entries(load(self.ledger))
-            if e["description"] == "Fable Shop"
+            e["id"] for e in entries(self.load()) if e["description"] == "Fable Shop"
         }
         # Made inside January's period, but posted after it closed.
         late = purchase("3000000000000001", "2026-01-27", "Fable Cafe", "40.00")
         self.record(late)
         self.assertEqual(
-            [
-                u["id"]
-                for u in check_card_statements(load(self.ledger), self.ledger)[
-                    "unbilled"
-                ]
-            ],
+            [u["id"] for u in self.check_statements()["unbilled"]],
             [late["id"]],
         )
         february = self.read(
@@ -348,15 +335,15 @@ class EarlyCardRows(Fixture):
             january & {u["entry_id"] for u in february["plan"]["unmatched"]}
         )
         docs = self.apply(sessions, february)
-        self.assertEqual(len(check_card_statements(docs, self.ledger)["statements"]), 2)
-        self.assertEqual(check_card_statements(docs, self.ledger)["unbilled"], [])
+        self.assertEqual(len(self.check_statements()["statements"]), 2)
+        self.assertEqual(self.check_statements()["unbilled"], [])
         report = reconcile(
-            docs,
+            load(self.view),
             self.reconciliation(FEBRUARY[1]),
             start=FEBRUARY[0],
             end=FEBRUARY[1],
             account=CARD,
-            root=self.ledger,
+            root=self.view,
         )
         return docs, late, report
 
@@ -408,9 +395,9 @@ class EarlyCardRows(Fixture):
             ),
         )
         early = next(e for e in entries(docs) if e["id"] == early["id"])
-        retention = Retention(self.settings, Drafts(self.ledger))
+        retention = CommittedReads(self.settings, Drafts(self.ledger))
         self.assertTrue(statement_locked(docs, self.ledger, early))
-        status = retention.eligibility(early["id"])
+        status = retention.committed_status(early["id"])
         self.assertEqual(
             (status["offered"], status["reason"], status["lock"]),
             (False, "This entry is included in a filed statement.", "statement"),
@@ -428,15 +415,14 @@ class EarlyCardRows(Fixture):
         self.assertEqual(correction_locks(docs, self.ledger, early), [])
         # A billed total is no confirmed balance on its closing date: a purchase
         # made inside the filed period can still be recorded before it is billed.
-        unbilled = purchase(None, "2026-01-27", "Fable Cafe", "20.00")
-        add_entry(unbilled, root=self.ledger)
-        self.assertEqual(next(failures(load(self.ledger), self.ledger), None), None)
+        self.record(purchase("6000000000000009", "2026-01-27", "Fable Cafe", "20.00"))
+        self.assertEqual(next(failures(self.load(), self.ledger), None), None)
 
     def test_confirmed_balance_duplicates_include_an_early_member_of_its_statement(
         self,
     ):
         self.card()
-        docs = load(self.ledger)
+        docs = self.load()
         member = purchase("5000000000000001", "2025-12-31", "Fable Shop", "10.00")
         close = store_entry(
             "5000000000000002",
@@ -470,7 +456,7 @@ class EarlyCardRows(Fixture):
 
     def test_agent_read_card_statement_accepts_an_early_row(self):
         self.card()
-        docs = load(self.ledger)
+        docs = self.load()
         docs[self.ledger / "data/expenses/2025.json"][0]["postings"][0]["amount"] = (
             "-100.00"
         )
@@ -523,7 +509,7 @@ class EarlyCardRows(Fixture):
             (summary["source-balance-style"], summary["members"][0]["date"]),
             ("debt", "2025-12-30"),
         )
-        check_card_statements(docs, self.ledger)
+        self.check_statements()
         # A misread year in the agent's reading is refused with its source.
         misread = deepcopy(reading)
         misread["rows"][0]["date"]["value"] = "2024-12-30"
@@ -564,7 +550,7 @@ class EarlyCardRows(Fixture):
                 "A statement filed since removal covers this date without this entry.",
             ),
         )
-        docs = load(self.ledger)
+        docs = self.load()
         self.assertEqual(
             [e["date"] for e in entries(docs) if e["description"] == "Fable Shop"],
             ["2025-12-29"],
@@ -578,7 +564,7 @@ class EarlyCardRows(Fixture):
 
     def test_start_date_still_classifies_each_early_purchase_by_its_own_date(self):
         sessions = self.card(start_date="2025-12-30")
-        docs = load(self.ledger)
+        docs = self.load()
         docs[self.ledger / "data/expenses/2025.json"][0]["postings"][0]["amount"] = (
             "-30.00"
         )
@@ -604,7 +590,7 @@ class EarlyCardRows(Fixture):
             [i["rule"] for i in session["plan"]["items"]], ["needs_you", "pre_start"]
         )
         docs = self.apply(sessions, session)
-        check_card_statements(docs, self.ledger)
+        self.check_statements()
         self.assertEqual(
             [
                 m["disposition"]
@@ -630,8 +616,8 @@ class EarlyCardRows(Fixture):
             (session["opening"]["date"], session["opening"]["postings"][0]["amount"]),
             ("2025-12-29", "-70.00"),
         )
-        docs = self.apply(sessions, session)
-        check_card_statements(docs, self.ledger)
+        self.apply(sessions, session)
+        self.check_statements()
 
     def test_first_normalized_statement_continues_from_the_opening_balance_alone(self):
         sessions = self.card(personal=True)
@@ -650,4 +636,5 @@ class EarlyCardRows(Fixture):
         )
         self.assertTrue(all(c["ok"] for c in session["checks"]))
         self.assertEqual(self.item(session, "2025-12-29")["entry_id"], typed["id"])
-        check_card_statements(self.apply(sessions, session), self.ledger)
+        self.apply(sessions, session)
+        self.check_statements()

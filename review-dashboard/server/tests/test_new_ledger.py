@@ -24,9 +24,9 @@ needs_core = unittest.skipUnless(
 
 class NewLedger(Fixture):
     def use(self, root):
-        """Serve `root`, already on format 3 in both test modes."""
+        """Serve `root`, which is already a SQLite ledger."""
         self.ledger = root
-        self.settings = replace(self.settings, ledger=root)
+        self.settings = replace(self._settings, ledger=root)
         self.format3_files = {}
         self.format3_leases = ExitStack()
         self.addCleanup(self.format3_leases.close)

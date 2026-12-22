@@ -1,0 +1,13 @@
+name: AgentExpense Rust core
+description: Build the native engine that reads and writes SQLite ledgers, and install it for the server. Run after the setup action.
+runs:
+  using: composite
+  steps:
+    - name: Build the Rust core
+      shell: bash
+      run: |
+        pin=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+        rustup toolchain install "$pin" --profile minimal
+        cargo fetch --locked --manifest-path core/Cargo.toml
+        uv tool install --python "$PWD/review-dashboard/server/.venv/bin/python" maturin==1.16.0
+        PATH="$(uv tool dir --bin):$PATH" PYO3_USE_ABI3_FORWARD_COMPATIBILITY=1 make core

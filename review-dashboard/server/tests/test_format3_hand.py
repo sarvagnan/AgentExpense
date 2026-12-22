@@ -1,13 +1,10 @@
-"""Format 3 hand changes: make hand-edit and make commit (scripts/ledger/hand_commit.py).
-
-Every test activates its own disposable ledger, so the module runs the same in both test modes."""
+"""Hand changes: make hand-edit and make commit (scripts/ledger/hand_commit.py)."""
 
 from contextlib import redirect_stdout
 from importlib.util import find_spec
 import io
 import json
 import os
-import shutil
 import subprocess
 import sys
 import unittest
@@ -16,7 +13,6 @@ from unittest.mock import patch
 from support import Fixture, entry, posting
 from format3_store import pinned_export
 from store import dump, read_json
-import commit as commits
 import extension_update
 import hand_commit
 
@@ -68,15 +64,6 @@ class Format3HandTests(Fixture):
             ],
         )
         self.checkpoint("Fictional entries with evidence")
-
-    def activate(self):
-        """Activate in either test mode, with the root copies unreadable as format 3 test mode leaves them."""
-        from format3_activation import activate
-
-        with redirect_stdout(io.StringIO()):
-            activate(self.ledger)
-        self.freeze(0)
-        self.addCleanup(self.freeze, 0o644)
 
     def run_hand(self, action, *args, message=None, actor=None):
         environment = {}
@@ -132,7 +119,7 @@ class Format3HandTests(Fixture):
     def test_native_review_reads_the_granted_change_after_later_edits(self):
         from review_lookup import ReviewLookup, issue_grant, recorded_revision
 
-        self.activate()
+        self.activate_format3()
         before = self.revision()
         self.edit(self.open(), "2026", self.describe("First correction"))
         self.run_hand("commit", message="Correct the lunch", actor="user")
@@ -162,7 +149,7 @@ class Format3HandTests(Fixture):
         for year in ("2025", "2026"):
             self.edit(self.ledger, year, lambda row: row["evidence"].append(name))
         self.checkpoint("Cite an older export by name")
-        self.activate()
+        self.activate_format3()
         book = openpyxl.Workbook()
         book.active.append(["Fictional lunch", "Tea"])
         book.save(self.ledger / name)
@@ -205,7 +192,7 @@ class Format3HandTests(Fixture):
                 ),
             )
         self.checkpoint("Cite shared export")
-        self.activate()
+        self.activate_format3()
         (self.ledger / name).write_text("Date,Debit\n")
         key = lunch()["id"]
         with pinned_export(self.ledger) as tree:
@@ -244,7 +231,7 @@ class Format3HandTests(Fixture):
     def test_export_refuses_paths_links_and_uncited_files(self):
         self.edit(self.ledger, "2026", lambda row: row["evidence"].append("link.csv"))
         self.checkpoint("Cite older export")
-        self.activate()
+        self.activate_format3()
         (self.ledger / "link.csv").symlink_to(self.ledger / LUNCH)
         old = self.revision()
         for name in (
@@ -260,7 +247,7 @@ class Format3HandTests(Fixture):
         self.assertEqual(self.revision(), old)
 
     def test_open_copies_evidence_and_a_second_open_names_the_folder(self):
-        self.activate()
+        self.activate_format3()
         tree = self.open()
         self.assertEqual(tree.parent, self.ledger / "drafts/hand")
         base = read_json(tree / "base.json")
@@ -279,14 +266,7 @@ class Format3HandTests(Fixture):
         self.assertIn("Discarded the hand edit", self.run_hand("edit", "--discard"))
         self.assertIsNone(hand_commit.find(self.ledger))
 
-    def test_commit_writes_the_change_line_format_2_writes_for_the_same_edit(self):
-        twin = self.base / "twin"
-        shutil.copytree(
-            self.ledger,
-            twin,
-            symlinks=True,
-            ignore=shutil.ignore_patterns(".lock", "drafts"),
-        )
+    def test_commit_writes_one_change_line_with_every_path_and_entry(self):
         moved, added = "Bills/2026-10-05/lunch-moved.md", "Bills/2026-10-06/tea.md"
 
         def hand_edit(root):
@@ -306,13 +286,7 @@ class Format3HandTests(Fixture):
             prices = root / "data/prices/mutual-funds.prices"
             prices.write_text(prices.read_text() + "; checked by hand\n")
 
-        hand_edit(twin)
-        commits.commit(twin, "Correct the lunch", actor="user", emit=lambda *args: None)
-        format2 = json.loads(
-            (twin / "data/additions/2026.jsonl").read_text().splitlines()[-1]
-        )
-
-        self.activate()
+        self.activate_format3()
         before = self.export()
         tree = self.open()
         hand_edit(tree)
@@ -323,20 +297,51 @@ class Format3HandTests(Fixture):
         self.assertEqual(len(after["changes"]), len(before["changes"]) + 1)
         self.assertEqual(after["changes"][-1]["message"], "Correct the lunch")
         self.assertEqual(len(after["audit"]), len(before["audit"]) + 1)
-        format3 = after["audit"][-1]
-        self.assertEqual(comparable(format3), comparable(format2))
-        self.assertIn(
-            dict(path=moved, status="renamed", source=LUNCH), format3["paths"]
+        # The same line format 2 wrote for this edit.
+        self.assertEqual(
+            comparable(after["audit"][-1]),
+            dict(
+                version=1,
+                kind="change",
+                actor="user",
+                message="Correct the lunch",
+                entries=[
+                    dict(
+                        id="0000000000000001",
+                        action="changed",
+                        changed_fields=dict(
+                            description=dict(
+                                before="Fictional lunch",
+                                after="Fictional lunch, corrected",
+                            ),
+                            evidence=dict(before=[LUNCH], after=[moved, added]),
+                        ),
+                    ),
+                    dict(
+                        id="0000000000000002",
+                        action="changed",
+                        changed_fields=dict(evidence=dict(before=[TEA], after=[])),
+                    ),
+                ],
+                rules=[],
+                paths=[
+                    dict(path=TEA, status="removed"),
+                    dict(path=moved, status="renamed", source=LUNCH),
+                    dict(path=added, status="added"),
+                    dict(path="data/expenses/2025.json", status="modified"),
+                    dict(path="data/expenses/2026.json", status="modified"),
+                    dict(path="data/prices/mutual-funds.prices", status="modified"),
+                ],
+            ),
         )
         self.assertEqual(after["2026"][0]["evidence"], [moved, added])
         self.assertEqual(sorted([moved, added]), after["bills"])
-        self.assertIn(dict(path=TEA, status="removed"), format3["paths"])
         self.assertFalse((self.ledger / LUNCH).exists())
         self.assertFalse((self.ledger / TEA).exists())
         self.assertEqual((self.ledger / added).read_text(), "Fictional tea receipt\n")
 
     def test_a_stop_after_the_commit_replays_to_one_change(self):
-        self.activate()
+        self.activate_format3()
         before = self.export()
         tree = self.open()
         self.edit(tree, "2026", self.describe("Fictional lunch, once"))
@@ -356,7 +361,7 @@ class Format3HandTests(Fixture):
         self.assertEqual(len(after["audit"]), len(before["audit"]) + 1)
 
     def test_a_file_saved_during_the_commit_is_never_lost(self):
-        self.activate()
+        self.activate_format3()
         before = self.revision()
         tree = self.open()
         self.edit(tree, "2026", self.describe("Fictional lunch, first"))
@@ -407,7 +412,7 @@ class Format3HandTests(Fixture):
         path.write_text(path.read_text() + "; a later price note\n")
 
     def test_a_save_in_between_refuses_and_rebase_carries_the_edit_over(self):
-        self.activate()
+        self.activate_format3()
         tree = self.open()
         self.edit(tree, "2026", self.describe("Fictional lunch, mine"))
         # A price-only save (as the daily price job makes) refuses an entries-only edit.
@@ -431,7 +436,7 @@ class Format3HandTests(Fixture):
         self.assertTrue(prices.endswith("; a later price note\n"))
 
     def test_rebase_refuses_where_both_sides_changed_a_document(self):
-        self.activate()
+        self.activate_format3()
         tree = self.open()
         self.edit(tree, "2026", self.describe("Fictional lunch, mine"))
         self.save_between(
@@ -451,7 +456,7 @@ class Format3HandTests(Fixture):
         )
 
     def test_refusals_write_nothing_and_keep_the_folder(self):
-        self.activate()
+        self.activate_format3()
         before = self.revision()
         tree = self.open()
         self.assertIn("changes no ledger data", self.run_hand("commit", message="x"))
@@ -529,7 +534,7 @@ class Format3HandTests(Fixture):
         }
         dump(self.ledger / "data/trash.json", [item])
         self.checkpoint("Record fictional Trash")
-        self.activate()
+        self.activate_format3()
         with self.assertRaisesRegex(ValueError, "No hand edit is open"):
             self.run_extension()
         before = self.export()
@@ -587,7 +592,7 @@ class Format3HandTests(Fixture):
         self.assertEqual(self.groups(), [{"fuel": None}] * 2)
 
     def test_extension_update_refuses_other_changes_and_restores_on_failure(self):
-        self.activate()
+        self.activate_format3()
         before = self.revision()
         tree = self.open()
         entries = tree / "data/expenses/2026.json"
@@ -612,7 +617,7 @@ class Format3HandTests(Fixture):
         self.assertEqual(self.run_extension()["changed"], 2)
 
     def test_extension_update_after_a_save_in_between_or_a_stop_after_the_commit(self):
-        self.activate()
+        self.activate_format3()
         tree = self.open()
         self.extend(tree)
         self.save_between(self.prices)
@@ -636,7 +641,7 @@ class Format3HandTests(Fixture):
             self.edit(self.ledger, year, lambda row: row.update(extensions={}))
         (self.ledger / "data/fuel-log.json").unlink()
         self.checkpoint("A ledger without fuel")
-        self.activate()
+        self.activate_format3()
         self.extend(self.open(), name="fuel", fields=())
         self.assertEqual(self.run_extension("fuel")["changed"], 2)
         self.assertEqual(self.groups(), [{"fuel": None}] * 2)
@@ -662,7 +667,7 @@ class Format3HandTests(Fixture):
         refused = make("hand-edit")
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn("make hand-edit is for format 3 ledgers", refused.stderr)
-        self.activate()
+        self.activate_format3()
         opened = make("hand-edit")
         self.assertEqual(opened.returncode, 0, opened.stderr)
         tree = hand_commit.find(self.ledger)

@@ -3,17 +3,14 @@
 from copy import deepcopy
 import secrets
 import threading
-import subprocess
-from unittest.mock import patch
 from support import Fixture, ready, meta, posting, entry as store_entry
 from test_rules import payment_rule
-from store import load, dump, entries, read_json
+from store import dump, entries
 from rules_service import queue_usual, snapshot
 from support import operate
 from audit import records
 from drafts import Drafts
 from ledger_lock import ledger_lock
-from transactions import Transaction
 
 DESTINATION = "Assets:Retirement"
 PAYER = "Assets:Contribution Bank"
@@ -21,7 +18,7 @@ PAYER = "Assets:Contribution Bank"
 
 class InvestmentRules(Fixture):
     def seed(self, varying=False):
-        docs = load(self.ledger)
+        docs = self.load()
         accounts = docs[self.ledger / "data/accounts.json"]
         accounts["accounts"].update(
             {
@@ -65,7 +62,7 @@ class InvestmentRules(Fixture):
         from decimal import Decimal
         from statements import Statements
 
-        docs = load(self.ledger)
+        docs = self.load()
         accounts = docs[self.ledger / "data/accounts.json"]
         total = sum((Decimal(amount) for _, _, amount in rows), Decimal(0))
         closing = Decimal(opening) - total
@@ -138,17 +135,15 @@ class InvestmentRules(Fixture):
         s = sessions.get(identity)
         self.assertEqual(s["state"], "applied", s.get("error"))
         payment = next(
-            e
-            for e in entries(load(self.ledger))
-            if e["description"] == "SIP contribution"
+            e for e in entries(self.load()) if e["description"] == "SIP contribution"
         )
         self.assertEqual(payment["rule"], dict(id=r["id"], occurrence="2026-11-01"))
-        current = read_json(self.ledger / "data/forecast.json")[0]
+        current = self.stored("data/forecast.json")[0]
         self.assertIsNone(current["bill"])
         self.assertEqual(current["date"], "2026-12-01")
         paid = next(
             line
-            for line in records(self.ledger)
+            for line in records(self.view)
             if line.get("rule_action") == "bill-paid"
         )
         self.assertEqual(paid["bill"], bill)
@@ -204,12 +199,12 @@ class InvestmentRules(Fixture):
         self.assertEqual(
             (s["result"]["changed"], s["result"]["added"]), (len(existing), 0)
         )
-        actual = {e["id"]: e["rule"] for e in entries(load(self.ledger))}
+        actual = {e["id"]: e["rule"] for e in entries(self.load())}
         self.assertEqual(
             {e["id"]: actual[e["id"]] for e in existing},
             {e["id"]: e["rule"] for e in existing},
         )
-        self.assertEqual(read_json(self.ledger / "data/forecast.json"), [r])
+        self.assertEqual(self.stored("data/forecast.json"), [r])
 
     def test_statement_never_creates_an_automatic_rule(self):
         r = self.seed()
@@ -234,8 +229,8 @@ class InvestmentRules(Fixture):
         sessions.work(threading.Event())
         s = sessions.get(identity)
         self.assertEqual(s["state"], "applied", s.get("error"))
-        self.assertEqual(read_json(self.ledger / "data/forecast.json"), [])
-        self.assertTrue(all(e["rule"] is None for e in entries(load(self.ledger))))
+        self.assertEqual(self.stored("data/forecast.json"), [])
+        self.assertTrue(all(e["rule"] is None for e in entries(self.load())))
 
     def test_statement_leaves_ambiguous_bills_and_wrong_amount_unlinked(self):
         r = self.seed(varying=True)
@@ -257,8 +252,8 @@ class InvestmentRules(Fixture):
         sessions.work(threading.Event())
         s = sessions.get(identity)
         self.assertEqual(s["state"], "applied", s.get("error"))
-        self.assertEqual(read_json(self.ledger / "data/forecast.json"), [r, other])
-        self.assertTrue(all(e["rule"] is None for e in entries(load(self.ledger))))
+        self.assertEqual(self.stored("data/forecast.json"), [r, other])
+        self.assertTrue(all(e["rule"] is None for e in entries(self.load())))
 
     def test_statement_wrong_amount_does_not_consume_a_unique_bill(self):
         r = self.seed(varying=True)
@@ -275,8 +270,8 @@ class InvestmentRules(Fixture):
         sessions.work(threading.Event())
         s = sessions.get(identity)
         self.assertEqual(s["state"], "applied", s.get("error"))
-        self.assertEqual(read_json(self.ledger / "data/forecast.json"), [r])
-        self.assertTrue(all(e["rule"] is None for e in entries(load(self.ledger))))
+        self.assertEqual(self.stored("data/forecast.json"), [r])
+        self.assertTrue(all(e["rule"] is None for e in entries(self.load())))
 
     def test_two_statement_rows_on_one_rule_consume_bill_then_next_occurrence(self):
         r = self.seed(varying=True)
@@ -296,7 +291,7 @@ class InvestmentRules(Fixture):
         sessions.work(threading.Event())
         s = sessions.get(identity)
         self.assertEqual(s["state"], "applied", s.get("error"))
-        payments = [e for e in entries(load(self.ledger)) if e["rule"]]
+        payments = [e for e in entries(self.load()) if e["rule"]]
         self.assertEqual(
             [e["rule"] for e in payments],
             [
@@ -304,14 +299,12 @@ class InvestmentRules(Fixture):
                 dict(id=r["id"], occurrence="2026-11-15"),
             ],
         )
-        current = read_json(self.ledger / "data/forecast.json")[0]
+        current = self.stored("data/forecast.json")[0]
         self.assertEqual(current["date"], "2026-12-15")
         self.assertIsNone(current["bill"])
         self.assertEqual(current["postings"][0]["amount"], "5250.00")
         self.assertEqual(
-            sum(
-                line.get("rule_action") == "bill-paid" for line in records(self.ledger)
-            ),
+            sum(line.get("rule_action") == "bill-paid" for line in records(self.view)),
             1,
         )
 
@@ -348,7 +341,7 @@ class InvestmentRules(Fixture):
         with ledger_lock(self.ledger):
             append(self.ledger, made)
             append(self.ledger, undone)
-            docs = load(self.ledger)
+            docs = self.load()
             with self.assertRaisesRegex(ValueError, "undone.*cannot be linked"):
                 addition_effects(
                     self.ledger,
@@ -362,11 +355,11 @@ class InvestmentRules(Fixture):
                 ),
                 [],
             )
-        self.assertIsNone(entries(load(self.ledger))[0]["rule"])
+        self.assertIsNone(entries(self.load())[0]["rule"])
 
     def test_unit_contribution_usual_amount_is_its_money_cost(self):
         r = self.seed()
-        accounts = read_json(self.ledger / "data/accounts.json")
+        accounts = self.stored("data/accounts.json")
         accounts["accounts"][DESTINATION]["currency"] = "UNITS"
         accounts["commodities"].append("UNITS")
         dump(self.ledger / "data/accounts.json", accounts)
@@ -437,11 +430,10 @@ class InvestmentRules(Fixture):
             queue_usual(
                 self.settings, drafts, d, dict(rule_id=r["id"], date=day, amount=amount)
             )
-            with ledger_lock(self.ledger) as fd:
-                result = Transaction(self.settings, drafts, d).apply(d["proposal"], fd)
+            result = self.save_add(drafts, d, d["proposal"])
             drafts.completed(d, result)
             self.assertEqual(result["rule"]["id"], r["id"])
-        current = read_json(self.ledger / "data/forecast.json")[0]
+        current = self.stored("data/forecast.json")[0]
         self.assertEqual(current["postings"][0]["amount"], "5000.00")
         bill = dict(
             amount="5100.00",
@@ -453,12 +445,11 @@ class InvestmentRules(Fixture):
             secrets.token_hex(16),
             dict(action="bill-saved", rule_id=r["id"], bill=bill),
         )
-        self.assertEqual(len(entries(load(self.ledger))), 2)
+        self.assertEqual(len(entries(self.load())), 2)
         d = drafts.create("SIP bill paid")
         queue_usual(self.settings, drafts, d, dict(rule_id=r["id"], date="2026-12-20"))
-        with ledger_lock(self.ledger) as fd:
-            result = Transaction(self.settings, drafts, d).apply(d["proposal"], fd)
-        current = read_json(self.ledger / "data/forecast.json")[0]
+        result = self.save_add(drafts, d, d["proposal"])
+        current = self.stored("data/forecast.json")[0]
         self.assertIsNone(current["bill"])
         self.assertEqual(current["date"], "2027-01-15")
         self.assertEqual(current["postings"][0]["amount"], "5100.00")
@@ -470,7 +461,7 @@ class InvestmentRules(Fixture):
         from statements import Statements
 
         r = self.seed()
-        docs = load(self.ledger)
+        docs = self.load()
         a = docs[self.ledger / "data/accounts.json"]
         r["date"] = r["schedule"]["from"] = "2026-11-02"
         dump(self.ledger / "data/forecast.json", [r])
@@ -511,42 +502,22 @@ class InvestmentRules(Fixture):
                 item["row"]["serial"],
                 dict(action="account", account=DESTINATION),
             )
-        before = {
-            str(p): p.read_bytes()
-            for p in (self.ledger / "data").rglob("*")
-            if p.is_file()
-        }
-        with patch(
-            "save_timing.make_commit",
-            return_value=subprocess.CompletedProcess(
-                [], 1, "", "injected commit refusal"
-            ),
-        ):
+        before = self.head()
+        with self.failing_save(RuntimeError("injected commit refusal")):
             sessions.queue_apply(s["id"])
             sessions.work(threading.Event())
         self.assertEqual(sessions.get(s["id"])["state"], "failed")
-        self.assertEqual(
-            {
-                str(p): p.read_bytes()
-                for p in (self.ledger / "data").rglob("*")
-                if p.is_file()
-            },
-            before,
-        )
+        self.assertEqual(self.head(), before)
         sessions.queue_apply(s["id"])
         sessions.work(threading.Event())
         s = sessions.get(s["id"])
         self.assertEqual(s["state"], "applied", s.get("error"))
         e = next(
-            e
-            for e in entries(load(self.ledger))
-            if e["description"] == "SIP contribution"
+            e for e in entries(self.load()) if e["description"] == "SIP contribution"
         )
         self.assertEqual(e["rule"], dict(id=r["id"], occurrence="2026-11-02"))
-        self.assertEqual(
-            read_json(self.ledger / "data/forecast.json")[0]["date"], "2026-12-02"
-        )
-        self.assertEqual(records(self.ledger)[-1]["rule_changes"][0]["id"], r["id"])
+        self.assertEqual(self.stored("data/forecast.json")[0]["date"], "2026-12-02")
+        self.assertEqual(records(self.view)[-1]["rule_changes"][0]["id"], r["id"])
 
     def test_statement_batch_settles_an_on_time_and_an_early_payment_in_order(self):
         rule = self.seed()
@@ -564,17 +535,13 @@ class InvestmentRules(Fixture):
         saved = sessions.get(identity)
         self.assertEqual(saved["state"], "applied", saved.get("error"))
         payments = [
-            e
-            for e in entries(load(self.ledger))
-            if e["description"] == rule["description"]
+            e for e in entries(self.load()) if e["description"] == rule["description"]
         ]
         self.assertEqual(
             [(e["date"], e["rule"]["occurrence"]) for e in payments],
             [("2026-10-02", "2026-10-02"), ("2026-10-27", "2026-11-02")],
         )
-        self.assertEqual(
-            read_json(self.ledger / "data/forecast.json")[0]["date"], "2026-12-02"
-        )
+        self.assertEqual(self.stored("data/forecast.json")[0]["date"], "2026-12-02")
 
     def test_card_statement_contribution_links_and_advances(self):
         from statements import Statements
@@ -582,7 +549,7 @@ class InvestmentRules(Fixture):
 
         r = self.seed()
         card = "Liabilities:Contribution Card"
-        docs = load(self.ledger)
+        docs = self.load()
         a = docs[self.ledger / "data/accounts.json"]
         a["accounts"][card] = meta(
             kind="card",
@@ -618,46 +585,26 @@ class InvestmentRules(Fixture):
                     else PAYER,
                 ),
             )
-        before = {
-            str(p): p.read_bytes()
-            for p in (self.ledger / "data").rglob("*")
-            if p.is_file()
-        }
-        with patch(
-            "save_timing.make_commit",
-            return_value=subprocess.CompletedProcess(
-                [], 1, "", "injected card commit refusal"
-            ),
-        ):
+        before = self.head()
+        with self.failing_save(RuntimeError("injected card commit refusal")):
             sessions.queue_apply(s["id"])
             sessions.work(threading.Event())
         self.assertEqual(sessions.get(s["id"])["state"], "failed")
-        self.assertEqual(
-            {
-                str(p): p.read_bytes()
-                for p in (self.ledger / "data").rglob("*")
-                if p.is_file()
-            },
-            before,
-        )
+        self.assertEqual(self.head(), before)
         self.assertFalse(
-            any(line.get("rule_action") == "bill-paid" for line in records(self.ledger))
+            any(line.get("rule_action") == "bill-paid" for line in records(self.view))
         )
         sessions.queue_apply(s["id"])
         sessions.work(threading.Event())
         s = sessions.get(s["id"])
         self.assertEqual(s["state"], "applied", s.get("error"))
-        linked = [e for e in entries(load(self.ledger)) if e["rule"]]
+        linked = [e for e in entries(self.load()) if e["rule"]]
         self.assertEqual(len(linked), 1)
         self.assertEqual(linked[0]["rule"], dict(id=r["id"], occurrence="2026-01-02"))
+        self.assertEqual(self.stored("data/forecast.json")[0]["date"], "2026-02-02")
+        self.assertIsNone(self.stored("data/forecast.json")[0]["bill"])
         self.assertEqual(
-            read_json(self.ledger / "data/forecast.json")[0]["date"], "2026-02-02"
-        )
-        self.assertIsNone(read_json(self.ledger / "data/forecast.json")[0]["bill"])
-        self.assertEqual(
-            sum(
-                line.get("rule_action") == "bill-paid" for line in records(self.ledger)
-            ),
+            sum(line.get("rule_action") == "bill-paid" for line in records(self.view)),
             1,
         )
-        self.assertEqual(records(self.ledger)[-1]["rule_changes"][0]["id"], r["id"])
+        self.assertEqual(records(self.view)[-1]["rule_changes"][0]["id"], r["id"])

@@ -73,7 +73,9 @@ class AgentInputTests(Fixture):
 
         def prompt():
             with tempfile.TemporaryDirectory(dir=self.base) as folder:
-                return prompt_for(self.settings, draft, self.base, Path(folder))[0]
+                return prompt_for(
+                    self.settings, draft, self.base, Path(folder), view=self.view
+                )[0]
 
         general = self.application / "policy/ADD-AGENT.md"
         personal = self.ledger / "AGENTS.md"
@@ -115,7 +117,7 @@ class AgentInputTests(Fixture):
         draft = dict(
             files=[], text="lunch 100 cash", saved_at="2026-10-31T12:00:00+00:00"
         )
-        text, _ = prompt_for(self.settings, draft, self.base, self.base)
+        text, _ = prompt_for(self.settings, draft, self.base, self.base, view=self.view)
         self.assertIn(personal, text)
 
 

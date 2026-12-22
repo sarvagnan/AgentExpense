@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { networkIdle } from "./idle.mjs";
+import { freshRules, networkIdle } from "./idle.mjs";
 
 export async function runRules(args) {
   await args.control("add-clock", { fixed: true });
@@ -66,7 +66,8 @@ async function checkRules({
   await resetDrafts({ persona, empty: true });
   await control("gate", { state: "ready" });
   const seed = await control("rules", {});
-  const byName = async (name) => (await get("rules")).rules.find((r) => r.description === name);
+  const byName = async (name) =>
+    (await freshRules(expect, get)).rules.find((r) => r.description === name);
   const words = () => page.locator("#expense-words"),
     guess = () => page.getByRole("complementary", { name: "Usual payment" }),
     saved = () => page.getByRole("article", { name: "Added payment" }).first();
@@ -436,18 +437,7 @@ async function checkRules({
   ).toBeDisabled();
   await snap("rules-offline");
   record("6c2 built host Rules remain readable with changes disabled without server");
-  const logs = (await import("node:fs/promises")).readdir;
-  const audit = (
-    await Promise.all(
-      (await logs(join(stage.ledger, "data/additions"))).map((y) =>
-        readFile(join(stage.ledger, "data/additions", y), "utf8"),
-      ),
-    )
-  )
-    .join("\n")
-    .split("\n")
-    .filter(Boolean)
-    .map(JSON.parse);
+  const audit = await stage.audit();
   assert.ok(audit.some((r) => r.draft_id === first.id && r.usual_payment));
   assert.ok(
     audit.some(
@@ -497,12 +487,12 @@ async function checkRules({
     quiesce,
     resetDrafts,
   });
-  if (!stage.format3) {
+  {
     const { currency } = await control("varying", {}),
       typed = `Hearth Energy 125.25 ${currency}`,
       query = new URLSearchParams({ text: typed, today: "2026-11-02", currency });
     await go("add/");
-    await expect.poll(async () => (await get("rules")).fresh ?? true).toBe(true);
+    await freshRules(expect, get);
     await expect.poll(async () => (await get("rules/match?" + query)).fresh ?? true).toBe(true);
     const writer = spawn("python3", [
       "-c",

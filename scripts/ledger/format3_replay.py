@@ -68,23 +68,17 @@ from time import perf_counter
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from audit import _older_audit_view, line_bytes, records, validate_event
 from format3_candidate import create_candidate, inventory
-from format3_store import Compatibility, audit_validator
+from format3_store import (
+    EVIDENCE,
+    FUEL,
+    PRICES,
+    PRICE_OPTIONS,
+    Compatibility,
+    audit_validator,
+    role,
+)
 from store import APPLICATION_ROOT, kind_of, load_parsed, read_json
 
-EVIDENCE = ("Bills/", "data/trash-files/")
-STORE = {
-    "ledger.json",
-    "data/accounts.json",
-    "data/forecast.json",
-    "data/card-statements.json",
-    "data/recurring-settings.json",
-    "data/trash.json",
-}
-FUEL, PRICES, PRICE_OPTIONS = (
-    "data/fuel-log.json",
-    "data/prices/mutual-funds.prices",
-    "data/prices/fund-sources.json",
-)
 GENERATED = {
     "expense_ledger.ledger",
     "ledger-format3.json",
@@ -168,38 +162,6 @@ REFUSALS = (
 
 class ReplayError(ValueError):
     """The message is a fixed stage or rule name, safe to print."""
-
-
-def role(path):
-    """What format 3 holds at a ledger-relative path, or None."""
-    name = PurePosixPath(path)
-    if path.startswith(EVIDENCE):
-        return "evidence"
-    if (
-        len(name.parts) == 3
-        and path.startswith("data/additions/")
-        and path.endswith(".jsonl")
-    ):
-        return "audit"
-    if path in STORE or (
-        len(name.parts) == 3
-        and path.startswith("data/expenses/")
-        and path.endswith(".json")
-    ):
-        return "document"
-    if (
-        len(name.parts) == 3
-        and path.startswith("data/statements/")
-        and path.endswith(".json")
-    ):
-        return "document"
-    if path in (FUEL, PRICES, PRICE_OPTIONS) or (
-        len(name.parts) == 2
-        and path.startswith("extensions/")
-        and path.endswith(".json")
-    ):
-        return "text"
-    return None
 
 
 def category(path):

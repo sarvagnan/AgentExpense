@@ -10,16 +10,16 @@ from unittest.mock import patch
 
 from PIL import Image
 
+from store import dump
 from support import (
-    FORMAT3,
+    entry as store_entry,
+    posting,
     Fixture,
     ready,
     png,
     fake_oxipng,
-    format2_only,
     metadata,
 )
-from transactions import ledger_lock, Transaction, clean
 
 
 class LifecycleTests(Fixture):
@@ -84,11 +84,6 @@ class LifecycleTests(Fixture):
                 ("added", result["entry_id"]),
             )
             self.assertEqual(audit_line["text"], 'lunch "100"; $(touch nope)')
-            if not FORMAT3:
-                self.assertIn(
-                    "data/additions/" + audit_line["time"][:4] + ".jsonl",
-                    self.jj("diff", "-r", "@-", "--name-only").splitlines(),
-                )
             self.assertTrue(self.ledger_clean())
             self.assertFalse((self.ledger / "drafts" / identity / "files").exists())
             self.assertEqual(client.get("/api/drafts").json(), [])
@@ -101,15 +96,6 @@ class LifecycleTests(Fixture):
                 ).read_bytes()
             )
             self.assertIn(result["entry_id"].encode(), dashboard)
-            if not FORMAT3:
-                check = subprocess.run(
-                    ["make", "verify"],
-                    cwd=self.application,
-                    env={**os.environ, "LEDGER_DIR": str(self.ledger)},
-                    capture_output=True,
-                    text=True,
-                )
-                self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
             self.assertEqual(draft["runs"][0]["usage"]["input_tokens"], 123)
             self.assertEqual(draft["runs"][0]["lookups"][0]["tool"], "entries_near")
             app_drafts = client.app.state.drafts
@@ -328,11 +314,6 @@ class LifecycleTests(Fixture):
                 (line["kind"], line["outcome"], line["draft_id"]),
                 ("draft", "not_expense", identity),
             )
-            if not FORMAT3:
-                self.assertEqual(
-                    self.jj("diff", "-r", "@-", "--name-only").splitlines(),
-                    ["data/additions/" + line["time"][:4] + ".jsonl"],
-                )
             self.assertEqual(
                 json.loads((self.view / "data/expenses/2026.json").read_text()), []
             )
@@ -386,7 +367,6 @@ class LifecycleTests(Fixture):
                         client.app.state.drafts.get(identity).get("trashed_at")
                     )
 
-    @format2_only("format2-transaction")
     def test_server_checks_correct_once_then_fail(self):
         for defect in ("invisible", "unbalanced", "text_control", "missing_names"):
             with self.subTest(defect=defect):
@@ -428,22 +408,18 @@ class LifecycleTests(Fixture):
                     accounting = lambda snapshot: {
                         k: v
                         for k, v in snapshot.items()
-                        if not k.startswith("data/additions/")
-                        and k != "expense_ledger.ledger"
+                        if k.startswith(("data/", "Bills/"))
+                        and not k.startswith("data/additions/")
                     }
                     self.assertEqual(accounting(after), accounting(before))
                     from audit import records
 
                     line = next(
-                        r for r in records(self.ledger) if r.get("draft_id") == identity
+                        r for r in records(self.view) if r.get("draft_id") == identity
                     )
                     self.assertEqual(line["outcome"], "failed")
                     self.assertEqual(len(line["check_errors"]), 2)
                     self.assertEqual(line["check_errors"], draft["check_errors"])
-                    self.assertEqual(
-                        self.jj("diff", "-r", "@-", "--name-only").splitlines(),
-                        ["data/additions/" + line["time"][:4] + ".jsonl"],
-                    )
 
     def test_check_failure_can_be_corrected(self):
         bad = ready()
@@ -466,137 +442,6 @@ class LifecycleTests(Fixture):
 
 
 class SafetyTests(Fixture):
-    @format2_only("format2-transaction")
-    def test_dirty_ledger_waits_and_fifo_blocks_later_drafts(self):
-        dirty = self.ledger / "human.txt"
-        dirty.write_bytes(
-            b"Someone is editing\n" * 100000
-        )  # exceeds jj's default new-file limit
-        with self.client() as client:
-            first, second = self.create(client), self.create(client)
-            self.save(client, first)
-            self.save(client, second)
-            draft = self.wait_condition(client, first, lambda d: bool(d["waiting"]))
-            self.assertIn("clean ledger", draft["waiting"])
-            self.assertEqual(
-                client.get(f"/api/drafts/{second}").json()["state"], "queued"
-            )
-            self.assertEqual(client.delete(f"/api/drafts/{first}").status_code, 409)
-            self.assertEqual(
-                json.loads((self.ledger / "data/expenses/2026.json").read_text()), []
-            )
-            dirty.unlink()
-            self.wait(client, first, "added")
-            self.wait(client, second, "added")
-            descriptions = self.jj(
-                "log", "-r", "ancestors(@, 3)", "--no-graph", "-T", "description"
-            )
-            self.assertLess(descriptions.index(second), descriptions.index(first))
-
-    @format2_only("format2-transaction")
-    def test_failure_after_changes_restores_exact_bytes_and_history(self):
-        before = self.bytes()
-        parent = self.jj("log", "-r", "@-", "--no-graph", "-T", "commit_id")
-        import transactions
-
-        original_dump = transactions.dump
-
-        def fail_after_write(path, value):
-            original_dump(path, value)
-            if path.parent.name == "expenses":
-                raise RuntimeError(
-                    "injected failure after filing and writing the expense"
-                )
-
-        rollback = Transaction.rollback
-
-        def assert_exact_rollback(transaction, journal):
-            rollback(transaction, journal)
-            self.assertEqual(self.bytes(), before)
-            self.assertEqual(
-                self.jj("log", "-r", "@-", "--no-graph", "-T", "commit_id"), parent
-            )
-
-        with (
-            patch("transactions.Transaction.rollback", new=assert_exact_rollback),
-            patch("transactions.dump", side_effect=fail_after_write),
-        ):
-            with self.client() as client:
-                identity = self.create(client)
-                self.save(client, identity)
-                draft = self.wait(client, identity, "failed")
-                self.assertIn("injected failure", draft["error"])
-                self.wait_condition(
-                    client, identity, lambda d: not d.get("audit_pending")
-                )
-                self.assertFalse(
-                    client.app.state.drafts.get(identity).get("audit_pending")
-                )
-        accounting = lambda snapshot: {
-            k: v
-            for k, v in snapshot.items()
-            if not k.startswith("data/additions/") and k != "expense_ledger.ledger"
-        }
-        self.assertEqual(accounting(self.bytes()), accounting(before))
-        self.assertTrue(clean(self.ledger))
-        self.assertEqual(
-            self.jj("log", "-r", "@--", "--no-graph", "-T", "commit_id"), parent
-        )
-        from audit import records
-
-        line = records(self.ledger)[0]
-        self.assertEqual((line["outcome"], line["draft_id"]), ("failed", identity))
-        self.assertIn("injected failure", line["error"])
-        self.assertEqual(
-            self.jj("diff", "-r", "@-", "--name-only").splitlines(),
-            ["data/additions/" + line["time"][:4] + ".jsonl"],
-        )
-
-    @format2_only("format2-transaction")
-    def test_commit_failure_restores_files(self):
-        before = self.bytes()
-        with (
-            patch("commit.verify", side_effect=ValueError("injected failure")),
-            self.client() as client,
-        ):
-            identity = self.create(client)
-            self.save(client, identity)
-            draft = self.wait(client, identity, "failed")
-            self.assertIn("Ledger commit failed", draft["error"])
-        self.assertEqual(self.bytes(), before)
-        self.assertTrue(clean(self.ledger))
-
-    @format2_only("format2-tooling")
-    def test_shared_lock_blocks_make_commit_and_worker(self):
-        env = {
-            **os.environ,
-            "LEDGER_DIR": str(self.ledger),
-            "EXPENSES_COMMIT_MESSAGE": "Human commit",
-        }
-        with ledger_lock(self.ledger) as fd:
-            process = subprocess.Popen(
-                ["make", "commit"],
-                cwd=self.application,
-                env=env,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
-            with self.client() as client:
-                identity = self.create(client)
-                self.save(client, identity)
-                self.wait(client, identity, "working")
-                self.assertIsNone(process.poll())
-                self.assertEqual(
-                    client.get(f"/api/drafts/{identity}").json()["state"], "working"
-                )
-                import fcntl
-
-                fcntl.flock(fd, fcntl.LOCK_UN)
-                self.wait(client, identity, "added")
-        out, err = process.communicate(timeout=20)
-        self.assertEqual(process.returncode, 0, out + err)
-
     def test_refresh_failure_keeps_commit(self):
         with self.client() as client:
             job = client.app.state.data_refresh
@@ -615,30 +460,6 @@ class SafetyTests(Fixture):
                 len(json.loads((self.view / "data/expenses/2026.json").read_text())),
                 1,
             )
-
-    @format2_only("format2-transaction")
-    def test_bookmark_failure_undoes_commit_and_files(self):
-        import commit
-
-        original = commit.jj
-
-        def fail(root, *args):
-            if args[:2] == ("bookmark", "set"):
-                raise RuntimeError("injected bookmark failure")
-            return original(root, *args)
-
-        before = self.bytes()
-        parent = self.jj("log", "-r", "@-", "--no-graph", "-T", "commit_id")
-        with patch("commit.jj", side_effect=fail), self.client() as client:
-            identity = self.create(client)
-            self.save(client, identity)
-            draft = self.wait(client, identity, "failed")
-            self.assertIn("bookmark failure", draft["error"])
-        self.assertEqual(self.bytes(), before)
-        self.assertTrue(clean(self.ledger))
-        self.assertEqual(
-            self.jj("log", "-r", "@-", "--no-graph", "-T", "commit_id"), parent
-        )
 
     def test_restart_resumes_queued_and_working(self):
         with self.client(worker=False) as client:
@@ -669,45 +490,6 @@ class SafetyTests(Fixture):
             self.wait(client, second, "added")
             self.assertEqual(added["runs"][0]["outcome"], "interrupted")
 
-    @format2_only("format2-transaction")
-    def test_journal_recovers_uncommitted_changes(self):
-        with self.client(worker=False) as client:
-            identity = self.create(client)
-            self.save(client, identity)
-            draft = client.app.state.drafts.get(identity)
-            transaction = Transaction(self.settings, client.app.state.drafts, draft)
-            before = (self.ledger / "data/accounts.json").read_bytes()
-            with ledger_lock(self.ledger):
-                clean(self.ledger)
-                transaction.snapshot([self.ledger / "data/accounts.json"])
-                (self.ledger / "data/accounts.json").write_text("{}")
-                self.assertIsNone(transaction.recover())
-            self.assertEqual((self.ledger / "data/accounts.json").read_bytes(), before)
-
-    @format2_only("format2-transaction")
-    def test_interrupted_journal_preserves_later_human_work(self):
-        with self.client(worker=False) as client:
-            identity = self.create(client)
-            self.save(client, identity)
-            draft = client.app.state.drafts.get(identity)
-            transaction = Transaction(self.settings, client.app.state.drafts, draft)
-            with ledger_lock(self.ledger):
-                clean(self.ledger)
-                transaction.snapshot([self.ledger / "data/accounts.json"])
-                human = self.ledger / "human.txt"
-                human.write_text("Keep this work")
-                with self.assertRaisesRegex(RuntimeError, "later human changes"):
-                    transaction.recover()
-                self.assertEqual(human.read_text(), "Keep this work")
-                self.assertTrue(transaction.journal.exists())
-                self.jj("commit", "-m", "Human change after server interruption")
-                with self.assertRaisesRegex(RuntimeError, "later human changes"):
-                    transaction.recover()
-                self.assertIn(
-                    "Human change",
-                    self.jj("log", "-r", "@-", "--no-graph", "-T", "description"),
-                )
-
     def test_committed_result_restart_does_not_duplicate(self):
         with self.client() as client:
             identity = self.create(client)
@@ -725,45 +507,6 @@ class SafetyTests(Fixture):
                 1,
             )
             self.assertEqual(len(self.calls()), 1)
-
-    @format2_only("format2-transaction")
-    def test_restart_between_add_receipt_and_journal_cleanup(self):
-        from audit import records
-
-        with self.client(worker=False) as client:
-            identity = self.create(client)
-            self.save(client, identity)
-            drafts = client.app.state.drafts
-            draft = drafts.get(identity)
-            draft.update(state="working", proposal=ready(new=False))
-            drafts.put(draft)
-            tx = Transaction(self.settings, drafts, draft)
-            with ledger_lock(self.ledger) as fd:
-                self.assertTrue(tx.clean())
-                with (
-                    patch.object(tx, "finish_saved", side_effect=KeyboardInterrupt),
-                    self.assertRaises(KeyboardInterrupt),
-                ):
-                    tx.apply(draft["proposal"], fd)
-            saved = drafts.get(identity)["committed_result"]
-            self.assertTrue(tx.journal.is_file())
-            self.assertTrue((drafts.folder(identity) / "files").is_dir())
-
-        with self.client() as client:
-            recovered = self.wait(client, identity, "added")["result"]
-            self.assertEqual(recovered["entry_id"], saved["entry_id"])
-            self.assertEqual(
-                self.jj("log", "-r", "main", "--no-graph", "-T", "commit_id"),
-                saved["commit_id"],
-            )
-            self.assertFalse(tx.journal.exists())
-            self.assertFalse((drafts.folder(identity) / "files").exists())
-            self.assertTrue((self.ledger / saved["sources"][0]).is_file())
-            self.assertEqual(
-                [r["entry_id"] for r in records(self.ledger) if r["kind"] == "draft"],
-                [saved["entry_id"]],
-            )
-            self.assertEqual(self.calls(), [])
 
 
 class ApiTests(Fixture):
@@ -853,17 +596,6 @@ class ApiTests(Fixture):
                 words = {"text": "Hearth Energy 125.25 INR"}
                 response = client.post("/api/add/interpret", json=words)
                 self.assertEqual(response.status_code, 200, response.text)
-                if not FORMAT3:
-                    response = client.post("/api/drafts", json=words)
-                    self.assertEqual(response.status_code, 201, response.text)
-                    path = "/api/drafts/" + response.json()["id"]
-                    response = client.patch(
-                        path, json={"text": "Hearth Energy 126.25 INR"}
-                    )
-                    self.assertEqual(response.status_code, 200, response.text)
-                    self.assertEqual(
-                        client.get(path).json()["text"], "Hearth Energy 126.25 INR"
-                    )
             finally:
                 release.set()
             self.assertEqual(first.result(timeout=5).status_code, 200)
@@ -985,7 +717,7 @@ class ApiTests(Fixture):
             )
             self.assertEqual(
                 client.post(f"/api/drafts/{identity}/save").status_code,
-                200 if FORMAT3 else 409,
+                200,
             )
             self.assertEqual(client.delete(f"/api/drafts/{identity}").status_code, 204)
             self.assertTrue(client.get(f"/api/drafts/{identity}").json()["trashed_at"])
@@ -1025,6 +757,14 @@ class ApiTests(Fixture):
         fresh = dash / "public/data/dashboard.json.gz"
         fresh.write_bytes(b"fresh")
         (self.ledger / "Bills/receipt.png").write_bytes(png())
+        cafe = store_entry(
+            "0000000000000001",
+            "2026-10-29",
+            "Fictional cafe",
+            [posting("Expenses:Food", "1.00"), posting("Assets:Cash", "-1.00")],
+            evidence=["Bills/receipt.png"],
+        )
+        dump(self.ledger / "data/expenses/2026.json", [cafe])
         (dist / "bills").symlink_to(os.path.relpath(self.ledger / "Bills", dist))
         (self.ledger / "Bank.xlsx").write_bytes(b"workbook")
         (dist / "statements").mkdir(exist_ok=True)
@@ -1120,42 +860,34 @@ class ApiTests(Fixture):
 
 
 class ManifestIntegrationTests(Fixture):
-    @format2_only("migration")
     def test_format_checked_at_startup_and_again_per_request(self):
         from store import dump
 
+        settings = self.settings
         path = self.ledger / "ledger.json"
         original = path.read_bytes()
         path.unlink()
         with self.assertRaisesRegex(
-            ValueError, "This ledger uses format 0; run make upgrade-ledger."
+            ValueError, "The ledger format marker and SQLite database disagree."
         ):
             from app import create_app
 
-            create_app(self.settings, start_worker=False)
+            create_app(settings, start_worker=False)
         path.write_bytes(original)
         with self.client(worker=False) as client:
-            from ledger_manifest import CURRENT_FORMAT
-
-            dump(path, {"format": 3})
-            response = client.get("/api/statements")
-            self.assertEqual(response.status_code, 409)
-            self.assertEqual(
-                response.json()["detail"],
-                "The ledger format marker and SQLite database disagree.",
-            )
-            future_format = 4
-            dump(path, {"format": future_format})
-            response = client.get("/api/statements")
-            self.assertEqual(response.status_code, 409)
-            self.assertEqual(
-                response.json()["detail"],
-                f"This app reads format {CURRENT_FORMAT}; this ledger uses format {future_format}; a newer AgentExpense is needed.",
-            )
+            for other in ({"format": 3}, {"format": 4}):
+                with self.subTest(marker=other):
+                    dump(path, other)
+                    response = client.get("/api/statements")
+                    self.assertEqual(response.status_code, 409)
+                    self.assertEqual(
+                        response.json()["detail"],
+                        "The ledger format marker and SQLite database disagree.",
+                    )
         path.write_bytes(original)
 
     def test_proposed_balance_sheet_account_gets_metadata_without_reordering(self):
-        from store import dump, load
+        from store import dump
         from transactions import to_store
 
         path = self.ledger / "ledger.json"
@@ -1163,7 +895,7 @@ class ManifestIntegrationTests(Fixture):
         manifest["defaultCurrency"] = "USD"
         dump(path, manifest)
         accounts_path = self.ledger / "data/accounts.json"
-        document = load(self.ledger)[accounts_path]
+        document = self.load()[accounts_path]
         document["accounts"]["Assets:Bank:Example Checking"] = metadata(
             "Assets", kind="bank", currency="INR"
         )

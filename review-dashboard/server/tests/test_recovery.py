@@ -1,13 +1,11 @@
 from datetime import datetime, timedelta, timezone
 import secrets
 import time
-import unittest
 from unittest.mock import patch
-from support import FORMAT3, Fixture, png
+from support import Fixture, png
 
 
 class RecoveryTests(Fixture):
-    @unittest.skipUnless(FORMAT3, "format 3 startup retention")
     def test_first_queue_read_finishes_cleanup_after_a_saved_time_limit(self):
         with self.client(worker=False) as client:
             identity = self.create(client, upload=False)
@@ -37,7 +35,6 @@ class RecoveryTests(Fixture):
                 client.get("/api/trash").json()["items"][0]["id"], identity
             )
 
-    @unittest.skipUnless(FORMAT3, "format 3 retention receipt lookup")
     def test_statement_discard_refuses_while_the_store_is_in_maintenance(self):
         with self.client(worker=False) as client:
             with patch(
@@ -47,7 +44,6 @@ class RecoveryTests(Fixture):
             self.assertEqual(response.status_code, 409, response.text)
             self.assertEqual(response.json()["detail"], "Ledger in maintenance")
 
-    @unittest.skipUnless(FORMAT3, "format 3 retention intents")
     def test_retention_restart_clears_uncommitted_marker_and_intent(self):
         from format3_activation import atomic_write
 
@@ -92,7 +88,6 @@ class RecoveryTests(Fixture):
                 self.assertNotIn("discard_requested", draft)
                 self.assertEqual(draft["state"], "editing")
 
-    @unittest.skipUnless(FORMAT3, "format 3 Trash versions")
     def test_replaced_queue_trash_item_refuses_old_restore_and_remove(self):
         with self.client(worker=False) as client:
             identity = self.create(client, upload=False)
@@ -319,7 +314,7 @@ class RecoveryTests(Fixture):
         )
         self.set_answers(answer)
         entered, release = threading.Event(), threading.Event()
-        apply = "apply_sqlite" if FORMAT3 else "apply_record"
+        apply = "apply_sqlite"
         original = getattr(OutcomeTransaction, apply)
 
         def held(transaction, writer):

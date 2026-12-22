@@ -1,6 +1,6 @@
-"""Time format 3 saves on an activated disposable ledger (the R0 cost budget).
+"""Time saves on a disposable SQLite ledger (the R0 cost budget).
 
-Activates a copy of the asha fixture, or a generated large fictional ledger, in /tmp and
+Builds one from the asha fixture, or a generated large fictional ledger, in /tmp and
 times, through the real server and its worker: startup (recovery and validation), the
 first export (cold) and a repeated one (warm), the first save after startup, saves with
 the publication keeping up (save p50/p95, lock wait, commit to fresh view), and rapid saves
@@ -22,7 +22,6 @@ from pathlib import Path
 import secrets
 import shutil
 import statistics
-import subprocess
 import sys
 import tempfile
 import time
@@ -56,6 +55,7 @@ def ledger(root, fixture, entries):
                 [
                     "--dir",
                     str(target),
+                    "--no-repository",
                     *(["--entries", str(entries)] if entries else []),
                 ]
             )
@@ -63,27 +63,6 @@ def ledger(root, fixture, entries):
         APPLICATION / "fixtures/ledgers" / fixture,
         target,
         ignore=shutil.ignore_patterns("expense_ledger.ledger"),
-    )
-    (target / ".gitignore").write_text("/drafts/\n/.lock\n/expense_ledger.ledger\n")
-    jj = [
-        "jj",
-        "--config",
-        'user.name="Bench"',
-        "--config",
-        'user.email="bench@example.invalid"',
-    ]
-    subprocess.run(
-        [*jj, "git", "init", "--colocate", str(target)], check=True, capture_output=True
-    )
-    subprocess.run(
-        [*jj, "-R", str(target), "commit", "-m", "Fixture"],
-        check=True,
-        capture_output=True,
-    )
-    subprocess.run(
-        [*jj, "-R", str(target), "bookmark", "set", "main", "-r", "@-"],
-        check=True,
-        capture_output=True,
     )
     return target
 
@@ -203,14 +182,14 @@ def main(argv=None):
     root = Path(tempfile.mkdtemp(prefix="agentexpense-bench-format3-", dir="/tmp"))
     lines, rows = [], []
     try:
-        from format3_activation import activate
         from format3_store import pinned_export
+        from sqlite_ledger import build
 
         target = ledger(root, args.fixture, args.entries)
         started = time.perf_counter()
         with redirect_stdout(io.StringIO()):
-            activate(target)
-        rows.append(("Activation", f"{time.perf_counter() - started:.2f} s"))
+            build(target)
+        rows.append(("Building the store", f"{time.perf_counter() - started:.2f} s"))
         from audit import stamp
         from ledger_writer import LedgerWriter
 

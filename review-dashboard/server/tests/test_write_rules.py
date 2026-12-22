@@ -1,26 +1,26 @@
-"""W2 format 2 writes on all four fictional personas."""
+"""What rule, bill and usual-payment writes save on a SQLite ledger, and what they refuse."""
 
 from pathlib import Path
 import json
-import shutil
+import threading
 from unittest.mock import patch
 
 from corrections import apply, wire_entry
 from drafts import Drafts
-from ledger_lock import ledger_lock
+from ledger_writer import LedgerWriter
 from replacements import entry_hash
 from rules_service import (
     AmountCheck,
     queue_bill,
     queue_usual,
     snapshot,
-    statement_effects,
 )
+from statements import Statements
 from store import dump, empty_entry, load, posting
 from support import operate, rule
-from transactions import Transaction, clean
+from transactions import Transaction
 from worker import Worker
-from write_parity import CLIENT, NOW, OPERATION, WriteParity
+from write_case import CLIENT, NOW, OPERATION, WriteCase
 
 PERSONA_SENSITIVE = True
 RULE = "b3" * 8
@@ -33,28 +33,11 @@ DUE = "2026-11-30"
 SOURCE = "Bills/2026-11-23/Willow.txt"
 
 
-class RuleCases:
+class RuleWrites(WriteCase):
     def setUp(self):
         super().setUp()
-        fixture = (
-            Path(__file__).resolve().parents[3] / "fixtures/ledgers" / self.persona
-        )
-        shutil.rmtree(self.ledger)
-        shutil.copytree(
-            fixture,
-            self.ledger,
-            ignore=shutil.ignore_patterns(
-                ".git", ".jj", ".lock", "drafts", "expense_ledger.ledger"
-            ),
-        )
-        (self.ledger / ".gitignore").write_text(
-            "/drafts/\n/.lock\n/expense_ledger.ledger\n"
-        )
-        self.jj("git", "init", "--colocate", str(self.ledger), at=self.base)
+        self.use_persona()
         docs = load(self.ledger)
-        self.currency = json.loads((self.ledger / "ledger.json").read_text())[
-            "defaultCurrency"
-        ]
         account_file = self.ledger / "data/accounts.json"
         docs[account_file]["accounts"].update(
             {
@@ -71,28 +54,10 @@ class RuleCases:
         dump(account_file, docs[account_file])
         (self.ledger / SOURCE).parent.mkdir(parents=True, exist_ok=True)
         (self.ledger / SOURCE).write_text("Fictional energy bill\n")
-        self.checkpoint("Fictional rule test accounts and evidence")
 
-    def compare_write(self, run, *, effects=None, **kwargs):
-        try:
-            with (
-                patch("drafts.now", return_value=NOW.isoformat()),
-                patch.object(
-                    self.core, "rule_effect", wraps=self.core.rule_effect
-                ) as planner,
-            ):
-                observed = super().compare_write(run, first_id=0xBE01, **kwargs)
-            if effects is not None:
-                self.assertEqual(
-                    [next(iter(call.args[0])) for call in planner.call_args_list],
-                    effects,
-                )
-            return observed
-        finally:
-            for selected in ("0", "1"):
-                shutil.rmtree(
-                    self.base / f"ledger-parity-{selected}", ignore_errors=True
-                )
+    def write(self, run, **kwargs):
+        with patch("drafts.now", return_value=NOW.isoformat()):
+            return super().write(run, **kwargs)
 
     def postings(self, amount):
         return [
@@ -120,7 +85,7 @@ class RuleCases:
         }
 
     def seed(self, *, varying=False, bill=None, date=DUE, actual=None, exists=True):
-        docs = load(self.ledger)
+        docs = self.load()
         if exists:
             current = rule(
                 RULE,
@@ -144,14 +109,20 @@ class RuleCases:
             clock=lambda: NOW,
         )
 
+    def add(self, settings, drafts, draft):
+        """Save a queued payment as the worker does, without its queue."""
+        with LedgerWriter(settings.ledger).session() as session:
+            return Transaction(settings, drafts, draft).apply(
+                draft["proposal"], session.fd, session=session
+            )
+
     def run_usual(self, settings, **fields):
         drafts = Drafts(settings.ledger, clock=lambda: NOW)
         draft = drafts.create("Willow Energy payment", **CLIENT)
         queue_usual(
             settings, drafts, draft, dict(rule_id=RULE, date=DUE, **CLIENT) | fields
         )
-        with ledger_lock(settings.ledger) as lock:
-            return Transaction(settings, drafts, draft).apply(draft["proposal"], lock)
+        return self.add(settings, drafts, draft)
 
     def test_owner_operations_and_replay(self):
         self.seed(exists=False, actual=[self.entry(OLD, "2026-10-30", "10.00")])
@@ -182,7 +153,7 @@ class RuleCases:
             self.assertTrue(replay["replayed"])
             return result
 
-        observed = self.compare_write(run, plans=8)
+        observed = self.write(run)
         self.assertEqual(
             observed["result"]["changes"][0]["after"]["removal"]["entry-ids"], [OLD]
         )
@@ -199,15 +170,11 @@ class RuleCases:
                 settings, "removed", rule={"origin": {"entry-ids": evidence}}
             )
 
-        removed = self.compare_write(run, effects=["detect"])["result"]["changes"][0][
-            "after"
-        ]
+        removed = self.write(run)["result"]["changes"][0]["after"]
         self.assertEqual(removed["removal"]["entry-ids"], evidence)
         current = self.entry("b6" * 8, "2026-10-25", "10.00")
         self.seed(exists=False, actual=[current])
-        result = self.compare_write(
-            lambda settings: self.op(settings, "backfill"), effects=["detect"]
-        )["result"]
+        result = self.write(lambda settings: self.op(settings, "backfill"))["result"]
         self.assertTrue(
             any(
                 change["after"]["origin"]["kind"] == "history-pass"
@@ -215,7 +182,7 @@ class RuleCases:
             )
         )
         self.seed(date="2026-09-25")
-        result = self.compare_write(
+        result = self.write(
             lambda settings: self.op(settings, "catch-up", rule_id=RULE)
         )["result"]
         self.assertEqual(result["changes"][0]["after"]["date"], "2026-12-25")
@@ -258,16 +225,15 @@ class RuleCases:
         for code, message, fields in paths:
             with self.subTest(message=message):
                 body = dict(rule_id=RULE, **CLIENT) | fields
-                observed = self.compare_write(
-                    lambda settings: operate(
+                observed = self.write(
+                    lambda settings, body=body: operate(
                         settings, OPERATION, body, clock=lambda: NOW
                     ),
-                    plans=0 if code == "ValueError" else 1,
                     refusals={message: code},
                 )
                 self.assertEqual(observed["refusal"], (code, message, None))
                 self.assertEqual(observed["messages"], [])
-        result = self.compare_write(
+        result = self.write(
             lambda settings: self.op(settings, "catch-up", rule_id=RULE)
         )
         self.assertEqual(result["result"], {"changes": [], "changed": 0})
@@ -298,7 +264,10 @@ class RuleCases:
 
     def save_bill_upload(self, settings):
         drafts, draft = self.queue_bill_upload(settings)
-        Worker(settings, drafts).process(draft)
+        worker = Worker(settings, drafts)
+        worker.active_sqlite = True
+        worker.sqlite_ready = threading.Event()
+        worker.process(draft)
         return drafts.get(draft["id"])["result"]
 
     def test_bill_draft_save_and_direct_remove(self):
@@ -310,9 +279,7 @@ class RuleCases:
             self.assertTrue((settings.ledger / result["sources"][0]).is_file())
             return self.op(settings, "bill-removed", rule_id=RULE)
 
-        observed = self.compare_write(
-            run, plans=2, effects=["amount_check", "amount_check"]
-        )
+        observed = self.write(run)
         self.assertEqual(observed["result"]["action"], "bill-removed")
         self.assertTrue(
             any(
@@ -334,9 +301,7 @@ class RuleCases:
                 )
             ],
         )
-        observed = self.compare_write(
-            self.run_usual, effects=["amount_check", "addition"]
-        )
+        observed = self.write(self.run_usual)
         result = observed["result"]
         self.assertEqual(result["sources"], [SOURCE])
         self.assertEqual(result["next_due"], "2026-12-30")
@@ -361,23 +326,26 @@ class RuleCases:
                 checks.append(refused.exception.check)
             return checks
 
-        checked = self.compare_write(run, plans=0)["result"]
+        checked = self.write(run)["result"]
         self.assertEqual(
             checked,
             [dict(amount="100.00", min="10.00", max="10.00", currency=self.currency)]
             * 2,
         )
-        for action, fields, message, code, count in (
-            ("bill-removed", {}, "There is no saved bill", "missing_bill", 1),
-            ("bill-saved", {"bill": self.bill("-1.00")}, None, "ValueError", 0),
-        ):
-            with self.subTest(action=action, fields=fields):
-                result = self.compare_write(
-                    lambda s: self.op(s, action, rule_id=RULE, **fields),
-                    refusals={message: code} if message else None,
-                    plans=count,
-                )
-                self.assertIsNotNone(result["refusal"])
+        observed = self.write(
+            lambda s: self.op(s, "bill-removed", rule_id=RULE),
+            refusals={"There is no saved bill": "missing_bill"},
+        )
+        self.assertEqual(observed["messages"], [])
+        observed = self.write(
+            lambda s: self.op(s, "bill-saved", rule_id=RULE, bill=self.bill("-1.00")),
+            refusals=True,
+        )
+        self.assertRegex(
+            observed["refusal"][1],
+            r"^data/forecast\.json:\d+\.bill\.amount: String should match pattern",
+        )
+        self.assertEqual(observed["messages"], [])
 
     def test_usual_consent_duplicates_and_frozen_version(self):
         self.seed()
@@ -392,16 +360,14 @@ class RuleCases:
                 rule_id=RULE,
                 rule={"notes": ["Changed while the draft waited."]},
             )
-            with ledger_lock(settings.ledger) as lock:
-                return Transaction(settings, drafts, draft).apply(
-                    draft["proposal"], lock
-                )
+            return self.add(settings, drafts, draft)
 
         message = "The rule changed; choose Add as usual again"
-        result = self.compare_write(stale, refusals={message: "stale_rule"})
+        result = self.write(stale, refusals={message: "stale_rule"})
         self.assertEqual(result["refusal"], ("stale_rule", message, None))
-        result = self.compare_write(
-            lambda s: self.run_usual(s, account="Expenses:Willow Energy"), plans=0
+        result = self.write(
+            lambda s: self.run_usual(s, account="Expenses:Willow Energy"),
+            refusals=True,
         )
         self.assertEqual(result["refusal"][1], "Choose a paying account")
 
@@ -411,48 +377,106 @@ class RuleCases:
                 self.entry(OLD, DUE, "10.00", rule={"id": RULE, "occurrence": DUE})
             ],
         )
-        result = self.compare_write(self.run_usual, plans=0)
+        result = self.write(self.run_usual, refusals=True)
         self.assertIn("already has a payment", result["refusal"][1])
-        result = self.compare_write(lambda s: self.run_usual(s, another_anyway=True))[
-            "result"
-        ]
+        result = self.write(lambda s: self.run_usual(s, another_anyway=True))["result"]
         self.assertEqual(result["next_due"], DUE)
 
-    def test_statement_effects_use_exact_bill_amount_and_leave_other_payments_unlinked(
+    def test_statement_pays_the_bill_with_its_exact_amount_and_leaves_others_unlinked(
         self,
     ):
-        wrong = self.entry(OLD, "2026-11-24", "10.00")
-        right = self.entry("b5" * 8, "2026-11-25", "12.00")
-        self.seed(
-            varying=True, bill=self.bill(evidence=[SOURCE]), actual=[wrong, right]
+        bank = "Assets:Bank:Willow Current"
+        path = self.ledger / "data/accounts.json"
+        accounts = self.load()[path]
+        accounts["accounts"][bank] = dict(
+            kind="bank",
+            currency=self.currency,
+            label=None,
+            aliases=[],
+            statement=dict(
+                reader="generic-csv",
+                identifier=None,
+                options=dict(
+                    currency=self.currency,
+                    date_format="%Y-%m-%d",
+                    period=dict(start="2026-11-01", end="2026-11-25"),
+                    opening_balance="50.00",
+                    closing_balance="28.00",
+                    debits="22.00",
+                    credits="0.00",
+                    columns=dict(
+                        date="Date",
+                        description="Description",
+                        amount="Amount",
+                        balance="Balance",
+                    ),
+                ),
+            ),
         )
+        dump(path, accounts)
+        current = rule(
+            RULE,
+            DUE,
+            "Willow Energy",
+            [
+                posting(EXPENSE, "10.00", self.currency),
+                posting(bank, "-10.00", self.currency),
+            ],
+            amount="varies",
+            bill=self.bill(evidence=[SOURCE]),
+        )
+        rules = self.load()[self.ledger / FORECAST]
+        dump(self.ledger / FORECAST, [*rules, current])
 
         def run(settings):
-            root = settings.ledger
-            session = dict(
-                id=OPERATION,
-                original_name="Willow.txt",
-                statement={"periodEnd": "2026-11-23"},
+            sessions = Statements(settings)
+            identity = sessions.create(
+                b"Date,Description,Amount,Balance\n"
+                b"2026-11-24,Willow Energy,-10.00,40.00\n"
+                b"2026-11-25,Willow Energy,-12.00,28.00\n",
+                "Willow.csv",
                 **CLIENT,
-            )
-            with ledger_lock(root):
-                docs = load(root)
-                return statement_effects(
-                    root, [wrong["id"], right["id"]], session, documents=docs
-                )
+            )["id"]
+            session = sessions.get(identity)
+            session["assigned_account"] = bank
+            sessions.put(session)
+            sessions.read(session)
+            for item in sessions.get(identity)["plan"]["items"]:
+                if item["needs_user"]:
+                    sessions.decide(
+                        identity,
+                        item["row"]["serial"],
+                        dict(action="account", account=EXPENSE),
+                    )
+            sessions.queue_apply(identity)
+            sessions.work(threading.Event())
+            session = sessions.get(identity)
+            self.assertEqual(session["state"], "applied", session.get("error"))
+            return session["result"]
 
-        result = self.compare_write(
-            run, plans=0, expect_clean=False, effects=["addition", "addition"]
+        observed = self.write(run)
+        rows = {
+            row["date"]: row
+            for row in json.loads(observed["files"][str(YEAR)])
+            if row["description"] == "Willow Energy"
+        }
+        wrong, right = rows["2026-11-24"], rows["2026-11-25"]
+        self.assertIsNone(wrong["rule"])
+        self.assertNotIn(SOURCE, wrong["evidence"])
+        self.assertEqual(right["rule"], {"id": RULE, "occurrence": DUE})
+        self.assertIn(SOURCE, right["evidence"])
+        saved = next(
+            row
+            for row in json.loads(observed["files"][str(FORECAST)])
+            if row["id"] == RULE
         )
-        rows = {e["id"]: e for e in json.loads(result["files"][str(YEAR)])}
-        self.assertIsNone(rows[OLD]["rule"])
-        self.assertEqual(rows[right["id"]]["rule"], {"id": RULE, "occurrence": DUE})
-        self.assertEqual(rows[right["id"]]["evidence"], [SOURCE])
+        self.assertIsNone(saved["bill"])
+        self.assertEqual(saved["date"], "2026-12-30")
 
     def test_invalid_bill_draft_and_existing_bill(self):
         self.seed(varying=True)
 
-        def invalid(settings):
+        def invalid(settings, **fields):
             drafts = Drafts(settings.ledger, clock=lambda: NOW)
             draft = drafts.create("Willow Energy bill", **CLIENT)
             return self.op(
@@ -461,10 +485,21 @@ class RuleCases:
                 rule_id=RULE,
                 bill=self.bill(),
                 draft_id=draft["id"],
+                **{"operation": draft["id"], **fields},
             )
 
-        observed = self.compare_write(invalid, plans=0)
-        self.assertEqual(observed["refusal"][1], "This item cannot save a bill now")
+        for message, fields in (
+            ("This item cannot save a bill now", {}),
+            (
+                "A queued bill uses its draft id as the operation id",
+                {"operation": OPERATION},
+            ),
+        ):
+            observed = self.write(
+                lambda settings, fields=fields: invalid(settings, **fields),
+                refusals={message: "ValueError"},
+            )
+            self.assertEqual(observed["messages"], [])
 
         def existing(settings):
             self.op(settings, "bill-saved", rule_id=RULE, bill=self.bill())
@@ -477,30 +512,28 @@ class RuleCases:
             )
 
         message = "Remove the saved bill before replacing it"
-        observed = self.compare_write(
-            existing, plans=2, refusals={message: "saved_bill"}
-        )
-        self.assertEqual(observed["refusal"][1], message)
+        observed = self.write(existing, refusals={message: "saved_bill"})
+        self.assertEqual(len(observed["messages"]), 1)
 
-    def test_rollback_after_rule_bill_and_usual_audit_append(self):
+    def test_failed_save_of_a_rule_bill_or_usual_payment_changes_nothing(self):
         self.seed(varying=True)
-        for call in (
-            lambda settings: self.op(settings, "paused", rule_id=RULE),
-            self.save_bill_upload,
-            lambda settings: self.run_usual(settings, amount="12.00"),
+        original = self.files()
+        for name, call in (
+            ("rule", lambda settings: self.op(settings, "paused", rule_id=RULE)),
+            ("bill", self.save_bill_upload),
+            ("payment", lambda settings: self.run_usual(settings, amount="12.00")),
         ):
 
-            def run(settings):
-                with patch.object(
-                    Transaction,
-                    "verified_commit",
-                    side_effect=RuntimeError("Fictional commit fault"),
-                ):
+            def run(settings, call=call):
+                with self.failing_save(RuntimeError("Fictional save fault")):
                     return call(settings)
 
-            observed = self.compare_write(run)
-            self.assertEqual(observed["refusal"][1], "Fictional commit fault")
-            self.assertFalse(observed["messages"])
+            with self.subTest(save=name):
+                observed = self.write(
+                    run, refusals={"Fictional save fault": "RuntimeError"}
+                )
+                self.assertEqual(observed["files"], original)
+                self.assertEqual(observed["messages"], [])
 
     def test_edit_recomputes_linked_varying_median(self):
         old = self.entry(
@@ -520,17 +553,26 @@ class RuleCases:
                 dict(version=entry_hash(old), proposal=proposal),
             )
 
-        result = self.compare_write(run, effects=["correction"])["result"]
-        self.assertEqual(result["rule"]["status"], "kept")
-
-
-class AshaRuleWrites(RuleCases, WriteParity):
-    persona = "asha"
+        observed = self.write(run)
+        self.assertEqual(observed["result"]["rule"]["status"], "kept")
+        saved = next(
+            row
+            for row in json.loads(observed["files"][str(FORECAST)])
+            if row["id"] == RULE
+        )
+        self.assertEqual(
+            [leg["amount"] for leg in saved["postings"]], ["10.005", "-10.005"]
+        )
 
     def test_varying_edit_includes_foreign_purchase_at_settlement(self):
+        currency = "EUR" if self.currency == "USD" else "USD"
+        path = self.ledger / "data/accounts.json"
+        accounts = self.load()[path]
+        accounts["commodities"] = sorted({*accounts["commodities"], currency})
+        dump(path, accounts)
         foreign = self.entry(OLD, "2026-08-30", "53.00")
         foreign["postings"][0].update(
-            commodity="USD",
+            commodity=currency,
             amount="8.00",
             cost=dict(commodity=self.currency, amount="53.00", per="total"),
         )
@@ -553,34 +595,7 @@ class AshaRuleWrites(RuleCases, WriteParity):
                 settings, "edited", rule_id=RULE, rule={"notes": ["Check history"]}
             )
 
-        result = self.compare_write(edit, plans=1)["result"]
+        result = self.write(edit)["result"]
         self.assertEqual(
             result["changes"][0]["after"]["postings"][0]["amount"], "49.00"
         )
-
-    def test_payment_effect_error_falls_back_before_publication(self):
-        self.seed()
-        with (
-            patch.dict("os.environ", EXPENSES_CORE="1"),
-            patch.object(
-                self.core,
-                "rule_effect",
-                side_effect=RuntimeError("Fictional planner error"),
-            ),
-            self.assertLogs("write_commands", "WARNING"),
-        ):
-            result = self.run_usual(self.settings)
-        self.assertEqual(result["next_due"], "2026-12-30")
-        self.assertTrue(clean(self.ledger))
-
-
-class EmptyRuleWrites(RuleCases, WriteParity):
-    persona = "empty"
-
-
-class JordanRuleWrites(RuleCases, WriteParity):
-    persona = "jordan"
-
-
-class SamRuleWrites(RuleCases, WriteParity):
-    persona = "sam"

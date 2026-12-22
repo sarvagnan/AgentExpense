@@ -4,7 +4,6 @@ from contextlib import redirect_stdout
 from datetime import date
 import importlib.util
 import io
-import json
 import os
 from pathlib import Path
 import shutil
@@ -13,6 +12,7 @@ import subprocess
 import sys
 from unittest.mock import patch
 
+from sqlite_case import SqliteCase
 from test_ledger import Fixture
 from store import dump, load, read_json
 from generate_ledger import render
@@ -24,6 +24,7 @@ from ledger_manifest import (
     deprecated_old_ledger,
 )
 from project_paths import APPLICATION_ROOT
+from format3_store import pinned_export
 
 spec = importlib.util.spec_from_file_location(
     "price_dispatch", APPLICATION_ROOT / "scripts/prices/fetch_fund_navs.py"
@@ -216,37 +217,6 @@ class ModuleTests(Fixture):
             with self.assertRaises(ValueError):
                 prices.load_source(invalid, self.root)
 
-    def test_cli_download_yields_to_ledger_writers_and_merges_the_current_file(self):
-        from ledger_lock import ledger_lock
-
-        self.modules(investments={"prices": "test-source"})
-        path = self.root / prices.PRICE_PATH
-        path.parent.mkdir(parents=True, exist_ok=True)
-        owner = self
-
-        class Fake:
-            commodities = ("DEMO",)
-
-            def fetch(self, start, end):
-                with ledger_lock(owner.root, blocking=False):
-                    path.write_text("; Concurrent note\nP 2026-10-02 DEMO 7 USD\n")
-                return "P 2026-10-01 DEMO 5 USD\n"
-
-        with (
-            patch.object(prices, "load_source", return_value=Fake()),
-            patch.object(prices, "ledger_root", return_value=self.root),
-            patch.object(
-                sys,
-                "argv",
-                ["fetch_fund_navs", "--from", "2026-10-01", "--to", "2026-10-02"],
-            ),
-        ):
-            self.assertEqual(prices.main(), 0)
-        self.assertEqual(
-            path.read_text(),
-            '; Concurrent note\n\nP 2026-10-01 "DEMO" 5 USD\nP 2026-10-02 "DEMO" 7 USD\n',
-        )
-
     def test_nav_source_uses_ledger_mapping_and_offline_response(self):
         dump(
             self.root / "data/prices/fund-sources.json",
@@ -271,192 +241,6 @@ class ModuleTests(Fixture):
             self.assertRaises(ValueError),
         ):
             source.fetch(date(2026, 10, 1), date(2026, 10, 3))
-
-    def scheduled_price_case(self, currency):
-        from test_run import signal_group
-
-        fixture = APPLICATION_ROOT / "fixtures/ledgers/asha"
-        if not fixture.is_dir():
-            self.skipTest(
-                "Scheduled price integration needs the Asha fixture from a full checkout"
-            )
-        root = self.root / "asha"
-        shutil.copytree(
-            fixture,
-            root,
-            ignore=shutil.ignore_patterns(".lock", "expense_ledger.ledger"),
-        )
-        shutil.copyfile(
-            APPLICATION_ROOT / "templates/ledger/.gitignore", root / ".gitignore"
-        )
-        app = self.root / "app"
-        for folder in ("scripts", "schema", "extensions"):
-            shutil.copytree(APPLICATION_ROOT / folder, app / folder)
-        shutil.copyfile(APPLICATION_ROOT / ".node-version", app / ".node-version")
-        # Keep the real make and wrapper path while preventing nested suites and installs.
-        makefile = (APPLICATION_ROOT / "Makefile").read_text()
-        (app / "Makefile").write_text(
-            makefile + "\nnode-modules test-ledger test-migrations: ; @:\n"
-        )
-        server = app / "review-dashboard/server"
-        server.mkdir(parents=True)
-        for name in (".python-version", "pyproject.toml", "uv.lock"):
-            shutil.copyfile(
-                APPLICATION_ROOT / "review-dashboard/server" / name, server / name
-            )
-        (app / "scripts/prices/sources/mutual-fund-nav.py").write_text(
-            'INTERFACE_VERSION = 1\nclass Source:\n    commodities = ("DEMOFUND",)\n'
-            "    def __init__(self, root): pass\n    def fetch(self, start, end):\n"
-            f'        return "P 2026-09-28 DEMOFUND 105.0000 {currency}\\n"\n'
-        )
-        config = self.root / "jj.toml"
-        config.write_text(
-            '[user]\nname="Offline price test"\nemail="test@example.invalid"\n'
-        )
-        # Keep nested test wrappers in the same process group for timeout cleanup.
-        test_root = str((self.root / "job").resolve())
-        env = dict(
-            os.environ,
-            LEDGER_DIR=str(root),
-            JJ_CONFIG=str(config),
-            UV_OFFLINE="1",
-            UV_NO_SYNC="1",
-            GIT_CONFIG_GLOBAL="/dev/null",
-            GIT_CONFIG_NOSYSTEM="1",
-            UV_PROJECT_ENVIRONMENT=sys.prefix,
-            AGENTEXPENSE_TEST_ROOT=test_root,
-            AGENTEXPENSE_TEST_SUPERVISED=test_root,
-        )
-        for name in (
-            "MAKEFLAGS",
-            "GNUMAKEFLAGS",
-            "MFLAGS",
-            "MAKEOVERRIDES",
-            "MAKELEVEL",
-            "LEDGER_PYTHON",
-            prices.LOCK_FD_ENV,
-        ):
-            env.pop(name, None)
-
-        def jj(*args):
-            return subprocess.check_output(
-                ["jj", "--quiet", *args], cwd=root, env=env, text=True, timeout=10
-            ).strip()
-
-        jj("git", "init", "--colocate")
-        jj("commit", "-m", "Price fixture")
-        jj("bookmark", "set", "main", "-r", "@-")
-
-        def run(**job_env):
-            with subprocess.Popen(
-                ["/bin/sh", "scripts/prices/update_fund_prices.sh"],
-                cwd=app,
-                env={**env, **job_env},
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                start_new_session=True,
-            ) as job:
-                try:
-                    output, _ = job.communicate(timeout=60)
-                except subprocess.TimeoutExpired:
-                    signal_group(job.pid, signal.SIGKILL)
-                    output, _ = job.communicate(timeout=5)
-                    self.fail(
-                        f"Scheduled price publish timed out after 60 seconds:\n{output}"
-                    )
-                return job.returncode, output
-
-        return root, jj, run
-
-    def test_scheduled_prices_commit_on_main_and_release_the_lock(self):
-        from ledger_lock import ledger_lock
-
-        root, jj, run = self.scheduled_price_case("INR")
-        status, output = run()
-        self.assertEqual(status, 0, output)
-        self.assertEqual(
-            jj("log", "-r", "main", "--no-graph", "-T", "description"),
-            "Add fund prices through 2026-09-28",
-        )
-        self.assertEqual(
-            jj("diff", "--summary", "-r", "main"), f"M {prices.PRICE_PATH}"
-        )
-        self.assertIn(
-            'P 2026-09-28 "DEMOFUND" 105.0000 INR',
-            jj("file", "show", "-r", "main", prices.PRICE_PATH),
-        )
-        self.assertEqual(jj("diff", "--summary"), "")
-        self.assertIn(
-            f"include {prices.PRICE_PATH}", (root / "expense_ledger.ledger").read_text()
-        )
-        with ledger_lock(root, blocking=False):
-            pass
-
-    def test_scheduled_prices_on_format_3_save_through_the_writer(self):
-        from importlib.util import find_spec
-
-        if not find_spec("agentexpense_core"):
-            self.skipTest("Format 3 needs the optional core wheel")
-        from format3_activation import activate
-        from format3_store import pinned_export, revision
-
-        root, jj, run = self.scheduled_price_case("INR")
-        with redirect_stdout(io.StringIO()):
-            activate(root)
-        before = revision(root)
-        status, output = run()
-        self.assertEqual(status, 0, output)
-        self.assertIn(
-            "Verified the ledger with the new prices and committed them.", output
-        )
-        self.assertNotEqual(revision(root), before)
-        with pinned_export(root) as export:
-            self.assertIn(
-                'P 2026-09-28 "DEMOFUND" 105.0000 INR',
-                (export / prices.PRICE_PATH).read_text(),
-            )
-            changes = json.loads((export / "ledger-format3.json").read_bytes())
-        self.assertEqual(
-            changes["tables"]["changes"][-1]["message"],
-            "Add fund prices through 2026-09-28",
-        )
-
-    def assert_scheduled_prices_restored(self, root, jj, before, original):
-        from ledger_lock import ledger_lock
-
-        for revision in ("main", "@-"):
-            self.assertEqual(
-                jj("log", "-r", revision, "--no-graph", "-T", "commit_id"), before
-            )
-        self.assertEqual((root / prices.PRICE_PATH).read_bytes(), original)
-        self.assertFalse((root / "expense_ledger.ledger").exists())
-        self.assertEqual(jj("diff", "--summary"), "")
-        with ledger_lock(root, blocking=False):
-            pass
-
-    def test_scheduled_prices_refuse_an_undeclared_currency_and_restore_the_file(self):
-        root, jj, run = self.scheduled_price_case("ZZZ")
-        before = jj("log", "-r", "main", "--no-graph", "-T", "commit_id")
-        original = (root / prices.PRICE_PATH).read_bytes()
-        status, output = run()
-        self.assertNotEqual(status, 0, output)
-        self.assertIn("undeclared commodity ZZZ", output)
-        self.assert_scheduled_prices_restored(root, jj, before, original)
-
-    def test_scheduled_prices_refuse_when_main_is_the_working_copy(self):
-        root, jj, run = self.scheduled_price_case("ZZZ")
-        jj("bookmark", "set", "main", "-r", "@")
-        before = jj("log", "-r", "main", "--no-graph", "-T", "commit_id")
-        original = (root / prices.PRICE_PATH).read_bytes()
-        status, output = run()
-        self.assertNotEqual(status, 0, output)
-        self.assertIn("main points at the working copy", output)
-        self.assertEqual((root / prices.PRICE_PATH).read_bytes(), original)
-        self.assertFalse((root / "expense_ledger.ledger").exists())
-        self.assertEqual(
-            jj("log", "-r", "main", "--no-graph", "-T", "commit_id"), before
-        )
 
     def test_empty_inherited_lock_uses_normal_acquisition(self):
         from ledger_lock import LOCK_FD_ENV, ledger_lock
@@ -530,3 +314,131 @@ class ModuleTests(Fixture):
             self.assertRaisesRegex(ValueError, "Unsupported price source interface"),
         ):
             prices.load_source("fake-source", self.root)
+
+
+FIRST_PRICE = 'P 2026-09-27 "DEMOFUND" 104.0000 INR\n'
+
+
+class SqlitePriceTests(SqliteCase):
+    """The price job on a SQLite ledger (more: test_format3_tools.py and test_write_setup.py)."""
+
+    def setUp(self):
+        super().setUp()
+        self.enterContext(patch.dict(os.environ))
+        os.environ.pop(prices.LOCK_FD_ENV, None)
+
+    def configure(self):
+        manifest = read_json(self.root / "ledger.json")
+        manifest["modules"] = {"investments": {"prices": "mutual-fund-nav"}}
+        dump(self.root / "ledger.json", manifest)
+        accounts = read_json(self.root / "data/accounts.json")
+        accounts["commodities"].append("DEMOFUND")
+        dump(self.root / "data/accounts.json", accounts)
+        path = self.root / prices.PRICE_PATH
+        path.parent.mkdir(parents=True)
+        path.write_text(FIRST_PRICE)
+        self.build()
+
+    def price_file(self):
+        with pinned_export(self.root) as export:
+            return (export / prices.PRICE_PATH).read_text()
+
+    def test_a_download_lets_other_writers_save_and_merges_their_prices(self):
+        self.configure()
+        owner = self
+
+        class Source:
+            commodities = ("DEMOFUND",)
+
+            def fetch(self, start, end):
+                path = owner.hand_edit() / prices.PRICE_PATH
+                path.write_text(
+                    f"; Concurrent note\n{FIRST_PRICE}P 2026-10-02 DEMOFUND 7 USD\n"
+                )
+                owner.commit("Save a price during the download")
+                return "P 2026-10-01 DEMOFUND 5 USD\nP 2026-10-02 DEMOFUND 6 USD\n"
+
+        arguments = ["fetch_fund_navs", "--from", "2026-10-01", "--to", "2026-10-02"]
+        with (
+            patch.object(prices, "load_source", return_value=Source()),
+            patch.object(prices, "ledger_root", return_value=self.root),
+            patch.object(sys, "argv", arguments),
+        ):
+            self.assertEqual(prices.main(), 0)
+        self.assertEqual(
+            self.price_file(),
+            f"; Concurrent note\n\n{FIRST_PRICE}"
+            'P 2026-10-01 "DEMOFUND" 5 USD\n'
+            'P 2026-10-02 "DEMOFUND" 7 USD\n',
+        )
+
+    def run_job(self, currency):
+        """The scheduled script in a copy of the application, with one invented price."""
+        from test_run import signal_group
+
+        app = self.root.parent / (self.root.name + "-app")
+        self.addCleanup(shutil.rmtree, app, ignore_errors=True)
+        for folder in ("scripts", "schema", "extensions"):
+            shutil.copytree(APPLICATION_ROOT / folder, app / folder)
+        server = app / "review-dashboard/server"
+        server.mkdir(parents=True)
+        for name in (".python-version", "pyproject.toml", "uv.lock"):
+            shutil.copyfile(
+                APPLICATION_ROOT / "review-dashboard/server" / name, server / name
+            )
+        (app / "scripts/prices/sources/mutual-fund-nav.py").write_text(
+            'INTERFACE_VERSION = 1\nclass Source:\n    commodities = ("DEMOFUND",)\n'
+            "    def __init__(self, root): pass\n    def fetch(self, start, end):\n"
+            f'        return "P 2026-09-28 DEMOFUND 105.0000 {currency}\\n"\n'
+        )
+        env = dict(
+            os.environ,
+            LEDGER_DIR=str(self.root),
+            UV_OFFLINE="1",
+            UV_NO_SYNC="1",
+            UV_PROJECT_ENVIRONMENT=sys.prefix,
+        )
+        with subprocess.Popen(
+            ["/bin/sh", "scripts/prices/update_fund_prices.sh"],
+            cwd=app,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            start_new_session=True,
+        ) as job:
+            try:
+                output, _ = job.communicate(timeout=60)
+            except subprocess.TimeoutExpired:
+                signal_group(job.pid, signal.SIGKILL)
+                output, _ = job.communicate(timeout=5)
+                self.fail(f"The price job took over 60 seconds:\n{output}")
+        return job.returncode, output
+
+    def test_the_scheduled_job_saves_prices_and_releases_the_lock(self):
+        from ledger_lock import ledger_lock
+
+        self.configure()
+        status, output = self.run_job("INR")
+        self.assertEqual(status, 0, output)
+        self.assertIn(
+            "Verified the ledger with the new prices and committed them.", output
+        )
+        self.assertEqual(self.messages()[-1], "Add fund prices through 2026-09-28")
+        self.assertIn('P 2026-09-28 "DEMOFUND" 105.0000 INR\n', self.price_file())
+        self.assertEqual(self.audit(), [])
+        with ledger_lock(self.root, blocking=False):
+            pass
+
+    def test_the_scheduled_job_saves_nothing_in_an_undeclared_currency(self):
+        from ledger_lock import ledger_lock
+
+        self.configure()
+        before = self.revision()
+        status, output = self.run_job("ZZZ")
+        self.assertNotEqual(status, 0, output)
+        self.assertIn("undeclared commodity ZZZ", output)
+        self.assertEqual(self.revision(), before)
+        self.assertEqual(self.price_file(), FIRST_PRICE)
+        with ledger_lock(self.root, blocking=False):
+            pass

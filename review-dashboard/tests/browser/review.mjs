@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { forward, settleTasks } from "./held.mjs";
+import { networkIdle } from "./idle.mjs";
 
 export async function runReview({
   browser,
@@ -150,10 +151,13 @@ export async function runReview({
       await expect(second.locator(".review-count")).toContainText("23 waiting");
       await expect(page.getByRole("button", { name: "Undo", exact: true })).toHaveCount(0);
       record("5 one-click separation history and count synchronized across two devices");
-      await quiesce();
-      await control("reset-review", {});
-      await go("review/");
+      // Reads are refused while the host replaces the store, so the second device leaves too.
+      await networkIdle(second);
+      await second.goto("about:blank");
+      await reset();
       await waitCount(24);
+      await second.goto(base + "review/");
+      await expect(second.locator(".review-count")).toContainText("24 waiting");
       await cards.first().getByRole("button", { name: "Same expense", exact: true }).click();
       let dialog = page.getByRole("dialog", { name: "Same expense?", exact: true });
       await expect(dialog).toBeVisible();
@@ -276,7 +280,7 @@ export async function runReview({
   await expect(dialog.getByLabel("Notes (optional)", { exact: true })).toHaveValue(
     "Checked invented receipt",
   );
-  const manifest = JSON.parse(await readFile(join(stage.ledger, "ledger.json"))),
+  const manifest = await stage.json("ledger.json"),
     outboxKey =
       (manifest.review?.storageKey || `agentexpense-review-v2:${manifest.id}`) + ":outbox";
   assert.deepEqual(
@@ -337,8 +341,8 @@ export async function runReview({
   state = await get();
   const ordinary = state.items.find((i) => i.kind === "pending").entries[0];
   const key =
-    JSON.parse(await readFile(join(stage.ledger, "ledger.json"))).review?.storageKey ||
-    `agentexpense-review-v2:${JSON.parse(await readFile(join(stage.ledger, "ledger.json"))).id}`;
+    (await stage.json("ledger.json")).review?.storageKey ||
+    `agentexpense-review-v2:${(await stage.json("ledger.json")).id}`;
   await page.evaluate(
     ({ key, id }) =>
       localStorage.setItem(

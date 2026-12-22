@@ -276,7 +276,7 @@ def rebase(root, session):
 
 def plan_changes(root, tree, diff, base_files):
     """Documents, text files, evidence operations and format 2's audit path rows for a diff."""
-    from format3_replay import role
+    from format3_store import role
     from store import read_json
 
     documents, texts, evidence, rows, stray = {}, {}, [], [], []

@@ -1,14 +1,12 @@
-"""Historical audit warnings and supported repository layouts."""
+"""Where upgrade_ledger.py starts the audit history, in jj and plain git repositories."""
 
 from argparse import Namespace
-from contextlib import redirect_stdout, redirect_stderr
+from contextlib import redirect_stdout
 import io
-import json
 import os
 from pathlib import Path
 import subprocess
 import sys
-import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -17,95 +15,97 @@ import audit_changes
 import commit
 from store import dump, read_json
 from test_ledger import Fixture, entry
-import test_hand_changes as hand_cases
 
 
-class HistoricalAuditTests(unittest.TestCase):
+class RepositoryCase(Fixture):
+    """The small ledger as readable files in its own jj repository."""
+
     def setUp(self):
-        self.case = hand_cases.HandChangeTests()
-        self.case.setUp()
-        self.addCleanup(self.case.doCleanups)
-        self.case.set_start()
+        super().setUp()
+        self.config = self.root / "test-jj.toml"
+        self.config.write_text(
+            '[user]\nname="Offline audit test"\nemail="test@example.invalid"\n'
+        )
+        self.env = patch.dict(
+            os.environ,
+            {
+                "JJ_CONFIG": str(self.config),
+                "GIT_CONFIG_GLOBAL": "/dev/null",
+                "GIT_CONFIG_NOSYSTEM": "1",
+            },
+        )
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        (self.root / ".gitignore").write_text(
+            "/.lock\n/expense_ledger.ledger\n/test-jj.toml\n"
+        )
+        subprocess.run(
+            ["jj", "git", "init", "--colocate", str(self.root)],
+            cwd=self.root,
+            check=True,
+            capture_output=True,
+        )
+        self.jj("commit", "-m", "Baseline")
+        self.jj("bookmark", "set", "main", "-r", "@-")
 
-    def test_baseline_schema_is_closed_and_application_actor_is_exclusive(self):
-        from jsonschema import Draft202012Validator, ValidationError
+    def jj(self, *args):
+        return subprocess.check_output(
+            ["jj", "-R", str(self.root), *args],
+            cwd=self.root,
+            text=True,
+            stderr=subprocess.PIPE,
+        ).strip()
 
-        validator = Draft202012Validator(read_json(audit.SCHEMA))
-        line = audit.event(
-            "baseline",
-            actor="application",
-            message="Initialize boundary",
-            baseline=dict(
-                from_format=2,
-                to_format=2,
-                checkpoint="a" * 40,
-                change_id="k" * 32,
-                paths=[dict(path="ledger.json", status="modified")],
+    def raw_commit(self, message):
+        self.jj("commit", "-m", message)
+        self.jj("bookmark", "set", "main", "-r", "@-")
+        return self.jj("log", "-r", "@-", "--no-graph", "-T", "commit_id")
+
+
+class UpgradeAuditTests(RepositoryCase):
+    def test_existing_format_two_upgrade_seeds_once_without_warning(self):
+        from audit import records
+        from audit_changes import unrecorded
+        from ledger_manifest import read_manifest
+        from upgrade_ledger import upgrade
+
+        dump(self.year, [entry(description="Before upgrading audit support")])
+        self.raw_commit("Historical owner change")
+        with redirect_stdout(io.StringIO()):
+            upgrade(self.root, Namespace(dry_run=True))
+        self.assertNotIn("auditStart", read_manifest(self.root))
+        with redirect_stdout(io.StringIO()):
+            upgrade(self.root, Namespace(dry_run=False))
+        self.assertIn("auditStart", read_manifest(self.root))
+        self.assertEqual(unrecorded(self.root, records(self.root)), [])
+        start = read_manifest(self.root)["auditStart"]
+        with redirect_stdout(io.StringIO()):
+            upgrade(self.root, Namespace(dry_run=False))
+        self.assertEqual(start, read_manifest(self.root)["auditStart"])
+
+    def test_current_format_dry_run_does_not_snapshot_dirty_edits(self):
+        from upgrade_ledger import upgrade
+
+        dump(self.year, [entry(description="Unsnapshotted edit")])
+        before = audit_changes.read_jj(
+            self.root, "op", "log", "--limit", "1", "--no-graph", "-T", "id"
+        )
+        with redirect_stdout(io.StringIO()):
+            upgrade(self.root, Namespace(dry_run=True))
+        self.assertEqual(
+            audit_changes.read_jj(
+                self.root, "op", "log", "--limit", "1", "--no-graph", "-T", "id"
             ),
+            before,
         )
-        validator.validate(line)
-        values = [
-            {k: v for k, v in line.items() if k != "actor"},
-            {**line, "actor": "user"},
-            *(
-                {**line, key: value}
-                for key, value in [
-                    ("outcome", "added"),
-                    ("verdict", "ok"),
-                    ("reviewer", "Offline"),
-                ]
-            ),
-        ]
-        values.append(
-            audit.event(
-                "review",
-                actor="application",
-                line_id="a" * 32,
-                verdict="ok",
-                note="Checked",
-                reviewer="Offline",
-            )
-        )
-        for value in values:
-            with self.subTest(value=value), self.assertRaises(ValidationError):
-                validator.validate(value)
-        validator.validate(
-            audit.event(
-                "change",
-                actor="user",
-                message="Earlier shape",
-                change_id="k" * 32,
-                commit="b" * 40,
-                entries=[
-                    dict(
-                        id="0000000000000001",
-                        action="added",
-                        entry={"id": "0000000000000001"},
-                    )
-                ],
-                rules=[],
-                paths=[dict(path="data/expenses/2026.json", status="modified")],
-                note="Historical",
-            )
-        )
-
-    def test_tracked_generated_journal_has_a_clear_refusal(self):
-        root = self.case.root
-        (root / ".gitignore").write_text("/.lock\n/test-jj.toml\n")
-        (root / "expense_ledger.ledger").write_text("; Generated placeholder\n")
-        self.case.raw_commit("Unsupported tracked journal")
-        dump(self.case.year, [entry(description="Changed")])
-        with self.assertRaisesRegex(
-            ValueError, "expense_ledger.ledger.*(untrack|ignored)|generated journal"
-        ):
-            self.case.save()
+        self.assertNotIn("auditStart", read_json(self.root / "ledger.json"))
 
 
 class GitBranchTests(Fixture):
     def test_upgrade_after_plain_new(self):
         from upgrade_ledger import upgrade
 
-        case = hand_cases.HandChangeTests()
+        case = RepositoryCase()
         case.setUp()
         self.addCleanup(case.doCleanups)
         case.jj("new")

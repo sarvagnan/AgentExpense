@@ -8,7 +8,7 @@ import time
 from support import Fixture, posting, rule
 import audit
 from adapters.base import Result
-from store import dump, read_json
+from store import dump
 import test_review
 import test_weekly_review_decisions as decisions
 
@@ -138,9 +138,6 @@ class WeeklyReviewReportTests(Fixture):
 
     def test_carry_over_uses_same_issue_and_partial_answer(self):
         entry_id = test_review.ReviewTests.seed(self)[0]["id"]
-        manifest = self.ledger / "ledger.json"
-        baseline = self.jj("log", "-r", "main", "--no-graph", "-T", "commit_id")
-        dump(manifest, {**read_json(manifest), "auditStart": {"after": baseline}})
         source = self.add(entry_id=entry_id)
         issue = self.review_suggestions((source, {"kind": "question-only"}))[source]
         issue_url = "/api/review/issues/" + issue["id"]

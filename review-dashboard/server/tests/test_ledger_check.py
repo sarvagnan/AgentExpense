@@ -9,8 +9,9 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from support import Fixture, entry as store_entry, format2_only, posting
-from store import dump, load, entries
+from support import Fixture, entry as store_entry, posting
+from audit import records
+from store import dump, entries
 from ledger_lock import ledger_lock
 import ledger_check
 from ledger_check import LedgerCheck
@@ -74,9 +75,8 @@ class LedgerCheckTests(Fixture):
 
     def commit(self, rows, message="Fictional change", year="2026"):
         dump(self.ledger / f"data/expenses/{year}.json", rows)
-        self.jj("commit", "-m", message)
-        self.jj("bookmark", "set", "main", "-r", "@-")
-        return self.jj("log", "-r", "main", "--no-graph", "-T", "commit_id")
+        self.checkpoint(message)
+        return self.head()
 
     def checker(self, **kwargs):
         check = LedgerCheck(
@@ -255,8 +255,9 @@ class LedgerCheckTests(Fixture):
     def test_a_failure_is_recorded_with_the_finding_and_the_changes_since_the_last_good_check(
         self,
     ):
+        runner = self.drinks_undeclared()
         good = self.commit([lunch("1" * 16)])
-        check = self.checker()
+        check = self.checker(runner=runner)
         self.assertEqual(self.run_now(check)["good"]["commit"], good)
         bad = self.commit(
             [
@@ -272,12 +273,12 @@ class LedgerCheckTests(Fixture):
         )
         self.assertTrue(record["checked_at"])
         failure = record["failure"]
-        self.assertEqual(failure["finding"]["kind"], "account")
+        self.assertEqual(failure["finding"]["kind"], "account", failure["output"])
         self.assertEqual(failure["finding"]["entry_id"], "2" * 16)
         self.assertIn("Expenses:Drinks", failure["output"])
         self.assertFalse(
             failure["app_problem"],
-            "The JSON strict check refuses it too: the data has the problem",
+            "The ledger’s own check refuses it too: the data has the problem",
         )
         self.assertEqual([e["id"] for e in failure["changed"]], ["2" * 16])
         item = check.item()
@@ -292,7 +293,6 @@ class LedgerCheckTests(Fixture):
         self.assertEqual(item["accounts"], ["Assets:Cash", "Expenses:Drinks"])
         self.assertEqual(item["since"], record["good"]["checked_at"])
         self.assertTrue((self.ledger / "drafts/ledger-check.json").is_file())
-        self.assertNotIn("drafts/ledger-check.json", self.jj("file", "list"))
 
     @needs_hledger
     def test_the_common_failure_kinds_are_translated(self):
@@ -446,6 +446,23 @@ class LedgerCheckTests(Fixture):
 
         return runner
 
+    def drinks_undeclared(self):
+        """A runner whose journal lacks one declaration, so hledger refuses each payment to that
+        account. The store refuses such a ledger, so neither can come from a save."""
+        declarations = self.stored("data/accounts.json")
+        declarations["accounts"]["Expenses:Drinks"] = declarations["accounts"][
+            "Expenses:Food"
+        ]
+        dump(self.ledger / "data/accounts.json", declarations)
+
+        def result(path, text, commit):
+            path.write_text(
+                text.replace("account Expenses:Drinks\n", "; Not declared\n")
+            )
+            return second_check.run_hledger(HLEDGER or "hledger", path)
+
+        return self.fed(result, json_fails=True)
+
     @staticmethod
     def unbalanced(path, text, entry_id="1" * 16):
         line = next(b for b in second_check.blocks(text) if b["id"] == entry_id)
@@ -543,7 +560,7 @@ class LedgerCheckTests(Fixture):
     ):
         self.commit([lunch("1" * 16)])
         failing = [True]
-        accounts = load(self.ledger)[self.ledger / "data/accounts.json"]
+        accounts = self.load()[self.ledger / "data/accounts.json"]
         accounts["accounts"]["Assets:Bank"] = __import__("support").metadata(
             "Assets:Bank", kind="bank", currency="INR"
         )
@@ -946,19 +963,21 @@ class LedgerCheckTests(Fixture):
     # Ask the agent to fix it, offline: the fake agent proposes, the person approves.
 
     @needs_hledger
-    @format2_only(
-        "format2-tooling"
-    )  # A hand-edited broken entry; activation refuses one.
     def test_three_fix_timeouts_fail_without_changing_entry_and_retry_resets(self):
         from test_attachment_timeouts import timeout
 
+        self.enterContext(
+            patch.object(
+                LedgerCheck, "run_snapshot", staticmethod(self.drinks_undeclared())
+            )
+        )
         self.commit([lunch("1" * 16)])
         broken = lunch("2" * 16, account="Expenses:Drinks")
         self.commit([lunch("1" * 16), broken], "Fictional broken account")
         with self.client(ledger_check=True) as client:
             check = client.app.state.ledger_check
             self.assertTrue(check.wait_idle(120))
-            before = self.bytes()
+            before = entries(self.load())
             with patch("agent.run", side_effect=timeout()):
                 created = client.post("/api/ledger-check/fix")
                 self.assertEqual(created.status_code, 201, created.text)
@@ -966,12 +985,12 @@ class LedgerCheckTests(Fixture):
             self.assertEqual(len(draft["runs"]), 3)
             self.assertEqual(draft["consecutive_timeouts"], 3)
             self.assertIn("propose a fix", draft["error"])
-            self.assertEqual(self.bytes(), before)
+            self.assertEqual(entries(self.load()), before)
             self.assertIsNone(client.get("/api/health").json()["agent_pause"])
-            # A broken ledger cannot verify even an audit-only commit yet. Keep the
-            # usual failed record pending until the person corrects that ledger.
-            self.assertEqual(len(draft["audit_pending"]), 1)
-            self.assertEqual(draft["audit_pending"][0]["outcome"], "failed")
+            self.wait_condition(
+                client, draft["id"], lambda d: not d.get("audit_pending")
+            )
+            self.assertEqual(records(self.view)[-1]["outcome"], "failed")
             worker = client.app.state.worker
             blocked = worker.pause.blocked
             with (
@@ -1015,12 +1034,14 @@ class LedgerCheckTests(Fixture):
             self.assertEqual(result["agent_proposal"]["form"], result["hand_form"])
 
     @needs_hledger
-    @format2_only(
-        "format2-tooling"
-    )  # A hand-edited broken entry; activation refuses one.
     def test_the_fake_agent_proposes_the_fix_the_person_saves_it_and_the_item_closes(
         self,
     ):
+        self.enterContext(
+            patch.object(
+                LedgerCheck, "run_snapshot", staticmethod(self.drinks_undeclared())
+            )
+        )
         self.commit([lunch("1" * 16)])
         broken = lunch(
             "2" * 16, day="2026-10-30", account="Expenses:Drinks", amount="40.00"
@@ -1096,11 +1117,11 @@ class LedgerCheckTests(Fixture):
             self.assertTrue(check.wait_idle(120))
             status = client.get("/api/ledger-check").json()
             self.assertEqual((status["outcome"], status["item"]), ("pass", None))
-            fixed = next(e for e in entries(load(self.ledger)) if e["id"] == "2" * 16)
+            fixed = next(e for e in entries(self.load()) if e["id"] == "2" * 16)
             self.assertEqual(fixed["postings"][0]["account"], "Expenses:Food")
             self.assertIn(
                 'Reason: "Ledger check: An account isn’t declared"',
-                self.jj("log", "-r", "main", "--no-graph", "-T", "description"),
+                self.last_change(),
             )
             self.assertEqual(
                 client.get(f"/api/drafts/{identity}").json()["state"], "added"

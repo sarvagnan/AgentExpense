@@ -1,32 +1,27 @@
-"""W4 parity through the checked retention service on the selected fictional ledger."""
+"""Checks what Delete, Restore, Trash, Queue discards and time limits save and refuse."""
 
 from datetime import datetime, timedelta
-from dataclasses import replace
 from functools import partial
 from io import BytesIO
-import os
 from pathlib import Path
-import secrets
-import shutil
 from unittest.mock import patch
 from pypdf import PdfWriter
 
-from write_parity import CLIENT, NOW, OPERATION, WriteParity, files
-from audit import append, event, records
+from write_case import CLIENT, NOW, OPERATION, WriteCase, audit_rows, documents, files
+from audit import append, event
+from committed_reads import CommittedReads
 from draft_time import client_context
 from drafts import Drafts
+from format3_server import initialize
 from ledger_manifest import read_manifest
 from replacements import entry_hash
-from retention_service import Retention, RetentionRecords
+from retention_service import history_from_origins
 from rules_service import digest
-from settings import APPLICATION
 from statements import Statements
-from store import dump, entries, load
-from support import entry, metadata, posting, rule
-from transactions import Transaction, jj
+from store import dump, entries, load, read_json
+from support import entry, hand_edit, metadata, posting, rule
+from write_format2 import WriteRefusal
 
-# An order different from the UI's tests that canonical manifest and audit
-# encoding preserve the original order of the nested settings object.
 LIMITS = dict(saved_hours=12, trash_days=1, delete_days=14)
 CONFIRM = "Confirm the items affected by these time limits before saving."
 PERSONA_SENSITIVE = True
@@ -38,25 +33,10 @@ EXPENSE = "Expenses:Willow Services"
 PAYER = "Assets:Willow Retention"
 
 
-class RetentionWriteParity(WriteParity):
+class RetentionWrite(WriteCase):
     def setUp(self):
         super().setUp()
-        fixtures = APPLICATION / "fixtures/ledgers"
-        persona = Path(os.environ.get("LEDGER_DIR", "asha")).name
-        if persona not in ("asha", "jordan", "sam", "empty"):
-            persona = "asha"
-        self.ledger = self.base / "retention-ledger"
-        self.settings = replace(self.settings, ledger=self.ledger)
-        shutil.copytree(
-            fixtures / persona,
-            self.ledger,
-            ignore=shutil.ignore_patterns("expense_ledger.ledger", ".lock"),
-        )
-        (self.ledger / ".gitignore").write_text(
-            "/drafts/\n/.lock\n/expense_ledger.ledger\n"
-        )
-        self.jj("git", "init", "--colocate", str(self.ledger), at=self.base)
-        self.checkpoint("Set up fictional retention ledger")
+        self.use_persona()
         drafts = Drafts(self.ledger, clock=lambda: NOW - timedelta(days=2))
         self.old_trash = drafts.create("Expired fictional item", **CLIENT)
         self.old_trash.update(
@@ -66,19 +46,8 @@ class RetentionWriteParity(WriteParity):
         drafts.put(self.old_trash)
         self.saved = drafts.create("Expired saved work", **CLIENT)
 
-    def compare_write(self, run, **kwargs):
-        def allocate(settings):
-            allocate_id = secrets.token_hex
-            # The fixture already uses low sequential IDs in its audit log.
-            with patch(
-                "secrets.token_hex", new=lambda size: "e6" + allocate_id(size)[2:]
-            ):
-                return run(settings)
-
-        return super().compare_write(allocate, **kwargs)
-
     def service(self, settings, now=NOW):
-        service = Retention(
+        service = CommittedReads(
             settings, Drafts(settings.ledger, clock=lambda: now), lambda: now
         )
         service.statements = Statements(settings)
@@ -182,30 +151,15 @@ class RetentionWriteParity(WriteParity):
             service, "delete", entry_id=target["id"], version=entry_hash(target)
         )
 
-    def runtime_files(self, service, *identities):
-        return {
-            folder.name: {
-                str(path.relative_to(folder)): path.read_bytes()
-                for path in folder.rglob("*")
-                if path.is_file()
-            }
-            for identity in identities
-            for folder in (
-                service.drafts.folder(identity),
-                service.statements.folder(identity),
-            )
-            if folder.exists()
-        }
-
     def run_settings(self, settings, *, approve=False, token=None):
-        service = Retention(
+        service = CommittedReads(
             settings, Drafts(settings.ledger, clock=lambda: NOW), lambda: NOW
         )
         body = dict(
             action="settings", limits=LIMITS, reason='Review "limits"\nnow', **CLIENT
         )
         if approve:
-            preview = service.preview(LIMITS)
+            preview = service.committed_preview(LIMITS)
             self.assertEqual(
                 [item["id"] for item in preview["remove_now"]], [self.old_trash["id"]]
             )
@@ -218,7 +172,8 @@ class RetentionWriteParity(WriteParity):
         result = service.operate(OPERATION, body)
         if approve:
             self.assertEqual(
-                [item["id"] for item in service.listing()["items"]], [self.saved["id"]]
+                [item["id"] for item in service.committed_listing()["items"]],
+                [self.saved["id"]],
             )
             self.assertTrue(service.operate(OPERATION, body)["replayed"])
         return result
@@ -228,26 +183,26 @@ class RetentionWriteParity(WriteParity):
             "retention_service.client_context",
             side_effect=partial(client_context, at=NOW),
         ):
-            observed = self.compare_write(
-                lambda settings: self.run_settings(settings, approve=True), plans=3
+            observed = self.write(
+                lambda settings: self.run_settings(settings, approve=True)
             )
         self.assertEqual(observed["result"]["limits"], LIMITS)
         self.assertEqual(len(observed["messages"]), 3)
 
     def test_missing_confirmation(self):
-        observed = self.compare_write(
+        observed = self.write(
             self.run_settings, refusals={CONFIRM: "confirmation_required"}
         )
         self.assertEqual(observed["refusal"], ("confirmation_required", CONFIRM, None))
-        self.assertEqual(observed["files"], files(self.ledger))
+        self.assertEqual(observed["files"], self.files())
 
     def test_stale_confirmation(self):
-        observed = self.compare_write(
+        observed = self.write(
             lambda settings: self.run_settings(settings, token="old-token"),
             refusals={CONFIRM: "confirmation_required"},
         )
         self.assertEqual(observed["refusal"], ("confirmation_required", CONFIRM, None))
-        self.assertEqual(observed["files"], files(self.ledger))
+        self.assertEqual(observed["files"], self.files())
 
     def test_time_limit_preview_does_not_release_expired_claim(self):
         service = self.service(self.settings)
@@ -256,22 +211,24 @@ class RetentionWriteParity(WriteParity):
         service.drafts.put(draft)
         path = service.drafts.folder(draft["id"]) / "draft.json"
         before = path.read_bytes()
-        service.preview(LIMITS)
+        service.committed_preview(LIMITS)
         self.assertEqual(path.read_bytes(), before)
 
     def test_apply_failure_does_not_retry_or_sweep(self):
+        message = "injected save failure"
+
         def run(settings):
-            with patch(
-                "commit.verify", side_effect=ValueError("injected verification failure")
-            ) as verify:
+            drafts = Drafts(settings.ledger, clock=lambda: NOW)
+            before = drafts.all(include_discarded=True)
+            with self.failing_save(RuntimeError(message)) as save:
                 try:
                     return self.run_settings(settings, approve=True)
                 finally:
-                    self.assertEqual(verify.call_count, 1)
+                    self.assertEqual(save.call_count, 1)
+                    self.assertEqual(drafts.all(include_discarded=True), before)
 
-        observed = self.compare_write(run)
-        self.assertIn("injected verification failure", observed["refusal"][1])
-        self.assertEqual(observed["files"], files(self.ledger))
+        observed = self.write(run, refusals={message: "RuntimeError"})
+        self.assertEqual(observed["files"], self.files())
         self.assertEqual(observed["messages"], [])
 
     def test_delete_restore_rule_links_and_receipts(self):
@@ -287,9 +244,15 @@ class RetentionWriteParity(WriteParity):
             self.assertTrue(self.delete(service, target)["replayed"])
             self.assertFalse((settings.ledger / RECEIPT).exists())
             self.assertTrue((settings.ledger / SHARED).exists())
+            other = next(
+                e
+                for e in entries(documents(settings.ledger))
+                if e["id"] == "f125cccccccccccc"
+            )
+            self.assertEqual(other["possible-duplicate-of"], [])
             changed = next(
                 r
-                for r in records(settings.ledger)
+                for r in audit_rows(settings.ledger)
                 if r.get("operation_id") == OPERATION
             )
             self.assertEqual(
@@ -314,14 +277,13 @@ class RetentionWriteParity(WriteParity):
                 "data/forecast.json",
             ):
                 self.assertEqual(before[path], after[path])
-            return self.runtime_files(service, draft["id"])
 
-        self.compare_write(run, plans=2)
+        self.write(run)
 
     def test_stale_delete(self):
         target = self.seed()
         message = "This entry changed since the form opened. Reopen it and check the saved entry."
-        self.compare_write(
+        self.write(
             lambda settings: self.op(
                 self.service(settings), "delete", entry_id=target["id"], version="stale"
             ),
@@ -331,29 +293,32 @@ class RetentionWriteParity(WriteParity):
     def test_delete_at_expiry_boundary(self):
         target = self.seed()
 
-        def run(settings):
-            service = self.service(settings)
-            added = service.eligibility(target["id"])["added_at"]
-            return self.delete(
-                self.service(
-                    settings, datetime.fromisoformat(added) + timedelta(days=7)
-                ),
-                target,
-            )
+        def run(settings, *, early=timedelta()):
+            added = self.service(settings).committed_status(target["id"])["added_at"]
+            expiry = datetime.fromisoformat(added) + timedelta(days=7)
+            return self.delete(self.service(settings, expiry - early), target)
 
-        self.compare_write(
+        self.write(
             run, refusals={"The Delete window has passed.": "delete_window_closed"}
         )
+        saved = self.write(partial(run, early=timedelta(microseconds=1)))
+        self.assertEqual(saved["result"]["item_id"], OPERATION)
 
     def test_delete_with_unknown_addition(self):
         target = self.seed()
 
-        def run(settings):
-            service = self.service(settings)
-            with patch.object(service.history, "get", return_value=None):
-                return self.delete(service, target)
+        def imported(root, origins):
+            # As in a converted ledger whose first commit already had the entry.
+            return history_from_origins(
+                root,
+                [(i, first or i == target["id"], at) for i, first, at in origins],
+            )
 
-        self.compare_write(
+        def run(settings):
+            with patch("retention_service.history_from_origins", imported):
+                return self.delete(self.service(settings), target)
+
+        self.write(
             run,
             refusals={
                 "The addition time is unknown. Entries from the first ledger commit cannot be deleted.": "unknown_addition",
@@ -382,13 +347,11 @@ class RetentionWriteParity(WriteParity):
             )
         )
         dump(path, sorted(rows, key=lambda row: row["date"]))
-        jj(root, "commit", "-m", "Confirm fictional balance")
-        jj(root, "bookmark", "set", "main", "-r", "@-")
 
     def test_delete_statement_coverage(self):
         target = self.seed(payer_kind="bank")
         self.confirm_bank(self.ledger, target)
-        self.compare_write(
+        self.write(
             lambda settings: self.delete(self.service(settings), target),
             refusals={
                 "A statement-confirmed balance covers this date for the paying account.": "statement_coverage",
@@ -401,18 +364,21 @@ class RetentionWriteParity(WriteParity):
         def run(settings):
             service = self.service(settings)
             self.delete(service, target)
-            self.confirm_bank(settings.ledger, target, deleted=True)
+            hand_edit(
+                settings.ledger,
+                lambda tree: self.confirm_bank(tree, target, deleted=True),
+            )
             result = self.op(service, "restore", 1, item_id=OPERATION)
             self.assertTrue(result["refused"])
             self.assertTrue(
                 self.op(service, "restore", 1, item_id=OPERATION)["replayed"]
             )
             self.assertEqual(
-                records(settings.ledger)[-1]["retention_action"], "restore-refused"
+                audit_rows(settings.ledger)[-1]["retention_action"], "restore-refused"
             )
             return result
 
-        self.compare_write(run, plans=2)
+        self.write(run)
 
     def test_filed_card_member_refuses_delete_and_covers_restore(self):
         target = self.seed(payer_kind="card")
@@ -421,10 +387,7 @@ class RetentionWriteParity(WriteParity):
         writer.add_blank_page(width=200, height=200)
         writer.write(pdf)
 
-        def run(settings):
-            root = settings.ledger
-            service = self.service(settings)
-            self.delete(service, target)
+        def file_statement(root):
             docs = load(root)
             currency = target["postings"][0]["commodity"]
             account_path = root / "data/accounts.json"
@@ -432,6 +395,7 @@ class RetentionWriteParity(WriteParity):
             dump(account_path, docs[account_path])
 
             source = f"Bills/{DAY}/Willow statement.pdf"
+            (root / source).parent.mkdir(parents=True, exist_ok=True)
             (root / source).write_bytes(pdf.getvalue())
             opening = entry(
                 "f125aaaaaaaaaaaa",
@@ -464,7 +428,7 @@ class RetentionWriteParity(WriteParity):
                 sorted([*docs[path], opening, member], key=lambda row: row["date"]),
             )
             summaries = root / "data/card-statements.json"
-            summary = {
+            summary: dict = {
                 "id": "f125222222222222",
                 "kind": "card",
                 "account": PAYER,
@@ -482,16 +446,23 @@ class RetentionWriteParity(WriteParity):
                 summaries,
                 sorted([*docs[summaries], summary], key=lambda row: row["end"]),
             )
-            jj(root, "commit", "-m", "File fictional card statement")
-            jj(root, "bookmark", "set", "main", "-r", "@-")
 
+        def run(settings):
+            service = self.service(settings)
+            self.delete(service, target)
+            hand_edit(settings.ledger, file_statement)
             result = self.op(service, "restore", 1, item_id=OPERATION)
             self.assertEqual(
                 result["reason"],
                 "A statement filed since removal covers this date without this entry.",
             )
+            member = next(
+                e
+                for e in entries(documents(settings.ledger))
+                if e["id"] == "f125bbbbbbbbbbbb"
+            )
             with self.assertRaisesRegex(
-                ValueError, "This entry is included in a filed statement."
+                WriteRefusal, "This entry is included in a filed statement."
             ) as refused:
                 self.op(
                     service,
@@ -500,16 +471,13 @@ class RetentionWriteParity(WriteParity):
                     entry_id=member["id"],
                     version=entry_hash(member),
                 )
-            self.assertEqual(
-                getattr(refused.exception, "code", "statement_coverage"),
-                "statement_coverage",
-            )
+            self.assertEqual(refused.exception.code, "statement_coverage")
             return result
 
-        self.compare_write(run, plans=3)
+        self.write(run)
 
     def test_missing_restore(self):
-        self.compare_write(
+        self.write(
             lambda settings: self.op(
                 self.service(settings), "restore", item_id=OPERATION
             ),
@@ -522,14 +490,16 @@ class RetentionWriteParity(WriteParity):
         def run(settings):
             service = self.service(settings)
             self.delete(service, target)
-            (settings.ledger / RECEIPT).write_text("Another fictional receipt")
-            jj(settings.ledger, "commit", "-m", "File fictional evidence")
-            jj(settings.ledger, "bookmark", "set", "main", "-r", "@-")
-            return self.op(service, "restore", 1, item_id=OPERATION)
+            occupied = settings.ledger / RECEIPT
+            occupied.parent.mkdir(parents=True, exist_ok=True)
+            occupied.write_text("Another fictional receipt")
+            try:
+                return self.op(service, "restore", 1, item_id=OPERATION)
+            finally:
+                self.assertEqual(occupied.read_text(), "Another fictional receipt")
 
-        self.compare_write(
+        self.write(
             run,
-            plans=2,
             refusals={
                 "The original evidence path is occupied; restore cannot replace it": "unsafe_evidence",
             },
@@ -542,11 +512,9 @@ class RetentionWriteParity(WriteParity):
             path = settings.ledger / RECEIPT
             path.unlink()
             path.symlink_to(Path(SHARED).name)
-            jj(settings.ledger, "commit", "-m", "Simulate unsafe evidence")
-            jj(settings.ledger, "bookmark", "set", "main", "-r", "@-")
             return self.delete(self.service(settings), target)
 
-        self.compare_write(
+        self.write(
             run, refusals={"Evidence symlinks are not allowed": "unsafe_evidence"}
         )
 
@@ -591,12 +559,12 @@ class RetentionWriteParity(WriteParity):
         def run(settings):
             service = self.service(settings)
             self.delete(service, target)
-            trash = load(settings.ledger)[settings.ledger / "data/trash.json"][-1]
+            trash = documents(settings.ledger)[settings.ledger / "data/trash.json"][-1]
             self.assertEqual(trash["files"], [])
             self.assertEqual(trash["kept"], [dict(path=RECEIPT, citations=1)])
             self.assertEqual(trash["rule-changes"][0]["after"]["bill"], bill)
             result = self.op(service, "restore", 1, item_id=OPERATION)
-            docs = load(settings.ledger)
+            docs = documents(settings.ledger)
             restored = next(
                 r
                 for r in docs[settings.ledger / "data/forecast.json"]
@@ -606,11 +574,11 @@ class RetentionWriteParity(WriteParity):
             self.assertEqual(restored["date"], "2026-12-31")
             return result
 
-        self.compare_write(run, plans=2)
+        self.write(run)
 
     def test_delete_refuses_a_newer_saved_bill(self):
         target, _ = self.seed_paid_bill(newer=True)
-        self.compare_write(
+        self.write(
             lambda settings: self.delete(self.service(settings), target),
             refusals={
                 "A newer bill is saved; remove it before deleting this payment": "newer_bill",
@@ -624,20 +592,24 @@ class RetentionWriteParity(WriteParity):
             service = self.service(settings)
             self.delete(service, target)
             path = settings.ledger / "data/forecast.json"
-            forecast = load(settings.ledger)[path]
-            saved = next(r for r in forecast if r["id"] == target["rule"]["id"])
-            saved["schedule"]["anchor-day"] = 30
-            dump(path, forecast)
-            jj(settings.ledger, "commit", "-m", "Edit fictional rule schedule")
-            jj(settings.ledger, "bookmark", "set", "main", "-r", "@-")
+
+            def edit(tree):
+                forecast = read_json(tree / "data/forecast.json")
+                saved = next(r for r in forecast if r["id"] == target["rule"]["id"])
+                saved["schedule"]["anchor-day"] = 30
+                dump(tree / "data/forecast.json", forecast)
+
+            hand_edit(settings.ledger, edit)
             result = self.op(service, "restore", 1, item_id=OPERATION)
             restored = next(
-                r for r in load(settings.ledger)[path] if r["id"] == saved["id"]
+                r
+                for r in documents(settings.ledger)[path]
+                if r["id"] == target["rule"]["id"]
             )
             self.assertEqual(restored["date"], "2026-12-30")
             return result
 
-        self.compare_write(run, plans=2)
+        self.write(run)
 
     def test_remove_mixed_selection_cleans_references_and_uploads(self):
         target = self.seed(shared=True, linked=True)
@@ -659,7 +631,7 @@ class RetentionWriteParity(WriteParity):
             self.assertFalse(service.drafts.folder(self.old_trash["id"]).exists())
             self.assertTrue((settings.ledger / SHARED).is_file())
             self.assertFalse(any((settings.ledger / "data/trash-files").rglob("*.txt")))
-            docs = load(settings.ledger)
+            docs = documents(settings.ledger)
             recurring = next(
                 r
                 for r in docs[settings.ledger / "data/forecast.json"]
@@ -668,10 +640,10 @@ class RetentionWriteParity(WriteParity):
             self.assertEqual(recurring["origin"]["entry-ids"], [])
             return result
 
-        self.compare_write(run, plans=3)
+        self.write(run)
 
     def test_invalid_remove_selection(self):
-        self.compare_write(
+        self.write(
             lambda settings: self.op(
                 self.service(settings), "remove", items=[OPERATION, OPERATION]
             ),
@@ -679,7 +651,7 @@ class RetentionWriteParity(WriteParity):
         )
 
     def test_missing_remove_selection(self):
-        self.compare_write(
+        self.write(
             lambda settings: self.op(
                 self.service(settings), "remove", items=[OPERATION]
             ),
@@ -692,15 +664,15 @@ class RetentionWriteParity(WriteParity):
         def run(settings):
             service = self.service(settings)
             self.delete(service, target)
-            for path in (settings.ledger / "data/trash-files" / OPERATION).iterdir():
-                path.unlink()
-            jj(settings.ledger, "commit", "-m", "Simulate missing Trash file")
-            jj(settings.ledger, "bookmark", "set", "main", "-r", "@-")
-            return self.op(service, "remove", 1, items=[OPERATION])
+            (stored,) = (settings.ledger / "data/trash-files" / OPERATION).iterdir()
+            content = stored.read_bytes()
+            stored.unlink()
+            try:
+                return self.op(service, "remove", 1, items=[OPERATION])
+            finally:  # `write` reads every file of the ledger afterwards.
+                stored.write_bytes(content)
 
-        self.compare_write(
-            run, plans=2, refusals={"Trash evidence is missing": "unsafe_evidence"}
-        )
+        self.write(run, refusals={"Trash evidence is missing": "unsafe_evidence"})
 
     def test_queue_and_statement_round_trip(self):
         def run(settings):
@@ -732,9 +704,8 @@ class RetentionWriteParity(WriteParity):
                 self.assertEqual(restored["state"], "failed")
                 self.assertEqual(restored["correction"], draft["correction"])
                 self.assertNotIn("claim", restored)
-                return self.runtime_files(service, draft["id"], session["id"])
 
-        self.compare_write(run, plans=4)
+        self.write(run)
 
     def queue_refusal(self, changes, message, code, *, action="queue-discard"):
         def run(settings):
@@ -744,10 +715,10 @@ class RetentionWriteParity(WriteParity):
             service.drafts.put(draft)
             return self.op(service, action, item_id=draft["id"])
 
-        self.compare_write(run, refusals={message: code})
+        self.write(run, refusals={message: code})
 
     def test_missing_queue_item(self):
-        self.compare_write(
+        self.write(
             lambda settings: self.op(
                 self.service(settings), "queue-discard", item_id=OPERATION
             ),
@@ -793,35 +764,30 @@ class RetentionWriteParity(WriteParity):
             service.statements.put(session)
             return self.op(service, "queue-discard", item_id=session["id"])
 
-        self.compare_write(
+        self.write(
             run,
             refusals={
                 "The checked apply has started; wait for it to finish": "apply_started"
             },
         )
 
-    def test_dirty_and_replay_mismatch_diverge_before_planning(self):
+    def test_an_operation_id_never_serves_a_different_action(self):
         def run(settings):
             service = self.service(settings)
             self.op(service, "queue-discard", item_id=self.saved["id"])
-            with self.assertRaisesRegex(ValueError, "different action"):
-                self.op(service, "queue-restore", item_id=self.saved["id"])
-            (settings.ledger / "Bills").mkdir(exist_ok=True)
-            (settings.ledger / "Bills/unfinished.txt").write_text(
-                "Fictional pending evidence"
-            )
-            return self.op(service, "queue-restore", 1, item_id=self.saved["id"])
+            return self.op(service, "queue-restore", item_id=self.saved["id"])
 
-        self.compare_write(
+        saved = self.write(
             run,
-            expect_clean=False,
             refusals={
-                "Waiting for a clean ledger before changing retention": "LedgerBusy",
+                "This operation id was used for a different action": "ValueError",
             },
         )
+        self.assertEqual(len(saved["messages"]), 1)
 
     def test_each_financial_operation_rolls_back_and_can_retry(self):
         target = self.seed()
+        message = "injected failure before the save"
 
         def run(settings):
             service = self.service(settings)
@@ -833,52 +799,50 @@ class RetentionWriteParity(WriteParity):
             ]
             for index, (action, body) in enumerate(actions):
                 before = files(settings.ledger)
-                with patch.object(
-                    Transaction,
-                    "verified_commit",
-                    side_effect=RuntimeError("after audit append"),
-                ) as fault:
-                    with self.assertRaisesRegex(RuntimeError, "after audit append"):
+                with self.failing_save(RuntimeError(message)) as save:
+                    with self.assertRaisesRegex(RuntimeError, message):
                         self.op(service, action, index, **body)
-                    fault.assert_called_once()
+                    save.assert_called_once()
                 self.assertEqual(files(settings.ledger), before)
                 self.op(service, action, index, **body)
             self.assertFalse(
-                any(row["id"] == target["id"] for row in entries(load(settings.ledger)))
+                any(
+                    row["id"] == target["id"]
+                    for row in entries(documents(settings.ledger))
+                )
             )
-            return dict(done=True)
 
-        self.compare_write(run, plans=8)
+        self.assertEqual(len(self.write(run)["messages"]), 4)
 
-    def test_queue_runtime_recovers_after_each_durable_commit(self):
+    def test_startup_finishes_a_queue_move_stopped_after_its_save(self):
         def run(settings):
             service = self.service(settings)
             for index, action in enumerate(("queue-discard", "queue-restore")):
-                with patch.object(
-                    service,
-                    "runtime",
-                    side_effect=RuntimeError("before Queue publication"),
+                with (
+                    patch.object(service, "runtime", side_effect=SystemExit("stopped")),
+                    self.assertRaisesRegex(SystemExit, "stopped"),
                 ):
-                    with self.assertRaisesRegex(
-                        RuntimeError, "before Queue publication"
-                    ):
-                        self.op(service, action, index, item_id=self.saved["id"])
+                    self.op(service, action, index, item_id=self.saved["id"])
+                draft = service.drafts.get(self.saved["id"], include_discarded=True)
+                self.assertEqual(
+                    bool(draft.get("trashed_at")), action == "queue-restore"
+                )
+
                 service = self.service(settings)
-                service.recover(RetentionRecords(settings.ledger))
-                result = self.op(service, action, index, item_id=self.saved["id"])
-                self.assertTrue(result["replayed"])
+                initialize(settings.ledger, service.drafts, retention=service)
                 draft = service.drafts.get(self.saved["id"], include_discarded=True)
                 self.assertEqual(
                     bool(draft.get("trashed_at")), action == "queue-discard"
                 )
-            return self.runtime_files(service, self.saved["id"])
+                self.assertEqual(list(service.settle_folder.iterdir()), [])
+                result = self.op(service, action, index, item_id=self.saved["id"])
+                self.assertTrue(result["replayed"])
 
-        self.compare_write(run, plans=2)
+        self.assertEqual(len(self.write(run)["messages"]), 2)
 
     def test_invalid_limits(self):
-        self.compare_write(
+        self.write(
             lambda settings: self.op(self.service(settings), "settings", limits={}),
-            plans=0,
             refusals={"Choose one of the offered time limits": "ValueError"},
         )
 
@@ -898,8 +862,8 @@ class RetentionWriteParity(WriteParity):
                 service.sweep(force=True)
             self.assertFalse(service.drafts.folder(self.old_trash["id"]).exists())
             self.assertEqual(
-                [item["id"] for item in service.listing()["items"]], [self.saved["id"]]
+                [item["id"] for item in service.committed_listing()["items"]],
+                [self.saved["id"]],
             )
-            return self.runtime_files(service, self.saved["id"])
 
-        self.compare_write(run, plans=2)
+        self.write(run)
