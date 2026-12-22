@@ -24,7 +24,7 @@ PYTHONHASHSEED=0 so forms built from sets keep one key order.
 import argparse
 from contextlib import ExitStack
 from dataclasses import replace
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 import json
 import os
@@ -35,6 +35,7 @@ import subprocess
 import sys
 import tempfile
 
+APPLICATION = Path(__file__).resolve().parents[2]
 TOKEN = re.compile(
     r"\b[0-9a-f]{64}\b|\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b|\b[0-9a-f]{32}\b|\b[0-9a-f]{16}\b"
     r"|\b[0-9a-f]{40}\b|\b[k-z]{32}\b"
@@ -1144,24 +1145,16 @@ def edit_saves(bench, saved):
 def setup_saves(app, bench, out):
     from bench_save import Bench
 
+    sys.path.insert(0, str(APPLICATION / "scripts/fixtures"))
+    from format2_ledger import write_format2
+
     fresh = Bench(bench.root / "setup", None, 1, None)
     fresh.ledger = fresh.root / "ledger"
     fresh.root.mkdir()
-    subprocess.run(
-        [
-            sys.executable,
-            str(app / "scripts/setup/new_ledger.py"),
-            "--dir",
-            str(fresh.ledger),
-            "--name",
-            "Fictional baseline",
-            "--currency",
-            "INR",
-            "--vcs",
-            "jj",
-        ],
-        check=True,
-    )
+    write_format2(fresh.ledger, "Fictional baseline", "INR", date.today())
+    subprocess.run(["jj", "git", "init", "--colocate", str(fresh.ledger)], check=True)
+    jj(fresh.ledger, "commit", "-m", "Create a fictional ledger")
+    jj(fresh.ledger, "bookmark", "set", "main", "-r", "@-")
     fresh.settings = replace(
         bench.settings,
         ledger=fresh.ledger,

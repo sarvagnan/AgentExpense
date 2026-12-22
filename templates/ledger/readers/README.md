@@ -10,7 +10,8 @@ Readers run inside the dashboard server with its permissions. Keep only code you
 have read and trust. A reader never stores passwords: the server passes a decrypted
 copy of a protected PDF and keeps the password only in memory.
 
-Name the reader on the account it reads, in `data/accounts.json`:
+Name the reader on the account it reads, in the `data/accounts.json` that
+`make hand-edit` opens:
 
 ```json
 "statement": { "reader": "<reader ID>", "identifier": "<last digits printed on the statement>" }

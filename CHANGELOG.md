@@ -12,6 +12,25 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+### Changed
+
+- `make new-ledger` creates the ledger directly in SQLite, with no JSON files,
+  repository or later conversion. It needs the native engine and no longer
+  takes `VCS`. Setup commands save each account and opening balance themselves.
+
+### Fixed
+
+- `make build-dashboard` works when a SQLite ledger is selected.
+- `make commit` saves a hand edit after `make format` has run on it.
+- `make extension-update` works on SQLite ledgers. It adds an extension listed in
+  the open hand edit to every entry and saves both as one change.
+
+### Upgrade notes
+
+1. Existing ledgers are unchanged. Importing statements before the first entry
+   stays closed on SQLite ledgers: record an opening balance first, then
+   upload statements on the Add page.
+
 ## [0.3.17] - 2026-12-20
 
 ### Fixed

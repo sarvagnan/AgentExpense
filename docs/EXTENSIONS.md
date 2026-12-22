@@ -46,7 +46,9 @@ Each field has:
 
 ## Using one
 
-List it in `ledger.json`, in the order the journal should print them:
+Run `make hand-edit` and work in the folder it names (on a format 2 ledger, in the
+ledger itself). List the extension in `ledger.json`, in the order the journal should
+print them, and put a definition of your own in `extensions/`:
 
 ```json
 "extensions": {"fuel": {"ask": true}, "work": {"ask": true}}
@@ -65,6 +67,11 @@ make extension-update NAME=work by=user
 It gives every entry the extension's group (`null`), under the ledger lock, in
 one verified commit with a reviewable message (`Update extension work via make
 extension-update`).
+
+On format 3 that commit also saves the hand edit, so `make commit` isn't needed. The
+hand edit may hold other settings, but no other entry changes: save those first in a
+hand edit of their own. Listing `fuel` also creates its empty `data/fuel-log.json`. If
+the update is refused, the hand edit stays open as you left it.
 
 ## In an entry
 
@@ -92,13 +99,17 @@ failure.
 
 ## Changing one
 
-Change the definition or `ledger.json`, then run `make extension-update NAME=… by=user|agent`:
+Change the definition or `ledger.json` in the same place, then run `make extension-update NAME=… by=user|agent`:
 
 - **an added field** gets `null` in every entry;
 - **a removed or renamed field** is refused while any entry holds a value in it,
   with the number of entries; with no values it goes;
 - **an extension removed from `ledger.json`** is refused while any entry holds its
-  values; with none it is removed from every entry.
+  values; with none it is removed from every entry. On format 3 its definition file
+  stays in `extensions/`, unused.
+
+Clear values that block a removal with Edit entry, then run
+`make hand-edit ARGS=--rebase` to bring an open hand edit up to date.
 
 `make verify` reports entries whose groups don't match `ledger.json`, with a count
 and the command to run.

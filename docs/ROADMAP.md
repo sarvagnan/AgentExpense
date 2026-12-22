@@ -116,9 +116,9 @@ formats. A resolved question must stay closed when unrelated entries change.
 
 - **Start new ledgers in SQLite.** Create a format 3 ledger directly from the
   owner's name and main currency, without a Jujutsu repository, JSON ledger
-  files or a later conversion. Test both opening balances and first statement
-  import on an empty database, then verify saves, history, backup and restore.
-  Keep existing ledgers working when the application updates.
+  files or a later conversion. This is on the 0.4 branch, with opening balances,
+  saves, history, backup and restore tested from an empty database. Importing
+  statements before the first entry stays closed on SQLite ledgers.
 - **Simplify installation.** Walk through a fresh install on macOS and Linux
   before choosing how to package the app. Show someone who wants to host it
   exactly what to download for their computer, how to install it and how to

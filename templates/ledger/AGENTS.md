@@ -17,5 +17,6 @@ passwords or sign-in details in this file.
 ## Rebuild and verify
 
 Run every command from the application root with `LEDGER_DIR` set to this
-directory. Commit store changes with `make commit m="…"`, which verifies them under
-the ledger lock.
+directory. The records are in SQLite: `make hand-edit` opens an editable copy, and
+`make commit m="…" by=user|agent` checks it and saves the changes. `make verify-data`
+checks the whole ledger.

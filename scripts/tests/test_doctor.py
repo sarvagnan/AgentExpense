@@ -321,7 +321,7 @@ class DoctorTests(DoctorFixture):
             (row.status, row.detail, row.fix),
             (
                 "warn",
-                "git 2.54.0; jj not found, and saves need it",
+                "git 2.54.0; jj not found. Only a format 2 ledger needs it, to save",
                 "Install Jujutsu (jj).",
             ),
         )

@@ -410,7 +410,6 @@ def source_files(root):
                 "data/accounts.json",
                 "data/card-statements.json",
                 "data/forecast.json",
-                "extensions/README.md",
                 "ledger.json",
                 "readers/README.md",
             }

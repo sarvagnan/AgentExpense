@@ -8,7 +8,6 @@ import secrets
 import shutil
 import sys
 from types import SimpleNamespace
-from uuid import UUID
 from unittest import skipUnless
 from unittest.mock import patch
 
@@ -24,7 +23,6 @@ from currency_settings import (
 from first_run import add_account, save_about, save_opening, setup_ledger
 import commit
 import extension_update
-from setup import new_ledger
 from settings import APPLICATION
 from store import dump, format_store, read_json
 from ledger_lock import ledger_lock
@@ -422,54 +420,6 @@ class FreshSetupParity(WriteParity):
                 self.assertEqual(observed["files"], files(self.ledger))
         self.base = base
 
-    def test_new_ledger_commit_bytes_and_cleanup(self):
-        def run(settings):
-            target = settings.ledger / "drafts/new-ledger"
-            target.parent.mkdir()
-            with (
-                patch.object(new_ledger.uuid, "uuid4", return_value=UUID(int=1)),
-                patch.dict(
-                    os.environ,
-                    LEDGER_PYTHON=sys.executable,
-                ),
-            ):
-                created = new_ledger.create(
-                    target,
-                    " Cedar Ledger ",
-                    "EUR",
-                    "en-IE",
-                    "jj",
-                    date.fromisoformat(DAY),
-                )
-                result = {key: value for key, value in created.items() if key != "path"}
-                result["files"] = files(target)
-                result["description"] = jj(
-                    target, "log", "-r", "main", "--no-graph", "-T", "description"
-                )
-                with patch.object(
-                    new_ledger,
-                    "first_commit",
-                    side_effect=new_ledger.SetupError("injected publication failure"),
-                ):
-                    with self.assertRaisesRegex(
-                        new_ledger.SetupError, "injected publication failure"
-                    ):
-                        new_ledger.create(
-                            target.with_name("rollback"),
-                            "Cedar Ledger",
-                            "EUR",
-                            vcs="jj",
-                        )
-                self.assertFalse(target.with_name("rollback").exists())
-            return result
-
-        observed = self.compare_write(run, plans=2)
-        self.assertEqual(observed["result"]["defaultCurrency"], "EUR")
-        self.assertIn(
-            "Create ledger from the AgentExpense template",
-            observed["result"]["description"],
-        )
-
     def test_uncovered_hand_commit_needs_no_actor_or_audit(self):
         def run(settings):
             path = settings.ledger / "ledger.json"
@@ -802,7 +752,6 @@ class AshaSetupParity(WriteParity):
                     lambda: price_job.parse_directives("P 2026-10-01 CEDAR 0 EUR"),
                     "Invalid price directive",
                 ),
-                (lambda: new_ledger.choose_vcs("unknown"), "VCS must be jj or git"),
                 (lambda: hand_save(root, actor="unknown"), "by=user or by=agent"),
                 (lambda: hand_save(root, message=" "), "usage: make commit"),
             ]

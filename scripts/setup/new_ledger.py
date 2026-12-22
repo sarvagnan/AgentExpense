@@ -1,11 +1,11 @@
-"""Create a personal ledger from templates/ledger/ as its own repository.
+"""Create a personal ledger in SQLite, with the text files of templates/ledger/.
 
 Usage (from the application root):
-    make new-ledger DIR=/path/to/ledger NAME="Your name" CURRENCY=USD [LOCALE=en-US] [VCS=jj|git]
+    make new-ledger DIR=/path/to/ledger NAME="Your name" CURRENCY=USD [LOCALE=en-US]
 
 The new folder must not exist yet (or be empty), and must lie outside the
 application tree, except for the application's ignored ledger/ folder. The ledger
-is verified with make verify-data before its first commit.
+is checked with make verify-data; a folder that fails is removed again.
 """
 
 import argparse
@@ -18,19 +18,24 @@ import subprocess
 import sys
 import uuid
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path[:0] = [
+    str(Path(__file__).resolve().parents[1]),
+    str(Path(__file__).resolve().parents[1] / "ledger"),
+]
 from project_paths import APPLICATION_ROOT
 from ledger_manifest import (
+    ACTIVATION,
     CURRENT_FORMAT,
+    SQLITE_DATABASE,
     app_version,
     manifest_schema,
     ordered_manifest,
     validate_manifest,
 )
-from setup_writes import file_versions, plan_setup
-from write_format2 import WriteInputs, planner
 
 TEMPLATE = APPLICATION_ROOT / "templates/ledger"
+# The template's documents go into the database; the rest are the ledger's own files.
+STORED = ("ledger.json", "data")
 # Make passes its own variables through these; nested make runs must not inherit them.
 MAKE_VARIABLES = ("MAKEFLAGS", "MFLAGS", "MAKEOVERRIDES", "MAKELEVEL", "ARGS")
 
@@ -80,78 +85,72 @@ def checked_manifest(value: dict) -> dict:
     return value
 
 
-def write_ledger(
-    target: Path,
-    name: str,
-    currency: str,
-    locale: str | None,
-    today: date,
-    *,
-    publish=None,
-) -> dict:
-    catalog = APPLICATION_ROOT / "schema/currencies.json"
-    inputs = WriteInputs(lambda: file_versions([catalog, *sorted(TEMPLATE.rglob("*"))]))
-    known = json.loads(catalog.read_text())
-    if currency not in known:
+def new_documents(
+    name: str, currency: str, locale: str | None, today: date
+) -> tuple[dict, str]:
+    """The checked documents of an empty ledger, by path, and the message of its first change."""
+    try:
+        from agentexpense_core import plan_write
+    except ImportError:
+        raise SetupError(
+            "A new ledger needs the native store. Run make install, or make core in a "
+            "development checkout."
+        ) from None
+    if currency not in json.loads(
+        (APPLICATION_ROOT / "schema/currencies.json").read_text()
+    ):
         raise SetupError(
             f"CURRENCY must be an ISO 4217 code such as USD, EUR or INR; {currency!r} is not one."
         )
-    manifest_path, accounts_path = Path("ledger.json"), Path("data/accounts.json")
-    manifest = json.loads((TEMPLATE / manifest_path).read_text())
-    accounts = json.loads((TEMPLATE / accounts_path).read_text())
-    identity, name = str(uuid.uuid4()), name.strip()
-
-    def write(documents, message):
-        settings = checked_manifest(documents[str(manifest_path)])
-        inputs.check()
-        shutil.copytree(TEMPLATE, target, dirs_exist_ok=True)
-        for relative, value in documents.items():
-            path = target / relative
-            path.parent.mkdir(exist_ok=True)
-            path.write_text(
-                json.dumps(
-                    settings if relative == str(manifest_path) else value,
-                    indent=2,
-                    ensure_ascii=False,
-                )
-                + "\n"
-            )
-        if publish:
-            publish(message)
-        return settings
-
-    year = f"data/expenses/{today.year}.json"
-    if planner():
-        native = plan_setup(
-            target,
-            "new_ledger",
-            {manifest_path: manifest, accounts_path: accounts},
-            versions=inputs.read,
-            expected=inputs.expected,
-            name=name,
-            currency=currency,
-            locale=locale or None,
-            format=CURRENT_FORMAT,
-            id=identity,
-            year=today.year,
-            version=app_version(),
+    templates = {
+        path.relative_to(TEMPLATE).as_posix(): json.loads(path.read_text())
+        for path in (
+            TEMPLATE / "ledger.json",
+            *sorted((TEMPLATE / "data").glob("*.json")),
         )
-        if native:
-            return native(lambda plan: write(plan["documents"], plan["message"]))
-    manifest.update(
-        format=CURRENT_FORMAT,
-        id=identity,
-        name=name,
-        defaultCurrency=currency,
-        auditStart={"after": None},
+    }
+    planned, refusal = plan_write(
+        dict(
+            family="setup",
+            command=dict(
+                action="new_ledger",
+                name=name.strip(),
+                currency=currency,
+                locale=locale or None,
+                format=CURRENT_FORMAT,
+                id=str(uuid.uuid4()),
+                year=today.year,
+                version=app_version(),
+            ),
+        ),
+        dict(versions={}, documents=templates),
+        dict(time="", actor="user", operation_id="", audit_id=""),
     )
-    if locale:
-        manifest["locale"] = locale
-    accounts["commodities"] = [currency]
-    return write(
-        {str(manifest_path): manifest, str(accounts_path): accounts, year: []},
-        f"Create ledger from the AgentExpense template (app v{app_version()})",
+    if refusal:
+        raise SetupError(refusal["message"])
+    plan = planned.inspect()
+    documents = {**templates, **plan["documents"]}
+    documents["ledger.json"] = checked_manifest(documents["ledger.json"])
+    return documents, plan["message"]
+
+
+def write_ledger(target: Path, documents: dict, message: str):
+    from agentexpense_core import format3_create
+    from audit import stamp
+    from format3_activation import atomic_write
+
+    target.mkdir(exist_ok=True)
+    for source in TEMPLATE.iterdir():
+        if source.name not in STORED:
+            copy = shutil.copytree if source.is_dir() else shutil.copyfile
+            copy(source, target / source.name)
+    (target / ACTIVATION).mkdir(mode=0o700)
+    format3_create(
+        target / SQLITE_DATABASE, documents, str(uuid.uuid4()), stamp(), message
     )
+    # The marker comes last: until then no reader takes the folder for a ledger.
+    marker = dict(format=3, id=documents["ledger.json"]["id"])
+    atomic_write(target / "ledger.json", (json.dumps(marker) + "\n").encode())
 
 
 def environment(target: Path) -> dict:
@@ -176,63 +175,19 @@ def verify(target: Path):
         )
 
 
-def choose_vcs(requested: str | None) -> str:
-    if requested:
-        if requested not in ("jj", "git"):
-            raise SetupError("VCS must be jj or git.")
-        if not shutil.which(requested):
-            raise SetupError(f"{requested} is not installed; run make doctor.")
-        return requested
-    if shutil.which("jj"):
-        return "jj"
-    if shutil.which("git"):
-        return "git"
-    raise SetupError("Neither jj nor git is installed; run make doctor.")
-
-
-def first_commit(target: Path, vcs: str, message: str):
-    env = environment(target)
-
-    def run(*command):
-        result = subprocess.run(
-            command, cwd=target, env=env, text=True, capture_output=True
-        )
-        if result.returncode:
-            raise SetupError(
-                f"{' '.join(command[:3])} failed:\n{(result.stdout + result.stderr)[-2000:]}"
-            )
-
-    if vcs == "jj":
-        run("jj", "git", "init", "--colocate", str(target))
-        run("jj", "-R", str(target), "commit", "-m", message)
-        run("jj", "-R", str(target), "bookmark", "set", "main", "-r", "@-")
-    else:
-        run("git", "init", "--quiet", str(target))
-        run("git", "-C", str(target), "checkout", "--quiet", "-b", "main")
-        run("git", "-C", str(target), "add", "--all")
-        run("git", "-C", str(target), "commit", "--quiet", "-m", message)
-
-
 def create(
     target: Path,
     name: str,
     currency: str,
     locale: str | None = None,
-    vcs: str | None = None,
     today: date | None = None,
 ) -> dict:
     target = check_target(target)
-    vcs = choose_vcs(vcs)
+    documents, message = new_documents(name, currency, locale, today or date.today())
     created = not target.exists()
-
-    def publish(message):
-        verify(target)
-        first_commit(target, vcs, message)
-
     try:
-        settings = write_ledger(
-            target, name, currency, locale, today or date.today(), publish=publish
-        )
+        write_ledger(target, documents, message)
+        verify(target)
     except BaseException:
         # Leave nothing half-made: remove what this run wrote.
         if created:
@@ -243,7 +198,7 @@ def create(
                     child
                 ) if child.is_dir() and not child.is_symlink() else child.unlink()
         raise
-    return dict(settings, path=str(target), vcs=vcs)
+    return dict(documents["ledger.json"], path=str(target))
 
 
 def main(argv=None):
@@ -261,7 +216,6 @@ def main(argv=None):
         "--locale",
         help="optional number and date locale such as en-US; default: the browser locale",
     )
-    parser.add_argument("--vcs", help="jj (default when installed) or git")
     args = parser.parse_args(argv)
     try:
         result = create(
@@ -269,19 +223,12 @@ def main(argv=None):
             args.name,
             args.currency.strip().upper(),
             args.locale or None,
-            args.vcs or None,
         )
     except SetupError as exc:
         raise SystemExit(str(exc))
     print(
-        f'Created the ledger "{result["name"]}" ({result["defaultCurrency"]}) at {result["path"]}, '
-        f"with a first {result['vcs']} commit."
+        f'Created the ledger "{result["name"]}" ({result["defaultCurrency"]}) at {result["path"]}.'
     )
-    if result["vcs"] == "git":
-        print(
-            "Dashboard saves and make commit use Jujutsu: before the first save, run "
-            f'jj git init --colocate "{result["path"]}" (it keeps the git history).'
-        )
     print(f'Next: export LEDGER_DIR="{result["path"]}" and continue with SETUP.md.')
 
 

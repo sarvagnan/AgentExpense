@@ -19,8 +19,7 @@ passes `make verify-data`, builds, and opens in a browser.
   something, write it down first, then work out the right step (by trying it, or
   from a command's own message) and carry on.
 - **Start from nothing, twice.** Each run starts from a fresh export of the
-  application's tracked files under `/tmp`, and creates a new ledger there, as its
-  own repository. Never clone over the network and never push.
+  application's tracked files under `/tmp`, and creates a new ledger there. Never clone over the network and never push.
 - **Offline, fictional, no model.** Nothing downloads and no model runs. The in-app
   agent is the offline fake adapter. Every browser is headless (the pinned
   Playwright in `~/.cache/expense-playwright`), with profiles under `/tmp`.
@@ -39,11 +38,9 @@ as "needs the person" rather than as a doc problem.
    `.vite*`) inside a new `review-dashboard/node_modules`, and a symlink
    `review-dashboard/server/.venv` to the checkout's server environment. (The link
    shows as untracked in `git status`; that is the harness, not a finding.)
-3. Give jj a fictional identity: a file with `[user] name = "Jordan Lee"` and
-   `email = "jordan@example.invalid"`, selected with `JJ_CONFIG`.
-4. Export `PYTHONDONTWRITEBYTECODE=1`, `npm_config_update_notifier=false` and
+3. Export `PYTHONDONTWRITEBYTECODE=1`, `npm_config_update_notifier=false` and
    `UV_OFFLINE=1` (SETUP step 1 suggests the last one once packages are installed).
-5. The fake agent replaces `make agent-login` and the server's first live probe.
+4. The fake agent replaces `make agent-login` and the server's first live probe.
    Copy `review-dashboard/server/tests/fake_agent.py` to `<run>/fake-agent` with a
    first line `#!<server environment>/bin/python`, make it executable, and write a
    `fake.json` with one step that answers with a question. Start the server with
@@ -71,9 +68,8 @@ Answer SETUP's questions with these, and nothing else:
 ## Run A: the CLI path
 
 Follow SETUP from step 1: `make doctor`, `make new-ledger`, `make add-account` for
-each account, `make commit`, `make opening-balances --date 2026-09-01 …`,
-`make commit`, the modules and personal rules by hand with `make commit`,
-`local.json`, then `make verify-data`, `make build-dashboard` and `make serve`.
+each account, `make opening-balances --date 2026-09-01 …`, the modules with
+`make hand-edit` and `make commit`, the personal rules in `AGENTS.md`, `local.json`, then `make verify-data`, `make build-dashboard` and `make serve`.
 
 ## Run B: the first-run screens
 
@@ -83,7 +79,7 @@ address `make serve` prints, go through About you, How to start and Start from
 today, filling one row per account by its visible labels (Kind, Account name,
 Balance or Amount owed, Currency) and pressing Finish setup. Add opens with the
 confirmation. Then follow SETUP's next steps for what the screens leave out: the
-aliases and the card's statement reader in `data/accounts.json`, `make commit`,
+aliases and the card's statement reader with `make hand-edit` and `make commit`,
 stop the server, steps 5 and 6, and step 7 again.
 
 ## Checks at the end of each run
@@ -92,9 +88,10 @@ stop the server, steps 5 and 6, and step 7 again.
   there are none; `make doctor` ends with `Ready.` and shows the ledger.
 - The page at the printed address loads with no failed request, and Accounts shows
   USD 2,400.00, 3,500.00, 80.00, 125.00 owed and EUR 650.00, dated on the start date.
-- `jj st` in the ledger is clean, and `git status` in the export shows only the
+- The ledger folder has no `data/` folder or repository, and `git status` in the export shows only the
   harness's `.venv` link (and nothing at all on a real installation).
-- The ledger matches the fixture. `ledger.json` has the same `name`,
+- The ledger matches the fixture. Compare the fixture with the newest folder in the
+  ledger's `.format3/exports/`. Its `ledger.json` has the same `name`,
   `defaultCurrency`, `locale` and `modules`, and `startDate` 2026-09-01 (run A) or
   today (run B). The balance-sheet accounts in `data/accounts.json` (those with a
   `kind`) are the same, in the same order, with the same `kind`, `currency`,
@@ -106,7 +103,7 @@ stop the server, steps 5 and 6, and step 7 again.
 
   ```sh
   diff <(hledger -f fixtures/ledgers/jordan/expense_ledger.ledger bal desc:Opening -N) \
-       <(hledger -f <run>/jordan-ledger/expense_ledger.ledger bal desc:Opening -N)
+       <(hledger -f <run>/jordan-ledger/.format3/exports/<newest>/expense_ledger.ledger bal desc:Opening -N)
   ```
 
 ## The log

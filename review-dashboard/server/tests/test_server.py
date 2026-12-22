@@ -1038,7 +1038,11 @@ class ApiTests(Fixture):
         (dist / "leak").symlink_to(secret)
         (self.ledger / "Bills/leak").symlink_to(secret)
         (dash / "public/data/leak").symlink_to(secret)
-        with self.client(worker=False, base_path="/expenses/") as client:
+        # Hold back the startup rebuild: once published, its data replaces the planted files.
+        with (
+            patch("data_refresh.DataRefresh.start"),
+            self.client(worker=False, base_path="/expenses/") as client,
+        ):
             self.assertEqual(client.get("/expenses/api/health").status_code, 200)
             for view in (
                 "",

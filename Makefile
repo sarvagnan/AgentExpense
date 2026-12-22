@@ -187,13 +187,23 @@ dashboard-inside: node-modules verify test-migrations
 
 # The installation's dashboard data and frontend build, without development tests.
 .PHONY: dashboard-data build-dashboard build-frontend update-checks update test-update
+build-frontend: node-modules
+	npm --prefix review-dashboard run build
+	@python3 scripts/check_version.py --frontend
+
+ifeq ($(FORMAT3),1)
+dashboard-data:
+	@echo "Format 3: the server builds dashboard data from the store."
+
+build-dashboard:
+	@LEDGER_DIR="$(LEDGER_DIR)" $(LEDGER_PYTHON) scripts/ledger/format3_dashboard.py
+else
 dashboard-data: node-modules
 	npm --prefix review-dashboard run data
 
 build-dashboard: dashboard-data
-build-dashboard build-frontend: node-modules
-	npm --prefix review-dashboard run build
-	@python3 scripts/check_version.py --frontend
+	$(MAKE) --no-print-directory build-frontend
+endif
 
 # Verify a selected ledger before generating its data. Always rebuild the frontend.
 update-checks:
@@ -331,8 +341,8 @@ browser-capture:
 # Setup: a new ledger from templates/ledger/, a fictional demo, and a ledger's own checks.
 .PHONY: new-ledger demo private-checks
 new-ledger:
-	@test -n "$(DIR)" -a -n "$(NAME)" -a -n "$(CURRENCY)" || (echo 'Usage: make new-ledger DIR=/path/to/ledger NAME="Your name" CURRENCY=USD [LOCALE=en-US] [VCS=jj|git]' >&2; exit 2)
-	$(LEDGER_PYTHON) scripts/setup/new_ledger.py --dir "$(abspath $(DIR))" --name "$(NAME)" --currency "$(CURRENCY)" $(if $(LOCALE),--locale "$(LOCALE)") $(if $(VCS),--vcs "$(VCS)")
+	@test -n "$(DIR)" -a -n "$(NAME)" -a -n "$(CURRENCY)" || (echo 'Usage: make new-ledger DIR=/path/to/ledger NAME="Your name" CURRENCY=USD [LOCALE=en-US]' >&2; exit 2)
+	$(LEDGER_PYTHON) scripts/setup/new_ledger.py --dir "$(abspath $(DIR))" --name "$(NAME)" --currency "$(CURRENCY)" $(if $(LOCALE),--locale "$(LOCALE)")
 
 # Accounts and opening balances during setup (scripts/ledger/setup_ledger.py). Format 3 commits and audits
 # the change itself; on format 2, commit the staged files with make commit.
@@ -386,7 +396,7 @@ endif
 # After listing, changing or removing an extension: bring every entry in line, in one verified commit.
 .PHONY: extension-update
 extension-update:
-	@test -n "$(NAME)" || (echo 'Usage: make extension-update NAME=<extension>' >&2; exit 2)
+	@test -n "$(NAME)" || (echo 'Usage: make extension-update NAME=<extension> by=user|agent' >&2; exit 2)
 	$(LEDGER_PYTHON) scripts/ledger/extension_update.py "$(NAME)"
 
 .PHONY: retention

@@ -18,8 +18,7 @@ The pending shelf makes the same recovery available after navigation or reload.
 ## Quick start
 
 On the host, install Git, Make, a system `python3` (3.11 or newer), uv and fnm.
-For a new ledger, install Jujutsu (jj) for format 2 saves. Optional hledger
-1.25+ adds reports and a second check of saves.
+Optional hledger 1.25+ adds reports and a second check of saves.
 
 Copy the repository's clone URL from **Code** and the latest published tag
 from **Releases**. Substitute them for `REPOSITORY_URL` and `vX.Y.Z` below.
@@ -49,16 +48,15 @@ statements, connects the dashboard's agent, and starts the dashboard at
 
 ## Where your records live
 
-- **Format 2** is the default for new ledgers. It stores [JSON files](docs/STORE.md)
-  in a separate ledger repository and records saves through jj. It can run
-  in Python if the native engine is unavailable.
-- **Format 3** requires the native engine. It records
-  [saves and history](docs/SAVES.md#format-3-saves) in SQLite without jj.
-  A small `ledger.json` identifies the ledger. Use the app to edit records
+- **Format 3** is what `make new-ledger` creates. It records
+  [saves and history](docs/SAVES.md#format-3-saves) in SQLite and requires the native
+  engine. A small `ledger.json` identifies the ledger. Use the app to edit records
   and a [snapshot](docs/deploy/snapshots.md) to back up the database and evidence.
+- **Format 2** is the older layout: [JSON files](docs/STORE.md) in a separate ledger
+  repository, saved through Jujutsu (jj). Existing format 2 ledgers keep working.
 
-Installing the engine leaves your ledger in its current format. Switching to
-format 3 is a separate, optional step after the first entry or filed statement.
+Installing the engine leaves an existing ledger in its current format. Switching it to
+format 3 is a separate step after the first entry or filed statement.
 Read the [activation and recovery notes](migrations/README.md#format-3-rehearsals)
 before switching.
 

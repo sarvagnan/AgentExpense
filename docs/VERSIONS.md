@@ -113,7 +113,7 @@ Exported Review files carry `reviewVersion` 2. Import accepts that version.
 | uv | a recent release that can provide the pinned Python or use an installed interpreter | Runs the server environment from `uv.lock`. `make doctor` warns when uv offers no stable download and the pinned interpreter is absent. |
 | `jpegtran`, `oxipng` | optional | Compress JPEG and PNG receipts, respectively. Missing tools leave receipts of that format uncompressed. |
 | hledger | 1.25 or newer, optional | The second check and the hledger reports; see below. |
-| jj or git | jj 0.47.1+ for writes; git for legacy history | Ledgers are version-controlled; dashboard saves commit with Jujutsu colocated with git. |
+| jj or git | jj 0.47.1+ for writes; git for legacy history | Format 2 ledgers only: their saves commit with Jujutsu colocated with git. |
 
 **hledger 1.25.** hledger is optional: the JSON strict check is the gate, and without
 hledger only the hledger reports, the background second check and, during a ledger upgrade,

@@ -66,7 +66,7 @@ file. The reconciliation records under `data/statements/` use the reader's JSON.
 The optional `auditStart` in the current `ledger.json` is
 `{"after": "<40-hex commit ID>"}`. `list --unreviewed` checks later commits on
 `main`, excluding that commit's ancestors, roots and merges. New ledgers use
-`{"after": null}`: the first commit is their baseline. Upgrade seeds an absent
+`{"after": null}`: their creation is the baseline. Upgrade seeds an absent
 boundary from the clean working copy's parent (`@-` for jj, HEAD for plain Git),
 and keeps an existing one. Without the field or history, checking warns.
 Do not edit `auditStart` or rewrite `main`; doing so deliberately can hide a commit from this check.

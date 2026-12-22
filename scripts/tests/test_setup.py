@@ -92,7 +92,7 @@ class SetupCase(unittest.TestCase):
         )
         return run.returncode, run.stdout
 
-    def new_ledger(self, name="jj-ledger", *extra):
+    def new_ledger(self, name="new-ledger", *extra):
         target = self.work / name
         code, output = self.make(
             "new-ledger",
@@ -107,47 +107,26 @@ class SetupCase(unittest.TestCase):
 
 
 class NewLedgerTests(SetupCase):
-    def jj(self, ledger, *arguments):
-        return subprocess.run(
-            ["jj", "-R", str(ledger), *arguments],
-            cwd=ledger,
-            env=self.environ,
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout
+    def export(self, ledger):
+        """The newest export `make verify-data` made: the store as format 2 files."""
+        code, output = self.make("verify-data", ledger=ledger)
+        self.assertEqual(code, 0, output)
+        exports = [p for p in (ledger / ".format3/exports").iterdir() if p.is_dir()]
+        return max(exports, key=lambda path: path.name)
 
-    def test_jj_ledger_is_verified_committed_and_clean(self):
+    def test_a_new_ledger_is_in_sqlite_without_a_repository(self):
         ledger = self.new_ledger()
-        manifest = json.loads((ledger / "ledger.json").read_text())
+        self.assertEqual(
+            json.loads((ledger / "ledger.json").read_text()).keys(), {"format", "id"}
+        )
+        self.assertTrue((ledger / "ledger.sqlite3").is_file())
+        for name in (".jj", ".git", "data", "extensions"):
+            self.assertFalse((ledger / name).exists(), name)
+        manifest = json.loads((self.export(ledger) / "ledger.json").read_text())
         self.assertEqual(
             (manifest["name"], manifest["defaultCurrency"], manifest["locale"]),
             ("Fictional Owner", "EUR", "en-GB"),
         )
-        self.assertTrue((ledger / ".jj").is_dir() and (ledger / ".git").exists())
-        log = self.jj(
-            ledger,
-            "log",
-            "--no-graph",
-            "-r",
-            "::@-",
-            "-T",
-            'description.first_line() ++ "\\n"',
-        )
-        self.assertRegex(
-            log.strip(),
-            r"^Create ledger from the AgentExpense template \(app v\d+\.\d+\.\d+\)$",
-        )
-        self.assertIn(
-            "main", self.jj(ledger, "log", "--no-graph", "-r", "@-", "-T", "bookmarks")
-        )
-        self.assertIn("The working copy has no changes", self.jj(ledger, "st"))
-        committed = set(self.jj(ledger, "file", "list", "-r", "@-").split())
-        self.assertIn("AGENTS.md", committed)
-        self.assertIn("data/accounts.json", committed)
-        self.assertNotIn("expense_ledger.ledger", committed)
-        self.assertNotIn(".lock", committed)
-        self.assertIn("auditStart", manifest)
         self.assert_no_unrecorded(ledger)
 
     def assert_no_unrecorded(self, ledger):
@@ -174,7 +153,7 @@ class NewLedgerTests(SetupCase):
         json.loads(run.stdout)
         self.assertNotIn("WARNING:", run.stderr)
 
-    def test_setup_commands_add_accounts_and_openings_then_commit(self):
+    def test_setup_commands_save_accounts_and_openings(self):
         ledger = self.new_ledger()
         steps = [
             (
@@ -191,21 +170,20 @@ class NewLedgerTests(SetupCase):
                 "opening-balances",
                 'ARGS=--date 2026-11-05 checking=1200 "Example Card=80.10" "Travel Account=50"',
             ),
-            ("commit", "m=Set up fictional accounts", "by=user"),
         ]
         for arguments in steps:
             code, output = self.make(*arguments, ledger=ledger)
             self.assertEqual(code, 0, output)
-        accounts = json.loads((ledger / "data/accounts.json").read_text())
+        export = self.export(ledger)
+        accounts = json.loads((export / "data/accounts.json").read_text())
         self.assertEqual(accounts["commodities"], ["EUR", "USD"])
         self.assertEqual(
             accounts["accounts"]["Liabilities:Credit Cards:Example Card"]["statement"],
             {"reader": "example-card-pdf", "identifier": "4321", "options": None},
         )
         self.assertEqual(
-            json.loads((ledger / "ledger.json").read_text())["startDate"], "2026-11-05"
+            json.loads((export / "ledger.json").read_text())["startDate"], "2026-11-05"
         )
-        self.assertIn("The working copy has no changes", self.jj(ledger, "st"))
         self.assert_no_unrecorded(ledger)
         code, output = self.make(
             "add-account",
@@ -214,27 +192,6 @@ class NewLedgerTests(SetupCase):
         )
         self.assertNotEqual(code, 0)
         self.assertIn("Unknown statement reader", output)
-
-    def test_git_ledger(self):
-        ledger = self.new_ledger("git-ledger", "VCS=git")
-        self.assertFalse((ledger / ".jj").exists())
-        status = subprocess.run(
-            ["git", "-C", str(ledger), "status", "--porcelain"],
-            env=self.environ,
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout
-        self.assertEqual(status, "")
-        log = subprocess.run(
-            ["git", "-C", str(ledger), "log", "--format=%s%n%D"],
-            env=self.environ,
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout
-        self.assertIn("Create ledger from the AgentExpense template", log)
-        self.assertIn("main", log)
 
     def test_refusals_create_nothing(self):
         code, output = self.make(

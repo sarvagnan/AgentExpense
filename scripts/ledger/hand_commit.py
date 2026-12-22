@@ -21,6 +21,7 @@ HAND, BASE = "drafts/hand", "base.json"
 # Bookkeeping and generated files in the copy are never part of a hand change.
 IGNORED = {
     BASE,
+    ".lock",  # Left by make format on the hand edit.
     "ledger-format3.json",
     "expense_ledger.ledger",
     ".projection-complete",

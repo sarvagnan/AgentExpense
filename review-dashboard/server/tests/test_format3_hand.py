@@ -17,6 +17,7 @@ from support import Fixture, entry, posting
 from format3_store import pinned_export
 from store import dump, read_json
 import commit as commits
+import extension_update
 import hand_commit
 
 needs_core = unittest.skipUnless(
@@ -481,6 +482,167 @@ class Format3HandTests(Fixture):
         self.assertEqual(self.revision(), before)
         self.assertEqual(hand_commit.find(self.ledger), tree)
 
+    def extend(self, tree, name="project", fields=("client",), listed=True):
+        """List (or unlist) an extension in a hand edit, typed in an editor's layout."""
+        definition = dict(
+            name=name,
+            description="Fictional project details.",
+            fields={
+                field: {
+                    "type": "text",
+                    "filled-by": "agent",
+                    "description": f"The {field}.",
+                    "journal-tag": f"{name}-{field}",
+                }
+                for field in fields
+            },
+        )
+        if fields:
+            (tree / "extensions").mkdir(exist_ok=True)
+            (tree / f"extensions/{name}.json").write_text(json.dumps(definition))
+        manifest = json.loads((tree / "ledger.json").read_text())
+        manifest["extensions"].pop(name, None)
+        if listed:
+            manifest["extensions"][name] = {"ask": True}
+        (tree / "ledger.json").write_text(json.dumps(manifest))
+
+    def run_extension(self, name="project", actor="user"):
+        return extension_update.update(self.ledger, name, actor=actor)
+
+    def groups(self):
+        saved = self.export()
+        return [saved[year][0]["extensions"] for year in ("2026", "2025")]
+
+    def test_extension_update_saves_the_listing_and_every_entry_as_one_change(self):
+        archived = lunch(id="b" * 16, evidence=[])
+        item = {
+            "id": "c" * 32,
+            "entry": archived,
+            "reason": "",
+            "index": 0,
+            "files": [],
+            "kept": [],
+            "removed-at": "2026-10-02T12:00:00+00:00",
+            "added-at": None,
+            "rule-changes": [],
+            "duplicate-links": {},
+        }
+        dump(self.ledger / "data/trash.json", [item])
+        self.checkpoint("Record fictional Trash")
+        self.activate()
+        with self.assertRaisesRegex(ValueError, "No hand edit is open"):
+            self.run_extension()
+        before = self.export()
+        self.extend(self.open())
+        with self.assertRaisesRegex(ValueError, "by=user or by=agent"):
+            self.run_extension(actor=None)
+        result = self.run_extension()
+        self.assertEqual((result["changed"], result["commit"]), (3, self.revision()))
+        self.assertEqual(self.groups(), [{"fuel": None, "project": None}] * 2)
+        with pinned_export(self.ledger) as export:
+            [kept] = read_json(export / "data/trash.json")
+            self.assertEqual(
+                kept["entry"]["extensions"], {"fuel": None, "project": None}
+            )
+        after = self.export()
+        self.assertEqual(len(after["changes"]), len(before["changes"]) + 1)
+        self.assertEqual(
+            after["changes"][-1]["message"].splitlines()[0],
+            "Update extension project via make extension-update",
+        )
+        self.assertEqual(after["audit"][-1]["actor"], "user")
+        self.assertIsNone(hand_commit.find(self.ledger))
+
+        # A value blocks removing its field and the extension; the edit stays as typed.
+        tree = self.open()
+        self.edit(
+            tree,
+            "2026",
+            lambda row: row["extensions"].update(project={"client": "Fable Studio"}),
+        )
+        self.run_hand("commit", message="Name the client", actor="user")
+        held = self.revision()
+        for change in (dict(fields=("customer",)), dict(listed=False)):
+            tree = self.open()
+            self.extend(tree, **change)
+            typed = hand_commit.digests(tree)
+            with self.assertRaisesRegex(ValueError, "1 entries hold values in"):
+                self.run_extension()
+            self.assertEqual(hand_commit.digests(tree), typed)
+            self.run_hand("edit", "--discard")
+        self.assertEqual(self.revision(), held)
+
+        # An added field reaches the entry that has values; once clear, the extension goes.
+        self.extend(self.open(), fields=("client", "site"))
+        self.assertEqual(self.run_extension()["changed"], 1)
+        self.assertEqual(
+            self.groups()[0]["project"], {"client": "Fable Studio", "site": None}
+        )
+        self.edit(
+            self.open(), "2026", lambda row: row["extensions"].update(project=None)
+        )
+        self.run_hand("commit", message="Clear the client", actor="user")
+        self.extend(self.open(), fields=(), listed=False)
+        self.assertEqual(self.run_extension()["changed"], 3)
+        self.assertEqual(self.groups(), [{"fuel": None}] * 2)
+
+    def test_extension_update_refuses_other_changes_and_restores_on_failure(self):
+        self.activate()
+        before = self.revision()
+        tree = self.open()
+        entries = tree / "data/expenses/2026.json"
+        saved = entries.read_bytes()
+        self.edit(tree, "2026", self.describe("Another correction"))
+        self.extend(tree)
+        typed = hand_commit.digests(tree)
+        with self.assertRaisesRegex(ValueError, r"also changes data/expenses/2026"):
+            self.run_extension()
+        self.assertEqual(hand_commit.digests(tree), typed)
+        entries.write_bytes(saved)
+        typed = hand_commit.digests(tree)
+        with patch.object(hand_commit, "check", side_effect=ValueError("injected")):
+            with self.assertRaisesRegex(ValueError, "injected"):
+                self.run_extension()
+        self.assertEqual(hand_commit.digests(tree), typed)
+        self.assertEqual(self.revision(), before)
+
+        # Entries a killed run left in the folder are planned again, and counted.
+        for year in ("2025", "2026"):
+            self.edit(tree, year, lambda row: row["extensions"].update(project=None))
+        self.assertEqual(self.run_extension()["changed"], 2)
+
+    def test_extension_update_after_a_save_in_between_or_a_stop_after_the_commit(self):
+        self.activate()
+        tree = self.open()
+        self.extend(tree)
+        self.save_between(self.prices)
+        with self.assertRaisesRegex(ValueError, "changed after this hand edit opened"):
+            self.run_extension()
+        self.run_hand("edit", "--rebase")
+        with patch.object(hand_commit, "finish", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_extension()
+        committed = self.revision()
+        self.assertEqual(hand_commit.find(self.ledger), tree)
+        self.assertEqual(self.run_extension()["commit"], committed)
+        self.assertEqual(self.revision(), committed)
+        self.assertIsNone(hand_commit.find(self.ledger))
+        self.assertEqual(self.groups(), [{"fuel": None, "project": None}] * 2)
+
+    def test_extension_update_lists_fuel_with_its_empty_log(self):
+        manifest = read_json(self.ledger / "ledger.json")
+        dump(self.ledger / "ledger.json", manifest | {"extensions": {}})
+        for year in ("2025", "2026"):
+            self.edit(self.ledger, year, lambda row: row.update(extensions={}))
+        (self.ledger / "data/fuel-log.json").unlink()
+        self.checkpoint("A ledger without fuel")
+        self.activate()
+        self.extend(self.open(), name="fuel", fields=())
+        self.assertEqual(self.run_extension("fuel")["changed"], 2)
+        self.assertEqual(self.groups(), [{"fuel": None}] * 2)
+        with pinned_export(self.ledger) as export:
+            self.assertEqual(read_json(export / "data/fuel-log.json"), {"entries": []})
+
     def test_make_targets(self):
         def make(*args, **values):
             return subprocess.run(
@@ -506,7 +668,15 @@ class Format3HandTests(Fixture):
         tree = hand_commit.find(self.ledger)
         self.assertIn(str(tree), opened.stdout)
         self.edit(tree, "2026", self.describe("Fictional lunch, by make"))
+        path = tree / "data/expenses/2026.json"
+        path.write_text(json.dumps(json.loads(path.read_text())))  # An editor's layout.
+        formatted = make("format", LEDGER_DIR=str(tree))
+        self.assertEqual(formatted.returncode, 0, formatted.stderr)
         saved = make("commit", "m=Fix by make", "by=user")
         self.assertEqual(saved.returncode, 0, saved.stderr)
         self.assertIn("Committed the hand edit", saved.stdout)
         self.assertEqual(self.export()["changes"][-1]["message"], "Fix by make")
+        self.extend(self.open())
+        extended = make("extension-update", "NAME=project", "by=agent")
+        self.assertEqual(extended.returncode, 0, extended.stderr)
+        self.assertIn("Extension project: 2 entries updated", extended.stdout)

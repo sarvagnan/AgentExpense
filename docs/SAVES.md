@@ -14,7 +14,7 @@ through to the checked write. A change during planning refuses the save before
 the writer changes ledger files or appends an audit row.
 
 With the optional Rust core, setup and maintenance planners run under their
-existing ledger lock or, for a new ledger, before copying the template. Python
+existing ledger lock or, for a new SQLite ledger, before creating its folder. Python
 still validates the format 2 documents and owns recovery, price fetching and
 repository publication. Terminal account declarations, opening balances,
 currency changes, formatting and direct price merges leave files staged for
@@ -29,6 +29,8 @@ exact audit bytes before committing, then check again before moving main. Failur
 or Ctrl-C restores audit/journal bytes from memory and squashes only the writer's
 own unpublished commit into the current tree. Extension writes are restored only
 while they still hold that writer's bytes; planning checks its before-images.
+On format 3, extension-update writes entries only in the open hand edit and saves it
+as `make commit` does; a refusal puts the folder's files back.
 
 A kill cannot run rollback. A leftover audit append causes a refusal naming the
 exact command to remove it, for example:

@@ -241,7 +241,7 @@ def check_tools(environ):
         if text and version_in(text):
             versions[name] = dotted(version_in(text))
     detail = ", ".join(f"{name} {value}" for name, value in versions.items())
-    # Saves and make commit go through jj; git alone can only read a ledger's history.
+    # Format 2 saves go through jj. A format 3 ledger keeps its history in SQLite.
     rows.append(
         Row(
             "jj / git",
@@ -255,7 +255,7 @@ def check_tools(environ):
         else Row(
             "jj / git",
             WARN,
-            f"{detail}; jj not found, and saves need it",
+            f"{detail}; jj not found. Only a format 2 ledger needs it, to save",
             "Install Jujutsu (jj).",
         )
         if versions
@@ -263,7 +263,7 @@ def check_tools(environ):
             "jj / git",
             FAIL,
             "neither found",
-            "Install Jujutsu (jj); ledgers are version-controlled.",
+            "Install git, or Jujutsu (jj) for a format 2 ledger.",
         )
     )
     return rows

@@ -9,6 +9,8 @@ pub const OLD_SCHEMA: &str = "This format 3 ledger uses SQLite schema 2 and this
     Activate a fresh disposable copy of its format 2 source again: make upgrade-ledger ARGS=\"--to 3 --disposable\"";
 pub const CREATE_SCHEMA: &str = include_str!("schema_v3.sql");
 
+mod create;
+pub use create::create;
 mod evidence;
 pub use evidence::{EvidenceBusy, sha256_bytes, sha256_file};
 mod export;

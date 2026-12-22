@@ -9,8 +9,8 @@ far more than the ledger itself.
 Back up and sync a **snapshot** instead. The store writes it with SQLite's backup
 API, which copies one committed revision even while a save runs. A snapshot is a
 folder with the database, filed evidence (`Bills/`, Trash files and review
-evidence), `AGENTS.md`, `readers/`, `checks/`, the recovery copy (left out of the
-sync snapshot) and `snapshot-manifest.json`, which lists the revision it holds and every file's hash.
+evidence), `AGENTS.md`, `readers/`, `checks/`, the format 2 recovery copy of a
+converted ledger (left out of the sync snapshot) and `snapshot-manifest.json`, which lists the revision it holds and every file's hash.
 The examples use placeholders such as `/path/to/AgentExpense`; replace every one.
 A format 2 ledger has no snapshots: back up its folder and repository as before.
 

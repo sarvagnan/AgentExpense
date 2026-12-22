@@ -54,12 +54,12 @@ make install                         # dashboard and server packages and the pin
 if needed during installation. On a release checkout it also installs the
 verified Rust wheel for macOS arm64 or Linux x86_64. Format 2 uses Python when
 the wheel is unavailable. See [release wheels](docs/CORE.md#release-wheels)
-for the local wheel option. Install missing tools (system Python, uv, jj, and
-hledger if they want it) with the person's usual package manager. Jujutsu (jj) is
-required even when git is installed: `make commit`
-and the dashboard save through it. hledger is optional: AgentExpense's own JSON strict
-check guards every save, and the app works fully without it. Without hledger only two
-things are missing: the hledger reports (`hledger -f expense_ledger.ledger …`) and the
+for the local wheel option. A new ledger keeps its data in SQLite and needs that
+wheel, or `make core` in a development checkout. Install missing tools (system Python,
+uv, and hledger if they want it) with the person's usual package manager. Jujutsu (jj)
+is needed only for an older ledger that still keeps JSON files (format 2). hledger is
+optional: AgentExpense's own JSON strict check guards every save, and the app works
+fully without it. Without hledger only two things are missing: the hledger reports (`hledger -f expense_ledger.ledger …`) and the
 second check, which re-checks each save with hledger in the background and opens a
 Ledger check item in Queue if hledger disagrees. Ledger upgrades (`make upgrade-ledger`,
 so `make update`) also work without it: they skip hledger's own check and report
@@ -72,11 +72,6 @@ server's locked environment (`uv run --locked --project review-dashboard/server`
 Makefile's `LEDGER_PYTHON`), which `make install` creates. Once it has run,
 `export UV_OFFLINE=1` keeps them offline for the rest of the setup; without it,
 include them when you ask about the network.
-
-Ledger commits carry the jj user name and email. Check them with
-`jj config get user.name` and `jj config get user.email`; if either prints nothing, ask
-the person what to use and set it with `jj config set --user user.name "…"` (and
-`user.email`). Otherwise every commit is saved with an empty author.
 
 Optionally show the person the app first, on a fictional ledger:
 
@@ -109,13 +104,11 @@ make new-ledger DIR=/absolute/path/to/expense-ledger NAME="Their Name" CURRENCY=
 export LEDGER_DIR=/absolute/path/to/expense-ledger
 ```
 
-This copies [`templates/ledger/`](templates/ledger/README.md), fills in `ledger.json`
-(a new id, the name, the currency), checks it with `make verify-data`, and makes the
-first commit in a new Jujutsu (jj) repository colocated with git, so git commands
-work on it too. With `VCS=git` it makes a plain git repository instead; the dashboard
-and `make commit` save through jj, so then run `jj git init --colocate "$LEDGER_DIR"`
-before the first save (`make doctor` warns until you do). The ledger's `README.md`
-explains its layout.
+This creates the ledger's SQLite database with the name and currency, copies the
+ledger's own text files from [`templates/ledger/`](templates/ledger/README.md), and
+checks the result with `make verify-data`. Every save is a numbered change in the
+database, so the ledger needs no repository. Its `README.md` explains the layout.
+Back it up with [`make snapshot`](docs/deploy/snapshots.md), not by copying the folder.
 
 ## 3. Accounts
 
@@ -155,11 +148,7 @@ before it adds a new one. To start with a few, declare them by name:
 make add-account ARGS='--account Expenses:Groceries'
 ```
 
-Commit the accounts:
-
-```sh
-make commit m="Add accounts" by=user
-```
+Each command checks and saves its account.
 
 **Or in the dashboard.** The person can do this step and the next in the dashboard
 instead: a ledger with no accounts opens the first-run screens (About you, How to
@@ -170,11 +159,12 @@ In that case:
 1. Run step 7 now (`make verify-data`, `make build-dashboard`, `make serve`) and
    have the person open the address it prints and go through the screens.
 2. The screens ask only each account's kind, name, currency and balance, and always
-   use today's date. Afterwards, add what they leave out by editing the ledger's
-   `data/accounts.json`: `aliases` (lower-case words) and, for a bank or card
-   account, `"statement": {"reader": "…", "identifier": "…"}` (fields as in
-   [docs/READERS.md](docs/READERS.md)). `make add-account` refuses an account that
-   already exists. Commit with `make commit m="Add aliases and statement readers" by=user`.
+   use today's date. Afterwards, add what they leave out: run `make hand-edit`, which
+   opens an editable copy, and in its `data/accounts.json` set `aliases` (lower-case
+   words) and, for a bank or card account, `"statement": {"reader": "…", "identifier": "…",
+   "options": null}` (fields as in [docs/READERS.md](docs/READERS.md)). `make add-account`
+   refuses an account that already exists. Save with
+   `make commit m="Add aliases and statement readers" by=user`.
    If the person's records start before today, use `make opening-balances` instead
    of the screens (step 4).
 3. Stop the server (Ctrl-C), continue with steps 5 and 6, then run step 7 again so
@@ -192,28 +182,26 @@ person owes them).
 
 ```sh
 make opening-balances ARGS='--date 2026-11-05 "Example Checking=2400.00" "Example Card=312.40" cash=80'
-make commit m="Record opening balances" by=user
 ```
 
 Use today's date, or, if the person will type in expenses from an earlier day (for
 example the first of the month), that day with the balances they had then. Each
 balance becomes a balance assertion on that date against
-`Equity:Opening Balances`, and the date is saved as `startDate` in `ledger.json`.
+`Equity:Opening Balances`, and the date is saved as the ledger's `startDate`.
 Statement rows dated before `startDate` count as covered by the opening balances.
 History imported later ends with an assertion equal to the opening balance, rather
 than changing it.
 
-**Bring in past statements.** Ask how far back they want to go, then have them
-upload the statements in the dashboard after step 7, typing any statement password
-there themselves: on the Add page when the accounts are already declared, or in the
-first-run screens' "Bring in past statements", which also creates accounts, when
-there are none yet. Each statement's printed currency is checked
+**Bring in past statements.** Record the opening balances first: a new ledger cannot
+import statements from the first-run screens yet. Then ask how far back they want to go,
+and have them upload the statements on the dashboard's Add page after step 7, typing any
+statement password there themselves. Each statement's printed currency is checked
 against its account before anything is saved. In a statement's checklist, one
 answer can settle every row for the same payee, and old rows can stay
 uncategorised: they go in as pending entries for Review. If the person has older
 history they will not import, set `startDate` to the first day their records cover
-(with `make opening-balances --date …` for that day, or in `ledger.json` followed by
-`make commit`), because rows before it are treated as already covered.
+(with `make opening-balances --date …` for that day), because rows before it are
+treated as already covered.
 
 ## 5. Personal rules and optional modules
 
@@ -226,7 +214,7 @@ Personal rules may add detail and every general check still applies. Keep termin
 instructions under a separate second-level heading. Older ledgers without the
 heading send the whole file to the agent. `make doctor` points out this fallback.
 
-Optional modules and extensions are set in the ledger's `ledger.json`
+Optional modules and extensions are set in the `ledger.json` that `make hand-edit` opens
 ([docs/MODULES.md](docs/MODULES.md), [docs/EXTENSIONS.md](docs/EXTENSIONS.md)):
 
 | Setting | Default | Ask |
@@ -238,10 +226,16 @@ Optional modules and extensions are set in the ledger's `ledger.json`
 
 If they record something on every entry that the core doesn't hold (the client a work
 expense was for, say), a ledger extension can hold it; [docs/EXTENSIONS.md](docs/EXTENSIONS.md)
-describes the definition file. After listing or changing an extension, run
-`make extension-update NAME=…`.
+describes the definition file, which goes in the hand edit's `extensions/`.
 
-After changing `ledger.json` or `AGENTS.md`: `make commit m="Set modules and personal rules" by=user`.
+After listing an extension, `fuel` included, save the hand edit with
+`make extension-update NAME=fuel by=user`. It adds the extension to the entries already
+there, such as opening balances. List and save one extension at a time.
+
+Save a hand edit without extension changes with `make commit m="Set modules" by=user`.
+If it says a file is not canonical, run `make format LEDGER_DIR=<the hand edit's folder>`
+and commit again. `AGENTS.md` is an ordinary file in the ledger folder: edit it directly,
+with nothing to commit.
 
 ## 6. The in-app agent
 
@@ -283,15 +277,14 @@ after changing either profile. See the [adapter guide](docs/ADAPTERS.md#weekly-r
 
 ```sh
 make verify-data        # the generated journal, the store and the JSON strict check, then hledger if installed
-make build-dashboard    # dashboard data and the static build for this ledger
+make build-dashboard    # the pages; the server builds the ledger's data when it starts
 make serve              # http://127.0.0.1:8701/expenses/, Ctrl-C stops it
 ```
 
 `make serve` serves only this computer and lets it save changes; see
 [docs/deploy/local.md](docs/deploy/local.md). If port 8701 is taken, choose another
-with `EXPENSES_PORT=8702 make serve`. After changing ledger files by hand (accounts,
-modules, personal rules), commit them and run `make build-dashboard` again, then
-reload the page. Show the person around:
+with `EXPENSES_PORT=8702 make serve`. A running server picks up terminal saves by
+itself; reload the page to see them. Show the person around:
 
 - **Add**: type a few words, attach receipts or drop a statement. The agent proposes
   an entry and the server checks it; nothing is written until it passes.
@@ -342,7 +335,8 @@ once a day, so it is off unless `local.json` turns it on
 ## Finish
 
 - `git status` in the application shows nothing to commit (`local.json` is ignored).
-- `jj st` (or `git status`) in the ledger shows no changes.
+- `make verify-data` passes, and no hand edit is left open (`make commit` saves one,
+  `make hand-edit ARGS=--discard` drops it).
 - `make doctor` ends with `Ready.` and its Ledger row shows the ledger.
 
 Tell the person where their ledger is, the `LEDGER_DIR` value, how to start the

@@ -1,6 +1,7 @@
-"""Setup: the ledger template, accounts and opening balances, all in fictional ledgers."""
+"""Setup: new ledgers, accounts and opening balances, all in fictional ledgers."""
 
 from datetime import date
+from importlib.util import find_spec
 import json
 import os
 import shutil
@@ -9,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import skipUnless
 from unittest.mock import patch
 
 sys.path[:0] = [
@@ -16,13 +18,16 @@ sys.path[:0] = [
     str(Path(__file__).resolve().parents[2]),
 ]
 from project_paths import APPLICATION_ROOT
-from ledger_manifest import CURRENT_FORMAT, read_manifest
+from ledger_manifest import read_manifest, sqlite_identity
 from store import load, read_json
 import setup_ledger
 from setup_ledger import account_changes, apply, opening_changes
 
 sys.path.insert(0, str(APPLICATION_ROOT / "scripts/setup"))
-from new_ledger import SetupError, check_target, write_ledger
+from new_ledger import SetupError, check_target, new_documents, write_ledger
+
+sys.path.insert(0, str(APPLICATION_ROOT / "scripts/fixtures"))
+from format2_ledger import write_format2
 
 READERS = {"example-card-pdf", "generic-csv", "generic-sheet"}
 HLEDGER = os.environ.get("HLEDGER_BIN") or "hledger"
@@ -35,7 +40,7 @@ class SetupFixture(unittest.TestCase):
         )
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name) / "ledger"
-        write_ledger(self.root, "Fictional Owner", "USD", None, date(2026, 11, 5))
+        write_format2(self.root, "Fictional Owner", "USD", date(2026, 11, 5))
 
     def add(self, **values):
         return apply(
@@ -51,73 +56,112 @@ class SetupFixture(unittest.TestCase):
         return read_json(self.root / "data/expenses/2026.json")
 
 
-class TemplateTests(SetupFixture):
-    def test_template_makes_an_empty_valid_ledger(self):
-        manifest = read_manifest(self.root)
-        self.assertEqual(manifest["format"], CURRENT_FORMAT)
+@skipUnless(find_spec("agentexpense_core"), "A new ledger needs the native store")
+class NewLedgerTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(
+            dir=os.environ.get("EXPENSES_TEST_TMP", "/tmp"), prefix="expense-new-"
+        )
+        self.addCleanup(temp.cleanup)
+        self.base = Path(temp.name)
+
+    def create(self, name="ledger", currency="USD", locale=None):
+        root = self.base / name
+        write_ledger(
+            root,
+            *new_documents(" Fictional Owner ", currency, locale, date(2026, 11, 5)),
+        )
+        return root
+
+    def test_a_new_ledger_is_an_empty_valid_store_beside_its_own_files(self):
+        from format3_store import connect, pinned_export
+
+        root = self.create()
         self.assertEqual(
-            (manifest["name"], manifest["defaultCurrency"]), ("Fictional Owner", "USD")
+            sorted(path.name for path in root.iterdir()),
+            [
+                ".format3",
+                ".gitignore",
+                "AGENTS.md",
+                "README.md",
+                "checks",
+                "ledger.json",
+                "ledger.sqlite3",
+                "readers",
+            ],
         )
-        self.assertNotIn("locale", manifest)
-        self.assertNotIn("startDate", manifest)
         self.assertEqual(
-            manifest["modules"],
-            {
-                "investments": {"prices": None},
-                "history": {"oldLedger": None},
-                "weeklyReview": False,
-            },
+            read_manifest(root, check_format=False).keys(), {"format", "id"}
         )
-        self.assertEqual(manifest["extensions"], {})
-        self.assertEqual(manifest["review"], {"storageKey": None})
-        accounts = read_json(self.root / "data/accounts.json")
-        self.assertEqual(accounts, {"commodities": ["USD"], "accounts": {}})
-        self.assertEqual(self.entries(), [])
-        load(self.root)
-        for name in (
-            "AGENTS.md",
-            "README.md",
-            ".gitignore",
-            "readers/README.md",
-            "checks/README.md",
-            "extensions/README.md",
-        ):
-            self.assertTrue((self.root / name).is_file(), name)
-        self.assertIn("policy/BOOKKEEPING.md", (self.root / "AGENTS.md").read_text())
-        self.assertNotIn(
-            "{{",
-            (self.root / "ledger.json").read_text()
-            + (self.root / "data/accounts.json").read_text(),
-        )
+        connect(root).validate()
+        with pinned_export(root) as export:
+            manifest = read_manifest(export)
+            self.assertEqual(
+                (manifest["name"], manifest["defaultCurrency"]),
+                ("Fictional Owner", "USD"),
+            )
+            self.assertNotIn("locale", manifest)
+            self.assertNotIn("startDate", manifest)
+            self.assertEqual(
+                manifest["modules"],
+                {
+                    "investments": {"prices": None},
+                    "history": {"oldLedger": None},
+                    "weeklyReview": False,
+                },
+            )
+            self.assertEqual(manifest["extensions"], {})
+            self.assertEqual(manifest["review"], {"storageKey": None})
+            self.assertEqual(
+                read_json(export / "data/accounts.json"),
+                {"commodities": ["USD"], "accounts": {}},
+            )
+            self.assertEqual(read_json(export / "data/expenses/2026.json"), [])
+            load(export)
 
     def test_each_new_ledger_gets_its_own_id_and_optional_locale(self):
-        other = self.root.parent / "other"
-        write_ledger(other, "Second Owner", "EUR", "en-GB", date(2026, 11, 5))
-        self.assertNotEqual(read_manifest(other)["id"], read_manifest(self.root)["id"])
-        self.assertEqual(read_manifest(other)["locale"], "en-GB")
+        from format3_store import pinned_export
 
-    def test_invalid_settings_and_targets_are_refused_before_writing(self):
+        first, second = self.create(), self.create("other", "EUR", "en-GB")
+        self.assertNotEqual(
+            sqlite_identity(first)[0],
+            sqlite_identity(second)[0],
+        )
+        with pinned_export(second) as export:
+            self.assertEqual(read_manifest(export)["locale"], "en-GB")
+
+    def test_invalid_settings_are_refused_before_writing(self):
         for name, currency, locale in (
             ("Owner", "DOLLARS", None),
             (" ", "USD", None),
             ("Owner", "USD", "not a locale!"),
         ):
-            target = self.root.parent / "refused"
-            with self.assertRaises(SetupError):
-                write_ledger(target, name, currency, locale, date(2026, 11, 5))
-            self.assertFalse(target.exists())
-        application = self.root.parent / "application"
-        application.mkdir()
-        with self.assertRaisesRegex(SetupError, "inside the application"):
-            check_target(application / "fixtures/new-ledger", application)
-        self.assertEqual(
-            check_target(application / "ledger", application),
-            (application / "ledger").resolve(),
-        )
-        with self.assertRaisesRegex(SetupError, "contains the application"):
-            check_target(self.root.parent, application)
-        with self.assertRaisesRegex(SetupError, "not empty"):
-            check_target(self.root)
+            with self.subTest(name=name, currency=currency, locale=locale):
+                with self.assertRaises(SetupError):
+                    new_documents(name, currency, locale, date(2026, 11, 5))
+
+
+class TargetTests(unittest.TestCase):
+    def test_a_ledger_goes_in_a_new_folder_outside_the_application(self):
+        with tempfile.TemporaryDirectory(
+            dir=os.environ.get("EXPENSES_TEST_TMP", "/tmp"), prefix="expense-target-"
+        ) as folder:
+            application = Path(folder) / "application"
+            application.mkdir()
+            (application / "VERSION").write_text("fictional")
+            with self.assertRaisesRegex(SetupError, "inside the application"):
+                check_target(application / "fixtures/new-ledger", application)
+            self.assertEqual(
+                check_target(application / "ledger", application),
+                (application / "ledger").resolve(),
+            )
+            with self.assertRaisesRegex(SetupError, "contains the application"):
+                check_target(Path(folder), application)
+            used = Path(folder) / "used"
+            used.mkdir()
+            (used / "note.txt").write_text("fictional")
+            with self.assertRaisesRegex(SetupError, "not empty"):
+                check_target(used, application)
 
 
 class AccountTests(SetupFixture):
