@@ -6,6 +6,7 @@ import {
   ReviewerRetry,
   FallbackNotice,
   agentIdentity,
+  agentProgram,
   type AgentStatus,
 } from "./live/agent-status";
 import { requestId } from "./review/api";
@@ -744,6 +745,7 @@ function AgentProfiles({
               <div>
                 <h3>{title}</h3>
                 <p>Primary · {running ? profile(running) : agentIdentity(status) || "Checking…"}</p>
+                {agentProgram(status) && <p>{agentProgram(status)}</p>}
                 {status?.routing?.[0]?.until && (
                   <p>Retry after {formatTimestamp(status.routing[0].until)}</p>
                 )}
@@ -780,7 +782,8 @@ function AgentProfiles({
                 <p className="model-pause">
                   {status.state === "signed out"
                     ? "Sign in to the reviewer on the server."
-                    : status.reason ||
+                    : status.adapter?.program_problem ||
+                      status.reason ||
                       (status.state === "checking"
                         ? "Checking reviewer availability…"
                         : "Reviewer availability has not been confirmed.")}

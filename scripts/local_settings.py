@@ -13,7 +13,8 @@ label (`{"launchd": "<label>"}`). Without it, make update never touches a servic
 names the git remote that make update and the notice read tags from.
 `snapshots` asks the server to keep one checked snapshot of a format 3 ledger in `folder`,
 taken `delay` seconds (default 60) after saves go quiet (docs/deploy/snapshots.md).
-Standard library only; the agent settings in the same file are read by the server.
+Standard library only; the agent settings in the same file are read by the server, and
+`agentPrograms` by agent_programs.py.
 """
 
 from __future__ import annotations

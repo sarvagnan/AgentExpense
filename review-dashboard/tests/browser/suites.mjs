@@ -1929,14 +1929,15 @@ export async function runSuite({
           "empty current month opens by default, previous month is one step back, Forecast has one final variable row per currency",
         );
         // Real gate checks run against the fake CLI; GET status never triggers them.
-        for (const state of ["signed out", "paused", "unavailable"]) {
+        for (const state of ["signed out", "paused", "missing", "unavailable"]) {
           const status = await control("gate", { state });
-          assert.equal(status.state, state);
+          const shown = state === "missing" ? "paused" : state;
+          assert.equal(status.state, shown);
           await go("add/");
           await refresh();
           if (state === "unavailable") await expect(page.locator(".agent-notice")).toHaveCount(0);
           else {
-            await expect(page.locator(".agent-notice")).toHaveAttribute("data-agent-state", state);
+            await expect(page.locator(".agent-notice")).toHaveAttribute("data-agent-state", shown);
             await expect(page.locator(".agent-notice")).toHaveCount(1);
           }
           await page.locator("#expense-words").fill("Paper Kite Market, 12, paid with cash");
@@ -1951,7 +1952,14 @@ export async function runSuite({
               "The agent isn’t signed in.",
             );
           }
+          if (state === "missing") {
+            await expect(page.locator(".agent-notice strong")).toHaveText("Codex can’t run.");
+            await expect(page.locator(".agent-notice")).toContainText("Install it (");
+          }
           if (state === "paused") {
+            await expect(page.locator(".agent-notice")).toContainText(
+              /Codex 9\.9\.\d+ did not pass the isolation check/,
+            );
             await expect(page.locator(".agent-notice")).toContainText(
               "Statements read by the built-in reader still work",
             );
@@ -1965,7 +1973,7 @@ export async function runSuite({
           if (state !== "unavailable") {
             await expect(page.locator(".add-savebar strong")).not.toHaveText("Ready to continue");
             await expect(page.locator(".add-savebar strong")).toHaveText(
-              state === "paused" ? "Add is paused" : "Sign in to continue",
+              shown === "paused" ? "Add is paused" : "Sign in to continue",
             );
           }
           const addTitle =
@@ -1979,8 +1987,12 @@ export async function runSuite({
           await openPanel(page, "agents");
           await expect(page.locator(".settings-body .agent-notice")).toHaveAttribute(
             "data-agent-state",
-            state,
+            shown,
           );
+          if (state === "paused")
+            await expect(page.locator(".model-card").first()).toContainText(
+              /Codex 9\.9\.\d+ · untested version/,
+            );
           await overflow("Settings " + state);
           if (addTitle)
             await expect(page.locator(".settings-body .agent-notice strong")).toHaveText(addTitle);
@@ -2014,7 +2026,7 @@ export async function runSuite({
           await expect(page.getByLabel("Upload files", { exact: true })).toBeEnabled();
         }
         record(
-          "fake-driven signed out, paused and unavailable notices and submission/retry/answer gating; statement selection remains usable",
+          "fake-driven signed out, paused, missing program and unavailable notices and submission/retry/answer gating; statement selection remains usable",
         );
         if (theme === "light" && width === 1440) {
           await control("gate", { state: "ready", check: false });

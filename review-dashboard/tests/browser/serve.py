@@ -314,17 +314,23 @@ def last_change():
 @app.post("/__test/gate")
 def gate(body: dict):
     mode = body["state"]
-    assert mode in ("ready", "signed out", "paused", "unavailable")
+    assert mode in ("ready", "signed out", "paused", "missing", "unavailable")
     # Serialize fixture configuration with the real startup/login checks. The
     # login watcher is exercised in gate unit tests; it must not join an older
     # check while this host changes the fake CLI's capabilities.
     app.state.agent_gate.close()
     app.state.agent_gate.stop.clear()
+    program = Path(settings.codex)
+    away = program.with_name("uninstalled-agent")
+    if mode == "missing":
+        program.rename(away)
+    elif away.exists():
+        away.rename(program)
     answer = answer_envelope("question", question="Which account did you pay from?")
     config.write_text(
         json.dumps(
             dict(
-                version="fixture-" + secrets.token_hex(4),
+                version=f"9.9.{secrets.randbelow(10**9)}",
                 steps=[dict(answer=answer)],
                 signed_out=mode == "signed out",
                 extra_tool="exec_command" if mode == "paused" else None,

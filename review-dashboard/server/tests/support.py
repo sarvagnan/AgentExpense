@@ -23,7 +23,16 @@ SERVER = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SERVER))
 from app import create_app
 from settings import Settings, APPLICATION
+import agent_programs
 from store import dump, load, read_json
+
+
+def _no_installed_program(adapter, configured=None, *, search=None):
+    raise agent_programs.missing(adapter)
+
+
+# Tests never look for or start the agent programs installed on this computer.
+patch.object(agent_programs, "find", _no_installed_program).start()
 
 # Each save compares every document with the store's tables, not only those it changed.
 os.environ["EXPENSES_STORE_CHECK_ALL"] = "1"

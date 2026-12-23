@@ -14,6 +14,7 @@ import time
 import agent_check as check
 from adapters.base import AdapterError, AdapterPolicyError
 from agent import command_for, lookup_names
+from agent_programs import PROGRAMS, ProgramUnavailable, identity, version_in
 
 SIGNED_OUT = "The agent isn't signed in. Run: make agent-login"
 # Snapshot policy source once; Python upgrades must not change the key.
@@ -65,6 +66,9 @@ def fingerprint(settings, version):
             "lookups": sorted(lookup_names(settings)),
             "policy": POLICY_HASH,
         }
+    if settings.adapter in PROGRAMS:
+        # A self-update or another installation runs the check again.
+        values["program"] = list(identity(settings.program()))
     # Hash source for all adapter modules, so parser/transport/extension changes
     # invalidate a cached probe even when the package version stays fixed.
     values.update(
@@ -233,7 +237,8 @@ class AgentGate:
                     )
                 raise ValueError(status["reason"])
             self.limited = None
-            self.set_state("checking")
+            if not force:  # A recheck keeps the reason on screen until it settles.
+                self.set_state("checking")
             try:
                 self._check(
                     force=force,
@@ -256,7 +261,7 @@ class AgentGate:
                     raise ValueError(reason) from None
                 self.set_state("paused", str(exc))
                 raise ValueError(str(exc)) from None
-            except check.PolicyFailure as exc:
+            except (check.PolicyFailure, ProgramUnavailable) as exc:
                 self.set_state("paused", str(exc))
                 raise ValueError(str(exc)) from None
             except Exception as exc:
@@ -286,10 +291,11 @@ class AgentGate:
 
     def _check(self, *, force=False, stop):
         settings = self.settings
-        from adapters import get_adapter, require_isolation, adapter_version
+        from adapters import adapter_version, checked, get_adapter, require_isolation
 
         adapter = get_adapter(settings)
         require_isolation(adapter, settings)
+        checked.pop(settings, None)
         with tempfile.TemporaryDirectory(
             dir=os.environ.get("EXPENSES_TEST_TMP", "/tmp"),
             prefix="expense-agent-gate-",
@@ -315,6 +321,7 @@ class AgentGate:
                     raise check.PolicyFailure(
                         cached.get("reason") or "Agent check paused"
                     )
+                checked[settings] = tuple(values.get("program", ()))
                 return
             changed = [
                 name
@@ -356,11 +363,24 @@ class AgentGate:
             self.save_cache(
                 {"key": key, "inputs": values, "state": "ready", "reason": None}
             )
+            checked[settings] = tuple(values.get("program", ()))
             self.set_state("ready")
 
     def pause(self, key, values, changed, detail):
+        label = ""
+        if program := PROGRAMS.get(self.settings.adapter):
+            version = version_in(values.get("Codex version") or values.get("version"))
+            label = f"{program.name} {version or 'of an unknown version'}" + (
+                "" if version in program.tested else " (untested version)"
+            )
+            label += (
+                " did not pass the isolation check. Tested versions: "
+                + ", ".join(program.tested)
+                + ". "
+            )
         reason = (
-            "Agent paused; changed: "
+            label
+            + "Agent paused; changed: "
             + ", ".join(changed or ["isolation check"])
             + ". "
             + detail

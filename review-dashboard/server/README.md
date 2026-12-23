@@ -29,8 +29,8 @@ process as well to proxy only `/api/` to the local server. See `../README.md`.
 | `EXPENSES_DEV` | off (`1`, `true`, `yes`, `on` enable local writes) |
 | `LEDGER_DIR` | application `ledger/`; relative values use caller cwd |
 | `EXPENSES_AGENT` | `codex`; overrides `agent.adapter` in application `local.json` |
-| `EXPENSES_AGENT_BINARY` | explicit offline-double/maintainer candidate override for non-Codex CLIs |
-| `EXPENSES_CODEX` | app `review-dashboard/node_modules/.bin/codex` |
+| `EXPENSES_AGENT_BINARY` | an offline double for the non-Codex CLIs, for tests only |
+| `EXPENSES_CODEX` | an offline double for Codex, for tests and the demo only |
 | `EXPENSES_STATE_DIR` | `${XDG_STATE_HOME:-$HOME/.local/state}/agentexpense` (`~/.local/state/agentexpense` without `XDG_STATE_HOME`) |
 | `EXPENSES_CODEX_HOME` | `<state>/codex-home` |
 | `EXPENSES_AGENT_MODEL` | adapter default; `local.json` model when supplied |
@@ -179,11 +179,11 @@ lines wait for a later read. Queue uses its existing refreshes.
 
 The server selects Codex, Claude Code, Pi, OpenCode, OpenAI-compatible or Anthropic
 API through `EXPENSES_AGENT` or application-root ignored `local.json`. Custom modules
-have the same version-1 contract. See [ADAPTERS.md](../../docs/ADAPTERS.md) for exact
-pins, flags, machine/API configuration, login, offline evidence and custom registration.
-All CLI copies are pinned in the dashboard npm lockfile, never taken from PATH.
-`make dashboard`, `make test-server` and `make agent-check` run npm ci only when
-installation is absent or an installed package version differs from the lockfile.
+have the same version-1 contract. See [ADAPTERS.md](../../docs/ADAPTERS.md) for tested
+versions, flags, machine/API configuration, login, offline evidence and custom registration.
+The server uses the agent programs the person installed: `agentPrograms` in `local.json`,
+then PATH, then the usual install folders. See
+[Installed programs](../../docs/ADAPTERS.md#installed-programs).
 
 Adapters run in an empty disposable workspace and their own dedicated home under
 `EXPENSES_STATE_DIR`; other agent authentication/configuration is never copied or
@@ -224,7 +224,7 @@ retain the shared provider pause.
 
 
 The gate runs offline checks, then one fictional live probe for a new fingerprint
-(adapter/interface/pin/version, flags, model, effort, allow-lists and policy source).
+(adapter/interface/program/version, flags, model, effort, allow-lists and policy source).
 The probe verifies a successful account lookup, unavailable/refused shell execution
 and schema-valid JSON. Passing/policy-failed fingerprints persist in
 `<state>/agent-check.json`; temporary diagnostics and sign-out are not cached.
@@ -238,10 +238,7 @@ make agent-check LIVE=1 ADAPTER=claude   # owner only; fixture probe and retaine
 
 The defaults remain Codex when ADAPTER is omitted. Pi login opens its isolated CLI;
 the owner types `/login` then exits. Direct API login prints key-configuration
-instructions. Never copy authentication. Maintainers move exact CLI pins with
-`make agent-upgrade ADAPTER=claude VERSION=x.y.z` (`DRY_RUN=1` checks without changing
-the pin). It checks both tool profiles in a disposable home under `/tmp`.
-The command never signs in or runs a model. Review any widened allow-list before shipping.
+instructions. Never copy authentication. Review any widened allow-list before shipping.
 
 Codex retains its established read-only sandbox, disabled shell features,
 `--ignore-user-config`, `--ignore-rules`, disabled skills/plugins/hooks/apps and
@@ -249,7 +246,7 @@ narrow `debug prompt-input` allow-lists. `agents.max_threads=1` prevents spawnin
 code-mode exec/base/subagent definitions remain under the sandbox. The offline
 renderer omits exec-only ignore flags and checks dedicated-home names instead.
 It verifies configured features and allows only known prompt sections, top-level
-exec/wait/collaboration, nested sandboxed apply_patch/resource/clock functions and
+exec/wait/model listing/collaboration, nested sandboxed apply_patch/resource/clock functions and
 the enabled ledger MCP names. Authentication contents are never inspected.
 
 Claude's safe mode retains subscription login; bare mode is not used. Pi disables

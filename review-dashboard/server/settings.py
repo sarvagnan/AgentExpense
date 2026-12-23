@@ -16,6 +16,7 @@ import sys
 APPLICATION = Path(__file__).resolve().parents[2]
 # Every server module that imports the ledger code relies on this path.
 sys.path[:0] = [str(APPLICATION / "scripts"), str(APPLICATION / "scripts/ledger")]
+import agent_programs
 from project_paths import ledger_root
 from dashboard_data import dashboard_data_root
 
@@ -46,6 +47,7 @@ class Settings:
     allowed_hosts: tuple[str, ...] = ()
     allowed_logins: tuple[str, ...] = ()
     dev: bool = False
+    # Offline doubles for tests and the demo only; deployments use agent_programs.
     codex: str | None = None
     state_dir: Path = field(default_factory=state_directory)
     codex_home: Path | None = None
@@ -54,9 +56,8 @@ class Settings:
     timeout: float = AGENT_TIMEOUT_SECONDS
     old_ledger: Path | None = None
     adapter: str = "codex"
-    agent_binary: str | None = (
-        None  # Explicit offline doubles / maintainer candidates only.
-    )
+    agent_binary: str | None = None  # The same double for the other adapters.
+    programs: tuple[tuple[str, str], ...] = ()  # local.json agentPrograms
     allow_unisolated: bool = False
     custom_adapter: str | None = None
     api_options: str = (
@@ -145,6 +146,16 @@ class Settings:
             else self.state_dir / (self.adapter + "-home")
         )
 
+    def program(self, adapter=None):
+        """The agent program to run, found on each use: updates and installs need no restart."""
+        adapter = adapter or self.adapter
+        double = self.codex if adapter == "codex" else self.agent_binary
+        if double:
+            if not agent_programs.runnable(double):
+                raise agent_programs.missing(adapter)
+            return double
+        return agent_programs.find(adapter, dict(self.programs).get(adapter))
+
     @property
     def api(self):
         return json.loads(self.api_options)
@@ -162,12 +173,6 @@ class Settings:
             self,
             "codex_home",
             (self.codex_home or self.state_dir / "codex-home").expanduser().resolve(),
-        )
-        object.__setattr__(
-            self,
-            "codex",
-            self.codex
-            or str(self.application / "review-dashboard/node_modules/.bin/codex"),
         )
         # Anchor operator modules before the gate replaces the data ledger with
         # its fictional probe ledger. Never discover code inside the probe.
@@ -254,6 +259,7 @@ class Settings:
             ),
             timeout=timeout,
             agent_binary=os.getenv("EXPENSES_AGENT_BINARY"),
+            programs=agent_programs.configured_programs(local),
             review_profile=tuple(review.items()) if review else None,
             available_profiles=profiles,
             catalog=catalog,
@@ -385,9 +391,7 @@ def command_settings():
 
 
 def profile_allowed(profile, role):
-    from adapters import PACKAGES
-
     adapter = profile["adapter"]
     if adapter == "opencode":
         return role == "add" and profile["allow_unisolated"]
-    return adapter in (*PACKAGES, "openai", "anthropic")
+    return adapter in (*agent_programs.PROGRAMS, "openai", "anthropic")

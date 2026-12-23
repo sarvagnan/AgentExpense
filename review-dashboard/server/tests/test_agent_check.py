@@ -108,6 +108,9 @@ def lookup(account="Assets:AgentCheck:fixture"):
 
 
 class AgentIsolationTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch("agent_programs.find", return_value="/fixture/codex"))
+
     def test_command_isolation_and_ledger_approval(self):
         folder = tempfile.TemporaryDirectory(
             dir=os.environ.get("EXPENSES_TEST_TMP", "/tmp"),
@@ -120,7 +123,7 @@ class AgentIsolationTests(unittest.TestCase):
         self.assertEqual(
             args[:6],
             [
-                settings.codex,
+                "/fixture/codex",
                 "exec",
                 "--ephemeral",
                 "--skip-git-repo-check",
@@ -290,6 +293,17 @@ class AgentIsolationTests(unittest.TestCase):
                     inspect_prompt(rendered_prompt() + [message(text, role)])[3]
                 )
         self.assertTrue(inspect_prompt(rendered_prompt()[1:])[3])
+        # Newer Codex versions list the connected MCP servers and a model listing tool.
+        for servers, passes in (
+            ("- mcp__ledger", True),
+            ("- mcp__ledger\n- web", False),
+        ):
+            section = f"<tools>\nDeferred tool namespaces:\n{servers}\n</tools>"
+            data = rendered_prompt() + [message(section, "developer")]
+            data[0]["tools"][0]["tools"].append(
+                {"type": "function", "name": "list_agent_models"}
+            )
+            self.assertEqual(not inspect_prompt(data)[3], passes, servers)
         self.assertTrue(
             inspect_prompt(rendered_prompt() + [message(OFFLINE_PROMPT)])[3]
         )
@@ -344,7 +358,6 @@ class AgentIsolationTests(unittest.TestCase):
             output = io.StringIO()
             with (
                 redirect_stdout(output),
-                patch("agent_check.require_codex"),
                 patch("agent_check.invoke", side_effect=invoke_result) as invoke,
             ):
                 with self.assertRaisesRegex(ValueError, "^login$"):
@@ -364,7 +377,6 @@ class AgentIsolationTests(unittest.TestCase):
             self.assertIn('model="fixture-model"', invoke.call_args.args[0])
             with (
                 redirect_stdout(io.StringIO()),
-                patch("agent_check.require_codex"),
                 patch(
                     "agent_check.invoke",
                     side_effect=[
@@ -377,7 +389,6 @@ class AgentIsolationTests(unittest.TestCase):
                 check_offline(settings, home)
             (home / "config.toml").touch()
             with (
-                patch("agent_check.require_codex"),
                 patch("agent_check.invoke") as invoke,
             ):
                 with self.assertRaisesRegex(ValueError, "Home names: config.toml"):
@@ -397,17 +408,14 @@ class AgentIsolationTests(unittest.TestCase):
                 settings.state_dir, Path(folder).resolve() / ".local/state/agentexpense"
             )
             self.assertEqual(settings.codex_home, settings.state_dir / "codex-home")
-            self.assertEqual(
-                settings.codex,
-                str(settings.application / "review-dashboard/node_modules/.bin/codex"),
-            )
+            self.assertEqual(settings.program(), "/fixture/codex")
             settings = replace(settings, codex=str(Path(folder) / "missing"))
             with (
                 patch.object(Settings, "from_env", return_value=settings),
                 redirect_stdout(io.StringIO()) as output,
             ):
                 self.assertEqual(main(), 1)
-            self.assertIn("Run: make dashboard", output.getvalue())
+            self.assertIn("Codex is not installed", output.getvalue())
             self.assertFalse(settings.codex_home.exists())
 
     def test_state_directory_precedence_and_dedicated_agent_home(self):

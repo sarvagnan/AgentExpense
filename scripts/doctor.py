@@ -1,12 +1,11 @@
 """Check this machine's prerequisites offline and print a short table with fixes.
 
 Standard library only, and runnable by an older Python, so a fresh clone can run it
-before anything is installed. It never contacts the network, installs, signs in or
-runs an agent CLI. Exit status 1 means a blocking problem; warnings exit 0.
+before anything is installed. It never contacts the network, installs or signs in, and
+asks an agent program only for its version. Exit status 1 means a blocking problem; warnings exit 0.
 """
 
 from __future__ import annotations
-import ast
 import json
 import os
 from pathlib import Path
@@ -14,6 +13,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 APPLICATION = Path(__file__).resolve().parents[1]
 sys.path[:0] = [
@@ -21,6 +21,7 @@ sys.path[:0] = [
     str(APPLICATION / "review-dashboard/server"),
 ]
 from bookkeeping_policy import ENTRY_RULES_HEADING, entry_rules  # noqa: E402
+import agent_programs  # noqa: E402
 import check_version  # noqa: E402
 import dependencies  # noqa: E402
 
@@ -498,91 +499,105 @@ def check_core(application, environ):
     return Row("Rust core", status, detail, fix)
 
 
-def adapter_packages(application):
-    """The pinned CLI adapters, read from the server source without importing it."""
-    tree = ast.parse(
-        (application / "review-dashboard/server/adapters/__init__.py").read_text()
-    )
-    for node in tree.body:
-        if isinstance(node, ast.Assign) and any(
-            isinstance(t, ast.Name) and t.id == "PACKAGES" for t in node.targets
-        ):
-            return ast.literal_eval(node.value)
-    return {}
-
-
 def check_adapter(application, environ):
     local = application / "local.json"
     try:
-        agent = json.loads(local.read_text()).get("agent", {}) if local.exists() else {}
-        if not isinstance(agent, dict):
-            raise ValueError("agent must be an object")
+        value = json.loads(local.read_text()) if local.exists() else {}
+        agent, reviewer = value.get("agent", {}), value.get("reviewAgent", {})
+        if not isinstance(agent, dict) or not isinstance(reviewer, dict):
+            raise ValueError("agent and reviewAgent must be objects")
+        programs = dict(agent_programs.configured_programs(value))
     except (ValueError, AttributeError) as exc:
-        return Row(
-            "Agent adapter",
-            WARN,
-            f"local.json is invalid ({exc.__class__.__name__})",
-            "Fix local.json; see review-dashboard/server/README.md.",
-        )
+        return [
+            Row(
+                "Agent adapter",
+                WARN,
+                f"local.json is invalid ({exc.__class__.__name__})",
+                "Fix local.json; see review-dashboard/server/README.md.",
+            )
+        ]
     adapter = (
         environ.get("EXPENSES_AGENT")
         or environ.get("ADAPTER")
         or agent.get("adapter")
         or "codex"
     )
+    rows = [
+        adapter_row("Agent adapter", application, environ, adapter, agent, programs)
+    ]
+    if (
+        "reviewAgent" in value
+        and (other := reviewer.get("adapter", "codex")) != adapter
+    ):
+        rows.append(
+            adapter_row(
+                "Review adapter", application, environ, other, reviewer, programs
+            )
+        )
+    return rows
+
+
+def adapter_row(check, application, environ, adapter, agent, programs):
     if agent.get("module"):
         raw = str(agent["module"])
         if raw.startswith("ledger:"):
-            return Row(
-                "Agent adapter", INFO, f"{adapter}: custom module in the ledger", ""
-            )
+            return Row(check, INFO, f"{adapter}: custom module in the ledger", "")
         path = Path(raw).expanduser()
         path = path if path.is_absolute() else application / path
         return (
-            Row("Agent adapter", OK, f"{adapter}: custom module present")
+            Row(check, OK, f"{adapter}: custom module present")
             if path.is_file()
             else Row(
-                "Agent adapter",
+                check,
                 WARN,
                 f"{adapter}: custom module {raw} not found",
                 "Fix agent.module in local.json.",
             )
         )
-    packages = adapter_packages(application)
-    if adapter not in packages:
-        if adapter == "anthropic":
-            return Row("Agent adapter", INFO, "anthropic: direct API, no CLI to check")
+    if adapter in ("openai", "anthropic"):
+        return Row(check, INFO, f"{adapter}: direct API, no program to check")
+    if adapter not in agent_programs.PROGRAMS:
         return Row(
-            "Agent adapter",
+            check,
             WARN,
             f"{adapter}: unknown adapter",
             "Choose an adapter listed in docs/ADAPTERS.md.",
         )
-    package, binary = packages[adapter]
-    dashboard = application / "review-dashboard"
-    pinned = (
-        json.loads((dashboard / "package.json").read_text())
-        .get("dependencies", {})
-        .get(package)
-    )
     try:
-        installed = json.loads(
-            (dashboard / "node_modules" / package / "package.json").read_text()
-        ).get("version")
-    except (OSError, ValueError):
-        installed = None
-    if installed != pinned or not (dashboard / "node_modules/.bin" / binary).exists():
-        found = f"{installed} installed" if installed else "not installed"
-        return Row(
-            "Agent adapter",
-            WARN,
-            f"{adapter}: pinned CLI {pinned}, {found}",
-            "npm --prefix review-dashboard ci",
+        program = agent_programs.find(
+            adapter, programs.get(adapter), search=environ.get("PATH", "")
         )
+    except agent_programs.ProgramUnavailable as exc:
+        return Row(check, WARN, f"{adapter}: no usable program", str(exc))
+    # An empty home: the person's own agent settings are never read.
+    with tempfile.TemporaryDirectory(prefix="agentexpense-doctor-") as home:
+        version = agent_programs.version_in(
+            run(
+                [program, "--version"],
+                {
+                    "PATH": environ.get("PATH", ""),
+                    "HOME": home,
+                    "CODEX_HOME": home,
+                    "CLAUDE_CONFIG_DIR": home,
+                },
+                cwd=home,
+            )
+        )
+    if version is None:
+        return Row(
+            check,
+            WARN,
+            f"{adapter}: {program} did not report a version",
+            f"Reinstall it with {agent_programs.PROGRAMS[adapter].install}",
+        )
+    tested = version in agent_programs.PROGRAMS[adapter].tested
     return Row(
-        "Agent adapter",
-        OK,
-        f"{adapter}: pinned CLI {pinned} present (sign-in not checked)",
+        check,
+        OK if tested else INFO,
+        f"{adapter} {version}, {'tested' if tested else 'untested'} version, at {program} (sign-in not checked)",
+        ""
+        if tested
+        else "The server uses an untested version only when its isolation check passes: make agent-check.",
     )
 
 
@@ -635,7 +650,7 @@ def diagnose(application=APPLICATION, environ=None, python_version=None):
         check_npm_packages(application),
         check_python_packages(application, environ),
         check_core(application, environ),
-        check_adapter(application, environ),
+        *check_adapter(application, environ),
     ]
 
 

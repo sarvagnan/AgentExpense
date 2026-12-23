@@ -24,6 +24,8 @@ export function blockedSaveText(
   online: boolean | null,
 ): [string, string] | null {
   if (online === false) return ["You’re offline", "Continue works again when you reconnect."];
+  if (agent.state === "paused")
+    return ["Add is paused", "Your words stay here until the agent can run."];
   if (agent.agent_pause)
     return agent.agent_pause.kind === "auth"
       ? [
@@ -36,8 +38,6 @@ export function blockedSaveText(
         ];
   if (agent.state === "signed out")
     return ["Sign in to continue", "Your words stay here. Sign the agent in, then continue."];
-  if (agent.state === "paused")
-    return ["Add is paused", "Your words stay here until AgentExpense supports the agent update."];
   return null;
 }
 // The composer survives route changes, independently of shell and Queue rendering.

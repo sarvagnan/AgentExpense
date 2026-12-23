@@ -120,7 +120,7 @@ class WorkflowCheckTests(unittest.TestCase):
                 "composite run steps need a shell",
             ),
             (
-                "workflows/agent-upgrade.yml",
+                "workflows/agent-programs.yml",
                 "    runs-on: ubuntu-24.04\n",
                 "    runs-on: ubuntu-24.04\n    needs: [nothing]\n",
                 "needs unknown job nothing",

@@ -1,9 +1,7 @@
 """Gate transitions, caching, startup concurrency and maintainer commands, offline."""
 
-from contextlib import redirect_stdout
 from dataclasses import replace
 import importlib.util
-import io
 import json
 import os
 from pathlib import Path
@@ -14,13 +12,15 @@ import subprocess
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from agent import AgentFailure, run
-from agent_check import NESTED_TOOLS, OfflineFailure
+from agent_check import NESTED_TOOLS
 from agent_gate import AgentGate, SIGNED_OUT
-from agent_tools import login, upgrade
+from agent_tools import login
+from adapters import status_details
 from settings import APPLICATION, Settings
 from support import build
 
@@ -375,7 +375,7 @@ class GateTests(unittest.TestCase):
 
         def unavailable(command, *args, **kwargs):
             if command[1:3] == ["debug", "prompt-input"]:
-                raise agent_check.DiagnosticUnavailable("Codex diagnostic timed out")
+                raise agent_check.DiagnosticUnavailable("The agent program timed out")
             return original(command, *args, **kwargs)
 
         with patch("agent_check.invoke", side_effect=unavailable):
@@ -511,7 +511,7 @@ class GateTests(unittest.TestCase):
         self.addCleanup(self.gate.close)
         self.configure(probe_mode="slow")
         with self.assertRaisesRegex(
-            ValueError, "Agent check unavailable: Codex diagnostic timed out"
+            ValueError, "Agent check unavailable: The agent program timed out"
         ):
             self.gate.require_ready()
         pids = self.wait_for_probe()
@@ -677,14 +677,70 @@ class GateTests(unittest.TestCase):
             prompt.assert_not_called()
         self.assertEqual(len(self.checks(["exec"])), 2)
 
-    def test_missing_binary_guidance(self):
-        gate = AgentGate(replace(self.settings, codex=str(self.work / "missing")))
-        with self.assertRaisesRegex(ValueError, "make dashboard"):
+    def test_missing_program_pauses_with_install_guidance_until_it_is_installed(self):
+        program = self.work / "installed-later"
+        settings = replace(self.settings, codex=str(program))
+        gate = AgentGate(settings)
+        self.addCleanup(gate.close)
+        with self.assertRaisesRegex(
+            ValueError, "Codex is not installed.*codex/install"
+        ):
             gate.require_ready()
-        self.assertEqual(gate.status()["state"], "unavailable")
-        self.assertFalse((self.settings.state_dir / "agent-check.json").exists())
+        self.assertEqual(gate.status()["state"], "paused")
+        self.assertIn(
+            "agentPrograms.codex",
+            status_details(settings)["adapter"]["program_problem"],
+        )
+        self.assertFalse((settings.state_dir / "agent-check.json").exists())
+        self.assertFalse(settings.codex_home and settings.codex_home.exists())
+        shutil.copy(self.settings.program(), program)
+        gate.require_ready()
+        self.assertEqual(gate.status()["state"], "ready")
+        self.assertIsNone(status_details(settings)["adapter"]["program_problem"])
 
-    def test_login_uses_pinned_binary_and_dedicated_home(self):
+    def test_self_update_runs_the_gate_again_and_is_never_used_unchecked(self):
+        from adapters.base import AdapterError
+        from adapters.codex import Codex
+
+        program = self.work / "self-updating"
+        shutil.copy(self.settings.program(), program)
+        settings = replace(self.settings, codex=str(program))
+        gate = AgentGate(settings)
+        self.addCleanup(gate.close)
+        gate.require_ready()
+        details = status_details(settings)["adapter"]
+        self.assertEqual((details["version"], details["tested"]), ("0.166.0", True))
+        # The update replaces the file; it reports the same version at first.
+        update = self.work / "update"
+        update.write_text(program.read_text() + "\n# updated\n")
+        update.chmod(0o755)
+        update.replace(program)
+        self.assertIsNone(status_details(settings)["adapter"]["version"])
+        task = SimpleNamespace(remaining=lambda: 1, work=self.work)
+        with (
+            patch("adapters.codex.subprocess.Popen") as popen,
+            self.assertRaisesRegex(AdapterError, "updated while it was in use"),
+        ):
+            Codex(settings).run(task)
+        popen.assert_not_called()
+        gate.require_ready()
+        self.assertEqual(len(self.checks(["debug"])), 2)
+        self.assertEqual(len(self.checks(["exec"])), 2)
+        # An untested version that passes is used and named; one that fails is paused.
+        self.configure(version="0.999.0")
+        gate.require_ready()
+        details = status_details(settings)["adapter"]
+        self.assertEqual((details["version"], details["tested"]), ("0.999.0", False))
+        self.configure(version="0.999.1", extra_tool="web_search")
+        with self.assertRaisesRegex(
+            ValueError,
+            r"^Codex 0\.999\.1 \(untested version\) did not pass.*extra-nested-tools",
+        ):
+            gate.require_ready()
+        self.assertEqual(gate.status()["state"], "paused")
+        self.assertEqual(len(self.checks(["exec"])), 3)
+
+    def test_login_uses_the_selected_program_and_dedicated_home(self):
         with patch("agent_tools.subprocess.call", return_value=0) as call:
             self.assertEqual(login(self.settings), 0)
         self.assertTrue(self.settings.codex_home.is_dir())
@@ -694,102 +750,6 @@ class GateTests(unittest.TestCase):
         self.assertEqual(
             call.call_args.kwargs["env"]["CODEX_HOME"], str(self.settings.codex_home)
         )
-
-    def test_agent_pin_candidate_checks_both_roles_once(self):
-        from agent_tools import main
-
-        self.configure(signed_out=True)
-
-        def npm(command, **kwargs):
-            self.assertEqual(command[-1], "@openai/codex@0.166.0")
-            binary = Path(command[3]) / "node_modules/.bin/codex"
-            binary.parent.mkdir(parents=True)
-            binary.symlink_to(self.settings.codex)
-
-        with (
-            patch.dict(
-                os.environ,
-                {
-                    "ADAPTER": "codex",
-                    "EXPENSES_AGENT": "pi",
-                    "VERSION": "0.166.0",
-                    "DRY_RUN": "1",
-                },
-            ),
-            patch.object(sys, "argv", ["agent_tools.py", "upgrade"]),
-            patch("agent_tools.node_environment", return_value=dict(os.environ)),
-            patch("agent_tools.subprocess.run", side_effect=npm) as install,
-            redirect_stdout(io.StringIO()),
-        ):
-            self.assertEqual(main(), 0)
-        install.assert_called_once()
-        checks = self.checks(["debug"])
-        self.assertEqual(
-            ["--review-probe" in " ".join(check["argv"]) for check in checks],
-            [False, True],
-        )
-        self.assertEqual(self.checks(["exec"]), [])
-        for check in checks:
-            home = Path(check["home"])
-            self.assertTrue(home.is_relative_to(Path(os.environ["EXPENSES_TEST_TMP"])))
-            self.assertFalse(home.exists())
-
-    def test_upgrade_expected_login_and_rejection_leave_manifests_untouched(self):
-        application = self.work / "application"
-        dashboard = application / "review-dashboard"
-        dashboard.mkdir(parents=True)
-        for name in ("package.json", "package-lock.json"):
-            (dashboard / name).write_text("original " + name)
-        settings = replace(self.settings, application=application)
-        self.enterContext(
-            patch(
-                "agent_tools.node_environment",
-                return_value={**os.environ, "npm_config_update_notifier": "false"},
-            )
-        )
-        signed_out = OfflineFailure([], signed_out=True)
-        unsafe = OfflineFailure(["tools: future_tool"], signed_out=True)
-        for errors, succeeds in [
-            ([signed_out, signed_out], True),
-            ([unsafe], False),
-            ([signed_out, unsafe], False),
-        ]:
-            with (
-                patch("agent_tools.subprocess.run") as npm,
-                patch("agent_tools.check_offline", side_effect=errors),
-                redirect_stdout(io.StringIO()),
-            ):
-                if succeeds:
-                    self.assertEqual(upgrade(settings, "0.166.0", dry_run=True), 0)
-                else:
-                    with self.assertRaisesRegex(OfflineFailure, "future_tool"):
-                        upgrade(settings, "0.166.0")
-            self.assertEqual(npm.call_count, 1)
-            self.assertEqual(
-                npm.call_args.kwargs["env"]["npm_config_update_notifier"], "false"
-            )
-            self.assertTrue(
-                npm.call_args.args[0][3].startswith(
-                    str(
-                        Path(os.environ["EXPENSES_TEST_TMP"]) / "expense-agent-upgrade-"
-                    )
-                )
-            )
-            self.assertEqual(
-                (dashboard / "package.json").read_text(), "original package.json"
-            )
-            self.assertEqual(
-                (dashboard / "package-lock.json").read_text(),
-                "original package-lock.json",
-            )
-        with (
-            patch("agent_tools.subprocess.run") as npm,
-            patch("agent_tools.check_offline", side_effect=[signed_out, signed_out]),
-            redirect_stdout(io.StringIO()),
-        ):
-            self.assertEqual(upgrade(settings, "0.166.0"), 0)
-        self.assertEqual(npm.call_count, 2)
-        self.assertEqual(npm.call_args.args[0][-1], "@openai/codex@0.166.0")
 
     def test_service_checks_host_before_install_and_only_copies_changed_unit(self):
         spec = importlib.util.spec_from_file_location(

@@ -3,27 +3,45 @@
 from dataclasses import asdict
 import hashlib
 import importlib.util
-import json
 from pathlib import Path
-from .base import INTERFACE_VERSION, Description
+import settings as _settings  # noqa: F401 (puts scripts/ on the path)
+from agent_programs import PROGRAMS, ProgramUnavailable, identity, version_in
+from .base import INTERFACE_VERSION, AdapterError, Description
 
-PACKAGES = {
-    "codex": ("@openai/codex", "codex"),
-    "claude": ("@anthropic-ai/claude-code", "claude"),
-    "pi": ("@earendil-works/pi-coding-agent", "pi"),
-    "opencode": ("@opencode/cli", "opencode"),
-}
+_versions = {}  # program identity -> the version it last reported
+checked = {}  # Settings -> the identity of the program that passed their isolation check
 
 
-def pinned_version(settings, package):
-    return json.loads(
-        (settings.application / "review-dashboard/package.json").read_text()
-    )["dependencies"][package]
+def installed_version(settings, adapter, work, *, environment, stop=None):
+    """Ask the installed program for its version, and remember it for status reads."""
+    from agent_check import invoke
+
+    program = settings.program(adapter)
+    installed = identity(program)
+    text = invoke(
+        [program, "--version"],
+        work,
+        settings.timeout,
+        environment=environment,
+        stop=stop,
+    ).strip()
+    _versions[installed] = version_in(text)
+    return text
+
+
+def require_checked(settings, adapter):
+    """Refuse a program that replaced the checked one while work was under way."""
+    passed = checked.get(settings)
+    if passed and passed != identity(settings.program(adapter)):
+        raise AdapterError(
+            f"{PROGRAMS[adapter].name} was updated while it was in use. It is checked again before the next run.",
+            kind="transient",
+        )
 
 
 def get_adapter(settings):
     if settings.role == "review" and settings.adapter not in (
-        *PACKAGES,
+        *PROGRAMS,
         "openai",
         "anthropic",
     ):
@@ -104,6 +122,18 @@ def status_details(settings):
                 settings.adapter in ("openai", "anthropic"),
                 "Adapter configuration is unavailable; see readiness reason.",
             )
+        )
+    if settings.adapter in PROGRAMS:
+        # Reads never start the program: only a check asks it for its version.
+        version = problem = None
+        try:
+            version = _versions.get(identity(settings.program()))
+        except (ProgramUnavailable, OSError) as exc:
+            problem = str(exc) if isinstance(exc, ProgramUnavailable) else None
+        description.update(
+            version=version,
+            tested=version in PROGRAMS[settings.adapter].tested if version else None,
+            program_problem=problem,
         )
     review = settings.role == "review"
     login_selector = (

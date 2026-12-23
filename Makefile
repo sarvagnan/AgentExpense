@@ -1,4 +1,4 @@
-.PHONY: scan test-scanner test test-ledger test-server agent-check agent-login agent-upgrade service check dashboard verify verify-data format commit
+.PHONY: scan test-scanner test test-ledger test-server agent-check agent-login service check dashboard verify verify-data format commit
 export PYTHONDONTWRITEBYTECODE = 1
 export npm_config_update_notifier = false
 # Resolve the installed project Node once; helpers never install or download it.
@@ -129,14 +129,11 @@ install:
 test-server-inside: node-modules
 	HLEDGER_BIN="$(HLEDGER)" uv run --locked --directory review-dashboard/server python tests/run_tests.py
 
-agent-check: node-modules
+agent-check:
 	@PYTHONDONTWRITEBYTECODE=1 LIVE="$(LIVE)" ROLE="$(ROLE)" ADAPTER="$(ADAPTER)" uv run --locked --directory review-dashboard/server python agent_check.py
 
-agent-login: node-modules
+agent-login:
 	ROLE="$(ROLE)" ADAPTER="$(ADAPTER)" uv run --locked --directory review-dashboard/server python agent_tools.py login
-
-agent-upgrade: node-modules
-	VERSION="$(VERSION)" DRY_RUN="$(DRY_RUN)" ADAPTER="$(ADAPTER)" uv run --locked --directory review-dashboard/server python agent_tools.py upgrade
 
 service:
 	python3 scripts/install_expense_service.py

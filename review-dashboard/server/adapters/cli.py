@@ -1,4 +1,4 @@
-"""Pinned CLI adapters. No inherited CLI setup, no PATH agent executables."""
+"""Adapters for the installed agent programs. No inherited CLI setup."""
 
 from dataclasses import replace
 import json
@@ -14,7 +14,8 @@ import threading
 import time
 
 from jsonschema import validate, ValidationError
-from . import PACKAGES, pinned_version
+from agent_programs import npm_package
+from . import PROGRAMS, installed_version, require_checked
 from .base import (
     AdapterError,
     AdapterPolicyError,
@@ -60,7 +61,8 @@ CLEAN = {
     "themes": [],
     "commands": [],
 }
-# This release can enable bundled plugins even with all settings sources disabled.
+# Claude enables bundled plugins even with all settings sources disabled. A version that
+# adds one fails the check until its name is reviewed and listed here.
 CLAUDE_SETTINGS = {
     "disableAllHooks": True,
     "disableBundledSkills": True,
@@ -82,6 +84,10 @@ CLAUDE_SETTINGS = {
             "easel",
             "claude-platform",
             "claude-test",
+            "privacy",
+            "flag-gate",
+            "flag",
+            "verbs",
         )
     },
 }
@@ -248,14 +254,12 @@ class CLI:
         self.test_double = bool(
             settings.agent_binary and os.environ.get("EXPENSES_FAKE_CONFIG")
         )
-        self.binary = settings.agent_binary or str(
-            settings.application
-            / "review-dashboard/node_modules/.bin"
-            / PACKAGES[self.id][1]
-        )
+
+    @property
+    def binary(self):
+        return self.settings.program(self.id)
 
     def describe(self):
-        names = {"claude": "Claude Code", "pi": "Pi", "opencode": "OpenCode"}
         enforced = self.id != "opencode"
         how = {
             "claude": "Dedicated HOME/CLAUDE_CONFIG_DIR and empty settings sources. Restricted mode exposes only structured output and ledger lookups.",
@@ -264,8 +268,8 @@ class CLI:
         }[self.id]
         return Description(
             self.id,
-            names[self.id],
-            pinned_version(self.settings, PACKAGES[self.id][0]),
+            PROGRAMS[self.id].name,
+            PROGRAMS[self.id].tested[-1],
             enforced,
             how,
         )
@@ -301,25 +305,11 @@ class CLI:
                 Path(env[key]).mkdir(parents=True, exist_ok=True)
         return env
 
-    def require_binary(self):
-        from agent_check import DiagnosticUnavailable
-
-        if not Path(self.binary).is_file():
-            raise DiagnosticUnavailable(
-                "The pinned agent binary is missing. Run: make dashboard"
-            )
-
     def version(self, work, *, stop=None):
-        from agent_check import invoke
-
-        self.require_binary()
-        return invoke(
-            [self.binary, "--version"],
-            work,
-            self.settings.timeout,
-            environment=self.environment(),
-            stop=stop,
-        ).strip()
+        self.settings.program(self.id)  # Leave no home behind for a missing program.
+        return installed_version(
+            self.settings, self.id, work, environment=self.environment(), stop=stop
+        )
 
     def expected_inventory(self, lookups):
         tools = sorted(d["name"] for d in lookups.definitions)
@@ -551,7 +541,7 @@ class CLI:
     def offline_check(self, work, *, stop=None):
         from agent_check import OfflineFailure, invoke, OFFLINE_PROMPT
 
-        self.require_binary()
+        self.settings.program(self.id)
         self.environment()
         if home_problems(self.settings.agent_home, claude=self.id == "claude"):
             raise OfflineFailure(["Home names: forbidden configuration or symlink"])
@@ -606,7 +596,7 @@ class CLI:
             "opencode": ["--standalone", "--format", "--file", "--model"],
         }[self.id]
         if any(flag not in help_text for flag in required):
-            raise OfflineFailure(["Missing isolation flag in pinned CLI help"])
+            raise OfflineFailure(["The program's help lacks an isolation flag"])
         # Check generated configuration before letting the CLI load it.
         expected = self.expected_inventory(lookups)
         rendered = json.loads((work / "lookup-config.json").read_text())
@@ -704,16 +694,7 @@ class CLI:
                     ]
                 )
         if self.id == "pi" and not self.test_double:
-            package = next(
-                (
-                    parent
-                    for parent in Path(self.binary).resolve().parents
-                    if (parent / "package.json").is_file()
-                    and json.loads((parent / "package.json").read_text()).get("name")
-                    == PACKAGES["pi"][0]
-                ),
-                None,
-            )
+            package = npm_package("pi", self.binary)
             if package is None:
                 raise OfflineFailure(["Pi package root unavailable"])
             env["EXPENSES_PI_PACKAGE"] = str(package)
@@ -742,7 +723,7 @@ class CLI:
         # checks it separately before probing. No auth file is opened here.
 
     def _check_claude_startup(self, command, data, work, lookups, *, stop):
-        from agent_check import OfflineFailure, invoke
+        from agent_check import OfflineFailure, invoke, printable_names
 
         # A unique config directory also gives Claude a fresh macOS keychain namespace.
         with tempfile.TemporaryDirectory(dir=work, prefix="claude-unsigned-") as folder:
@@ -790,9 +771,17 @@ class CLI:
             raise OfflineFailure(
                 ["Claude startup tools differ from the role allow-list"]
             )
-        if any(startup.get(key) for key in CLAUDE_DISCOVERY_FIELDS):
+        exposed = {
+            str(item.get("name") if isinstance(item, dict) else item)
+            for key in CLAUDE_DISCOVERY_FIELDS
+            for item in startup.get(key) or []
+        }
+        if exposed:
             raise OfflineFailure(
-                ["Claude startup exposed plugins, skills, agents or slash commands"]
+                [
+                    "Claude startup exposed plugins, skills, agents or slash commands: "
+                    + printable_names(exposed)
+                ]
             )
         if not any(
             event.get("type") == "assistant"
@@ -846,16 +835,17 @@ class CLI:
             return False
 
     def login_command(self):
-        self.require_binary()
+        binary = self.binary
         if self.id == "claude":
-            return [self.binary, "auth", "login"]
+            return [binary, "auth", "login"]
         if self.id == "pi":
-            return [self.binary]  # Owner runs /login in the isolated TUI.
-        return [self.binary, "auth", "login", "--standalone"]
+            return [binary]  # Owner runs /login in the isolated TUI.
+        return [binary, "auth", "login", "--standalone"]
 
     def run(self, task):
         started = time.monotonic()
         task.remaining()
+        require_checked(self.settings, self.id)
         command, env, data = self.launch(task)
         process = subprocess.Popen(
             command,

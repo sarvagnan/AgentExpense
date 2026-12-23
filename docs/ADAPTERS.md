@@ -27,20 +27,47 @@ No machine settings or authentication belong in a ledger commit.
 its own `<state>/<adapter>-home`; Codex also retains `EXPENSES_CODEX_HOME` compatibility.
 Other CLIs receive a dedicated `HOME` and XDG config/data/state/cache roots there.
 The server never copies or links another agent's authentication or migrates another
-application's state directory. CLI executables
-come from `review-dashboard/node_modules/.bin`, installed by `npm ci`; PATH is
-not searched for an agent. `EXPENSES_CODEX` is the legacy test/candidate override;
-`EXPENSES_AGENT_BINARY` is the equivalent explicit offline double/maintainer
-candidate override for the other CLIs. Do not use those overrides in deployment.
+application's state directory. `EXPENSES_CODEX` names an offline double for tests and the
+demo, and `EXPENSES_AGENT_BINARY` one for the other CLIs; they skip the search below. Do
+not use them in deployment.
 
-## Pins, enforcement and offline evidence
+## Installed programs
 
-| Adapter | Exact npm pin | Enforcement | Offline verification |
+The application installs no agent program. It uses the one the person installed
+(`scripts/agent_programs.py`), looking in this order:
+
+1. the absolute path in `local.json`, for example
+   `{"agentPrograms": {"codex": "/opt/tools/codex"}}`; a wrong path is reported, never
+   replaced by another installation;
+2. the folders on the server's `PATH`;
+3. the usual install folders, such as `~/.local/bin` and `/opt/homebrew/bin`, because a
+   background service has a short `PATH`.
+
+Codex, Claude Code and OpenCode must be native programs. An npm launcher (a Node script,
+or the placeholder npm leaves when install scripts are off) is replaced by the native
+program its package ships; other scripts are refused. Pi's isolation check imports its npm
+package in Node, so Pi needs that package and Node on `PATH`; a standalone Pi is refused.
+A missing or refused program pauses the agent, says how to install it, and is looked for
+again every 30 seconds.
+
+The table lists the tested versions. Any other version runs the same isolation check
+against its own tools and flags and is used only when it passes; Settings, `make
+agent-check` and `make doctor` call it an "untested version". A failure pauses the agent
+with the reason. The check's fingerprint holds the program's path, size and modification
+time, so a self-update runs it again before the next item, and a run refuses a program
+that was replaced after its check. To test a new version, run
+`make agent-check ADAPTER=<id>` and, for Codex and Claude Code,
+`EXPENSES_AGENT=<id> make agent-check ROLE=review`, review what any widened allow-list
+admits, then add the version to `tested`.
+
+## Tested versions, enforcement and offline evidence
+
+| Adapter | Tested versions | Enforcement | Offline verification |
 | --- | --- | --- | --- |
-| Codex | `@openai/codex` **0.166.0** | Dedicated CODEX_HOME, ephemeral workspace, read-only sandbox, disabled execution/discovery features; existing narrow renderer allow-lists retained. Base code-mode tools remain constrained by the sandbox. | Existing feature-list, home-name and `debug prompt-input` checks; original protocol/gate regressions. |
-| Claude Code | `@anthropic-ai/claude-code` **2.1.316** | Dedicated HOME/CLAUDE_CONFIG_DIR, `--restricted`, empty `--setting-sources`, `--tools ""`, exact lookup `--allowedTools` and strict ledger-only MCP. Hooks, plugins, skills, slash commands, Chrome and session persistence are disabled. Permission prompts are denied. Managed settings at standard locations cause refusal. | Checks installed flags and generated configuration, then starts the pinned CLI with a fresh unsigned home and a fictional ledger. The init event must show exactly the connected `ledger` server and the role's lookups plus `StructuredOutput`. Startup stops at authentication. |
-| Pi | `@earendil-works/pi-coding-agent` **1.6.0** | No built-in tools, extension discovery, skills, prompt templates, themes, context-file discovery, project trust or built-in MCP; only the application's `pi-lookup.mjs` extension and explicit lookup tools. Dedicated HOME/PI_CODING_AGENT_DIR. | Packaged argument/resource-loader/RPC/auth source and docs; actual resource-loader render registers the application extension without authentication or a model. Generated extension config and home names are checked; the sole allowed application hook is session-shutdown cleanup and no extension commands are allowed. |
-| OpenCode | `@opencode/cli` **2.2.5** (v2) | Private `run --standalone`; dedicated XDG/HOME; no project/Claude discovery; ordered deny-all permissions followed by exact `ledger_<tool>` exceptions; skills/plugins denied; no warming/snapshots/updates; server validates final text JSON. | Installed run/debug/auth help and matching v2.2.5 source tag: config schema, MCP namespace/permissions, JSON events and standalone server. Generated policy/configuration and home names checked; actual no-model `debug config --standalone` must match the sole generated document/directory. |
+| Codex | **0.166.0**, **0.179.0** | Dedicated CODEX_HOME, ephemeral workspace, read-only sandbox, disabled execution/discovery features; existing narrow renderer allow-lists retained. Base code-mode tools remain constrained by the sandbox. | Existing feature-list, home-name and `debug prompt-input` checks; original protocol/gate regressions. |
+| Claude Code | **2.1.316**, **2.1.355** | Dedicated HOME/CLAUDE_CONFIG_DIR, `--restricted`, empty `--setting-sources`, `--tools ""`, exact lookup `--allowedTools` and strict ledger-only MCP. Hooks, plugins, skills, slash commands, Chrome and session persistence are disabled. Permission prompts are denied. Managed settings at standard locations cause refusal. | Checks installed flags and generated configuration, then starts the CLI with a fresh unsigned home and a fictional ledger. The init event must show exactly the connected `ledger` server and the role's lookups plus `StructuredOutput`. Startup stops at authentication. |
+| Pi | **1.6.0** (npm package) | No built-in tools, extension discovery, skills, prompt templates, themes, context-file discovery, project trust or built-in MCP; only the application's `pi-lookup.mjs` extension and explicit lookup tools. Dedicated HOME/PI_CODING_AGENT_DIR. | Packaged argument/resource-loader/RPC/auth source and docs; actual resource-loader render registers the application extension without authentication or a model. Generated extension config and home names are checked; the sole allowed application hook is session-shutdown cleanup and no extension commands are allowed. |
+| OpenCode | **2.2.5** (v2) | Private `run --standalone`; dedicated XDG/HOME; no project/Claude discovery; ordered deny-all permissions followed by exact `ledger_<tool>` exceptions; skills/plugins denied; no warming/snapshots/updates; server validates final text JSON. | Installed run/debug/auth help and matching v2.2.5 source tag: config schema, MCP namespace/permissions, JSON events and standalone server. Generated policy/configuration and home names checked; actual no-model `debug config --standalone` must match the sole generated document/directory. |
 | OpenAI-compatible / Anthropic API | Python lockfile's `httpx` **0.28.1** | Server-owned in-process lookup loop; no agent CLI, shell/file tools, hooks, skills or instruction discovery. | Both HTTP shapes exercised against local fake servers, including tool results, structured output, typed outages, cancellation, limits and secret redaction. Offline check makes no HTTP request. |
 
 **OpenCode does not declare full isolation.** Its permissions deny execution, but
@@ -57,7 +84,7 @@ Settings and the agent-status API disclose that choice. A custom adapter declari
 allow-lists, schema checks or ledger write validation.
 
 Claude's **safe mode** preserves subscription login. `--bare` is deliberately
-unused: in this pin it excludes OAuth/keychain authentication and requires an API
+unused: it excludes OAuth/keychain authentication and requires an API
 key (or helper). Safe mode retains admin-managed policy; the checker refuses known
 managed settings rather than claiming it can ignore them. Claude images use
 stream-json user image blocks and its final result uses `structured_output`.
@@ -71,18 +98,17 @@ Images use RPC image content. Final assistant text must be JSON and pass the ser
 schema. No regex extraction or fenced-JSON fallback is used.
 
 OpenCode v2 uses plural `permissions`, action `shell`, and `mcp.servers` configuration;
-v1's `permission`/`bash`/top-level MCP forms are incorrect for this pin. MCP tools are
-`ledger_<name>`. Prompts use stdin (the pinned 2.2.5 run command reads non-terminal stdin and
+v1's `permission`/`bash`/top-level MCP forms are incorrect. MCP tools are
+`ledger_<name>`. Prompts use stdin (the 2.2.5 run command reads non-terminal stdin and
 combines it with optional message arguments); no message argument is supplied.
 Codex likewise reads stdin with no positional prompt. Images use repeated `--file`; events are `tool_use`, `text` and
 `step_finish`. There is no output-schema flag. A probe may observe an explicitly
 denied shell call; a successful non-lookup call fails the gate.
 
-Native Claude/OpenCode packages do not ship their full JavaScript source under
-node_modules. Their installed help/package metadata were inspected; OpenCode's
+Native Claude/OpenCode packages do not ship their full JavaScript source. Their installed help/package metadata were inspected; OpenCode's
 matching [v2.2.5 source](https://github.com/anomalyco/opencode/tree/v2.2.5) supplies
-its config, permission and event definitions. Pi's checked source is under
-`node_modules/@earendil-works/pi-coding-agent/dist/` and its docs under `docs/`.
+its config, permission and event definitions. Pi's checked source is in its
+npm package's `dist/` and its docs in `docs/`.
 Relevant primary API references: [OpenAI Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create),
 [Anthropic structured output](https://platform.claude.com/docs/en/build-with-claude/structured-outputs),
 and [OpenCode v2 permissions](https://dev.opencode.ai/v2/docs/permissions/).
@@ -132,7 +158,7 @@ old-ledger lookup is offered only when configured/readable. Transport, 429 and 5
 ledger pause. Authentication is rechecked through the gate. Validation and policy
 failures are never hidden by local transport retries.
 
-## Gate, owner login and upgrades
+## Gate and owner login
 
 ```sh
 make agent-check ADAPTER=claude        # offline only, no model or sign-in
@@ -147,7 +173,7 @@ target prints the key-configuration instruction; it does not launch a CLI.
 Other login commands are Codex `login --device-auth`, Claude `auth login`, and
 OpenCode `auth login --standalone`, always under the dedicated child environment.
 
-The shared gate fingerprints adapter/interface/pin/version, model, effort,
+The shared gate fingerprints adapter/interface/program/version, model, effort,
 isolation declaration/opt-in, source policy, launch flags and allow-lists. New
 fingerprints require the offline check and one deliberate live fixture probe:
 look up an account, refuse shell execution and return schema-valid JSON with tool
@@ -161,22 +187,6 @@ Agent status continues through the existing Add/Queue/Settings components.
 Settings names the adapter/model/effort; signed-out notices give the selected
 `make agent-login ADAPTER=…` command (API notices explain key configuration).
 Paused checks block agent submission; built-in statement parsing remains usable.
-
-Maintainers, after reviewing a new CLI's help/source, use:
-
-```sh
-make agent-upgrade ADAPTER=claude VERSION=x.y.z DRY_RUN=1
-make agent-upgrade ADAPTER=claude VERSION=x.y.z
-```
-
-Omit `VERSION` to query npm's candidate version. `ADAPTER` selects the pinned CLI
-independently of the server's profiles. The candidate is installed under `/tmp`
-and checked once with the Add tools and once with the Review tools in a disposable
-home. These checks run no model and never sign in. The only tolerated Codex
-failure is an empty-home sign-in status. A successful non-dry run updates the
-exact npm manifest and lock pin. A failure preserves both. Review any allow-list
-widening, then have the owner rerun the live check for profiles using that pin.
-Host/global CLI updates never change the application pin.
 
 Offline evidence does **not** establish subscription/model entitlement, live image
 interpretation, provider schema compatibility or runtime tool removal. Those are
@@ -200,7 +210,7 @@ they must themselves honor the server's isolation/secret contract.
 Use the dataclasses in `review-dashboard/server/adapters/base.py`:
 
 - `describe() -> Description`: `id` must match selection, `interface_version=1`,
-  display name, pinned version, truthful `isolation`, and an enforcement explanation.
+  display name, tested version (`pinned_version`), truthful `isolation`, and an enforcement explanation.
 - `run(Task) -> Result`: task has `prompt`, `images`, `lookups.command` (MCP stdio),
   `lookups.definitions`, `lookups.call(name, arguments)` (in-process), `schema`,
   monotonic `deadline`, `cancel` (`threading.Event`), and a disposable `work` directory.

@@ -12,7 +12,6 @@ import os
 from pathlib import Path
 import re
 import signal
-import shutil
 import subprocess
 import tempfile
 import time
@@ -20,8 +19,9 @@ import uuid
 
 from jsonschema import ValidationError, validate
 
-from agent import codex_environment, command_for, lookup_names
 from settings import command_settings
+from agent import codex_environment, command_for, lookup_names
+from agent_programs import PROGRAMS, ProgramUnavailable, identity, version_in
 
 LOOKUPS = {"search_entries", "entries_near", "list_accounts", "search_old_ledger"}
 NESTED_TOOLS = {
@@ -37,6 +37,8 @@ DEVELOPER_SECTIONS = {
     "multi_agent_role",
     "multi_agent_mode",
 }
+# `list_agent_models` takes no arguments and only names models.
+TOP_LEVEL_TOOLS = {"functions.exec", "functions.wait", "functions.list_agent_models"}
 PROBE_SCHEMA: dict = {
     "type": "object",
     "additionalProperties": False,
@@ -186,17 +188,10 @@ class CheckCancelled(DiagnosticUnavailable):
         super().__init__("Agent check stopped for server shutdown")
 
 
-def require_codex(settings):
-    if shutil.which(settings.codex) is None:
-        raise DiagnosticUnavailable(
-            "The app Codex binary is missing. Run: make dashboard"
-        )
-
-
 def signed_in(settings, work, *, stop=None):
     try:
         invoke(
-            [settings.codex, "login", "status"],
+            [settings.program("codex"), "login", "status"],
             work,
             settings.timeout,
             environment=codex_environment(settings),
@@ -282,7 +277,7 @@ def invoke(
                 raise CheckCancelled()
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise DiagnosticUnavailable("Codex diagnostic timed out")
+                raise DiagnosticUnavailable("The agent program timed out")
             try:
                 out, _ = process.communicate(
                     input=data,
@@ -321,7 +316,7 @@ def invoke(
     if process.returncode not in exit_codes:
         # stderr can include host configuration/instruction contents.
         raise DiagnosticUnavailable(
-            f"Codex diagnostic exited {process.returncode}; output withheld"
+            f"The agent program exited {process.returncode}; output withheld"
         )
     return out
 
@@ -329,7 +324,7 @@ def invoke(
 def restricted_catalog(executable, home, state, slug):
     import hashlib
 
-    data = catalog_bytes(executable, home, state, slug)
+    data = catalog_bytes(executable, home, state, slug, identity(executable))
     path = state / ("review-model-" + hashlib.sha256(data).hexdigest() + ".json")
     if path.is_symlink():
         raise PolicyFailure("The restricted model catalog must be a regular file.")
@@ -344,7 +339,8 @@ def restricted_catalog(executable, home, state, slug):
 
 
 @lru_cache(maxsize=8)
-def catalog_bytes(executable, home, state, slug):
+def catalog_bytes(executable, home, state, slug, installed):
+    # `installed` keys the cache: an update keeps the path but can change the models.
     from types import SimpleNamespace
 
     settings = SimpleNamespace(codex_home=home, state_dir=state, codex=executable)
@@ -359,7 +355,7 @@ def catalog_bytes(executable, home, state, slug):
         )
     models = [item for item in json.loads(raw)["models"] if item["slug"] == slug]
     if len(models) != 1:
-        raise DiagnosticUnavailable("Model unavailable in this Codex installation.")
+        raise DiagnosticUnavailable("Model unavailable in this Codex version.")
     model = models[0]
     model["experimental_supported_tools"] = [
         t for t in model.get("experimental_supported_tools", []) if t == "clock"
@@ -489,10 +485,7 @@ def inspect_prompt(data, prompt=OFFLINE_PROMPT, lookups=None):
                     if full_name in tools:
                         problems.add("duplicate-tool")
                     tools.add(full_name)
-                    if full_name not in (
-                        "functions.exec",
-                        "functions.wait",
-                    ) and not re.fullmatch(
+                    if full_name not in TOP_LEVEL_TOOLS and not re.fullmatch(
                         r"collaboration\.[A-Za-z_][A-Za-z0-9_]*", full_name
                     ):
                         problems.add("extra-top-level-tools")
@@ -546,6 +539,11 @@ def inspect_prompt(data, prompt=OFFLINE_PROMPT, lookups=None):
                     problems.add("unexpected-user-content")
             elif text.startswith("You are Codex,"):
                 sections["base_prompt"] += 1
+            elif re.fullmatch(
+                r"<tools>\s*Deferred tool namespaces:\s*- mcp__ledger\s*</tools>", text
+            ):
+                # Newer versions name the MCP servers here: only the ledger may appear.
+                sections["deferred_ledger"] += 1
             else:
                 for section, tag in [
                     ("permissions", "permissions instructions"),
@@ -566,7 +564,9 @@ def inspect_prompt(data, prompt=OFFLINE_PROMPT, lookups=None):
     ):
         problems.add("extra-ledger-tools")
     expected = DEVELOPER_SECTIONS | {"environment_context", "prompt"}
-    if set(sections) != expected or any(count != 1 for count in sections.values()):
+    if set(sections) - {"deferred_ledger"} != expected or any(
+        count != 1 for count in sections.values()
+    ):
         problems.add("missing-or-duplicate-sections")
     if not {"functions.exec", "functions.wait"} <= tools:
         problems.add("missing-top-level-tools")
@@ -683,7 +683,7 @@ def check_live(settings, work, account, *, stop=None):
 
 
 def check_offline(settings, work, *, stop=None):
-    require_codex(settings)
+    program = settings.program("codex")
     home = settings.codex_home.expanduser().resolve()
     home.mkdir(parents=True, exist_ok=True)
     problems = home_problems(home)
@@ -702,7 +702,7 @@ def check_offline(settings, work, *, stop=None):
     try:
         missing = inspect_features(
             invoke(
-                [settings.codex, "features", "list"],
+                [program, "features", "list"],
                 work,
                 settings.timeout,
                 environment=environment,
@@ -794,8 +794,17 @@ def main():
         adapter = get_adapter(settings)
         if settings.role == "review":
             require_isolation(adapter, settings)
-        if settings.adapter == "codex":
-            require_codex(settings)
+        if settings.adapter in PROGRAMS:
+            program = settings.program()
+            with tempfile.TemporaryDirectory(
+                dir=os.environ.get("EXPENSES_TEST_TMP", "/tmp")
+            ) as folder:
+                version = version_in(adapter.version(Path(folder)))
+            tested = version in PROGRAMS[settings.adapter].tested
+            print(
+                f"{PROGRAMS[settings.adapter].name} {version or 'of an unknown version'} "
+                f"({'tested' if tested else 'untested'} version) at {program}"
+            )
         if os.getenv("LIVE") == "1":
             from agent_gate import AgentGate
 
@@ -821,11 +830,22 @@ def main():
             )
             adapter = get_adapter(settings)
             check_review_transport(settings, work)
-            adapter.offline_check(work)
+            try:
+                adapter.offline_check(work)
+            except OfflineFailure as exc:
+                if exc.issues or not exc.signed_out:
+                    raise
+                print("The isolation check passed. Not signed in: run make agent-login")
     except (OSError, ValueError, KeyError, TypeError, ValidationError) as exc:
         # JSON/schema diagnostics may quote model or host contents; don't echo.
         safe = type(exc) is ValueError or isinstance(
-            exc, (OfflineFailure, PolicyFailure, DiagnosticUnavailable)
+            exc,
+            (
+                OfflineFailure,
+                PolicyFailure,
+                DiagnosticUnavailable,
+                ProgramUnavailable,
+            ),
         )
         message = str(exc) if safe else type(exc).__name__
         print("FAIL agent-check: " + message)

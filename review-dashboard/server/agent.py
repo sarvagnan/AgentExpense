@@ -637,7 +637,7 @@ def codex_environment(settings):
 
 
 def catalog_flags(settings):
-    # The pinned CLI advertises asynchronous user messaging on Astra even
+    # Codex advertises asynchronous user messaging on Astra even
     # when the feature is disabled. Restrict its catalog before rendering
     # the isolation check and use exactly that catalog for every real call.
     if settings.model != "gpt-6.3-astra" and not settings.restrict_catalog:
@@ -645,7 +645,10 @@ def catalog_flags(settings):
     from agent_check import restricted_catalog
 
     path = restricted_catalog(
-        settings.codex, settings.codex_home, settings.state_dir, settings.model
+        settings.program("codex"),
+        settings.codex_home,
+        settings.state_dir,
+        settings.model,
     )
     return ["-c", "model_catalog_json=" + json.dumps(str(path))]
 
@@ -666,7 +669,7 @@ def command_for(settings, prompt, images, *, lookups=None):
     if lookups is not None:
         lookup_python, *lookup_args = lookups.command
     return [
-        settings.codex,
+        settings.program("codex"),
         "exec",
         "--ephemeral",
         "--skip-git-repo-check",

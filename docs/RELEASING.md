@@ -240,11 +240,11 @@ up the release's commit SHA or archive digest and change both together.
   job (12 in parallel, about 35 minutes). The Chromium Asha job
   also runs the browser cleanup probe, which must not be skipped there. To check a change before a
   release, run it by hand from the Actions tab.
-- **Agent CLI upgrades** (`agent-upgrade.yml`), weekly: for each pinned CLI adapter,
-  `make agent-upgrade ADAPTER=<adapter> DRY_RUN=1` installs the newest release in a
-  temporary folder and checks both tool profiles offline. When they pass, the job
-  pins it and opens a pull request. CI never signs in or runs a model. The owner runs
-  `make agent-check LIVE=1 ADAPTER=<adapter>` on their own machine before merging.
+- **Agent programs** (`agent-programs.yml`), weekly: installs the newest tested version of
+  each agent program, and the newest release of Codex and Claude Code, in a temporary
+  folder and runs `make agent-check` on it offline. A failure of the newest release means
+  that agent will pause where the program updates itself; see
+  [Installed programs](ADAPTERS.md#installed-programs). CI never signs in or runs a model.
 - **Python and uv upgrades** (`python-upgrade.yml`), weekly and by hand: verifies the
   newest stable uv archive against its GitHub release digest, then uses uv to select
   the newest stable CPython. When either pin moves, the job syncs the server lock,

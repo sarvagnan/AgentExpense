@@ -72,7 +72,16 @@ export type AgentStatus = {
   agent_pause?: AgentPause | null;
   state: "unchecked" | "checking" | "ready" | "signed out" | "paused" | "unavailable";
   reason: string | null;
-  adapter?: { id: string; display_name: string; pinned_version: string; isolation: boolean };
+  adapter?: {
+    id: string;
+    display_name: string;
+    pinned_version: string;
+    isolation: boolean;
+    /** The installed program: null until its first check. Absent for a direct API. */
+    version?: string | null;
+    tested?: boolean | null;
+    program_problem?: string | null;
+  };
   model?: string;
   effort?: string;
   login_command?: string;
@@ -105,7 +114,18 @@ export function agentNoticeCopy(status: AgentStatus | undefined, place: NoticePl
   if (!status) return null;
   const add = place === "add";
   const pause = status.agent_pause;
-  if (pause) {
+  const program = status.adapter;
+  if (program?.program_problem)
+    return {
+      state: "paused",
+      title: `${program.display_name} can’t run.`,
+      body: (
+        <>
+          {program.program_problem} Items keep their place in Queue.{add && ` ${BUILT_IN}`}
+        </>
+      ),
+    };
+  if (pause && status.state !== "paused") {
     const auth = pause.kind === "auth";
     return {
       state: "outage",
@@ -139,8 +159,10 @@ export function agentNoticeCopy(status: AgentStatus | undefined, place: NoticePl
       title: "Add is paused.",
       body: (
         <>
-          An agent update changed what it can do. Add is paused until AgentExpense supports this
-          update.{add && ` ${BUILT_IN}`}
+          {program?.version
+            ? `${program.display_name} ${program.version} did not pass the isolation check, so it isn’t used. Install a tested version, or update AgentExpense.`
+            : "An agent update changed what it can do. Add is paused until AgentExpense supports this update."}
+          {add && ` ${BUILT_IN}`}
         </>
       ),
       detail: status.reason,
@@ -158,6 +180,11 @@ export function agentNoticeCopy(status: AgentStatus | undefined, place: NoticePl
 /** The adapter, model and effort Settings shows beside its Agent status heading. */
 export const agentIdentity = (status?: AgentStatus) =>
   status?.adapter ? `${status.adapter.display_name} · ${status.model} · ${status.effort}` : "";
+/** The installed program in use; nothing before its first check or for a direct API. */
+export const agentProgram = (status?: AgentStatus) =>
+  status?.adapter?.version
+    ? `${status.adapter.display_name} ${status.adapter.version} · ${status.adapter.tested ? "tested" : "untested"} version`
+    : "";
 export function AgentNotice({
   status,
   place = "queue",

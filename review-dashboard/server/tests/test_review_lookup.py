@@ -293,6 +293,7 @@ class ReviewLookupTests(Fixture):
                     "EXPENSES_STATE_DIR": str(self.work / "state"),
                     "EXPENSES_AGENT": "pi",
                     "EXPENSES_AGENT_MODEL": "fictional/add",
+                    "EXPENSES_AGENT_BINARY": sys.executable,
                 },
             ),
         ):

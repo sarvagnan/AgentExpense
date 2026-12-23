@@ -248,7 +248,10 @@ choice in the application's `local.json`, which git ignores, for example:
 {"agent": {"adapter": "claude", "model": "claude-opus-5-5", "effort": "high"}}
 ```
 
-Then:
+The application uses the Codex or Claude Code program the person installed and never
+installs one itself. If `make doctor` reports it missing, install it with their agreement
+using the command it prints. A program in an unusual folder needs its absolute path in
+`local.json`: `{"agentPrograms": {"claude": "/path/to/claude"}}`. Then:
 
 ```sh
 make agent-login ADAPTER=claude    # the person signs in; skip for a direct API

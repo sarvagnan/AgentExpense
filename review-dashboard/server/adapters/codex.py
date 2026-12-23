@@ -5,6 +5,7 @@ import os
 import signal
 import subprocess
 import time
+from . import PROGRAMS, installed_version, require_checked
 from .base import AdapterError, Description, Result, REVIEW_ANSWER_BYTES, review_json
 from .failures import event_failure, diagnostic, classify
 from run_events import codex_reconnect
@@ -15,12 +16,10 @@ class Codex:
         self.settings = settings
 
     def describe(self):
-        from . import pinned_version
-
         return Description(
             "codex",
             "Codex",
-            pinned_version(self.settings, "@openai/codex"),
+            PROGRAMS["codex"].tested[-1],
             True,
             "Dedicated CODEX_HOME, read-only sandbox, disabled execution/discovery, rendered tool allow-lists.",
         )
@@ -31,17 +30,11 @@ class Codex:
         return codex_environment(self.settings)
 
     def version(self, work, *, stop=None):
-        from agent_check import invoke, require_codex
-
-        require_codex(self.settings)
+        self.settings.program("codex")  # Leave no home behind for a missing program.
         self.settings.codex_home.mkdir(parents=True, exist_ok=True)
-        return invoke(
-            [self.settings.codex, "--version"],
-            work,
-            self.settings.timeout,
-            environment=self.environment(),
-            stop=stop,
-        ).strip()
+        return installed_version(
+            self.settings, "codex", work, environment=self.environment(), stop=stop
+        )
 
     def fingerprint(self):
         from agent import command_for, lookup_names
@@ -63,6 +56,7 @@ class Codex:
 
         started = time.monotonic()
         task.remaining()
+        require_checked(self.settings, "codex")
         (task.work / "schema.json").write_text(json.dumps(task.schema))
         process = subprocess.Popen(
             agent.command_for(
@@ -163,8 +157,6 @@ class Codex:
         return signed_in(self.settings, work, stop=stop)
 
     def login_command(self):
-        from agent_check import require_codex
-
-        require_codex(self.settings)
+        program = self.settings.program("codex")
         self.settings.codex_home.mkdir(parents=True, exist_ok=True)
-        return [self.settings.codex, "login", "--device-auth"]
+        return [program, "login", "--device-auth"]

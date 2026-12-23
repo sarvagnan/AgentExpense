@@ -23,7 +23,7 @@ def levels(values):
 
 
 def cli_models(settings, work):
-    from agent_check import invoke, require_codex, home_problems as codex_problems
+    from agent_check import invoke, home_problems as codex_problems
     from adapters.cli import (
         CLI,
         CLAUDE_SETTINGS,
@@ -35,7 +35,7 @@ def cli_models(settings, work):
     if kind == "codex":
         from agent import codex_environment
 
-        require_codex(settings)
+        program = settings.program()
         env = codex_environment(settings)
         problems = codex_problems(settings.codex_home)
         if problems == {"missing-home"} and not settings.codex_home.exists():
@@ -44,9 +44,7 @@ def cli_models(settings, work):
             Path(env["CODEX_HOME"]).mkdir(mode=0o700)
         elif problems or settings.codex_home.is_symlink():
             raise ValueError("Check the agent home.")
-        raw = invoke(
-            [settings.codex, "debug", "models"], work, TIMEOUT, environment=env
-        )
+        raw = invoke([program, "debug", "models"], work, TIMEOUT, environment=env)
         for row in json.loads(raw)["models"]:
             if row.get("visibility") == "list":
                 yield (
@@ -56,7 +54,7 @@ def cli_models(settings, work):
         return
 
     cli = CLI(settings)
-    cli.require_binary()
+    program = cli.binary
     if kind == "claude":
         require_unmanaged_claude()
     if home_problems(settings.agent_home, claude=kind == "claude"):
@@ -64,7 +62,7 @@ def cli_models(settings, work):
     env = cli.environment()
     if kind == "opencode":
         raw = invoke(
-            [cli.binary, "models", "--standalone"], work, TIMEOUT, environment=env
+            [program, "models", "--standalone"], work, TIMEOUT, environment=env
         )
         for line in raw.splitlines():
             yield line.strip(), ["default"]
@@ -117,7 +115,7 @@ def cli_models(settings, work):
         ]
         request = dict(type="get_available_models", id="catalog")
     raw = invoke(
-        [cli.binary, *args],
+        [program, *args],
         work,
         TIMEOUT,
         environment=env,

@@ -283,7 +283,10 @@ class AdapterTests(unittest.TestCase):
             ({"extra_tool": True}, "tools"),
             ({"offline_init": {"mcp_servers": []}}, "MCP"),
             ({"offline_init": {"tools": ["StructuredOutput"]}}, "tools"),
-            ({"offline_init": {"plugins": [{"name": "fixture-plugin"}]}}, "plugins"),
+            (
+                {"offline_init": {"plugins": [{"name": "fixture-plugin"}]}},
+                "plugins.*fixture-plugin",
+            ),
         ):
             with self.subTest(changed=changed):
                 adapter = self.adapter("claude", **changed)

@@ -84,9 +84,10 @@ to update personal readers.
 ## Agent adapters
 
 Adapters declare `interface_version=1` ([docs/ADAPTERS.md](ADAPTERS.md)). The same
-rules apply as for readers. Each shipped CLI adapter also pins its CLI version in
-`review-dashboard/package.json`; changing a pin goes through `make agent-upgrade ADAPTER=<id>`
-and the offline allow-list checks, and is a patch or minor change of its own.
+rules apply as for readers. The person installs the agent programs; the application lists
+the versions it was tested with in `scripts/agent_programs.py` and uses another version only
+when its [isolation check](ADAPTERS.md#installed-programs) passes. Adding a tested version
+is a patch or minor change of its own.
 
 ## Audit lines
 
@@ -106,8 +107,8 @@ Exported Review files carry `reviewVersion` 2. Import accepts that version.
 
 | Tool | Requirement | Why |
 | --- | --- | --- |
-| Node | the version in `.node-version`, through fnm | One tested runtime for builds, tests and the agent CLIs; without fnm, Node on `PATH` is used with a warning. `engines.node` in `package.json` must include it. |
-| npm | ships with that Node | Installs the locked packages that build the dashboard in a development checkout, and the agent CLI packages. |
+| Node | the version in `.node-version`, through fnm | One tested runtime for builds and tests; without fnm, Node on `PATH` is used with a warning. `engines.node` in `package.json` must include it. |
+| npm | ships with that Node | Installs the locked packages that build the dashboard in a development checkout. |
 | System `python3` | 3.11 or newer | Standard-library launchers such as `make doctor`, `make install` and `make update`. |
 | Server Python | the minor in `review-dashboard/server/.python-version` and minimum in `pyproject.toml` | Server, ledger tools and their tests. `make install` can download it through uv. Python and uv pins are tested together by the [weekly upgrade check](RELEASING.md#continuous-integration). |
 | uv | a recent release that can provide the pinned Python or use an installed interpreter | Runs the server environment from `uv.lock`. `make doctor` warns when uv offers no stable download and the pinned interpreter is absent. |

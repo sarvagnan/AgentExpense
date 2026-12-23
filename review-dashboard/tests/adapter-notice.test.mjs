@@ -11,7 +11,7 @@ test("shared agent notices show selected login, identity, API setup and isolatio
     appType: "custom",
   });
   try {
-    const { AgentNotice, agentBlocked, agentIdentity } = await server.ssrLoadModule(
+    const { AgentNotice, agentBlocked, agentIdentity, agentProgram } = await server.ssrLoadModule(
       "/app/live/agent-status.tsx",
     );
     const render = (status, settings = false) =>
@@ -54,6 +54,32 @@ test("shared agent notices show selected login, identity, API setup and isolatio
           ),
         );
       if (id === "opencode") assert.ok(ready.includes("machine opt-in is enabled"));
+    }
+    // The installed program: untested versions are named, and a missing one says how to install it.
+    const adapter = { id: "claude", display_name: "Claude Code", version: "9.9.9", tested: false };
+    const failed = { state: "paused", reason: "Claude Code 9.9.9 did not pass.", adapter };
+    assert.equal(agentProgram(failed), "Claude Code 9.9.9 · untested version");
+    assert.equal(
+      agentProgram({ ...failed, adapter: { ...adapter, tested: true } }),
+      "Claude Code 9.9.9 · tested version",
+    );
+    assert.equal(agentProgram({ ...failed, adapter: { ...adapter, version: null } }), "");
+    const pause = {
+      kind: "auth",
+      reason: "sign-in or self-check needed",
+      resumes_at: "2030-01-01",
+    };
+    for (const agent_pause of [null, pause]) {
+      const html = render({ ...failed, agent_pause });
+      assert.ok(html.includes("Claude Code 9.9.9 did not pass the isolation check"), html);
+      assert.ok(!html.includes("signed in"), html);
+      const missing = render({
+        ...failed,
+        agent_pause,
+        adapter: { ...adapter, version: null, program_problem: "Install it (fictional)." },
+      });
+      assert.ok(missing.includes("Claude Code can’t run."), missing);
+      assert.ok(missing.includes("Install it (fictional)."), missing);
     }
     for (const id of ["openai", "anthropic"]) {
       const html = render({ state: "signed out", reason: null, adapter: { id, display_name: id } });

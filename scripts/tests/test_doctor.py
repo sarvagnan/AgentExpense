@@ -12,12 +12,12 @@ from unittest import mock
 
 APPLICATION = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(APPLICATION / "scripts"))
+import agent_programs
 import check_version
 from ledger_manifest import CURRENT_FORMAT
 import doctor
 
 PIN = "26.13.0"
-PACKAGES = "PACKAGES = {'codex': ('@openai/codex', 'codex'), 'claude': ('@anthropic-ai/claude-code', 'claude')}\n"
 
 
 def executable(path, body):
@@ -42,11 +42,7 @@ class DoctorFixture(unittest.TestCase):
             name="fictional",
             version="0.3.0",
             engines=dict(node=">=22.13.0"),
-            dependencies={
-                "@openai/codex": "0.166.0",
-                "@anthropic-ai/claude-code": "2.1.316",
-                "small-lib": "1.0.0",
-            },
+            dependencies={"small-lib": "1.0.0"},
         )
         self.write_json(dashboard / "package.json", self.package)
         self.lock = dict(
@@ -55,8 +51,6 @@ class DoctorFixture(unittest.TestCase):
             lockfileVersion=3,
             packages={
                 "": dict(name="fictional", version="0.3.0"),
-                "node_modules/@openai/codex": dict(version="0.166.0"),
-                "node_modules/@anthropic-ai/claude-code": dict(version="2.1.316"),
                 "node_modules/small-lib": dict(version="1.0.0"),
                 "node_modules/small-lib-other-platform": dict(
                     version="1.0.0", optional=True
@@ -73,16 +67,6 @@ class DoctorFixture(unittest.TestCase):
             dashboard / "node_modules/.package-lock.json",
             dict(name="fictional", packages=installed),
         )
-        for package, binary in [
-            ("@openai/codex", "codex"),
-            ("@anthropic-ai/claude-code", "claude"),
-        ]:
-            self.write_json(
-                dashboard / "node_modules" / package / "package.json",
-                dict(version=self.package["dependencies"][package]),
-            )
-            (dashboard / "node_modules/.bin").mkdir(exist_ok=True)
-            (dashboard / "node_modules/.bin" / binary).write_text("")
         (server / ".python-version").write_text("3.14\n")
         (server / "pyproject.toml").write_text(
             '[project]\nname = "expense-dashboard-server"\nversion = "0.3.0"\nrequires-python = ">=3.14"\n'
@@ -100,7 +84,6 @@ class DoctorFixture(unittest.TestCase):
             '  -c) printf "%s\\n" "${CORE_STATUS_STUB:-[false,null,"python","wheel unavailable"]}";;\n'
             "esac\n",
         )
-        (server / "adapters/__init__.py").write_text(PACKAGES)
         self.tools = self.base / "tools"
         self.node = self.base / "node-bin"
         self.tools.mkdir()
@@ -128,7 +111,14 @@ class DoctorFixture(unittest.TestCase):
             'echo "hledger ${HLEDGER_STUB_VERSION:-1.52.4}, fictional"\n',
         )
         executable(self.tools / "git", 'echo "git version 2.54.0"\n')
-        self.environ = {"PATH": str(self.tools)}
+        # Only the stub agent programs exist, and their first bytes count as native.
+        self.enterContext(mock.patch.object(agent_programs, "USUAL_FOLDERS", ()))
+        self.enterContext(mock.patch.object(agent_programs, "NATIVE", (b"#!/b",)))
+        executable(
+            self.tools / "codex",
+            'echo "$HOME $CODEX_HOME" >> "$0.homes"\necho "codex-cli 0.166.0"\n',
+        )
+        self.environ = {"PATH": str(self.tools), "HOME": "/fictional-home"}
 
     def write_json(self, path, value):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -199,7 +189,7 @@ class DoctorTests(DoctorFixture):
         self.assertEqual(rows["hledger"].detail, "1.52.4 (needs 1.25+)")
         self.assertEqual(
             rows["Agent adapter"].detail,
-            "codex: pinned CLI 0.166.0 present (sign-in not checked)",
+            f"codex 0.166.0, tested version, at {self.tools}/codex (sign-in not checked)",
         )
         text = doctor.render(list(rows.values()))
         self.assertIn("note: Set LEDGER_DIR", text)
@@ -233,7 +223,6 @@ class DoctorTests(DoctorFixture):
             (rows["Python packages"].status, rows["Python packages"].fix),
             ("FAIL", "make install"),
         )
-        self.assertEqual(rows["Agent adapter"].status, "warn")
         self.assertIn("2 blocking", doctor.render(list(rows.values())))
         # A release has its page built already.
         release = ("0.3.0", "v0.3.0", "commit")
@@ -428,15 +417,28 @@ class DoctorTests(DoctorFixture):
         self.assertEqual(
             self.rows(ADAPTER="unknown-one")["Agent adapter"].status, "warn"
         )
-        self.write_json(
-            self.app
-            / "review-dashboard/node_modules/@anthropic-ai/claude-code/package.json",
-            dict(version="2.1.300"),
-        )
+        # The person's own agent settings are never read.
+        self.rows()
+        homes = set((self.tools / "codex.homes").read_text().split())
+        self.assertTrue(homes and "/fictional-home" not in homes, homes)
         row = self.rows(EXPENSES_AGENT="claude")["Agent adapter"]
-        self.assertEqual(
-            (row.status, row.detail),
-            ("warn", "claude: pinned CLI 2.1.316, 2.1.300 installed"),
+        self.assertEqual(row.status, "warn")
+        self.assertIn("claude.ai/install.sh", row.fix)
+        elsewhere = self.base / "claude-elsewhere"
+        executable(elsewhere, 'echo "9.9.9 (Claude Code)"\n')
+        self.write_json(
+            self.app / "local.json",
+            dict(
+                agentPrograms=dict(claude=str(elsewhere)),
+                reviewAgent=dict(adapter="claude"),
+            ),
+        )
+        rows = self.rows()
+        self.assertEqual(rows["Agent adapter"].status, "ok")
+        self.assertEqual(rows["Review adapter"].status, "info")
+        self.assertIn(
+            f"claude 9.9.9, untested version, at {elsewhere}",
+            rows["Review adapter"].detail,
         )
         self.write_json(
             self.app / "local.json",
@@ -449,7 +451,7 @@ class DoctorTests(DoctorFixture):
         (self.app / "local.json").write_text("[")
         self.assertEqual(self.rows()["Agent adapter"].status, "warn")
 
-    def test_doctor_runs_without_network_installs_or_agent_clis(self):
+    def test_doctor_runs_without_network_installs_or_agent_runs(self):
         calls = []
         real = subprocess.run
 
@@ -459,8 +461,10 @@ class DoctorTests(DoctorFixture):
 
         with mock.patch.object(doctor.subprocess, "run", side_effect=record):
             self.rows()
-        self.assertNotIn("codex", {call[0] for call in calls})
-        self.assertNotIn("claude", {call[0] for call in calls})
+        self.assertEqual(
+            [call for call in calls if call[0] in agent_programs.PROGRAMS],
+            [["codex", "--version"]],
+        )
         sync = next(call for call in calls if call[:2] == ["uv", "sync"])
         self.assertIn("--check", sync)
         self.assertIn("--offline", sync)

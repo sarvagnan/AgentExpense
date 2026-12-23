@@ -1,0 +1,50 @@
+# Weekly: run the offline isolation check on the agent programs, installed here for the check.
+# The newest Codex and Claude Code are checked too: when one fails, AgentExpense pauses that
+# agent on every computer where the program has updated itself. CI never signs in or runs a model.
+name: Agent programs
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PYTHONDONTWRITEBYTECODE: "1"
+  npm_config_update_notifier: "false"
+
+jobs:
+  check:
+    name: ${{ matrix.adapter }} (${{ matrix.release }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        adapter: [codex, claude, pi, opencode]
+        release: [tested]
+        include:
+          - adapter: codex
+            release: newest
+          - adapter: claude
+            release: newest
+    env:
+      LEDGER_DIR: ${{ github.workspace }}/fixtures/ledgers/asha
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup
+      - uses: ./.github/actions/core
+      - name: Install the agent program
+        run: |
+          package=$(python3 -c 'import sys; sys.path.insert(0, "scripts"); from agent_programs import PROGRAMS; p = PROGRAMS[sys.argv[1]]; print(p.package + "@" + ("latest" if sys.argv[2] == "newest" else p.tested[-1]))' "${{ matrix.adapter }}" "${{ matrix.release }}")
+          npm install --prefix "$RUNNER_TEMP/agent" --no-audit --no-fund "$package"
+          echo "$RUNNER_TEMP/agent/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Offline isolation check with the Add tools
+        run: make agent-check ADAPTER=${{ matrix.adapter }}
+      - name: Offline isolation check with the Review tools
+        if: matrix.adapter == 'codex' || matrix.adapter == 'claude'
+        run: make agent-check ROLE=review
+        env:
+          EXPENSES_AGENT: ${{ matrix.adapter }}
