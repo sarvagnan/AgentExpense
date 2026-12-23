@@ -175,7 +175,6 @@ def main(argv=None):
         parser.error("--ledger-check requires hledger")
     os.environ.update(
         PYTHONDONTWRITEBYTECODE="1",
-        npm_config_update_notifier="false",
         EXPENSES_TIMING_LOG="0",
     )
     root = Path(tempfile.mkdtemp(prefix="agentexpense-bench-format3-", dir="/tmp"))

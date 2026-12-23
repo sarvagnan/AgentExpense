@@ -79,7 +79,9 @@ def check_python(python_version):
 
 
 def check_node(application, environ):
-    """fnm with the pinned version, or Node on PATH; returns rows and Node's bin folder."""
+    """Only development builds the page: fnm with the pinned version, or Node on PATH."""
+    if check_version.shipped_page(application):
+        return [Row("Node", OK, "not needed: this release ships its page")]
     pin = (application / ".node-version").read_text().strip()
     rows = []
     fnm = shutil.which("fnm", path=environ.get("PATH"))
@@ -175,6 +177,7 @@ def check_node(application, environ):
             "Reinstall that Node version with fnm.",
         )
     )
+    rows.append(check_npm_packages(application))
     return rows
 
 
@@ -372,8 +375,6 @@ def check_ledger(application, environ):
 
 
 def check_npm_packages(application):
-    if check_version.shipped_page(application):
-        return Row("npm packages", OK, "not needed: this release ships its page")
     different = dependencies.npm_differences(application)
     fix = "npm --prefix review-dashboard ci"
     if different is None:
@@ -647,7 +648,6 @@ def diagnose(application=APPLICATION, environ=None, python_version=None):
         *check_python_download(application, environ),
         check_ledger(application, environ),
         *check_entry_rules(selected_ledger(application, environ)),
-        check_npm_packages(application),
         check_python_packages(application, environ),
         check_core(application, environ),
         *check_adapter(application, environ),

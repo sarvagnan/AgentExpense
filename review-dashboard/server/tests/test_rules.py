@@ -391,31 +391,29 @@ class RuleTests(Fixture):
         self.match_ledger("2026-11-15", ("1", "2026-11-14"))
         with self.client(worker=False) as client:
             self.assertEqual(self.settle(client, "1", "2026-12-15").status_code, 200)
-        for core in ("1", "0"):
-            for change, status, link, due in (
-                (dict(date="2026-11-13"), "kept", "2026-12-15", "2027-01-15"),
-                (
-                    dict(
-                        postings=[
-                            posting("Expenses:Travel", "9.00"),
-                            posting("Assets:Cash", "-9.00"),
-                        ]
-                    ),
-                    "dropped",
-                    None,
-                    "2026-11-15",
+        for change, status, link, due in (
+            (dict(date="2026-11-13"), "kept", "2026-12-15", "2027-01-15"),
+            (
+                dict(
+                    postings=[
+                        posting("Expenses:Travel", "9.00"),
+                        posting("Assets:Cash", "-9.00"),
+                    ]
                 ),
-            ):
-                with self.subTest(status=status, core=core):
-                    documents = load(self.view)
-                    before = entries(documents)[0]
-                    after = {**deepcopy(before), **change}
-                    with patch.dict(os.environ, EXPENSES_CORE=core):
-                        outcome = correction_rules(documents, self.view, before, after)
-                    self.assertEqual(outcome["status"], status)
-                    self.assertEqual(outcome["next_due"], due)
-                    expected = link and dict(id=before["rule"]["id"], occurrence=link)
-                    self.assertEqual(after["rule"], expected)
+                "dropped",
+                None,
+                "2026-11-15",
+            ),
+        ):
+            with self.subTest(status=status):
+                documents = load(self.view)
+                before = entries(documents)[0]
+                after = {**deepcopy(before), **change}
+                outcome = correction_rules(documents, self.view, before, after)
+                self.assertEqual(outcome["status"], status)
+                self.assertEqual(outcome["next_due"], due)
+                expected = link and dict(id=before["rule"]["id"], occurrence=link)
+                self.assertEqual(after["rule"], expected)
 
     def test_edit_sources_and_split_postings(self):
         self.declare_travel()

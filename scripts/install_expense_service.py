@@ -5,7 +5,6 @@ from pathlib import Path
 import shutil
 import subprocess
 
-from node_toolchain import node_environment
 from project_paths import ledger_root
 
 APPLICATION = Path(__file__).resolve().parents[1]
@@ -20,10 +19,7 @@ def unit_text(source: Path, ledger: Path, uv: str, path: str) -> bytes:
         .replace("@UV@", uv)
     )
     return content.replace(
-        "[Service]",
-        '[Service]\nEnvironment="PATH='
-        + path
-        + '"\nEnvironment=npm_config_update_notifier=false',
+        "[Service]", '[Service]\nEnvironment="PATH=' + path + '"'
     ).encode()
 
 
@@ -51,9 +47,7 @@ def install():
     source = APPLICATION / "review-dashboard/server/expense-dashboard.service"
     config = Path(os.getenv("XDG_CONFIG_HOME", "~/.config")).expanduser()
     target = config / "systemd/user/expense-dashboard.service"
-    content = unit_text(
-        source, ledger, str(Path(uv).resolve()), node_environment(APPLICATION)["PATH"]
-    )
+    content = unit_text(source, ledger, str(Path(uv).resolve()), os.environ["PATH"])
     if not target.exists() or target.read_bytes() != content:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(content)

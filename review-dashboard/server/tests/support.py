@@ -503,9 +503,6 @@ class Fixture(unittest.TestCase):
         shutil.copytree(APPLICATION / "policy", self.application / "policy")
         shutil.copytree(APPLICATION / "templates", self.application / "templates")
         shutil.copyfile(APPLICATION / "Makefile", self.application / "Makefile")
-        shutil.copyfile(
-            APPLICATION / ".node-version", self.application / ".node-version"
-        )
         shutil.copyfile(APPLICATION / "VERSION", self.application / "VERSION")
         dash = self.application / "review-dashboard"
         shutil.copytree(APPLICATION / "review-dashboard/scripts", dash / "scripts")
@@ -577,8 +574,6 @@ class Fixture(unittest.TestCase):
             os.environ,
             {
                 "EXPENSES_FAKE_CONFIG": str(self.config),
-                "npm_config_cache": str(self.base / ".npm-cache"),
-                "npm_config_update_notifier": "false",
                 "DASHBOARD_DATA_DIR": str(dash),
                 "TMPDIR": str(artifacts),
                 "PYTHONDONTWRITEBYTECODE": "1",

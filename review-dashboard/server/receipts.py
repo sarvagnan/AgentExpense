@@ -16,30 +16,6 @@ from ledger_lock import ledger_lock
 from transactions import payment_value, reject_invisible
 
 
-def date_order(locale):
-    # Locale context is optional. Resolve its numeric field order through the
-    # installed project Node's Intl data rather than assuming a region.
-    import subprocess
-    from node_toolchain import node_environment
-
-    try:
-        result = subprocess.check_output(
-            [
-                "node",
-                "-e",
-                "const l=process.argv[1]; if(Intl.DateTimeFormat.supportedLocalesOf([l]).length){const p=new Intl.DateTimeFormat(l).formatToParts(new Date(2001,10,22)); console.log(p.find(x=>x.type==='day'||x.type==='month').type)}",
-                locale,
-            ],
-            env=node_environment(),
-            text=True,
-            stderr=subprocess.DEVNULL,
-            timeout=5,
-        ).strip()
-        return result
-    except (ValueError, OSError, subprocess.SubprocessError):
-        return None
-
-
 def printed_payment_time(raw):
     if not isinstance(raw, str) or raw[10:11] not in ("T", " "):
         raise ValueError("Expected a date and time")
@@ -57,7 +33,7 @@ def printed_payment_time(raw):
     return payment.replace(tzinfo=ZoneInfo(zone))
 
 
-def validate_reading(answer, locale=None, client_zone=None):
+def validate_reading(answer, client_zone=None):
     """Normalize uncertain printed facts independently; one bad fact never loses a receipt."""
     from decimal import InvalidOperation
 
@@ -91,15 +67,7 @@ def validate_reading(answer, locale=None, client_zone=None):
                     day, month = first, second
                 elif second > 12:
                     month, day = first, second
-                elif locale:
-                    order = date_order(locale)
-                    if order == "day":
-                        day, month = first, second
-                    elif order == "month":
-                        month, day = first, second
-                    else:
-                        raise ValueError()
-                else:
+                else:  # Day and month could be either way round.
                     raise ValueError()
                 answer["date"] = date(year, month, day).isoformat()
         except (ValueError, TypeError, LookupError):
@@ -304,7 +272,7 @@ def read(worker, draft):
         if latest.get("receipt_reading", {}).get("state") == "cancelled":
             return
     agent_timeouts.reset(reading)
-    validate_reading(answer, draft.get("client_locale"), draft["client_zone"])
+    validate_reading(answer, draft["client_zone"])
     reading.setdefault("runs", []).append(run)
     reading.setdefault("attempt_runs", []).append(run)
     worker.pause.success()

@@ -17,7 +17,7 @@ The pending shelf makes the same recovery available after navigation or reload.
 
 ## Quick start
 
-On the host, install Git, Make, a system `python3` (3.11 or newer), uv and fnm.
+On the host, install Git, Make, a system `python3` (3.11 or newer) and uv.
 Optional hledger 1.25+ adds reports and a second check of saves.
 
 Copy the repository's clone URL from **Code** and the latest published tag
@@ -26,7 +26,6 @@ from **Releases**. Substitute them for `REPOSITORY_URL` and `vX.Y.Z` below.
 ```sh
 git clone --branch vX.Y.Z REPOSITORY_URL AgentExpense
 cd AgentExpense
-fnm install "$(cat .node-version)"
 make install
 make doctor
 make demo          # optional local dashboard with fictional data, Ctrl-C to stop
@@ -91,9 +90,10 @@ line, so a fresh clone passes its own tests. `make personas` verifies, builds an
 every fixture. Server tests use disposable ledgers and a fake agent and run no
 model; browser suites are separate (`make browser-tests`).
 
-The project selects the Node version in `.node-version` through fnm (supported versions
-are in `review-dashboard/package.json`); without fnm, launchers warn and use Node on
-PATH. To change Node, run `fnm install <v>`, change `.node-version`, and run
+Only development needs Node: it lints, builds and tests the page. The project selects the
+version in `.node-version` through fnm (supported versions are in
+`review-dashboard/package.json`); without fnm, launchers warn and use Node on PATH. To
+change Node, run `fnm install <v>`, change `.node-version`, and run
 `make personas` while nothing else is running.
 
 `LEDGER_DIR` selects the ledger (default: the application's ignored `ledger/`);

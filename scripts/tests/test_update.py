@@ -12,8 +12,9 @@ this working copy would contain into a disposable source repository under the te
 It pushes them to a bare repository, clones it (plain git and jj-colocated), gives each
 clone a separate server environment, builds a fictional SQLite ledger from the asha fixture
 and runs the real `make update`. The releases' wheels hold the installed Rust core, and
-their pages only name their release: no release here runs npm. A fake systemctl or
-launchctl stands in for the service manager; no real service is touched.
+their pages only name their release. Node, npm and fnm are absent from PATH: an
+installation runs without them. A fake systemctl or launchctl stands in for the service
+manager; no real service is touched.
 
 The updater that runs is always the installed release's own code. To test an update from
 a published release, set AGENTEXPENSE_UPDATE_FROM to its tag, which this repository must
@@ -313,27 +314,30 @@ def setUpModule():
     for name in ("systemctl", "launchctl"):
         (fake / name).write_text(FAKE_SERVICE)
         (fake / name).chmod(0o755)
+    tools = base / "tools"
+    tools.mkdir()
+    for name in ("git", "hledger", "jj", "make", "python3", "uv"):
+        if found := shutil.which(name):
+            (tools / name).symlink_to(found)
+    development = str(fake) + os.pathsep + environ["PATH"]
     environ.update(
         GIT_CONFIG_GLOBAL=str(base / "gitconfig"),
         GIT_CONFIG_NOSYSTEM="1",
         JJ_CONFIG=str(base / "jj.toml"),
         XDG_CONFIG_HOME=str(base / "config"),
-        PATH=str(fake) + os.pathsep + environ["PATH"],
+        PATH=os.pathsep.join((str(fake), str(tools), "/usr/bin", "/bin")),
         GIT_TERMINAL_PROMPT="0",
         UV_OFFLINE="1",
         UV_NO_SYNC="1",
         npm_config_offline="true",
     )
+    for name in ("node", "npm", "fnm"):
+        assert not shutil.which(name, path=environ["PATH"]), name
     source = base / "source"
     for name in committed_files():
         target = source / name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(APPLICATION / name, target, follow_symlinks=False)
-    # make doctor still blocks without Node (ae-tl9g.7 changes that); the rest of an
-    # update must not need it.
-    replace_once(
-        source / "scripts/doctor.py", "        *check_node(application, environ),\n", ""
-    )
     run(["git", "init", "--quiet"], source, environ)
 
     def release(remote, version, message):
@@ -371,7 +375,9 @@ def setUpModule():
             message = f"AgentExpense {version}: {change.__name__}"
             commits[name, version] = release(remote, version, message)
             if change is schema_release:
-                cores[name] = build_core(source, base / "schema-core", environ)
+                cores[name] = build_core(
+                    source, base / "schema-core", dict(environ, PATH=development)
+                )
         publish(remote, f"{PRE}-rc.1")
     versions = (INSTALLED, NEXT, FAILING)
     wheels = {
@@ -421,6 +427,7 @@ def setUpModule():
     state.update(
         base=base,
         environ=environ,
+        development=development,
         remotes=remotes,
         commits=commits,
         wheels=wheels,
@@ -926,19 +933,9 @@ class SchemaUpdate(UpdateScenario):
 
 
 class LedgerlessUpdate(UpdateScenario):
-    """A machine without Node or npm, on which every make install and make update must work."""
+    """An installation with no ledger selected, and pages that must be refused."""
 
     kind = "git"
-
-    @classmethod
-    def prepare_clone(cls, environ):
-        tools = state["base"] / "tools"
-        tools.mkdir()
-        for name in ("git", "make", "python3", "uv"):
-            (tools / name).symlink_to(shutil.which(name, path=environ["PATH"]))
-        environ["PATH"] = os.pathsep.join((str(tools), "/usr/bin", "/bin"))
-        for name in ("node", "npm", "fnm"):
-            assert not shutil.which(name, path=environ["PATH"]), name
 
     def refuse_page(self, page, reason):
         code, output = self.update("--yes", page=str(page))
@@ -992,7 +989,8 @@ class PublishedUpdate(UpdateScenario):
 
     @classmethod
     def prepare_clone(cls, environ):
-        """A release before the shipped page builds its own, with its npm packages."""
+        """A release before the shipped page builds its own, with Node and its npm packages."""
+        environ["PATH"] = state["development"]
         dashboard = cls.clone / "review-dashboard"
         modules = dashboard / "node_modules"
         modules.mkdir()

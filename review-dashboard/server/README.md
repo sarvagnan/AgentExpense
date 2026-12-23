@@ -864,8 +864,8 @@ make retention ARGS='sweep'
 
 Receipt prompts request ISO calendar dates. Invalid dates, amounts or printed
 times become null with a retained “Receipt … not understood” note. Numeric
-slash/dash dates need an evident day (>12) or an explicitly recorded draft locale;
-the server never assumes its own locale. Other receipt facts still apply.
+slash/dash dates need an evident day (>12); the server never guesses which number is
+the month. Other receipt facts still apply.
 
 ### The second check (hledger, in the background)
 

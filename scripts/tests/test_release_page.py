@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import check_version
 import core_wheel
 import dependencies
+import node_toolchain
 import release_page
 
 VERSION = "0.4.0"
@@ -145,18 +146,22 @@ class ReleasePageTests(unittest.TestCase):
         self.assertFalse(self.install())
         self.assertEqual(self.served(), "before")
 
-    def test_install_runs_npm_only_where_the_page_is_built(self):
+    def test_install_uses_node_only_where_the_page_is_built(self):
         for release, npm in ((None, 1), (("0.4.0", "v0.4.0", "commit"), 0)):
             with (
                 self.subTest(release=release),
                 patch.object(dependencies, "shipped_page", return_value=release),
+                patch.dict(os.environ),
+                patch.object(
+                    node_toolchain, "node_environment", return_value={}
+                ) as node,
                 patch.object(dependencies, "install_npm") as install_npm,
                 patch.object(dependencies, "install_python"),
                 patch.object(core_wheel, "install"),
                 patch.object(release_page, "install") as page,
             ):
                 dependencies.main(["install"])
-                self.assertEqual(install_npm.call_count, npm)
+                self.assertEqual((node.call_count, install_npm.call_count), (npm, npm))
                 page.assert_called_once_with()
 
     def test_pack_refuses_a_ledgers_files(self):

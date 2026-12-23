@@ -224,10 +224,6 @@ class DoctorTests(DoctorFixture):
             ("FAIL", "make install"),
         )
         self.assertIn("2 blocking", doctor.render(list(rows.values())))
-        # A release has its page built already.
-        release = ("0.3.0", "v0.3.0", "commit")
-        with mock.patch.object(check_version, "shipped_page", return_value=release):
-            self.assertEqual(self.rows()["npm packages"].status, "ok")
 
     def test_rust_pin_is_optional_and_probed_without_auto_install(self):
         (self.app / "rust-toolchain.toml").write_text(
@@ -334,6 +330,17 @@ class DoctorTests(DoctorFixture):
             (node.status, node.detail),
             ("warn", f"25.9.0 on PATH; .node-version pins {PIN}"),
         )
+
+    def test_a_release_checkout_needs_no_node(self):
+        shutil.rmtree(self.app / "review-dashboard/node_modules")
+        (self.tools / "fnm").unlink()
+        self.assertEqual(self.statuses()["Node"], "FAIL")
+        release = ("0.3.0", "v0.3.0", "commit")
+        with mock.patch.object(check_version, "shipped_page", return_value=release):
+            rows = self.rows()
+        self.assertEqual(rows["Node"].status, "ok")
+        self.assertEqual({"fnm", "Node pin", "npm", "npm packages"} & set(rows), set())
+        self.assertTrue(doctor.render(list(rows.values())).endswith("Ready."))
 
     def test_engines_that_exclude_the_pin_are_a_finding(self):
         self.package["engines"]["node"] = ">=27.0.0"

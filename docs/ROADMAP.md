@@ -114,18 +114,18 @@ formats. A resolved question must stay closed when unrelated entries change.
 
 ## Planned for 0.4.0
 
-- **Start new ledgers in SQLite.** Create a format 3 ledger directly from the
-  owner's name and main currency, without a Jujutsu repository, JSON ledger
-  files or a later conversion. This is on the 0.4 branch, with opening balances,
-  saves, history, backup and restore tested from an empty database. Importing
-  statements before the first entry stays closed on SQLite ledgers.
-- **Simplify installation.** Walk through a fresh install on macOS and Linux
-  before choosing how to package the app. Show someone who wants to host it
-  exactly what to download for their computer, how to install it and how to
-  open the dashboard. Someone connecting to an existing server should only
-  need its URL. Test the instructions on clean machines, including what happens
-  if a prerequisite is missing, how to update and how to keep the ledger safe
-  when reinstalling.
+- **SQLite only.** The app creates, reads and saves ledgers only in SQLite. The JSON
+  ledger format, its converters and Jujutsu are gone; version 0.3.17 is the last that
+  converts an older ledger.
+- **Bookkeeping without a terminal.** Change several entries or rules together, choose the
+  due date a payment covers, and edit every field of a rule in the page. Each change is
+  checked and saved as before, with its audit line.
+- **No Node on the server.** The Rust core builds the page's data, each release ships its
+  built page, and the server runs the agent programs the person installed. Installing,
+  running, saving and updating need no Node, npm or fnm. Only development still uses
+  them, to build and test the page, and the Pi agent, which is itself a Node program.
+
+Packaging, installers and setup on other people's computers are not part of 0.4.0.
 
 ## Web client updates in the 0.3 series
 

@@ -20,9 +20,8 @@ amount comes from the person.
   - typing statement passwords, only into the dashboard when uploading a statement.
     The server keeps them in memory and never stores them. Never ask for a password
     in chat, and never put one in a file, a command or an environment variable;
-  - agreeing before anything uses the network (`fnm install`, `make install`) or
-    runs a model (`make agent-check LIVE=1`, and the first `make serve` after they
-    sign in: see step 6);
+  - agreeing before anything uses the network (`make install`) or runs a model
+    (`make agent-check LIVE=1`, and the first `make serve` after they sign in: see step 6);
   - choosing whether the dashboard is reachable from other devices.
 - Run every command from the **application root**. After step 2, pass the ledger as
   an absolute path in `LEDGER_DIR` on every command (`export` it if your shell keeps
@@ -39,21 +38,21 @@ make doctor
 ```
 
 It checks the system `python3` (3.11 or newer), the server's pinned Python environment,
-fnm and the pinned Node, npm, uv, optional hledger 1.25 or later, git,
-installed packages, the selected ledger and the agent adapter. It runs offline
-and prints a fix for each problem. It exits non-zero only for blocking problems (FAIL).
+uv, optional hledger 1.25 or later, git, installed packages, the selected ledger and the
+agent adapter. It runs offline and prints a fix for each problem. It exits non-zero only
+for blocking problems (FAIL).
 Typical fixes, with the person's agreement since they download:
 
 ```sh
-fnm install "$(cat .node-version)"   # the pinned Node
-make install                         # server packages, the pinned Python if needed, and the dashboard
+make install    # server packages, the pinned Python if needed, and the dashboard
 ```
 
 `make install` installs missing or changed packages from the lockfiles. uv uses
 `review-dashboard/server/.python-version` and can download that managed Python
 if needed during installation. On a release checkout it also installs the
 verified Rust wheel for macOS arm64 or Linux x86_64 and the release's built dashboard page;
-any other checkout gets the npm packages that build the page. See [release wheels](docs/CORE.md#release-wheels)
+any other checkout builds the page itself, which needs fnm, Node and npm
+([README](README.md#development-and-checks)). See [release wheels](docs/CORE.md#release-wheels)
 for the local wheel option. A new ledger keeps its data in SQLite and needs that
 wheel, or `make core` in a development checkout. Install missing tools (system Python,
 uv, and hledger if they want it) with the person's usual package manager. An

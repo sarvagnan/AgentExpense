@@ -1,9 +1,10 @@
 .PHONY: scan test-scanner test test-ledger test-server agent-check agent-login service check dashboard verify verify-data format commit
 export PYTHONDONTWRITEBYTECODE = 1
 export npm_config_update_notifier = false
-# Resolve the installed project Node once; helpers never install or download it.
-# These targets need no Node, or leave its resolution to the commands they call.
-ifneq ($(MAKECMDGOALS),$(filter doctor check-version install update update-checks upgrade-ledger check verify-data dashboard-data build-dashboard build-frontend core test-core check-rust-deps rust-nightly miri fuzz kani-setup kani bench-core snapshot,$(MAKECMDGOALS)))
+# Only development uses Node: these targets test, lint or build the page's source, and get
+# the installed project Node. Helpers never install or download it.
+NODE_TARGETS := lint node-modules $(addsuffix -inside,test test-ledger test-scanner dashboard personas browser-tests browser-capture)
+ifneq ($(filter $(NODE_TARGETS),$(MAKECMDGOALS)),)
 NODE_BIN := $(shell python3 "$(dir $(abspath $(firstword $(MAKEFILE_LIST))))scripts/node_toolchain.py")
 ifeq ($(strip $(NODE_BIN)),)
 $(error Cannot resolve .node-version; install its version with fnm install $$(cat .node-version))
@@ -117,7 +118,7 @@ fuzz:
 bench-core:
 	uv run --locked --offline --project review-dashboard/server python scripts/bench/bench_core.py $(ARGS)
 
-# npm ci only when installed packages differ from package-lock.json by version.
+# Development: npm ci only when installed packages differ from package-lock.json by version.
 .PHONY: node-modules install
 node-modules:
 	@python3 scripts/dependencies.py npm
@@ -126,7 +127,7 @@ node-modules:
 install:
 	@python3 scripts/dependencies.py install
 
-test-server-inside: node-modules
+test-server-inside:
 	HLEDGER_BIN="$(HLEDGER)" uv run --locked --directory review-dashboard/server python tests/run_tests.py
 
 agent-check:
@@ -348,7 +349,7 @@ private-checks:
 .PHONY: bench-save
 bench-save:
 	@scripts/test-run.sh $(MAKE) --no-print-directory bench-save-inside
-bench-save-inside: node-modules
+bench-save-inside:
 	uv run --locked --directory review-dashboard/server python bench_save.py
 
 # After listing, changing or removing an extension: bring every entry in line, in one save.

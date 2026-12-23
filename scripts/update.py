@@ -555,7 +555,6 @@ class Updater:
             raise Refusal(
                 f"{target.tag} contains VERSION {tagged or '(none)'}, not {target}; the release is malformed."
             )
-        self.check_node(app, commit, target)
         root = self.ledger_root(service)
         if root:
             self.environ["LEDGER_DIR"] = str(root)
@@ -676,19 +675,6 @@ class Updater:
             + (" The server was restarted." if service else "")
         )
         return 0
-
-    def check_node(self, app, commit, target):
-        pin = (app.show(commit, ".node-version") or "").strip()
-        fnm = shutil.which("fnm", path=self.environ.get("PATH"))
-        if not pin or not fnm:
-            return
-        listed = subprocess.run(
-            [fnm, "list"], env=self.environ, capture_output=True, text=True
-        ).stdout
-        if f"v{pin}" not in listed.split():
-            raise Refusal(
-                f"{target.tag} needs Node {pin}. Run fnm install {pin}, then make update again."
-            )
 
     def rollback(
         self,

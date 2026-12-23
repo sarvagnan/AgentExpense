@@ -19,8 +19,6 @@ env:
   PYTHONDONTWRITEBYTECODE: "1"
   npm_config_update_notifier: "false"
   GITLEAKS_VERSION: "8.18.4"
-  JJ_USER: CI
-  JJ_EMAIL: ci@example.invalid
   GIT_AUTHOR_NAME: CI
   GIT_AUTHOR_EMAIL: ci@example.invalid
   GIT_COMMITTER_NAME: CI

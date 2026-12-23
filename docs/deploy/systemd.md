@@ -2,8 +2,8 @@
 
 The application ships a generic unit,
 [`review-dashboard/server/expense-dashboard.service`](../../review-dashboard/server/expense-dashboard.service).
-`make service` fills in this installation's path, the selected ledger and `uv`, adds
-the project's Node to `PATH`, installs it as
+`make service` fills in this installation's path, the selected ledger, `uv` and your
+shell's `PATH`, installs it as
 `~/.config/systemd/user/expense-dashboard.service` when it changed, reloads systemd
 and restarts the service:
 
@@ -34,6 +34,9 @@ or, behind a proxy or on a tailnet (see [reverse-proxy.md](reverse-proxy.md) and
 Environment=EXPENSES_ALLOWED_HOSTS=expenses.example.internal
 Environment=EXPENSES_ALLOWED_LOGINS=person@example.invalid
 ```
+
+The server needs no Node. Only the Pi agent does: when you choose it, put the folder of a
+Node that stays there on `PATH` (`Environment=PATH=…` in the drop-in).
 
 Then `systemctl --user daemon-reload && systemctl --user restart expense-dashboard.service`.
 Logs: `journalctl --user -u expense-dashboard.service`.

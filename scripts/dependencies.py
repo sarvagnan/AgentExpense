@@ -3,9 +3,8 @@
 `python3 scripts/dependencies.py npm` runs `npm ci` when the installed packages differ
 from `review-dashboard/package-lock.json`; `uv` runs `uv sync --locked` when the server
 environment differs from `uv.lock`; `install` does both. On a release checkout it installs
-the release's Rust wheel and built page instead of the npm packages. The comparisons read
-installed package versions.
-Run it through make, which puts the project's Node first on PATH.
+the release's Rust wheel and built page instead of the npm packages, and needs no Node.
+The comparisons read installed package versions.
 Standard library only.
 """
 
@@ -126,7 +125,12 @@ def main(argv=None):
     if argv not in (["npm"], ["uv"], ["install"]):
         sys.exit("usage: dependencies.py npm|uv|install")
     try:
-        if argv[0] == "npm" or argv[0] == "install" and not shipped_page():
+        if argv[0] == "install" and not shipped_page():
+            from node_toolchain import node_environment
+
+            os.environ.update(node_environment(APPLICATION))
+            install_npm()
+        if argv[0] == "npm":  # make puts the project's Node on PATH.
             install_npm()
         if argv[0] in ("uv", "install"):
             install_python()

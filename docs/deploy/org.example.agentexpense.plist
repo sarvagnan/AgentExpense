@@ -19,7 +19,7 @@
   <key>EnvironmentVariables</key>
   <dict>
     <key>PATH</key>
-    <string>/path/to/node/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
     <key>LEDGER_DIR</key>
     <string>/path/to/ledger</string>
     <key>EXPENSES_PORT</key>
@@ -28,8 +28,6 @@
     <string>/expenses/</string>
     <key>EXPENSES_DEV</key>
     <string>1</string>
-    <key>npm_config_update_notifier</key>
-    <string>false</string>
   </dict>
   <key>RunAtLoad</key>
   <true/>

@@ -183,8 +183,6 @@ class Bench:
         fake.chmod(0o755)
         os.environ.update(
             EXPENSES_FAKE_CONFIG=str(self.config),
-            npm_config_cache=str(self.root / ".npm-cache"),
-            npm_config_update_notifier="false",
             DASHBOARD_DATA_DIR=str(self.root / "dashboard"),
             PYTHONDONTWRITEBYTECODE="1",
             EXPENSES_TIMING_LOG="0",

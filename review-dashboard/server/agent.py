@@ -863,7 +863,7 @@ def run(settings, draft, folder, *, cancel=None):
             if draft.get("receipt_task"):
                 from receipts import validate_reading
 
-                validate_reading(answer, draft.get("client_locale"))
+                validate_reading(answer)
                 record.update(outcome="receipt")
                 return answer, record
             if draft.get("statement_task"):

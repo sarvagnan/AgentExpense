@@ -183,8 +183,7 @@ class DataRefresh:
     def start_locked(self, record):
         identity = current_commit(self.root)
         if identity is None:
-            # Read-only fixture hosts can expose health/static views without
-            # repository history. A write still requires the normal jj gate.
+            # Without a ledger there is nothing to build; health and static views still work.
             self.stale = False
             return
         provenance = self.provenance_on(self.today())

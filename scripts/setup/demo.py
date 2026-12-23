@@ -37,7 +37,6 @@ APPLICATION_PARTS = (
     "readers",
     "templates",
     "Makefile",
-    ".node-version",
     "VERSION",
 )
 DASHBOARD_PARTS = (
@@ -244,6 +243,9 @@ class Demo:
             "data.log",
         )
         if not self.shipped:
+            from node_toolchain import node_environment
+
+            self.env["PATH"] = node_environment()["PATH"]
             self.run(
                 ["npm", "--prefix", str(self.dashboard), "run", "build"], "build.log"
             )

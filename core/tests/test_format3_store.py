@@ -431,8 +431,9 @@ class SqliteStore(unittest.TestCase):
                 ready = client.get("/api/data-status").json()["ready"]
                 self.assertEqual(ready, revision(root))
                 record = check.read()
+                expected = (revision(root), "pass") if check.hledger else (None, None)
                 self.assertEqual(
-                    (record["commit"], record["outcome"]), (revision(root), "pass")
+                    (record.get("commit"), record.get("outcome")), expected
                 )
 
             assert_published()

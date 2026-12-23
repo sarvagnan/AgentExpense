@@ -72,8 +72,7 @@ one), `--pre` includes pre-releases, `--remote NAME` reads tags from another rem
    settings and personal readers) or in the ignored `local.json`;
 3. fetches tags from the remote (`updates.remote` in `local.json`, default `origin`),
    picks the newest release above `VERSION` and shows the changelog sections in between;
-4. asks for confirmation unless `--yes`; refuses when the release needs a Node version
-   that fnm hasn't installed, or the ledger is not a SQLite ledger;
+4. asks for confirmation unless `--yes`; refuses when the ledger is not a SQLite ledger;
 5. records where the checkout is, stops the server, seals a checkpoint of the ledger, then checks out the release
    **detached at its tag**: `jj new <tag>` in a jj clone colocated with git,
    `git switch --detach <tag>` in a git clone. Detached checkouts work the same in both
@@ -81,7 +80,7 @@ one), `--pre` includes pre-releases, `--remote NAME` reads tags from another rem
 6. runs `make install` to bring the installed dependencies and the server Python
    interpreter in line with the release's lockfiles and interpreter pin, and to
    install the release's verified Rust wheel and [page](#the-dashboard-page). It
-   installs no npm packages;
+   needs no Node and installs no npm packages;
 7. runs the release's `make doctor`, then `make upgrade-ledger` for the selected ledger, which
    brings its database to the release's schema;
 8. runs `make update-checks` to check version agreement (`make check-version`)
@@ -110,8 +109,9 @@ the step that failed and each part it restored, or each part it couldn't.
 The updater that runs is the installed release's own, so a new release must keep working
 with it. To test that, build the previous release's wheel from its tag, then run
 `AGENTEXPENSE_UPDATE_FROM=vX.Y.Z AGENTEXPENSE_UPDATE_FROM_WHEEL=/path/to/its.whl make test-update`.
-Releases up to 0.3.17 ship no page: their updater builds their own page again with npm
-when it rolls back.
+Releases up to 0.3.17 ship no page: they need Node, and their updater builds their own page
+again with npm when it rolls back. Remove Node from the server only after the update from
+0.3.17 has succeeded.
 
 `make doctor` warns if the installed frontend is unstamped or its version differs
 from the application's `VERSION`.

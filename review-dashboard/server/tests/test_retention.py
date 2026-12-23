@@ -1000,13 +1000,6 @@ class ReceiptFactTests(__import__("unittest").TestCase):
                     self.assertIn(
                         "Receipt date not understood: " + raw, answer["notes"]
                     )
-        for locale, expected in [("en-GB", "2026-05-04"), ("en-US", "2026-04-05")]:
-            answer = dict(
-                date="04/05/2026", amount="12.34", payment_datetime=None, notes=[]
-            )
-            validate_reading(answer, locale)
-            self.assertEqual(answer["date"], expected)
-            self.assertEqual(answer["amount"], "12.34")
 
 
 class ReceiptCancellationTests(Fixture):

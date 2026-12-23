@@ -53,20 +53,14 @@ class NodeToolchainTests(unittest.TestCase):
             ):
                 node_toolchain.node_environment(self.root, {"PATH": "/tools"})
 
-    def test_without_fnm_uses_path_and_warns_once(self):
+    def test_without_fnm_uses_path_and_warns(self):
         with (
             patch(
                 "node_toolchain.shutil.which",
                 side_effect=lambda cmd, **kw: "/tools/node" if cmd == "node" else None,
             ),
-            patch("node_toolchain._warned", False),
             patch("builtins.print") as output,
         ):
-            for _ in range(2):
-                self.assertEqual(
-                    node_toolchain.node_environment(self.root, {"PATH": "/tools"})[
-                        "PATH"
-                    ],
-                    "/tools:/tools",
-                )
+            env = node_toolchain.node_environment(self.root, {"PATH": "/tools"})
+            self.assertEqual(env["PATH"], "/tools:/tools")
             self.assertEqual(output.call_count, 1)
