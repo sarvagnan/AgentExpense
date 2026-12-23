@@ -12,6 +12,7 @@ from change_sets import apply, preview
 from corrections import apply as correct
 from corrections import wire_entry
 from replacements import entry_hash
+from rules_service import chosen_links
 from store import dump, entries
 
 SALARY, CHECK, LUNCH, GYM, SPLIT, INTEREST, NEXT = (str(i) * 16 for i in range(1, 8))
@@ -84,7 +85,7 @@ class ChangeSetTests(Fixture):
             [p("Expenses:Food", "7.00"), p("Assets:Bank", "-7.00")],
         )
         source = self.ledger / interest["evidence"][0]
-        source.parent.mkdir(parents=True)
+        source.parent.mkdir(parents=True, exist_ok=True)
         source.write_bytes(png())
         if statement:
             filed = "Bills/cedar-bank.pdf"
@@ -217,6 +218,31 @@ class ChangeSetTests(Fixture):
         self.assertIsNone(self.rows()[GYM]["rule"])
         rule = self.stored("data/forecast.json")[0]
         self.assertEqual(rule["postings"][0]["account"], "Expenses:Food")
+
+    def test_a_link_that_followed_a_changed_date_follows_it_back(self):
+        """Only Match chooses a due date; a change set's dates behave as in Edit entry."""
+        for later, covered in [("2026-11-28", "2026-11-29"), ("2026-10-28", None)]:
+            with self.subTest(later=later):
+                self.fresh_ledger()
+                self.seed()
+                due = lambda: self.stored("data/forecast.json")[0]["date"]
+                started = due(), self.rows()[GYM]["rule"]["occurrence"]
+                for value in (later, "2026-10-29"):
+                    apply(
+                        self.settings,
+                        self.approved(self.request(GYM, field="date", value=value)),
+                    )
+                    if value == later and covered:
+                        link = self.rows()[GYM]["rule"]
+                        self.assertEqual(link["occurrence"], covered)
+                        self.assertEqual(due(), "2026-12-29")
+                self.assertEqual(
+                    (due(), self.rows()[GYM]["rule"]["occurrence"]), started
+                )
+                # Deleting the payment gives back its own due date, not a chosen one.
+                self.assertFalse(
+                    any(chosen_links(audit.records(self.view)).get(GYM, ()))
+                )
 
     def test_anything_changed_since_the_preview_refuses_the_whole_save(self):
         self.seed()

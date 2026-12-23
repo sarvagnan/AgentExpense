@@ -49,7 +49,7 @@ Automatically detected rules start after any later matching payments that settle
 their occurrences.
 The schedule retains `anchor-day`, so January 31 → February 28 → March 31.
 The generator emits a bounded set of yearly phases for anchors 29–31; February
-uses `4 / gcd(year_step, 4)` leap phases. Node expansion uses the same anchor.
+uses `4 / gcd(year_step, 4)` leap phases. The dashboard forecast uses the same anchor.
 
 ## Match an existing payment
 
@@ -312,7 +312,7 @@ and `pay-by` may be null. Occurrence must be the rule's current occurrence.
 Saving a bill leaves actual entries, totals and the schedule unchanged. The
 hledger generator emits one bounded daily periodic rule at `pay-by` (otherwise
 `occurrence`) and continues the main estimate from the following occurrence.
-The Node forecast expands the same dates. A clamped multi-month cadence uses
+The dashboard forecast expands the same dates. A clamped multi-month cadence uses
 unbounded calendar phases when needed to keep all main dates after the bill. Even a pay-by date after the following
 occurrence does not consume that following estimate.
 

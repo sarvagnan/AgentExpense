@@ -516,7 +516,9 @@ class DataRefresh:
                         )
                     ),
                 )
-            except Exception as exc:
+            except (
+                BaseException
+            ) as exc:  # A panic in the Rust core is not an Exception.
                 with self.condition:
                     if candidate["id"] == self.latest_candidate and self.serves_desired(
                         candidate

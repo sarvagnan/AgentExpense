@@ -14,7 +14,7 @@ agree. Installations update between release tags with `make update`.
    `review-dashboard/package-lock.json` (both `version` fields at the top),
    `review-dashboard/server/pyproject.toml` and the `expense-dashboard-server` entry in
    `review-dashboard/server/uv.lock`. Update `workspace.package.version` in
-   `core/Cargo.toml` and the three corresponding workspace package entries in
+   `core/Cargo.toml` and the four corresponding workspace package entries in
    `core/Cargo.lock`. Update the `agentexpense-core` entry in `core/fuzz/Cargo.lock`
    to the same version. Run `make check-version`.
 4. In `CHANGELOG.md`, rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD` and start a

@@ -7,7 +7,7 @@ import {
   hasRetained,
 } from "./live/retained-state";
 import { ActionFeedback } from "./live/pending-actions";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { dashboard } from "./data";
 import { localDate } from "./date-time";
 import {
@@ -716,8 +716,14 @@ function PostingRows({
 }) {
   const change = (index: number, patch: Partial<RulePosting>) =>
     onChange(rows.map((row, i) => (i === index ? { ...row, ...patch } : row)));
+  const section = useRef<HTMLElement>(null);
+  const split = useRef(!!onSimple);
+  useEffect(() => {
+    // Split or convert, which had the focus, has made way for these fields.
+    if (split.current) section.current?.querySelector<HTMLElement>("select, input")?.focus();
+  }, []);
   return (
-    <section className="rule-postings" aria-label="Postings">
+    <section className="rule-postings" aria-label="Postings" ref={section}>
       <h3>Postings</h3>
       <p className="live-hint">
         Positive amounts receive money; negative amounts pay. Use a cost for investment units or

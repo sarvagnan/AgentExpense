@@ -6,7 +6,7 @@ from threading import Lock
 
 import ledger_lock
 from route_timing import cache_lookup
-from store import file_signature, load, read_json, store_signature
+from store import file_signature, load, read_json
 
 TYPING_PATHS = ("data/forecast.json", "data/accounts.json", "ledger.json")
 
@@ -21,10 +21,6 @@ def typing_stamp(root, documents=None):
 
 def audit_signature(root):
     return file_signature(sorted((root / "data/additions").glob("*.jsonl")))
-
-
-def ledger_signature(root):
-    return store_signature(root), audit_signature(root)
 
 
 def revision_signature(root):

@@ -35,6 +35,10 @@ that fails and keep its output.
 
 ### Changed
 
+- Installing, running, saving and updating AgentExpense no longer need Node, npm or fnm.
+  Only development uses them, to lint, build and test the page. On a release, `make doctor`
+  no longer asks for them and `make service` adds no Node folder to the service's `PATH`.
+  The Pi agent is itself a Node program and still needs Node there.
 - AgentExpense uses the Codex, Claude Code, Pi or OpenCode program you installed and no
   longer ships its own copies. It looks at `agentPrograms` in `local.json`, then `PATH`,
   then the usual install folders. A version it was not tested with is used only when it
@@ -93,6 +97,8 @@ that fails and keep its output.
   closing the match dialog returns focus to its button.
 - `make correct` without `--file`, and the `list`, `entry` and `preview` commands of
   `make retention`, work on SQLite ledgers. So does the statement rehearsal command.
+- `make install` in a development checkout finds the project's Node through fnm. Before, it
+  needed npm on `PATH`.
 - Add suggests past payments to a merchant whose name is a JavaScript word such as
   "constructor".
 - Bring in past statements works during the setup of a new ledger. SQLite ledgers
@@ -141,11 +147,16 @@ that fails and keep its output.
 3. If the server uses an agent, install it there before updating, and keep your AgentExpense
    sign-in: `curl -fsSL https://chatgpt.com/codex/install.sh | sh` for Codex, or
    `curl -fsSL https://claude.ai/install.sh | bash` for Claude Code.
-4. Run `make update`, then `make doctor`. The first check of the agent runs one short live
-   probe.
-5. Leave the JSON files and the jj or git history that a conversion left in the ledger folder
+4. Run `make update`, then `make doctor`, and read its Agent adapter row. Run
+   `make agent-check`; for Codex or Claude Code also `make agent-check ROLE=review`. The
+   server's first check of the agent runs one short live probe. Sign in again only if
+   Settings says the agent is signed out.
+5. Keep Node and fnm until this update has succeeded, because the updater of 0.3.17 needs
+   them and builds its page again if it rolls back. After that you can remove them and
+   `review-dashboard/node_modules`, unless you use the Pi agent.
+6. Leave the JSON files and the jj or git history that a conversion left in the ledger folder
    where they are. They are ignored.
-6. For an offline update, set `RELEASE_PAGE` to the downloaded page file beside its
+7. For an offline update, set `RELEASE_PAGE` to the downloaded page file beside its
    `SHA256SUMS`, as `CORE_WHEEL` does for the wheel.
 
 ## [0.3.17] - 2026-12-20

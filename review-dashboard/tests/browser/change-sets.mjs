@@ -63,6 +63,26 @@ export async function runChangeSets({
     await expect(dialog.getByText("Amounts stay the same.")).toBeVisible();
     assert.equal(saves.length, 0, "A preview saves nothing");
     await snap("change-set-preview");
+    // Escape during a save, even twice, keeps the dialog for the save's refusal.
+    let refuse;
+    await page.route(
+      "**/api/changes",
+      async (route) => {
+        await new Promise((resolve) => (refuse = resolve));
+        await route.fulfill({ status: 409, json: { detail: "Fictional refusal" } });
+      },
+      { times: 1 },
+    );
+    expectInjectedHttp(page, base + "api/changes", 409);
+    await dialog.getByRole("button", { name: "Save 3 changes" }).click();
+    await expect.poll(() => !!refuse).toBe(true);
+    for (let i = 0; i < 3; i++) {
+      await page.keyboard.press("Escape");
+      await expect(dialog).toBeVisible();
+    }
+    refuse();
+    await expect(dialog.getByRole("alert")).toContainText("Fictional refusal");
+    saves.length = 0;
     await dialog.getByRole("button", { name: "Save 3 changes" }).click();
     await expect(dialog).toHaveCount(0, { timeout: 120000 });
     await expect(list.getByText("3 records changed.")).toBeVisible();

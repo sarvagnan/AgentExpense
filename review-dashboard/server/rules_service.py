@@ -997,6 +997,10 @@ def combined_payments(lines):
     return pairs
 
 
+# A change set's audit note. Its payments' links only follow their new dates.
+CHANGE_SET = "Several changes via dashboard"
+
+
 def chosen_links(lines):
     """Due dates the owner chose for saved payments: each link, the rule's next due date
     without the payment, and its next due date after the choice."""
@@ -1010,7 +1014,9 @@ def chosen_links(lines):
         }
         for edit in row.get("entries", []):
             field = edit.get("changed_fields", {}).get("rule")
-            if field:
+            if field and row.get("note") == CHANGE_SET:
+                chosen.pop(edit["id"], None)
+            elif field:
                 old, link = field.get("before"), field.get("after")
                 moved = dates.get(link["id"], {}) if link else {}
                 start = moved.get("before")

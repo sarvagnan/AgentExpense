@@ -211,6 +211,10 @@ function MatchDialog({
         e.preventDefault();
         if (!busy) close();
       }}
+      onClose={() => {
+        // The browser closes it at a second Escape. Keep it for the result of the save.
+        if (busy) dialog.current?.showModal();
+      }}
     >
       <header>
         <h2 id={title}>

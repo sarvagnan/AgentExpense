@@ -20,6 +20,7 @@ from ledger_writer import LedgerWriter
 from replacements import check_documents, entry_hash, move_evidence, safe_evidence
 from review import has_category, review_postings
 from rules_service import (
+    CHANGE_SET,
     EDIT_FIELDS,
     digest,
     ignored_entries,
@@ -37,7 +38,6 @@ FIELDS = {
     "description": "description",
     "note": "notes",
 }
-NOTE = "Several changes via dashboard"
 STALE = "Something in this preview changed. Preview the changes again before saving."
 
 
@@ -395,7 +395,7 @@ def apply(settings, body):
                 documents=result["documents"],
                 moves=result["moves"],
                 resolution=resolution or None,
-                audit_note=NOTE,
+                audit_note=CHANGE_SET,
                 result=dict(
                     audit_id=change["id"],
                     changed=len(result["preview"]["changes"]),

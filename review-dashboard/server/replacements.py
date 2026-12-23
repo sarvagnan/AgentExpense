@@ -25,6 +25,26 @@ def require_version(entry, expected):
         )
 
 
+_audited_links = None
+
+
+def audited_links(root):
+    """The committed audit lines and the due dates chosen in them, both read-only.
+
+    The latest revision is kept: a change set asks for them once for each payment."""
+    global _audited_links
+    from read_cache import committed_inputs, revision_signature
+    from rules_service import chosen_links
+
+    latest = _audited_links
+    if latest and latest[0] == (root, revision_signature(root)):
+        return latest[1]
+    revision, _, lines, *_ = committed_inputs(root, [], audit=True)
+    result = lines, chosen_links(lines)
+    _audited_links = (root, revision), result
+    return result
+
+
 def statement_locked(documents, root, entry):
     return bool(
         (entry["statement"] or {}).get("end")
@@ -232,12 +252,10 @@ def correction_rules(documents, root, before, after):
         )
 
     varying = rule.get("amount") == "varies"
-    from read_cache import committed_inputs
     from rules_commands import correction
-    from rules_service import chosen_links, released_due
+    from rules_service import released_due
 
-    lines = committed_inputs(root, [], audit=True)[2]
-    links = chosen_links(lines)
+    lines, links = audited_links(root)
     chosen = {
         e["id"]
         for e in (before, *entries(documents))

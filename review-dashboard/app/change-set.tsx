@@ -236,6 +236,10 @@ export function ChangeDialog({
         e.preventDefault();
         if (state !== "saving") close();
       }}
+      onClose={() => {
+        // The browser closes it at a second Escape. Keep it for the result of the save.
+        if (state === "saving") dialog.current?.showModal();
+      }}
     >
       <form
         onSubmit={(e) => {
@@ -315,7 +319,7 @@ export function ChangeDialog({
                     : "Also move a balance check recorded on the same day"}
                   <small>
                     {field === "category"
-                      ? "Future payments get the same category and stay linked to these."
+                      ? "Future payments get the same category. The next step shows any payment that loses its link."
                       : "Without it, a payment that a confirmed balance covers can’t move past that date."}
                   </small>
                 </span>
@@ -335,7 +339,7 @@ export function ChangeDialog({
         )}
         <footer>
           {set.error && <p role="alert">{set.error}</p>}
-          <div>
+          <div className="match-actions">
             <button
               type="button"
               className="button"
